@@ -252,9 +252,14 @@ fn transcribe_material(
         let mut preview =
             PresentationModel::with_title("Vérification de l'audio avant transcription")
                 .with_badge(PresentationBadge::info("Écoute recommandée"));
-        preview.add_paragraph(format!("Original : nemo audio play {reference}"));
-        preview
-            .add_paragraph(format!("Version préparée : nemo audio play {reference} --normalized"));
+        preview.add_paragraph(format!(
+            "Original : `{}`",
+            crate::cli::hints::audio_play(reference, false)
+        ));
+        preview.add_paragraph(format!(
+            "Version préparée : `{}`",
+            crate::cli::hints::audio_play(reference, true)
+        ));
         preview.add_paragraph(format!(
             "Moteur retenu : {} · modèle {} · Transcribe Set {}",
             preflight.preferences().default_engine,
@@ -382,14 +387,15 @@ fn confirm_transcription_recompute(
         existing.engine,
         existing.created_at.format("%Y-%m-%d %H:%M UTC"),
     );
+    let show = crate::cli::hints::transcript_show(reference);
     if !interactive {
         bail!(
-            "{summary} Relance avec `--recompute` (ou `--yes`) pour tout retranscrire ; pour la consulter : `nemo transcript show {reference}`."
+            "{summary} Relance avec `--recompute` (ou `--yes`) pour tout retranscrire ; pour la consulter : `{show}`."
         );
     }
     crate::nemo_eprintln!("{summary}");
     let options = [
-        format!("Garder la transcription existante (consulter : nemo transcript show {reference})"),
+        format!("Garder la transcription existante (consulter : `{show}`)"),
         "Tout retranscrire : nouveau calcul complet (en distant, de nouvelles requêtes sur le quota)"
             .to_owned(),
     ];

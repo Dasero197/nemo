@@ -132,7 +132,10 @@ pub(crate) fn run_quiz_flow(
             details.session.id.short_ref(),
             remaining
         );
-        crate::nemo_println!("Reprise : nemo quiz resume {}", details.session.id.short_ref());
+        crate::nemo_println!(
+            "Reprise : `{}`",
+            crate::cli::hints::quiz_resume(&details.session.id.short_ref())
+        );
     }
     Ok(())
 }
@@ -188,8 +191,8 @@ pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetai
         model.add_table(answers);
     } else if details.session.state == nemo_app::QuizSessionState::InProgress {
         model.add_paragraph(format!(
-            "Session en cours ; reprise avec `nemo quiz resume {}`.",
-            details.session.id.short_ref()
+            "Session en cours ; reprise avec `{}`.",
+            crate::cli::hints::quiz_resume(&details.session.id.short_ref())
         ));
     }
 

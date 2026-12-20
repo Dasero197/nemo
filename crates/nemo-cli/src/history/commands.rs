@@ -246,7 +246,8 @@ pub(super) fn sync(
         .context("impossible de détecter la branche upstream")?;
     if !upstream.status.success() {
         bail!(
-            "aucune branche upstream n'est configurée ; configure-la avec `nemo history -- push --set-upstream {remote} {branch}`"
+            "aucune branche upstream n'est configurée ; configure-la avec `{}`",
+            crate::cli::hints::history_push_set_upstream(&remote, &branch)
         );
     }
     let upstream = output_text(&upstream.stdout).trim().to_owned();

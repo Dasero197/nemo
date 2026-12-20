@@ -7,6 +7,9 @@
 //! publie, et le choix revient à l'utilisateur.
 use super::*;
 
+use crate::cli::hints::{
+    self, ConnectionAddress, ConnectionSpec, ModelLimit, ProfileSource, ProviderTarget, Quota,
+};
 use nemo_ai::{
     DiscoveredModel, DiscoverySupport, DiscoveryTarget, Evidence, ModelListing, ProbeCost,
     ProbeReport, ProviderDiscovery, apply_refresh, plan_profile_refresh,
@@ -196,15 +199,14 @@ fn configure_provider(
                 connection.id
             )
         })?;
-        commands
-            .push(format!("nemo config providers connections set-credential {}", connection.id));
+        commands.push(hints::connection_set_credential(&connection.id).to_string());
     }
 
     // 2. Les modèles que le compte voit, puis le choix et le test.
     let listing = list_models(&connection, kind, &mut commands)?;
     let (model, probes) = choose_and_test_model(&connection, listing.as_ref(), &support)?;
     commands
-        .push(format!("nemo config providers test --connection {} --model {model}", connection.id));
+        .push(hints::provider_test(ProviderTarget::Connection(&connection.id), &model).to_string());
 
     // 3. Le profil, rempli de ce que la liste publie, valeurs notées comme découvertes.
     let existing = registry
@@ -226,19 +228,21 @@ fn configure_provider(
     apply_refresh(&mut profile, &refresh.updates, &Utc::now().to_rfc3339())
         .map_err(anyhow::Error::from)?;
     if complete_model_limits(&mut profile, listing.as_ref())? {
-        commands.push(format!(
-            "nemo config providers set-model-limits {} --max-context-tokens {} --max-output-capacity-tokens {}",
-            profile.id,
-            profile.max_context_tokens.map_or_else(|| "N".to_owned(), |tokens| tokens.to_string()),
-            profile
-                .max_supported_output_tokens
-                .map_or_else(|| "N".to_owned(), |tokens| tokens.to_string()),
-        ));
+        commands.push(
+            hints::provider_set_model_limits(
+                &profile.id,
+                &[
+                    (ModelLimit::ContextTokens, profile.max_context_tokens.map(u64::from)),
+                    (ModelLimit::OutputTokens, profile.max_supported_output_tokens.map(u64::from)),
+                ],
+            )
+            .to_string(),
+        );
     }
     if profile.max_context_tokens.is_none() || profile.max_supported_output_tokens.is_none() {
         notes.push(format!(
-            "Sans fenêtre de contexte ni sortie maximale, le moteur IA refuse ce profil : relève-les dans la documentation du modèle, puis `nemo config providers set-model-limits {} --max-context-tokens N --max-output-capacity-tokens N`.",
-            profile.id
+            "Sans fenêtre de contexte ni sortie maximale, le moteur IA refuse ce profil : relève-les dans la documentation du modèle, puis `{}`.",
+            hints::provider_set_model_limits(&profile.id, &ModelLimit::ALL.map(|limit| (limit, None)))
         ));
     }
     profile.validate().context("profil fournisseur invalide ; rien n'a été enregistré")?;
@@ -260,27 +264,28 @@ fn configure_provider(
         }
     }
     save_provider_registry(store, registry)?;
-    commands.push(format!(
-        "nemo config providers add {} --connection {} --model {}{}",
-        profile.id,
-        connection.id,
-        profile.model,
-        if make_default { " --default" } else { "" }
-    ));
+    commands.push(
+        hints::provider_add(
+            Some(&profile.id),
+            ProfileSource::Connection(&connection.id),
+            Some(&profile.model),
+            make_default,
+        )
+        .to_string(),
+    );
     if !refresh.updates.is_empty() {
-        commands.push(format!("nemo config providers refresh --profile {} --no-probe", profile.id));
+        commands.push(hints::provider_refresh(&profile.id).to_string());
     }
+    let quotas = hints::provider_set_runtime(&profile.id, &Quota::ALL.map(|quota| (quota, None)));
 
     // 4. Les quotas du compte : jamais devinés.
     match (support.rate_limits_page.as_deref(), kind) {
         (_, ProviderKind::Ollama | ProviderKind::LlamaCpp) => {}
         (Some(page), _) => notes.push(format!(
-            "Tes limites (requêtes par minute, tokens par minute, requêtes par jour) sont sur {page}. Reporte-les pour que Nemo espace ses requêtes : `nemo config providers set-runtime {} --rpm N --tpm N --rpd N`.",
-            profile.id
+            "Tes limites (requêtes par minute, tokens par minute, requêtes par jour) sont sur {page}. Reporte-les pour que Nemo espace ses requêtes : `{quotas}`."
         )),
         (None, _) => notes.push(format!(
-            "Si ton service publie des limites de requêtes, reporte-les : `nemo config providers set-runtime {} --rpm N --tpm N --rpd N`.",
-            profile.id
+            "Si ton service publie des limites de requêtes, reporte-les : `{quotas}`."
         )),
     }
 
@@ -359,19 +364,20 @@ fn credential_summary(connection: &ProviderConnection) -> String {
     }
 }
 
+/// `connections add` qui recrée la connexion telle qu'enregistrée, autorisation
+/// de HTTP comprise.
 fn connection_command(connection: &ProviderConnection) -> String {
-    let mut command = format!(
-        "nemo config providers connections add {} --kind {}",
-        connection.id,
-        connection.kind.as_str()
-    );
-    if let Some(base_url) = connection.base_url.as_deref() {
-        command.push_str(&format!(" --base-url {base_url}"));
-    }
-    if let Some(variable) = connection.credential_env.as_deref() {
-        command.push_str(&format!(" --api-key-env {variable}"));
-    }
-    command
+    hints::connection_add(ConnectionSpec {
+        id: &connection.id,
+        kind: connection.kind.as_str(),
+        address: connection
+            .base_url
+            .as_deref()
+            .map_or(ConnectionAddress::Default, ConnectionAddress::Url),
+        allow_insecure_http: connection.allow_insecure_http,
+        api_key_env: connection.credential_env.as_deref(),
+    })
+    .to_string()
 }
 
 /// Liste les modèles de la connexion ; en cas d'échec, propose de réessayer ou
@@ -399,10 +405,13 @@ fn list_models(
                     );
                     emit_presentation(false, &note)?;
                 }
-                commands.push(format!(
-                    "nemo config providers models --connection {} --capability text_generation",
-                    connection.id
-                ));
+                commands.push(
+                    hints::provider_models(
+                        ProviderTarget::Connection(&connection.id),
+                        Some(AiCapability::TextGeneration.as_str()),
+                    )
+                    .to_string(),
+                );
                 return Ok(Some(listing));
             }
             Err(error) => {

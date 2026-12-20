@@ -218,12 +218,7 @@ pub(crate) fn search_model(results: &SearchResults) -> nemo_core::PresentationMo
         model.add_paragraph(format!("Par type : {}.", breakdown.join(", ")));
     }
     if results.page < results.total_pages {
-        model.add_paragraph(format!(
-            "Page suivante : nemo search {} --page {}{}",
-            quoted(&results.query),
-            results.page + 1,
-            options_suffix(results)
-        ));
+        model.add_paragraph(format!("Page suivante : `{}`", next_page(results)));
     }
     model.add_paragraph(
         "Réutilise une réf. dans une autre commande, ou fais d'un résultat le contexte avec --use N.",
@@ -231,20 +226,14 @@ pub(crate) fn search_model(results: &SearchResults) -> nemo_core::PresentationMo
     model
 }
 
-fn quoted(query: &str) -> String {
-    if query.contains(char::is_whitespace) { format!("\"{query}\"") } else { query.to_owned() }
-}
-
-fn options_suffix(results: &SearchResults) -> String {
-    let mut suffix = String::new();
-    if results.kinds.len() < SearchKind::ALL.len() {
-        let kinds: Vec<&str> = results.kinds.iter().map(|kind| kind.as_str()).collect();
-        suffix.push_str(&format!(" --type {}", kinds.join(",")));
-    }
-    if results.per_page != nemo_config::defaults().cli.search_limit {
-        suffix.push_str(&format!(" --limit {}", results.per_page));
-    }
-    suffix
+/// La même recherche à la page suivante, types et taille de page compris. Une
+/// liste à virgules est un tableau pour PowerShell : le catalogue la cite.
+fn next_page(results: &SearchResults) -> crate::cli::hints::NemoCommand {
+    let kinds = (results.kinds.len() < SearchKind::ALL.len())
+        .then(|| results.kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join(","));
+    let limit =
+        (results.per_page != nemo_config::defaults().cli.search_limit).then_some(results.per_page);
+    crate::cli::hints::search_page(&results.query, results.page + 1, kinds.as_deref(), limit)
 }
 
 fn block_table(kind: SearchKind, items: &[&SearchResultItem]) -> nemo_core::PresentationTable {

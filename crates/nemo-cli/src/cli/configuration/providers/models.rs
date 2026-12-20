@@ -10,6 +10,8 @@ use nemo_ai::{
     ProbeReport, ProviderDiscovery, QuotaWindow, RateLimitReporting, Support,
 };
 
+use crate::cli::hints::{self, KindTarget, ProfileSource, ProviderTarget, Quota};
+
 /// Fournisseur résolu : cible de découverte et origine affichée.
 pub(crate) struct ResolvedTarget {
     pub(crate) target: DiscoveryTarget,
@@ -73,7 +75,7 @@ pub(crate) fn resolve_discovery_target(
              (voir `nemo config providers connections list`)"
         );
     };
-    let kind = ProviderKind::from_str(kind).context("type de fournisseur invalide")?;
+    let kind = crate::cli::commands::values::parse_provider_kind(kind)?;
     let credential = match args.api_key_env.as_deref() {
         Some(variable) => Some(
             std::env::var(variable)
@@ -105,10 +107,10 @@ pub(crate) fn discovery_error(
     let hint = match (&error, profile.and_then(|profile| profile.connection.as_deref()), profile, connection) {
         (DiscoveryError::MissingCredential(_), Some(connection), _, _)
         | (DiscoveryError::MissingCredential(_), None, None, Some(connection)) => {
-            format!(" ; enregistre la clé avec `nemo config providers connections set-credential {connection}`")
+            format!(" ; enregistre la clé avec `{}`", hints::connection_set_credential(connection))
         }
         (DiscoveryError::MissingCredential(_), None, Some(profile), _) => {
-            format!(" ; enregistre la clé avec `nemo config providers set-credential {}`", profile.id)
+            format!(" ; enregistre la clé avec `{}`", hints::profile_set_credential(&profile.id))
         }
         (DiscoveryError::MissingCredential(_), None, None, None) => {
             " ; passe --api-key-env <VARIABLE>, ou lance la commande dans un terminal pour saisir la clé".to_owned()
@@ -194,10 +196,15 @@ pub(crate) fn list_provider_models(
     let mut next_steps = vec![
         format!("Tester un modèle : `{}`", test_command(&resolved, example)),
         format!(
-            "Créer un profil : `nemo config providers add <id> {} --model <modèle>`",
-            resolved.connection.as_deref().map_or_else(
-                || format!("--kind {}", resolved.target.kind().as_str()),
-                |connection| format!("--connection {connection}")
+            "Créer un profil : `{}`",
+            hints::provider_add(
+                None,
+                resolved.connection.as_deref().map_or_else(
+                    || ProfileSource::Kind(kind_target(&resolved.target)),
+                    ProfileSource::Connection
+                ),
+                None,
+                false
             )
         ),
     ];
@@ -350,20 +357,25 @@ pub(crate) fn model_notes(model: &DiscoveredModel) -> String {
     if notes.is_empty() { "—".to_owned() } else { notes.join(", ") }
 }
 
-fn test_command(resolved: &ResolvedTarget, model: &str) -> String {
+fn test_command(resolved: &ResolvedTarget, model: &str) -> hints::NemoCommand {
     let target = match (&resolved.profile, &resolved.connection) {
-        (Some(profile), _) => format!("--profile {}", profile.id),
-        (None, Some(connection)) => format!("--connection {connection}"),
-        (None, None) => {
-            let kind = resolved.target.kind();
-            if resolved.target.base_url() == kind.default_base_url() {
-                format!("--kind {}", kind.as_str())
-            } else {
-                format!("--kind {} --base-url {}", kind.as_str(), resolved.target.base_url())
-            }
-        }
+        (Some(profile), _) => ProviderTarget::Profile(&profile.id),
+        (None, Some(connection)) => ProviderTarget::Connection(connection),
+        (None, None) => ProviderTarget::Kind(kind_target(&resolved.target)),
     };
-    format!("nemo config providers test {target} --model {model}")
+    hints::provider_test(target, model)
+}
+
+/// Le type et l'adresse d'une cible passée par `--kind` ; la variable de la clé,
+/// absente de la cible, reste à la main du lecteur.
+fn kind_target(target: &DiscoveryTarget) -> KindTarget<'_> {
+    let kind = target.kind();
+    KindTarget {
+        kind: kind.as_str(),
+        base_url: (target.base_url() != kind.default_base_url()).then_some(target.base_url()),
+        allow_insecure_http: target.allow_insecure_http(),
+        api_key_env: None,
+    }
 }
 
 /// Un test prévu : un modèle et les capacités couvertes par une seule requête.
@@ -545,8 +557,8 @@ fn probe_presentation(
         presentation.add_table(limits);
         if let Some(profile) = &resolved.profile {
             presentation.add_paragraph(format!(
-                "Pour que Nemo respecte ces limites : `nemo config providers set-runtime {} --rpm … --tpm … --rpd …`.",
-                profile.id
+                "Pour que Nemo respecte ces limites : `{}`.",
+                hints::provider_set_runtime(&profile.id, &Quota::ALL.map(|quota| (quota, None)))
             ));
         }
     }

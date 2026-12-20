@@ -99,8 +99,8 @@ pub(crate) fn emit_export_report(json: bool, report: &nemo_app::ExportPackageRep
         .add("Code de contrôle", report.check_code.clone());
     model.add_key_values(kv);
     model.add_paragraph(format!(
-        "Transmets le code de contrôle par un autre canal que le fichier (message, oral) ; le destinataire le vérifie avec `nemo import <package> --expect {}`.",
-        report.check_code
+        "Transmets le code de contrôle par un autre canal que le fichier (message, oral) ; le destinataire le vérifie avec `{}`.",
+        crate::cli::hints::import_expecting(&report.check_code)
     ));
     if report.encrypted {
         model.add_paragraph(

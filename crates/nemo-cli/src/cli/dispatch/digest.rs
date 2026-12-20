@@ -381,7 +381,7 @@ pub(super) fn dispatch(
                             super::output::emit_notice_to_stderr(
                                 false,
                                 super::output::PresentationEventClass::Warning,
-                                "Le fournisseur est temporairement indisponible. La préparation et le dernier paquet sont conservés. Attends quelques instants, puis relance : nemo digest run.",
+                                "Le fournisseur est temporairement indisponible. La préparation et le dernier paquet sont conservés. Attends quelques instants, puis relance `nemo digest run`.",
                                 "Fournisseur indisponible",
                                 nemo_core::BadgeTone::Warning,
                             )?;
@@ -389,7 +389,7 @@ pub(super) fn dispatch(
                             super::output::emit_notice_to_stderr(
                                 false,
                                 super::output::PresentationEventClass::Warning,
-                                "Le quota ou le débit du fournisseur est atteint. Vérifie le compte Gemini puis relance : nemo digest run.",
+                                "Le quota ou le débit du fournisseur est atteint. Vérifie le compte Gemini puis relance `nemo digest run`.",
                                 "Quota fournisseur",
                                 nemo_core::BadgeTone::Warning,
                             )?;

@@ -32,9 +32,8 @@ pub(crate) fn run_provider_config(
         } => {
             let requested_kind = kind
                 .as_deref()
-                .map(ProviderKind::from_str)
-                .transpose()
-                .context("type de fournisseur invalide")?;
+                .map(crate::cli::commands::values::parse_provider_kind)
+                .transpose()?;
             let capabilities = capabilities
                 .iter()
                 .map(|value| parse_capability(value))
@@ -648,10 +647,20 @@ fn resolve_profile_connection(
     let Some(current) = existing.connection.as_deref() else { return Ok(None) };
     let kind_changes = requested_kind.is_some_and(|kind| kind != existing.kind);
     if target_options_given || kind_changes {
+        // La commande proposée garde les réglages de la connexion : seule l'adresse change.
+        let connection = registry.connection(current);
+        let readdress = crate::cli::hints::connection_add(crate::cli::hints::ConnectionSpec {
+            id: current,
+            kind: connection.map_or(existing.kind, |connection| connection.kind).as_str(),
+            address: crate::cli::hints::ConnectionAddress::Placeholder,
+            allow_insecure_http: connection
+                .is_some_and(|connection| connection.allow_insecure_http),
+            api_key_env: connection.and_then(|connection| connection.credential_env.as_deref()),
+        });
         bail!(
-            "le profil `{}` utilise la connexion `{current}` : change son adresse avec `nemo config providers connections add {current}`, ou détache-le d'abord avec `nemo config providers connections detach {}`",
+            "le profil `{}` utilise la connexion `{current}` : change son adresse avec `{readdress}`, ou détache-le d'abord avec `{}`",
             existing.id,
-            existing.id
+            crate::cli::hints::connection_detach(&existing.id)
         );
     }
     Ok(registry.connection(current).cloned())

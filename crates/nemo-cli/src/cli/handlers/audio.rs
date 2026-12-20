@@ -398,14 +398,15 @@ fn transcription_summary_presentation_model(
     add_transcription_preview(&mut model, &outcome.transcription);
     model.add_heading("Validation humaine");
     model.add_paragraph("La transcription est produite mais n'est pas encore approuvée.");
+    let reference = outcome.material_id.short_ref();
     model.add_paragraph(format!(
-        "Écouter : nemo audio play {} | dérivée : nemo audio play {} --normalized",
-        outcome.material_id.short_ref(),
-        outcome.material_id.short_ref()
+        "Écouter : `{}` · version préparée : `{}`",
+        crate::cli::hints::audio_play(&reference, false),
+        crate::cli::hints::audio_play(&reference, true)
     ));
     model.add_paragraph(format!(
-        "Prochaine commande : nemo transcript edit {}",
-        outcome.material_id.short_ref()
+        "Prochaine commande : `{}`",
+        crate::cli::hints::transcript_edit(&reference)
     ));
     model.add_paragraph(
         "Après correction, l'action approuve la révision et la rend utilisable par les digests.",
@@ -433,15 +434,15 @@ fn append_transcription_next_actions(
         .data
         .into_iter()
         .filter(|material| material.id != *material_id && material.media_kind == MediaKind::Audio)
-        .map(|material| format!("nemo transcribe {}", material.id.short_ref()))
+        .map(|material| crate::cli::hints::transcribe(&material.id.short_ref()).to_string())
         .collect::<Vec<_>>();
     if !remaining.is_empty() {
         model.add_heading("Autres audios à transcrire");
         model.add_list(PresentationList::bullet(remaining));
     }
     model.add_paragraph(format!(
-        "Après validation des transcriptions, préparer le digest : nemo digest prepare {}",
-        session_id.short_ref()
+        "Après validation des transcriptions, préparer le digest : `{}`",
+        crate::cli::hints::digest_prepare(&session_id.short_ref())
     ));
     Ok(())
 }

@@ -105,11 +105,11 @@ impl NemoApp {
                         let page_count = extracted.document_page_count();
                         if ranges.last_page() > page_count {
                             return Err(CoreError::Conflict(format!(
-                                "la séance `{}` retient les pages {ranges} de `{}`, qui n'en compte que {page_count} ; corrige la portion avec `nemo doc link {} --session {} --pages …`",
+                                "la séance `{}` retient les pages {ranges} de `{}`, qui n'en compte que {page_count} ; corrige la portion avec `nemo doc link {material_ref} --session {session_ref} --pages …`",
                                 session.title,
                                 material.original_name,
-                                material.id.short_ref(),
-                                session.id.short_ref(),
+                                material_ref = material.id.short_ref(),
+                                session_ref = session.id.short_ref(),
                             ))
                             .into());
                         }
@@ -118,11 +118,11 @@ impl NemoApp {
                     // changement de portion) ne doit pas amputer celle-ci en silence.
                     if !extraction_covers(extracted.selected_pages.as_deref(), selected_pages) {
                         return Err(CoreError::Conflict(format!(
-                            "l'extraction de `{}` ne couvre pas les pages retenues par la séance `{}` ({}) ; relance `nemo extract {}` puis le digest",
+                            "l'extraction de `{}` ne couvre pas les pages retenues par la séance `{}` ({}) ; relance `nemo extract {material_ref}` puis le digest",
                             material.original_name,
                             session.title,
                             selected_pages.map_or_else(|| "document entier".to_owned(), ToString::to_string),
-                            material.id.short_ref(),
+                            material_ref = material.id.short_ref(),
                         ))
                         .into());
                     }

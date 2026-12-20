@@ -8,7 +8,12 @@ pub(crate) struct SetupArgs {
     #[arg(long)]
     pub(crate) timezone: Option<String>,
     /// Type de fournisseur IA à configurer (anthropic, gemini, openai, openai-compatible, ollama, llama-cpp).
-    #[arg(long, requires = "model", conflicts_with = "skip_provider")]
+    #[arg(
+        long,
+        requires = "model",
+        conflicts_with = "skip_provider",
+        value_parser = super::values::provider_kind()
+    )]
     pub(crate) provider: Option<String>,
     /// Identifiant exact du modèle à utiliser.
     #[arg(long, requires = "provider")]
@@ -143,7 +148,11 @@ pub(crate) enum DepsToolsCommand {
     Install {
         /// Outils à installer, avec leurs prérequis (identifiants de `nemo deps tools list --json`,
         /// par exemple typst ou tesseract).
-        #[arg(value_name = "OUTIL", conflicts_with_all = ["needed", "all"])]
+        #[arg(
+            value_name = "OUTIL",
+            conflicts_with_all = ["needed", "all"],
+            value_parser = super::values::tool()
+        )]
         resources: Vec<String>,
         /// Installe les outils requis par les fonctionnalités disponibles.
         #[arg(long, required_unless_present_any = ["all", "resources"], conflicts_with = "all")]
@@ -155,12 +164,17 @@ pub(crate) enum DepsToolsCommand {
     /// Met à jour les outils installés par Nemo vers la version du catalogue.
     Upgrade {
         /// Outils à mettre à jour ; tous ceux installés par Nemo si omis.
+        #[arg(value_parser = super::values::tool())]
         resources: Vec<String>,
     },
     /// Supprime un outil installé par Nemo, ou tous (jamais un paquet système).
     Remove {
         /// Identifiant de l'outil, tel qu'affiché par `nemo deps tools list --json`.
-        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        #[arg(
+            required_unless_present = "all",
+            conflicts_with = "all",
+            value_parser = super::values::tool()
+        )]
         resource: Option<String>,
         /// Supprime tous les outils installés par Nemo (modèles et débruiteurs restent).
         #[arg(long)]

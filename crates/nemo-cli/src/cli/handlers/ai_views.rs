@@ -105,9 +105,9 @@ pub(crate) fn ai_run_model(data: Value) -> PresentationModel {
     }
     model.add_table(table);
     model.add_paragraph(format!(
-        "{} unité(s) validée(s) ; elles ne seront pas rejouées à la reprise. Consommation : `nemo ai usage --operation {}`.",
+        "{} unité(s) validée(s) ; elles ne seront pas rejouées à la reprise. Consommation : `{}`.",
         sorted.len(),
-        text(&record, "operation_id")
+        crate::cli::hints::ai_usage_of_operation(&text(&record, "operation_id"))
     ));
     model
 }

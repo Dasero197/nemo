@@ -79,14 +79,15 @@ pub(super) fn run(
         DepsCommand::VoiceEnhancement { command } => {
             voice_enhancement::run(command, json, no_interactive, yes)?;
         }
+        // Routées par `moved::of` avant ce `match` ; gardées ici par exhaustivité.
         DepsCommand::Install(moved) => {
-            return Err(super::moved::moved("deps install", "deps tools install", &moved.args));
+            return Err(super::moved::Moved::DepsInstall.error(&moved.args));
         }
         DepsCommand::Remove(moved) => {
-            return Err(super::moved::moved("deps remove", "deps tools remove", &moved.args));
+            return Err(super::moved::Moved::DepsRemove.error(&moved.args));
         }
         DepsCommand::Upgrade(moved) => {
-            return Err(super::moved::moved("deps upgrade", "deps tools upgrade", &moved.args));
+            return Err(super::moved::Moved::DepsUpgrade.error(&moved.args));
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -132,13 +133,15 @@ fn run_tools(command: DepsToolsCommand, json: bool, no_interactive: bool, yes: b
 }
 
 /// Outil du catalogue ; une ressource de débruiteur renvoie à son domaine.
-fn parse_tool(value: &str) -> Result<ResourceId> {
+pub(crate) fn parse_tool(value: &str) -> Result<ResourceId> {
     let id = parse_resource(value)?;
     if let Some(method) = nemo_app::voice_enhancement::voice_enhancement_of_resource(id) {
+        let name = voice_enhancement_name(Some(method));
         bail!(
-            "{} appartient aux débruiteurs vocaux : utilise `nemo deps voice-enhancement install|remove {}`",
+            "{} appartient aux débruiteurs vocaux : utilise `{}` ou `{}`",
             id.display_name(),
-            voice_enhancement_name(Some(method))
+            crate::cli::hints::voice_enhancement_install(name, false),
+            crate::cli::hints::voice_enhancement_remove(name, false)
         );
     }
     Ok(id)

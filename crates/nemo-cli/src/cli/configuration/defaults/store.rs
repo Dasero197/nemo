@@ -190,8 +190,9 @@ pub(crate) fn migrate_retired_provider_defaults(config_directory: &Path) -> Resu
         match registry.default_for(capability) {
             Some(current) if current.id == *id => {}
             Some(current) => notes.push(format!(
-                "`{key}` = `{id}` retiré : la capacité {capability} garde son défaut `{}` (changer : `nemo config providers defaults set {capability} {id}`).",
-                current.id
+                "`{key}` = `{id}` retiré : la capacité {capability} garde son défaut `{}` (changer : `{}`).",
+                current.id,
+                crate::cli::hints::provider_defaults_set(capability.as_str(), Some(id))
             )),
             None if registry.get(id).is_some_and(|profile| profile.supports(capability)) => {
                 registry.set_default_for(capability, id)?;

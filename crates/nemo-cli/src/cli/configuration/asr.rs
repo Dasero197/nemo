@@ -109,7 +109,7 @@ fn asr_cache_root() -> Result<PathBuf> {
     Ok(nemo_asr::models_root()?)
 }
 
-fn parse_engine(value: &str) -> Result<AsrEngineId> {
+pub(crate) fn parse_asr_engine(value: &str) -> Result<AsrEngineId> {
     AsrEngineId::from_str(value).with_context(|| {
         format!(
             "moteur ASR invalide `{value}` ; valeurs admises : faster-whisper, whisper.cpp, remote"
@@ -121,7 +121,7 @@ fn parse_engine(value: &str) -> Result<AsrEngineId> {
 /// par défaut. Un moteur distant n'a pas de modèle local : l'option devient obligatoire.
 fn selected_engine(explicit: Option<&str>, defaults: &DefaultsRegistry) -> Result<AsrEngineId> {
     let engine = match explicit {
-        Some(value) => parse_engine(value)?,
+        Some(value) => parse_asr_engine(value)?,
         None => resolved_preferences(defaults)?.default_engine,
     };
     if explicit.is_none() && !engine.uses_local_model() {
@@ -132,7 +132,7 @@ fn selected_engine(explicit: Option<&str>, defaults: &DefaultsRegistry) -> Resul
     Ok(engine)
 }
 
-fn parse_model(value: &str) -> Result<AsrModelId> {
+pub(crate) fn parse_asr_model(value: &str) -> Result<AsrModelId> {
     AsrModelId::from_str(value).with_context(|| {
         format!(
             "modèle ASR invalide `{value}` ; modèles admis : {}",

@@ -51,9 +51,9 @@ pub(super) fn ensure_course_accepts_sources(course: &Course) -> Result<(), AppEr
     match course.status {
         CourseStatus::Active => Ok(()),
         CourseStatus::Ended => Err(CoreError::Conflict(format!(
-            "le cours `{}` est terminé : sa liste de documents est figée ; rouvre-le avec `nemo course reopen {}` pour ajouter, lier ou retirer des sources",
+            "le cours `{}` est terminé : sa liste de documents est figée ; rouvre-le avec `nemo course reopen {course_ref}` pour ajouter, lier ou retirer des sources",
             course.name,
-            course.id.short_ref()
+            course_ref = course.id.short_ref()
         ))
         .into()),
         CourseStatus::Archived => Err(CoreError::Conflict(format!(
@@ -69,9 +69,9 @@ pub(super) fn ensure_course_accepts_sessions(course: &Course) -> Result<(), AppE
     match course.status {
         CourseStatus::Active => Ok(()),
         CourseStatus::Ended => Err(CoreError::Conflict(format!(
-            "le cours `{}` est terminé : ses séances sont figées ; rouvre-le avec `nemo course reopen {}` pour en créer, archiver ou désarchiver",
+            "le cours `{}` est terminé : ses séances sont figées ; rouvre-le avec `nemo course reopen {course_ref}` pour en créer, archiver ou désarchiver",
             course.name,
-            course.id.short_ref()
+            course_ref = course.id.short_ref()
         ))
         .into()),
         CourseStatus::Archived => ensure_course_accepts_operations(course),

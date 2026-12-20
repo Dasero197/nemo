@@ -128,7 +128,9 @@
   `nemo course transcription-profile-set|reset` devient
   `nemo config asr course-profile set|reset` ; `nemo pdf theme …` devient
   `nemo config pdf theme …`. Les anciennes formes restent reconnues, cachées de
-  l'aide et de `nemo discover`, et échouent en nommant la nouvelle commande.
+  l'aide et de `nemo discover`, et échouent en nommant la nouvelle commande,
+  sans lire ni écrire aucun réglage. La documentation ne les cite plus que
+  comme anciennes formes.
 - `--enhance` n'a plus de valeur figée dans l'aide : sans l'option, le profil
   vient de `nemo config audio` (livré : `speech`, comme avant). Les champs
   `cli.audio_enhancement` et `audio.normalization.enhancement` sont retirés du
@@ -183,6 +185,9 @@
   refus des liens symboliques), lecture bornée et verrou de fichier. Les
   écritures de configuration et d'état y passent une à une ;
   `scripts/verify.sh contracts` refuse tout nouveau renommage écrit à la main.
+- Un outil, un modèle ou un moteur ASR, un type de fournisseur ou une capacité
+  inconnus sont refusés dès la lecture des arguments, avant tout chargement,
+  avec le même message qu'avant, sous le titre « Arguments invalides ».
 
 ### Corrigé
 
@@ -250,6 +255,48 @@
   l'installateur de `nemo upgrade`, l'éditeur de `nemo transcript edit` et
   `nemo history -- …` (Git et son pager), qui ne restent plus seuls dans le
   terminal quand Nemo quitte.
+- `nemo doctor` conseillait `nemo config providers models <profil>` pour lire la
+  fenêtre maximale d'un modèle Ollama, ce que la CLI refuse : la commande
+  attend `--profile <profil>`.
+- La démo des thèmes PDF (`nemo config pdf theme demo`) montrait une commande
+  `nemo digest run` que la CLI refuse.
+- Les commandes affichées à copier citaient mal, ou pas du tout, leurs valeurs.
+  C'était le cas du récapitulatif de `nemo setup` et de l'accueil, de la commande
+  finale des téléchargements, et des aides de `doctor`, de `search`, du PDF et des
+  commandes déplacées. Un nom de modèle publié par un service, un chemin avec
+  apostrophe ou une liste à virgules sous PowerShell donnaient une commande
+  cassée, voire dangereuse à coller. Une seule règle de citation par shell
+  (POSIX, PowerShell, cmd) les écrit désormais toutes. Une valeur impossible à
+  citer sans risque (caractère de contrôle, `"` sous PowerShell, `%` sous cmd)
+  est remplacée par un nom entre chevrons. Sous Windows, les aides suivent les
+  règles de PowerShell. Le récapitulatif d'une connexion qui autorise HTTP
+  affiche `--allow-insecure-http`.
+- Les autres commandes proposées avec une valeur la recopiaient sans la citer :
+  clé à enregistrer, quotas et limites d'un profil, modèle ASR à télécharger ou
+  vérifier, plan d'import, revue d'un digest, page suivante de `nemo search`,
+  vault à initialiser… Un vault dans `Mes cours` donnait ainsi `nemo init
+  --vault /home/moi/Mes cours`. Elles viennent toutes d'un seul catalogue, qui
+  cite chaque valeur, écrit `--option=valeur` quand elle commence par `-`, et
+  dont chaque commande est vérifiée par le parseur. Plusieurs étaient fausses ou
+  incomplètes : pour un compte sans connexion, `nemo config providers models` et
+  `refresh` proposaient `test` et `add --kind …` sans l'adresse, l'autorisation
+  HTTP ni la variable de la clé ; changer l'adresse d'un profil rattaché
+  proposait `connections add <id>` sans `--kind` ; changer le type d'un profil
+  proposait `add <id> --kind …` sans `--model` ; les actions de revue tenaient
+  sur une ligne (`approve <item-id> | reject …`) que le shell ne pouvait pas
+  lancer, et sont désormais des commandes complètes.
+- La référence CLI citait des formes que Nemo refuse
+  (`transcribe-set list|show <id>`, `course transcription-profile-set|reset`,
+  `nemo find`). Toute commande écrite dans le code ou la documentation est
+  désormais vérifiée par les tests.
+- Pour réparer un outil altéré, `nemo deps verify` proposait de le retirer puis
+  `nemo deps tools install --all`, qui installait aussi tous les outils
+  facultatifs absents. La réparation ne réinstalle plus que l'outil altéré.
+- Un outil tout juste installé pouvait être déclaré inutilisable (« ne répond
+  pas à `--version` ») si Nemo lançait un autre programme au même instant : le
+  système refuse brièvement d'exécuter un fichier encore ouvert ailleurs. Le
+  contrôle des dépendances réessaie alors, comme les lancements de FFmpeg et
+  des moteurs ASR.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

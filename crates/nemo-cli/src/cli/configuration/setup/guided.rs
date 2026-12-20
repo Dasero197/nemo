@@ -41,12 +41,13 @@ impl SetupSession {
         }
     }
 
-    /// Ajoute un téléchargement à la commande finale, une seule fois.
-    fn add_download(&mut self, arguments: &[&str]) {
-        let command: Vec<String> =
-            arguments.iter().map(|argument| (*argument).to_owned()).collect();
-        if !self.downloads.contains(&command) {
-            self.downloads.push(command);
+    /// Ajoute un téléchargement à la commande finale, une seule fois. Les
+    /// commandes du catalogue qui téléchargent ont toutes leurs valeurs.
+    fn add_download(&mut self, command: &crate::cli::hints::NemoCommand) {
+        if let Some(arguments) = command.arguments()
+            && !self.downloads.contains(&arguments)
+        {
+            self.downloads.push(arguments);
         }
     }
 
@@ -192,12 +193,6 @@ fn emit_section_done(
     emit_presentation(false, &model)
 }
 
-/// Cite un argument affiché dans une commande, avec les règles du shell le plus
-/// probable de la machine (celles de la commande finale).
-fn shown_argument(value: &str) -> String {
-    nemo_onboarding::quote_argument(value, nemo_onboarding::Shell::detect(cfg!(windows)))
-}
-
 fn vault_section(session: &mut SetupSession, badge: &str) -> Result<()> {
     let mut page = section_page(SetupSectionArg::Vault, badge);
     page.add_paragraph(
@@ -253,11 +248,10 @@ fn vault_section(session: &mut SetupSession, badge: &str) -> Result<()> {
     let commands = if has_config {
         Vec::new()
     } else {
-        vec![format!(
-            "nemo init --vault {} --timezone {}",
-            shown_argument(&absolute.display().to_string()),
-            app.config().timezone
-        )]
+        vec![
+            crate::cli::hints::init(&absolute.display().to_string(), Some(&app.config().timezone))
+                .to_string(),
+        ]
     };
     emit_section_done(
         SetupSectionArg::Vault,

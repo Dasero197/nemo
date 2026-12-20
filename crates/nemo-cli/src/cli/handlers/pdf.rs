@@ -190,17 +190,7 @@ pub(crate) fn build_file_exists(path: &str) -> Result<bool> {
 }
 
 pub(crate) fn open_command(path: &Path) -> String {
-    format!("nemo open {}", quote_shell_argument(&path.display().to_string()))
-}
-
-#[cfg(windows)]
-pub(crate) fn quote_shell_argument(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\\\""))
-}
-
-#[cfg(not(windows))]
-pub(crate) fn quote_shell_argument(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+    crate::cli::hints::open(&path.display().to_string()).to_string()
 }
 
 pub(crate) fn emit_pdf_builds(

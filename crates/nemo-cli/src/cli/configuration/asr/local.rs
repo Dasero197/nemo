@@ -42,7 +42,7 @@ pub(super) fn run_asr_local_command(command: AsrLocalCommand, json: bool) -> Res
             emit(json, &local_engines_state(&preferences)?)
         }
         AsrLocalCommand::SetModel { model } => set_default_model(&model, json),
-        AsrLocalCommand::Model(moved) => Err(moved::moved_asr_model_command(&moved.args)),
+        AsrLocalCommand::Model(moved) => Err(moved::asr_model(&moved.args)),
         AsrLocalCommand::TranscribeSet { command } => run_transcribe_set_command(command, json),
         AsrLocalCommand::SetEngine { engine } => set_local_engine(&engine, json),
         AsrLocalCommand::SetTimeout { seconds } => {
@@ -57,7 +57,7 @@ pub(super) fn run_asr_local_command(command: AsrLocalCommand, json: bool) -> Res
 /// Choisit le moteur local. Quand le moteur par défaut est local, il devient
 /// ce moteur : les deux réglages ne se contredisent jamais.
 fn set_local_engine(engine: &str, json: bool) -> Result<()> {
-    let engine = parse_engine(engine)?;
+    let engine = parse_asr_engine(engine)?;
     if !engine.uses_local_model() {
         anyhow::bail!(
             "`{engine}` n'est pas un moteur local ; choisis faster-whisper ou whisper.cpp (le moteur distant se règle avec `nemo config asr engine set remote`)"

@@ -1,6 +1,8 @@
 //! Identifiants des fournisseurs : enregistrement, diagnostic et suppression dans le trousseau.
 use super::*;
 
+use crate::cli::hints;
+
 /// Enregistre l'identifiant d'un profil dans le trousseau, par saisie masquée.
 pub(crate) fn set_provider_credential(
     registry: &ProviderRegistry,
@@ -134,11 +136,15 @@ pub(crate) fn remove_all_provider_credentials(
 /// laisserait croire qu'elle a changé pour tous les profils de la connexion.
 fn refuse_for_connection_profile(profile: &ProviderProfile, action: &str) -> Result<()> {
     if let Some(connection) = profile.connection.as_deref() {
+        let command = if action == "retire" {
+            hints::connection_remove_credential(connection)
+        } else {
+            hints::connection_set_credential(connection)
+        };
         bail!(
-            "le profil `{}` utilise la clé de la connexion `{connection}` : {action}-la avec `nemo config providers connections {}-credential {connection}`, ou détache le profil avec `nemo config providers connections detach {}`",
+            "le profil `{}` utilise la clé de la connexion `{connection}` : {action}-la avec `{command}`, ou détache le profil avec `{}`",
             profile.id,
-            if action == "retire" { "remove" } else { "set" },
-            profile.id
+            hints::connection_detach(&profile.id)
         );
     }
     Ok(())

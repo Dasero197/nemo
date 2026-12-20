@@ -1776,3 +1776,35 @@ fn doctor_reports_a_corrupt_defaults_file_as_a_check_and_runs_the_others() -> Re
     assert!(checks.len() > 3, "{checks:?}");
     Ok(())
 }
+
+#[test]
+fn an_old_command_form_names_its_replacement_without_touching_anything() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let missing_vault = workspace.path().join("absent");
+    let missing_vault = missing_vault.to_string_lossy();
+
+    for (old, replacement) in [
+        (&["deps", "install", "typst"][..], "`nemo deps tools install typst`"),
+        (
+            &["course", "transcription-profile-set", "c1", "--language", "en"][..],
+            "`nemo config asr course-profile set c1 --language en`",
+        ),
+        (
+            &["config", "asr", "local", "model", "set-default", "small"][..],
+            "`nemo config asr local set-model small`",
+        ),
+    ] {
+        let mut arguments = vec!["--vault", missing_vault.as_ref()];
+        arguments.extend(old);
+        let output = run_nemo_raw(&config_home, &arguments)?;
+        assert!(!output.status.success(), "{old:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("a été déplacée"), "{error}");
+        assert!(error.contains(replacement), "{error}");
+    }
+    // Ni migration, ni journal, ni vault : l'ancienne forme n'a aucun effet.
+    assert!(!config_home.exists());
+    assert!(!workspace.path().join("absent").exists());
+    Ok(())
+}

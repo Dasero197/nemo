@@ -182,7 +182,7 @@ pub(crate) fn emit_backups_list(json: bool, backups: &[nemo_app::BackupListEntry
     if !issues.is_empty() {
         model.add_list(PresentationList::bullet(issues));
     }
-    model.add_paragraph("Pour contrôler les empreintes : nemo backup verify <BACKUP_REF>");
+    model.add_paragraph("Pour contrôler les empreintes : `nemo backup verify <BACKUP_REF>`");
     emit_presentation(json, &model)
 }
 

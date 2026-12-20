@@ -1,5 +1,17 @@
 use super::*;
 
+/// Les décisions de revue d'un run, chacune en commande complète.
+pub(crate) fn review_actions(run_reference: &str) -> String {
+    use crate::cli::hints::{ReviewStep, review};
+    format!(
+        "Revue humaine : `{}`, `{}` (motif avec `--reason`), `{}` (avec `--content`, `--latex` ou `--explanation`) ; `{}` adopte ensuite les éléments approuvés.",
+        review(run_reference, ReviewStep::Approve),
+        review(run_reference, ReviewStep::Reject),
+        review(run_reference, ReviewStep::Edit),
+        review(run_reference, ReviewStep::Adopt)
+    )
+}
+
 pub(crate) fn emit_review_iteration_history(
     json: bool,
     iterations: &[nemo_app::ReviewIteration],

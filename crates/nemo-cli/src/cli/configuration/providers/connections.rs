@@ -5,6 +5,8 @@ use nemo_ai::{
     CredentialKeyringStatus, CredentialSource, ProviderConnection, ProviderCredentialInspection,
 };
 
+use crate::cli::hints;
+
 pub(crate) fn run_provider_connections(
     registry: &mut ProviderRegistry,
     store: &AiConfigStore,
@@ -15,7 +17,7 @@ pub(crate) fn run_provider_connections(
     match command {
         ProviderConnectionCommand::List => list_connections(registry, json),
         ProviderConnectionCommand::Add { id, kind, base_url, allow_insecure_http, api_key_env } => {
-            let kind = ProviderKind::from_str(&kind).context("type de fournisseur invalide")?;
+            let kind = crate::cli::commands::values::parse_provider_kind(&kind)?;
             let mut connection = ProviderConnection::new(id, kind);
             connection.base_url = base_url;
             connection.allow_insecure_http = allow_insecure_http;
@@ -25,7 +27,7 @@ pub(crate) fn run_provider_connections(
             let inspection = nemo_ai::inspect_connection_credential(&connection);
             let next_step = (connection.kind.requires_api_credential()
                 && !inspection.is_available())
-            .then(|| format!("nemo config providers connections set-credential {}", connection.id));
+            .then(|| hints::connection_set_credential(&connection.id).to_string());
             if json {
                 return emit(
                     true,
@@ -102,7 +104,8 @@ pub(crate) fn run_provider_connections(
                     }
                     if !nemo_ai::copy_provider_credential_to_connection(&profile_id, &id)? {
                         bail!(
-                            "le profil `{profile_id}` n'a aucune clé propre dans le trousseau ; saisis la clé avec `nemo config providers connections set-credential {id}`"
+                            "le profil `{profile_id}` n'a aucune clé propre dans le trousseau ; saisis la clé avec `{}`",
+                            hints::connection_set_credential(&id)
                         );
                     }
                     serde_json::json!({"copied_from_profile": profile_id})
@@ -187,10 +190,12 @@ pub(crate) fn run_provider_connections(
                     };
                 let note = match credential {
                     "own_kept" => Some(format!(
-                        "`{profile_id}` reprend sa propre clé, peut-être différente de celle de `{previous}` ; `nemo config providers set-credential {profile_id}` la remplace"
+                        "`{profile_id}` reprend sa propre clé, peut-être différente de celle de `{previous}` ; `{}` la remplace",
+                        hints::profile_set_credential(&profile_id)
                     )),
                     "none" => Some(format!(
-                        "`{profile_id}` n'a plus de clé ; `nemo config providers set-credential {profile_id}` l'enregistre"
+                        "`{profile_id}` n'a plus de clé ; `{}` l'enregistre",
+                        hints::profile_set_credential(&profile_id)
                     )),
                     _ => None,
                 };
@@ -252,7 +257,8 @@ pub(crate) fn save_connection(
     };
     if let Some(error) = &keyring_error {
         crate::nemo_eprintln!(
-            "Avertissement : la cible de la connexion `{id}` a changé, mais son ancienne clé n'a pas pu être retirée du trousseau ({error}) ; retire-la avec `nemo config providers connections remove-credential {id}`."
+            "Avertissement : la cible de la connexion `{id}` a changé, mais son ancienne clé n'a pas pu être retirée du trousseau ({error}) ; retire-la avec `{}`.",
+            hints::connection_remove_credential(&id)
         );
     }
     Ok(SavedConnection { retargeted, credential_removed, keyring_error })

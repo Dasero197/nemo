@@ -42,8 +42,8 @@ pub(crate) fn emit_questions_generated_outcome(
             model.add_paragraph(question.prompt.clone());
         }
         model.add_paragraph(format!(
-            "Revue : `nemo iter start questions --course {}`",
-            outcome.course_reference
+            "Revue : `{}`",
+            crate::cli::hints::question_review(&outcome.course_reference)
         ));
     }
     model.add_paragraph(
@@ -73,8 +73,8 @@ pub(crate) fn emit_question_created(
     model.add_key_values(kv);
     super::questions::add_question_versions(&mut model, std::slice::from_ref(version));
     model.add_paragraph(format!(
-        "Elle reste en brouillon ; lance `nemo iter start questions --course {}` pour la revue.",
-        question.course_id.short_ref()
+        "Elle reste en brouillon ; lance `{}` pour la revue.",
+        crate::cli::hints::question_review(&question.course_id.short_ref())
     ));
     emit_presentation(json, &model)
 }

@@ -69,7 +69,9 @@ pub(super) fn run_asr_engine_command(command: AsrEngineCommand, json: bool) -> R
                 }),
             )
         }
-        AsrEngineCommand::Set { engine } => emit(json, &apply_asr_engine(parse_engine(&engine)?)?),
+        AsrEngineCommand::Set { engine } => {
+            emit(json, &apply_asr_engine(parse_asr_engine(&engine)?)?)
+        }
     }
 }
 

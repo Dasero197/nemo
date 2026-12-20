@@ -80,7 +80,7 @@ pub(crate) fn run_asr_model_command(
             let defaults = defaults_registry()?;
             let preferences = resolved_preferences(&defaults)?;
             let engine = selected_engine(engine.as_deref(), &defaults)?;
-            let model = parse_model(&model)?;
+            let model = parse_asr_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
             let path = artifact_path(descriptor, &cache_root);
@@ -107,7 +107,7 @@ pub(crate) fn run_asr_model_command(
         AsrModelCommand::Download { model, engine } => {
             let defaults = defaults_registry()?;
             let engine = selected_engine(engine.as_deref(), &defaults)?;
-            let model = parse_model(&model)?;
+            let model = parse_asr_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
             descriptor.require_download_ready().with_context(|| {
                 format!(
@@ -179,7 +179,7 @@ pub(crate) fn run_asr_model_command(
             let defaults = defaults_registry()?;
             let preferences = resolved_preferences(&defaults)?;
             let engine = selected_engine(engine.as_deref(), &defaults)?;
-            let model = parse_model(&model)?;
+            let model = parse_asr_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
             let report = nemo_asr::verify_model(descriptor, &cache_root).with_context(|| {
@@ -209,7 +209,7 @@ pub(crate) fn run_asr_model_command(
             let defaults = defaults_registry()?;
             let preferences = resolved_preferences(&defaults)?;
             let engine = selected_engine(engine.as_deref(), &defaults)?;
-            let model = parse_model(&model)?;
+            let model = parse_asr_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
             let path = artifact_path(descriptor, &cache_root);
@@ -281,7 +281,7 @@ pub(crate) fn apply_default_model(model: &str) -> Result<serde_json::Value> {
     let defaults_path = defaults_config_path()?;
     let mut defaults = load_defaults(&defaults_path)?;
     let preferences = resolved_preferences(&defaults)?;
-    let model = parse_model(model)?;
+    let model = parse_asr_model(model)?;
     // Avec le moteur distant, le modèle choisi prépare le retour au local : il est
     // enregistré sans vérification de cache (`installed` vaut alors null).
     let installed = if preferences.default_engine.uses_local_model() {
@@ -299,7 +299,7 @@ pub(crate) fn apply_default_model(model: &str) -> Result<serde_json::Value> {
         "default_engine":updated.default_engine,
         "default_model":updated.default_model,
         "installed":installed,
-        "warning":if installed == Some(false) {Some(format!("le modèle n'est pas installé ; télécharge-le avec `nemo deps asr-models download {model}`"))} else {None},
+        "warning":if installed == Some(false) {Some(format!("le modèle n'est pas installé ; télécharge-le avec `{}`", crate::cli::hints::asr_model_download(&model.to_string(), None, false)))} else {None},
     }))
 }
 

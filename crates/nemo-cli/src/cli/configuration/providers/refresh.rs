@@ -13,6 +13,8 @@ use nemo_ai::{
     plan_profile_refresh, suggest_models,
 };
 
+use crate::cli::hints::{self, KindTarget, ModelLimit, ProfileSource, ProviderTarget, Quota};
+
 /// Profils d'un même compte : listés une seule fois.
 struct Account {
     label: String,
@@ -38,6 +40,12 @@ struct AccountReport {
     suggestions: Vec<ModelSuggestion>,
     #[serde(skip)]
     connection: Option<String>,
+    /// Ce qu'il faut pour rejouer la cible sans connexion : `--allow-insecure-http`
+    /// et la variable de la clé, reprises du premier profil du compte.
+    #[serde(skip)]
+    allow_insecure_http: bool,
+    #[serde(skip)]
+    api_key_env: Option<String>,
 }
 
 pub(crate) struct RefreshOptions {
@@ -226,7 +234,7 @@ fn select_profiles(
         return Ok(registry.profiles_using(connection).into_iter().cloned().collect());
     }
     if let Some(kind) = &options.kind {
-        let kind = ProviderKind::from_str(kind).context("type de fournisseur invalide")?;
+        let kind = crate::cli::commands::values::parse_provider_kind(kind)?;
         return Ok(registry
             .providers
             .iter()
@@ -378,6 +386,8 @@ fn account_report(registry: &ProviderRegistry, account: &Account) -> AccountRepo
         profiles,
         suggestions,
         connection: account.profiles.first().and_then(|profile| profile.connection.clone()),
+        allow_insecure_http: account.target.allow_insecure_http(),
+        api_key_env: account.profiles.first().and_then(|profile| profile.credential_env.clone()),
     }
 }
 
@@ -586,14 +596,25 @@ fn add_suggestions(presentation: &mut PresentationModel, report: &AccountReport)
     }
     presentation.add_paragraph("Modèles à envisager, d'après ce que publie le fournisseur :");
     presentation.add_table(table);
-    let target = report.connection.as_deref().map_or_else(
-        || format!("--kind {}", report.kind.as_str()),
-        |connection| format!("--connection {connection}"),
-    );
     let example = &report.suggestions[0].model;
+    let (target, source) = match report.connection.as_deref() {
+        Some(connection) => {
+            (ProviderTarget::Connection(connection), ProfileSource::Connection(connection))
+        }
+        None => {
+            let target = KindTarget {
+                kind: report.kind.as_str(),
+                base_url: (report.base_url != report.kind.default_base_url())
+                    .then_some(report.base_url.as_str()),
+                allow_insecure_http: report.allow_insecure_http,
+                api_key_env: report.api_key_env.as_deref(),
+            };
+            (ProviderTarget::Kind(target), ProfileSource::Kind(target))
+        }
+    };
     presentation.add_list(PresentationList::bullet([
-        format!("L'essayer : `nemo config providers test {target} --model {example}`"),
-        format!("L'adopter : `nemo config providers add <id> {target} --model {example}`"),
+        format!("L'essayer : `{}`", hints::provider_test(target, example)),
+        format!("L'adopter : `{}`", hints::provider_add(None, source, Some(example), false)),
     ]));
 }
 
@@ -671,23 +692,15 @@ fn source_label(source: ValueSource) -> &'static str {
     }
 }
 
-fn adopt_command(profile: &str, field: RefreshField, value: u64) -> String {
+fn adopt_command(profile: &str, field: RefreshField, value: u64) -> hints::NemoCommand {
+    let limit = |limit| hints::provider_set_model_limits(profile, &[(limit, Some(value))]);
+    let quota = |quota| hints::provider_set_runtime(profile, &[(quota, Some(value))]);
     match field {
-        RefreshField::MaxContextTokens => {
-            format!("nemo config providers set-model-limits {profile} --max-context-tokens {value}")
-        }
-        RefreshField::MaxSupportedOutputTokens => format!(
-            "nemo config providers set-model-limits {profile} --max-output-capacity-tokens {value}"
-        ),
-        RefreshField::MaxRequestsPerMinute => {
-            format!("nemo config providers set-runtime {profile} --rpm {value}")
-        }
-        RefreshField::MaxTokensPerMinute => {
-            format!("nemo config providers set-runtime {profile} --tpm {value}")
-        }
-        RefreshField::MaxRequestsPerDay => {
-            format!("nemo config providers set-runtime {profile} --rpd {value}")
-        }
+        RefreshField::MaxContextTokens => limit(ModelLimit::ContextTokens),
+        RefreshField::MaxSupportedOutputTokens => limit(ModelLimit::OutputTokens),
+        RefreshField::MaxRequestsPerMinute => quota(Quota::RequestsPerMinute),
+        RefreshField::MaxTokensPerMinute => quota(Quota::TokensPerMinute),
+        RefreshField::MaxRequestsPerDay => quota(Quota::RequestsPerDay),
     }
 }
 

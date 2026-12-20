@@ -1,6 +1,8 @@
 //! Commandes de profil fournisseur : suppression, capacités déclarées et défaut par capacité.
 use super::*;
 
+use crate::cli::hints;
+
 /// Toutes les capacités, dans l'ordre d'affichage.
 pub(crate) const ALL_CAPABILITIES: [AiCapability; 4] = [
     AiCapability::TextGeneration,
@@ -50,7 +52,9 @@ pub(crate) fn set_provider_capabilities(
         registry.default_capabilities_of(&id).into_iter().find(|cap| !declared.contains(cap))
     {
         bail!(
-            "`{id}` est le profil par défaut de `{lost}` : choisis d'abord un autre défaut avec `nemo config providers defaults set {lost} <profil>` ou retire-le avec `nemo config providers defaults clear {lost}`"
+            "`{id}` est le profil par défaut de `{lost}` : choisis d'abord un autre défaut avec `{}` ou retire-le avec `{}`",
+            hints::provider_defaults_set(lost.as_str(), None),
+            hints::provider_defaults_clear(lost.as_str())
         );
     }
     profile.capabilities = declared;
@@ -104,14 +108,15 @@ pub(crate) fn set_capability_default(
         registry.get(id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
     if !profile.supports(capability) {
         // `set-capabilities` remplace la liste : la commande proposée garde celles du profil.
-        let declared: String = profile
+        let declared: Vec<&str> = profile
             .capabilities
             .iter()
             .chain(std::iter::once(&capability))
-            .map(|declared| format!(" --capability {declared}"))
+            .map(|declared| declared.as_str())
             .collect();
         bail!(
-            "le profil `{id}` ne déclare pas la capacité `{capability}` ; ajoute-la avec `nemo config providers set-capabilities {id}{declared}`"
+            "le profil `{id}` ne déclare pas la capacité `{capability}` ; ajoute-la avec `{}`",
+            hints::provider_set_capabilities(id, &declared)
         );
     }
     registry.set_default_for(capability, id)?;

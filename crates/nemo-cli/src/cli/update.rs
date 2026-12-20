@@ -231,7 +231,7 @@ fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
 
 pub(super) fn upgrade(json: bool) -> Result<ExitCode> {
     if json {
-        bail!("nemo upgrade n'est pas compatible avec --json");
+        bail!("`nemo upgrade` n'est pas compatible avec `--json`");
     }
     let current =
         Version::parse(env!("CARGO_PKG_VERSION")).context("version courante de Nemo invalide")?;

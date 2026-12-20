@@ -109,20 +109,15 @@ pub(super) fn dispatch(
                     })?
                     .data,
                 )?,
-                // Redirigées avant l'ouverture du vault ; gardées ici par exhaustivité.
+                // Routées par `moved::of` avant l'ouverture du vault ; gardées ici
+                // par exhaustivité.
                 CourseCommand::TranscriptionProfileSet(moved) => {
-                    return Err(super::super::moved::moved(
-                        "course transcription-profile-set",
-                        "config asr course-profile set",
-                        &moved.args,
-                    ));
+                    return Err(super::super::moved::Moved::CourseTranscriptionProfileSet
+                        .error(&moved.args));
                 }
                 CourseCommand::TranscriptionProfileReset(moved) => {
-                    return Err(super::super::moved::moved(
-                        "course transcription-profile-reset",
-                        "config asr course-profile reset",
-                        &moved.args,
-                    ));
+                    return Err(super::super::moved::Moved::CourseTranscriptionProfileReset
+                        .error(&moved.args));
                 }
                 CourseCommand::End { references } => {
                     batch::for_each(cli, "Fin de cours", &references, |reference| {
@@ -250,7 +245,9 @@ pub(super) fn dispatch(
                 }
                 ContextCommand::Set(set) => {
                     if set.year.is_none() && set.course.is_none() && set.session.is_none() {
-                        bail!("nemo context set exige au moins --year, --course ou --session");
+                        bail!(
+                            "`nemo context set` exige au moins `--year`, `--course` ou `--session`"
+                        );
                     }
                     if let Some(reference) = set.year.as_deref() {
                         app.use_year_use_case(&UseYearInput {

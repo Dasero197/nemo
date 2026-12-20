@@ -6,6 +6,8 @@ use nemo_app::external_resources::ResourceContext;
 use nemo_core::{AsrEngineId, AsrModelId, VoiceEnhancementMethod, voice_enhancement_name};
 use nemo_deps::ResourceId;
 
+use crate::cli::hints;
+
 fn engine_label(engine: AsrEngineId) -> &'static str {
     match engine {
         AsrEngineId::FasterWhisper => "faster-whisper (local)",
@@ -69,8 +71,8 @@ pub(super) fn transcription_section(session: &mut SetupSession, badge: &str) -> 
             let model = choose_local_model(*engine, preferences.default_model)?;
             apply_asr_engine(*engine)?;
             apply_default_model(&model.to_string())?;
-            commands.push(format!("nemo config asr engine set {engine}"));
-            commands.push(format!("nemo config asr local set-model {model}"));
+            commands.push(hints::asr_engine_set(&engine.to_string()).to_string());
+            commands.push(hints::asr_local_set_model(&model.to_string()).to_string());
             rows.push(("Moteur", engine_label(*engine).to_owned()));
             rows.push(("Modèle", model.to_string()));
             notes.push(plan_local_model(session, *engine, model)?);
@@ -89,22 +91,16 @@ pub(super) fn transcription_section(session: &mut SetupSession, badge: &str) -> 
                         .cloned()
                         .with_context(|| format!("profil `{}` introuvable", profile.id))?;
                     updated.capabilities.push(AiCapability::Transcription);
-                    let declared: Vec<String> = updated
-                        .capabilities
-                        .iter()
-                        .map(|capability| format!("--capability {}", capability.as_str()))
-                        .collect();
+                    let declared: Vec<&str> =
+                        updated.capabilities.iter().map(|capability| capability.as_str()).collect();
+                    commands
+                        .push(hints::provider_set_capabilities(&profile.id, &declared).to_string());
                     registry.upsert(updated)?;
                     save_provider_registry(&store, &registry)?;
-                    commands.push(format!(
-                        "nemo config providers set-capabilities {} {}",
-                        profile.id,
-                        declared.join(" ")
-                    ));
                 }
                 apply_remote_provider(&profile.id)?;
                 apply_asr_engine(AsrEngineId::Remote)?;
-                commands.push(format!("nemo config asr remote set-provider {}", profile.id));
+                commands.push(hints::asr_remote_set_provider(&profile.id).to_string());
                 commands.push("nemo config asr engine set remote".to_owned());
                 rows.push(("Moteur", engine_label(AsrEngineId::Remote).to_owned()));
                 rows.push(("Profil", format!("{} ({})", profile.id, profile.model)));
@@ -122,7 +118,7 @@ pub(super) fn transcription_section(session: &mut SetupSession, badge: &str) -> 
 
     let language = prompt_language(&preferences.language)?;
     if language != preferences.language {
-        commands.push(format!("nemo config asr set-language {language}"));
+        commands.push(hints::asr_set_language(&language).to_string());
     }
     rows.push(("Langue", language.clone()));
 
@@ -152,17 +148,11 @@ fn plan_local_model(
     if asr_model_installed(engine, model)? {
         return Ok(format!("Le modèle {model} est déjà installé."));
     }
-    let model_name = model.to_string();
-    let engine_name = engine.to_string();
-    session.add_download(&[
-        "deps",
-        "asr-models",
-        "download",
-        &model_name,
-        "--engine",
-        &engine_name,
-        "--yes",
-    ]);
+    session.add_download(&hints::asr_model_download(
+        &model.to_string(),
+        Some(&engine.to_string()),
+        true,
+    ));
     Ok(format!("Le modèle {model} sera téléchargé à la fin, avec le moteur s'il manque."))
 }
 
@@ -282,16 +272,13 @@ pub(super) fn audio_section(session: &mut SetupSession, badge: &str) -> Result<(
     let mut notes = Vec::new();
     if method != current {
         apply_voice_enhancement(method)?;
-        commands.push(format!(
-            "nemo config audio voice-enhancement set {}",
-            voice_enhancement_name(method)
-        ));
+        commands.push(hints::voice_enhancement_set(voice_enhancement_name(method)).to_string());
     }
     if let Some(method) = method
         && !voice_enhancement_ready(method)?
     {
         let name = voice_enhancement_name(Some(method));
-        session.add_download(&["deps", "voice-enhancement", "install", name, "--yes"]);
+        session.add_download(&hints::voice_enhancement_install(name, true));
         notes.push(format!("Les ressources de {name} seront téléchargées à la fin."));
     }
     session.note("Débruitage vocal", enhancement_label(method));
@@ -352,11 +339,8 @@ pub(super) fn documents_section(session: &mut SetupSession, badge: &str) -> Resu
     }
     let mut commands = Vec::new();
     if !missing.is_empty() {
-        let mut arguments = vec!["deps", "tools", "install"];
-        arguments.extend(missing.iter().copied());
-        commands.push(format!("nemo {}", arguments.join(" ")));
-        arguments.push("--yes");
-        session.add_download(&arguments);
+        commands.push(hints::tools_install(&missing, false).to_string());
+        session.add_download(&hints::tools_install(&missing, true));
     }
     if ocr {
         notes.push(
@@ -411,7 +395,7 @@ pub(super) fn first_course_section(session: &mut SetupSession, badge: &str) -> R
                 timezone: None,
             })?
             .data;
-        commands.push(format!("nemo year new {}", shown_argument(&year.label)));
+        commands.push(hints::year_new(&year.label).to_string());
         year
     } else {
         let labels: Vec<String> = years.iter().map(|year| year.label.clone()).collect();
@@ -427,7 +411,7 @@ pub(super) fn first_course_section(session: &mut SetupSession, badge: &str) -> R
         })?
         .data;
     app.use_reference_use_case(&UseReferenceInput { reference: course.id.to_string() })?;
-    commands.push(format!("nemo course new {}", shown_argument(&course.name)));
+    commands.push(hints::course_new(&course.name).to_string());
     session.note("Premier cours", format!("{} ({})", course.name, year.label));
     emit_section_done(
         SetupSectionArg::FirstCourse,

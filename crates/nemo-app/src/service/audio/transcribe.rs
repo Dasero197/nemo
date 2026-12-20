@@ -472,9 +472,9 @@ impl NemoApp {
                         }
                         Err(recovery_error) => {
                             progress(ExecutionProgress::warning(format!(
-                                "La récupération automatique n'a pas abouti : {}. Le JSON brut reste conservé. Tu peux inspecter ce fichier et tenter `nemo transcript recover {}` ; si sa structure n'est pas récupérable, une nouvelle transcription complète sera nécessaire.",
+                                "La récupération automatique n'a pas abouti : {}. Le JSON brut reste conservé. Tu peux inspecter ce fichier et tenter `nemo transcript recover {job_ref}` ; si sa structure n'est pas récupérable, une nouvelle transcription complète sera nécessaire.",
                                 truncate_failure_message(&recovery_error.to_string()),
-                                job_reference,
+                                job_ref = job_reference,
                             )));
                         }
                     }

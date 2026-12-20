@@ -261,8 +261,8 @@ impl NemoApp {
                         Some(course) if course.status == CourseStatus::Ended => {
                             warning.get_or_insert_with(|| {
                                 format!(
-                                    "le cours associé est terminé ; rouvre-le avec `nemo course reopen {}` pour importer cette capture",
-                                    course.id.short_ref()
+                                    "le cours associé est terminé ; rouvre-le avec `nemo course reopen {course_ref}` pour importer cette capture",
+                                    course_ref = course.id.short_ref()
                                 )
                             });
                         }

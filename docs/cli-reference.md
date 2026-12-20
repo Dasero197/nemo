@@ -155,7 +155,7 @@ nemo search "contrôle interne" --type content --limit 5 --page 2
 nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 ```
 
-`nemo search` remplace l'ancienne commande `nemo find`. Celle-ci ne cherchait que dans le texte indexé ; c'est aujourd'hui `nemo search … --type content`. `nemo index rebuild` reconstruit l'index du texte.
+`nemo search` remplace l'ancienne commande `find`, qui ne cherchait que dans le texte indexé ; c'est aujourd'hui `nemo search … --type content`. `nemo index rebuild` reconstruit l'index du texte.
 
 ## Années, cours et audio
 
@@ -191,7 +191,7 @@ Toute la configuration de la transcription est centralisée sous `nemo config as
 - `nemo config asr set-language auto|<code>` définit la langue parlée, commune à tous les moteurs.
 - `nemo config asr local show` résume les moteurs locaux ; `local set-model <model>` choisit l'ID logique du modèle par défaut (il peut être choisi avant son installation : le préflight de transcription signalera alors son absence) ; `local set-timeout <secondes>` (1 à 86400) et `local set-whisper-cpp-program <programme>` règlent le délai d'exécution et l'exécutable whisper.cpp.
 - `nemo config asr remote show` affiche le profil de transcription résolu ; `remote set-provider <profil>` en fait le profil par défaut de la capacité `transcription` (même réglage que `nemo config providers defaults set transcription <profil>`) ; `remote set-segment-seconds <secondes>` (60 à 1800) règle la durée des morceaux.
-- `nemo config asr local transcribe-set list|show <id>` consulte les profils intégrés et personnalisés ; `clone <source> <id>` crée une copie éditable.
+- `nemo config asr local transcribe-set list` et `nemo config asr local transcribe-set show <id>` consultent les profils intégrés et personnalisés ; `clone <source> <id>` crée une copie éditable.
 - `nemo config asr local transcribe-set validate <id> [--engine <engine>]` vérifie le schéma et les capacités du moteur actif (ou explicitement choisi) ; `set-default <id>` refuse un profil incompatible.
 - `nemo config asr local transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
 - `nemo config asr course-profile set [<référence>] [--language <code>] [--prompt <texte>] [--lexicon <fichier>]` modifie uniquement les champs fournis du profil ASR ; `--clear-language`, `--clear-prompt` et `--clear-lexicon` effacent un champ sans toucher aux autres. Sans référence, Nemo utilise le cours courant ou, à défaut, le cours unique actif de l'année courante/active ; une sélection ambiguë est refusée. `nemo config asr course-profile reset [<référence>]` applique la même résolution puis rétablit entièrement l'héritage global Nemo.
@@ -291,7 +291,7 @@ Le débruiteur appliqué par défaut se choisit avec `nemo config audio` (voir [
 
 ### Commandes déplacées
 
-Les anciennes formes restent reconnues, cachées de l'aide, et échouent en nommant leur remplaçante : `nemo deps install|remove|upgrade` (→ `nemo deps tools …`), `nemo config asr local model …` (→ `nemo deps asr-models …`, ou `nemo config asr local set-model` pour `set-default`), `nemo course transcription-profile-set|reset` (→ `nemo config asr course-profile set|reset`) et `nemo pdf theme …` (→ `nemo config pdf theme …`).
+Les anciennes formes restent reconnues, cachées de l'aide, et échouent en nommant leur remplaçante : `nemo deps install|remove|upgrade` (→ `nemo deps tools …`), `nemo config asr local model …` (→ `nemo deps asr-models …`, ou `nemo config asr local set-model` pour `set-default`), `nemo course transcription-profile-set` et `nemo course transcription-profile-reset` (→ `nemo config asr course-profile set|reset`) et `nemo pdf theme …` (→ `nemo config pdf theme …`).
 
 ## Aide de chaque commande
 

@@ -156,7 +156,7 @@ pub(crate) fn run_setup_with_config_directory(
 
     // Le wizard et la validation du profil sont exécutés avant l'initialisation du vault.
     let provider_options = if let Some(kind) = args.provider.as_deref() {
-        let parsed = ProviderKind::from_str(kind).context("type de fournisseur invalide")?;
+        let parsed = crate::cli::commands::values::parse_provider_kind(kind)?;
         let id = args.provider_id.clone().unwrap_or_else(|| format!("{}-main", parsed.as_str()));
         let model = args.model.clone().context("--model est requis avec --provider")?;
         let credential_env =
@@ -278,14 +278,14 @@ pub(crate) fn run_setup_with_config_directory(
                         );
                     } else {
                         crate::nemo_println!(
-                            "Clé API : trousseau système à configurer avec `nemo config providers set-credential {}` ou variable {variable} en repli.",
-                            profile.id
+                            "Clé API : trousseau système à configurer avec `{}` ou variable {variable} en repli.",
+                            crate::cli::hints::profile_set_credential(&profile.id)
                         );
                     }
                 } else {
                     crate::nemo_println!(
-                        "Clé API : trousseau système à configurer avec `nemo config providers set-credential {}` (ou ajoute une variable avec --api-key-env).",
-                        profile.id
+                        "Clé API : trousseau système à configurer avec `{}` (ou ajoute une variable avec `--api-key-env`).",
+                        crate::cli::hints::profile_set_credential(&profile.id)
                     );
                 }
             } else {
@@ -569,9 +569,14 @@ pub(crate) fn configure_setup_provider(
     // `nemo config providers add`, qui gère la suppression du secret associé.
     let profile = match registry.providers.iter().find(|profile| profile.id == options.id) {
         Some(existing) if existing.kind != options.kind => bail!(
-            "le profil `{}` existe déjà avec un autre type de fournisseur ; utilise `nemo config providers add {} --kind …` pour le modifier ou choisis un autre identifiant",
+            "le profil `{}` existe déjà avec un autre type de fournisseur ; utilise `{}` pour le modifier ou choisis un autre identifiant",
             options.id,
-            options.id
+            crate::cli::hints::provider_add(
+                Some(&options.id),
+                crate::cli::hints::ProfileSource::AnyKind,
+                None,
+                false
+            )
         ),
         Some(existing) => {
             let mut profile = existing.clone();
@@ -638,7 +643,8 @@ pub(crate) fn prompt_and_store_provider_credential(profile_id: &str) -> Result<(
     let credential = prompt_masked_credential()?;
     store_provider_credential(profile_id, &credential).with_context(|| {
         format!(
-            "impossible d'enregistrer l'identifiant dans le trousseau ; le profil `{profile_id}` reste configuré, réessaie avec `nemo config providers set-credential {profile_id}`"
+            "impossible d'enregistrer l'identifiant dans le trousseau ; le profil `{profile_id}` reste configuré, réessaie avec `{}`",
+            crate::cli::hints::profile_set_credential(profile_id)
         )
     })
 }

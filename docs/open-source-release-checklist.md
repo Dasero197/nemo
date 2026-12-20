@@ -15,7 +15,7 @@ Cette liste distingue les éléments déjà présents dans le dépôt de ceux qu
 - [x] Changelog.
 - [x] Schémas versionnés et configuration centrale des defaults.
 - [x] Catalogue typé `nemo-deps` : importance, stratégies de vérification, plateformes, sources et graphe de prérequis.
-- [x] `nemo doctor`, `nemo deps list` et `nemo deps install` raccordés au catalogue commun ; notes de publication 0.2.0 préparées.
+- [x] `nemo doctor`, `nemo deps list` et `nemo deps tools install` raccordés au catalogue commun ; notes de publication 0.2.0 préparées.
 - [x] Licence AGPL-3.0-only choisie et déclarée dans Cargo.
 - [x] `.gitignore` couvrant notamment les vaults, bases, sauvegardes, secrets, modèles et artefacts.
 

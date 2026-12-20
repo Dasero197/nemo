@@ -140,10 +140,7 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
         }
     }
 
-    model.add_paragraph(format!(
-        "Actions : nemo review {} approve <item-id> | reject <item-id> [--reason TEXT] | edit <item-id> [--content TEXT] [--latex TEX] [--explanation TEXT] | adopt",
-        review.run_reference
-    ));
+    model.add_paragraph(review_actions(&review.run_reference));
     emit_presentation(json, &model)
 }
 

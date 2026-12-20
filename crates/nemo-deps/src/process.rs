@@ -156,12 +156,9 @@ impl SystemRunner {
 
 impl CommandRunner for SystemRunner {
     fn probe(&self, command: &CommandSpec) -> Option<ProbeOutput> {
-        let mut child = Self::command(command, false)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+        let mut process = Self::command(command, false);
+        process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = spawn(&mut process).ok()?;
         let mut stdout = child.stdout.take()?;
         let reader = std::thread::spawn(move || {
             let mut buffer = Vec::new();
@@ -223,12 +220,8 @@ impl SystemRunner {
     ) -> Result<ExitStatus> {
         let program = process.get_program().to_owned();
         let stdout = self.tool_output.map_or_else(Stdio::inherit, |output| output());
-        let mut child = process
-            .stdin(Stdio::inherit())
-            .stdout(stdout)
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| spawn_error(&program, &error))?;
+        process.stdin(Stdio::inherit()).stdout(stdout).stderr(Stdio::inherit());
+        let mut child = spawn(&mut process).map_err(|error| spawn_error(&program, &error))?;
         loop {
             if cancel.is_cancelled() {
                 let _ = child.kill();
@@ -243,6 +236,35 @@ impl SystemRunner {
                 }
             }
         }
+    }
+}
+
+/// Lance le processus. Un exécutable tout juste écrit peut être encore ouvert en
+/// écriture par un processus qu'un autre fil vient de créer, le temps que ce
+/// dernier s'exécute : le système refuse alors de le lancer (`ETXTBSY`). Seule
+/// cette erreur est réessayée, brièvement.
+fn spawn(process: &mut Command) -> std::io::Result<Child> {
+    let mut retries_remaining = 10;
+    loop {
+        match process.spawn() {
+            Err(error) if is_text_file_busy(&error) && retries_remaining > 0 => {
+                retries_remaining -= 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn is_text_file_busy(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(26) // ETXTBSY sur les systèmes Unix ciblés.
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
     }
 }
 
@@ -455,6 +477,33 @@ mod tests {
         assert_eq!(error, Some(ErrorKind::ProgramNotFound));
         let failed = runner.run(&CommandSpec::new("false"), &NeverCancelled).err().map(|e| e.kind);
         assert_eq!(failed, Some(ErrorKind::ProcessFailed));
+    }
+
+    /// Un programme encore ouvert en écriture ne se lance pas (`ETXTBSY`) : la
+    /// sonde attend qu'il soit refermé au lieu de le déclarer muet.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_probe_waits_for_a_program_still_open_for_writing()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let program = directory.path().join("outil");
+        let mut file = std::fs::File::create(&program)?;
+        file.write_all(b"#!/bin/sh\necho 'outil 1.0'\n")?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        assert!(
+            Command::new(&program).spawn().err().is_some_and(|error| is_text_file_busy(&error)),
+            "le système doit refuser un exécutable ouvert en écriture"
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(file);
+        });
+        let output = SystemRunner::default().probe(&CommandSpec::new(&program).arg("--version"));
+        release.join().map_err(|_| "le fil de fermeture a paniqué")?;
+        assert_eq!(output.map(|output| output.stdout), Some(b"outil 1.0\n".to_vec()));
+        Ok(())
     }
 
     #[cfg(unix)]

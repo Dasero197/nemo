@@ -1,39 +1,132 @@
 //! Commandes déplacées. L'ancienne forme reste reconnue, cachée de l'aide et
 //! de `nemo discover`, et échoue en nommant la commande qui la remplace.
+//!
+//! [`Moved`] est l'unique table des déplacements : le routage ([`of`]), ses
+//! tests et la vérification des commandes écrites (`command_scan_tests.rs`), qui
+//! refuse une ancienne forme présentée comme actuelle, la lisent.
 
-/// Erreur qui nomme la nouvelle commande, arguments reportés.
-pub(super) fn moved(old: &str, new: &str, args: &[String]) -> anyhow::Error {
-    let arguments = args.iter().map(|argument| quoted(argument)).collect::<Vec<_>>().join(" ");
-    let replacement =
-        if arguments.is_empty() { new.to_owned() } else { format!("{new} {arguments}") };
-    anyhow::anyhow!("`nemo {old}` a été déplacée : utilise `nemo {replacement}`.")
+use super::commands::{
+    AsrConfigCommand, AsrLocalCommand, Command, ConfigCommand, CourseCommand, DepsCommand,
+};
+
+/// Un déplacement : l'ancien chemin de commande et celui qui le remplace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Moved {
+    DepsInstall,
+    DepsRemove,
+    DepsUpgrade,
+    Pdf,
+    CourseTranscriptionProfileSet,
+    CourseTranscriptionProfileReset,
+    /// Le choix du modèle reste dans la configuration…
+    AsrLocalModelSetDefault,
+    /// … les téléchargements passent dans `nemo deps asr-models`.
+    AsrLocalModel,
 }
 
-/// `nemo config asr local model …` : le choix du modèle reste dans la
-/// configuration, les téléchargements passent dans `nemo deps asr-models`.
-pub(super) fn moved_asr_model_command(args: &[String]) -> anyhow::Error {
+impl Moved {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 8] = [
+        Self::DepsInstall,
+        Self::DepsRemove,
+        Self::DepsUpgrade,
+        Self::Pdf,
+        Self::CourseTranscriptionProfileSet,
+        Self::CourseTranscriptionProfileReset,
+        Self::AsrLocalModelSetDefault,
+        Self::AsrLocalModel,
+    ];
+
+    /// Chemin de l'ancienne forme, sans `nemo`.
+    pub(crate) fn old_path(self) -> &'static [&'static str] {
+        match self {
+            Self::DepsInstall => &["deps", "install"],
+            Self::DepsRemove => &["deps", "remove"],
+            Self::DepsUpgrade => &["deps", "upgrade"],
+            Self::Pdf => &["pdf"],
+            Self::CourseTranscriptionProfileSet => &["course", "transcription-profile-set"],
+            Self::CourseTranscriptionProfileReset => &["course", "transcription-profile-reset"],
+            Self::AsrLocalModelSetDefault => &["config", "asr", "local", "model", "set-default"],
+            Self::AsrLocalModel => &["config", "asr", "local", "model"],
+        }
+    }
+
+    /// Chemin de la commande qui la remplace, sans `nemo`.
+    pub(crate) fn new_path(self) -> &'static [&'static str] {
+        match self {
+            Self::DepsInstall => &["deps", "tools", "install"],
+            Self::DepsRemove => &["deps", "tools", "remove"],
+            Self::DepsUpgrade => &["deps", "tools", "upgrade"],
+            Self::Pdf => &["config", "pdf"],
+            Self::CourseTranscriptionProfileSet => &["config", "asr", "course-profile", "set"],
+            Self::CourseTranscriptionProfileReset => &["config", "asr", "course-profile", "reset"],
+            Self::AsrLocalModelSetDefault => &["config", "asr", "local", "set-model"],
+            Self::AsrLocalModel => &["deps", "asr-models"],
+        }
+    }
+
+    /// Erreur qui nomme la nouvelle commande, arguments reportés.
+    pub(crate) fn error(self, args: &[String]) -> anyhow::Error {
+        let old = self.old_path().join(" ");
+        let replacement = self
+            .new_path()
+            .iter()
+            .map(|word| (*word).to_owned())
+            .chain(
+                args.iter()
+                    .map(|argument| super::shell::hint_argument(argument, "argument").into_owned()),
+            )
+            .collect::<Vec<_>>()
+            .join(" ");
+        anyhow::anyhow!("`nemo {old}` a été déplacée : utilise `nemo {replacement}`.")
+    }
+}
+
+/// L'erreur d'une ancienne forme, `None` pour toute autre commande. Appelée
+/// avant toute lecture des réglages ou du vault : une ancienne forme n'a
+/// aucun effet.
+pub(super) fn of(command: &Command) -> Option<anyhow::Error> {
+    let (moved, args) = match command {
+        Command::Pdf(moved) => (Moved::Pdf, &moved.args),
+        Command::Deps(deps) => match &deps.command {
+            DepsCommand::Install(moved) => (Moved::DepsInstall, &moved.args),
+            DepsCommand::Remove(moved) => (Moved::DepsRemove, &moved.args),
+            DepsCommand::Upgrade(moved) => (Moved::DepsUpgrade, &moved.args),
+            _ => return None,
+        },
+        Command::Course { command: CourseCommand::TranscriptionProfileSet(moved) } => {
+            (Moved::CourseTranscriptionProfileSet, &moved.args)
+        }
+        Command::Course { command: CourseCommand::TranscriptionProfileReset(moved) } => {
+            (Moved::CourseTranscriptionProfileReset, &moved.args)
+        }
+        Command::Config {
+            command:
+                ConfigCommand::Asr {
+                    command: AsrConfigCommand::Local { command: AsrLocalCommand::Model(moved) },
+                },
+        } => return Some(asr_model(&moved.args)),
+        _ => return None,
+    };
+    Some(moved.error(args))
+}
+
+/// `nemo config asr local model …` : `set-default` choisit le modèle, le reste
+/// le télécharge ou le gère.
+pub(super) fn asr_model(args: &[String]) -> anyhow::Error {
     match args.split_first() {
         Some((subcommand, rest)) if subcommand == "set-default" => {
-            moved("config asr local model set-default", "config asr local set-model", rest)
+            Moved::AsrLocalModelSetDefault.error(rest)
         }
-        _ => moved("config asr local model", "deps asr-models", args),
+        _ => Moved::AsrLocalModel.error(args),
     }
-}
-
-/// Un argument avec espaces ou guillemets est cité pour rester copiable.
-fn quoted(argument: &str) -> String {
-    if !argument.is_empty()
-        && argument
-            .chars()
-            .all(|character| !character.is_whitespace() && !"'\"$`\\".contains(character))
-    {
-        return argument.to_owned();
-    }
-    format!("'{}'", argument.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
 mod tests {
+    use clap::{CommandFactory, Parser};
+
+    use super::super::Cli;
     use super::*;
 
     fn strings(values: &[&str]) -> Vec<String> {
@@ -43,26 +136,94 @@ mod tests {
     #[test]
     fn the_error_names_the_new_command_with_the_given_arguments() {
         assert_eq!(
-            moved("deps install", "deps tools install", &strings(&["--needed"])).to_string(),
+            Moved::DepsInstall.error(&strings(&["--needed"])).to_string(),
             "`nemo deps install` a été déplacée : utilise `nemo deps tools install --needed`."
         );
         assert_eq!(
-            moved("pdf", "config pdf", &strings(&["theme", "init", "mon thème"])).to_string(),
-            "`nemo pdf` a été déplacée : utilise `nemo config pdf theme init 'mon thème'`."
+            Moved::Pdf.error(&strings(&["theme", "init", "mon thème"])).to_string(),
+            format!(
+                "`nemo pdf` a été déplacée : utilise `nemo config pdf theme init {}`.",
+                super::super::shell::hint_argument("mon thème", "argument")
+            )
         );
     }
 
     #[test]
     fn model_commands_split_between_config_and_deps() {
         assert!(
-            moved_asr_model_command(&strings(&["set-default", "small"]))
+            asr_model(&strings(&["set-default", "small"]))
                 .to_string()
                 .contains("`nemo config asr local set-model small`")
         );
         assert!(
-            moved_asr_model_command(&strings(&["download", "small", "--engine", "whisper.cpp"]))
+            asr_model(&strings(&["download", "small", "--engine", "whisper.cpp"]))
                 .to_string()
                 .contains("`nemo deps asr-models download small --engine whisper.cpp`")
         );
+    }
+
+    /// Chaque ancienne forme, telle que l'utilisateur la tape, est routée vers
+    /// son propre remplacement.
+    #[test]
+    fn every_old_form_is_routed_to_its_replacement() {
+        for moved in Moved::ALL {
+            let arguments = ["nemo"]
+                .into_iter()
+                .chain(moved.old_path().iter().copied())
+                .chain(["valeur", "--option"]);
+            let cli = Cli::try_parse_from(arguments)
+                .unwrap_or_else(|error| panic!("{moved:?} n'est plus reconnue : {error}"));
+            let routed = of(&cli.command).map(|error| error.to_string());
+            assert_eq!(
+                routed,
+                Some(moved.error(&strings(&["valeur", "--option"])).to_string()),
+                "{moved:?}"
+            );
+        }
+    }
+
+    /// Chemins des sous-commandes cachées de la CLI.
+    fn hidden_paths(command: &clap::Command, path: &mut Vec<String>, found: &mut Vec<Vec<String>>) {
+        for subcommand in command.get_subcommands() {
+            path.push(subcommand.get_name().to_owned());
+            if subcommand.is_hide_set() {
+                found.push(path.clone());
+            }
+            hidden_paths(subcommand, path, found);
+            path.pop();
+        }
+    }
+
+    /// Les sous-commandes cachées sont exactement les anciennes formes, et
+    /// chaque remplacement est une commande visible.
+    #[test]
+    fn the_table_matches_the_hidden_commands() {
+        let cli = Cli::command();
+        let mut hidden = Vec::new();
+        hidden_paths(&cli, &mut Vec::new(), &mut hidden);
+        for path in &hidden {
+            assert!(
+                Moved::ALL.iter().any(|moved| moved
+                    .old_path()
+                    .starts_with(&path.iter().map(String::as_str).collect::<Vec<_>>())),
+                "`nemo {}` est cachée sans être dans la table des déplacements",
+                path.join(" ")
+            );
+        }
+        for moved in Moved::ALL {
+            assert!(
+                hidden.iter().any(|path| moved
+                    .old_path()
+                    .starts_with(&path.iter().map(String::as_str).collect::<Vec<_>>())),
+                "{moved:?} : l'ancienne forme n'est pas une commande cachée"
+            );
+            let mut command = &cli;
+            for word in moved.new_path() {
+                command = command
+                    .get_subcommands()
+                    .find(|candidate| candidate.get_name() == *word && !candidate.is_hide_set())
+                    .unwrap_or_else(|| panic!("{moved:?} : `{word}` n'est pas une commande"));
+            }
+        }
     }
 }

@@ -81,12 +81,14 @@ mod discovery;
 mod dispatch;
 mod editor;
 mod handlers;
+pub(crate) mod hints;
 mod interactions;
 mod logging;
 mod moved;
 mod notifications;
 mod onboarding;
 pub(crate) mod output;
+mod shell;
 mod shutdown;
 mod support;
 mod transcript_workspace;
@@ -120,6 +122,8 @@ pub(crate) fn run() -> Result<ExitCode> {
     result
 }
 
+#[cfg(test)]
+mod command_scan_tests;
 #[cfg(test)]
 #[path = "../tests.rs"]
 mod tests;

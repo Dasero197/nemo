@@ -52,29 +52,40 @@ pub(super) fn verify_dependencies(json: bool) -> Result<()> {
 /// Commande qui remplace une ressource altérée : la sonde d'un exécutable
 /// abîmé peut encore répondre, donc il faut d'abord retirer la version en place.
 fn repair_hint(key: &str) -> String {
+    use crate::cli::hints;
     if let Some(spec) =
         nemo_deps::RESOURCE_CATALOG.iter().find(|spec| resource_key(spec.id).as_str() == key)
     {
-        // Le débruiteur a son domaine ; `tools install --all` installerait
-        // aussi tous les outils facultatifs, d'où sa commande propre.
+        // Le débruiteur a son domaine et ses commandes.
         if let Some(method) = nemo_app::voice_enhancement::voice_enhancement_of_resource(spec.id) {
             let name = voice_enhancement_name(Some(method));
             return format!(
-                "`nemo deps voice-enhancement remove {name} --yes` puis `nemo deps voice-enhancement install {name}`"
+                "`{}` puis `{}`",
+                hints::voice_enhancement_remove(name, true),
+                hints::voice_enhancement_install(name, false)
             );
         }
-        let id = spec.id.as_str();
-        return format!("`nemo deps tools remove {id} --yes` puis `nemo deps tools install --all`");
+        // Seul l'outil abîmé est réinstallé : `--all` ajouterait tous les
+        // outils facultatifs.
+        return format!(
+            "`{}` puis `{}`",
+            hints::tool_remove(spec.id.as_str(), true),
+            hints::tools_install(&[spec.id.as_str()], false)
+        );
     }
+    // L'installation remplace des modèles RNNoise altérés.
     if key == "audio-models/rnnoise" {
-        return "`nemo deps voice-enhancement install rnnoise`".to_owned();
+        let name = voice_enhancement_name(Some(nemo_core::VoiceEnhancementMethod::Rnnoise));
+        return format!("`{}`", hints::voice_enhancement_install(name, false));
     }
     let mut parts = key.split('/');
     if let (Some("asr-models"), Some(engine), Some(model)) =
         (parts.next(), parts.next(), parts.next())
     {
         return format!(
-            "`nemo deps asr-models remove {model} --engine {engine}` puis `nemo deps asr-models download {model} --engine {engine}`"
+            "`{}` puis `{}`",
+            hints::asr_model_remove(model, Some(engine)),
+            hints::asr_model_download(model, Some(engine), false)
         );
     }
     format!("supprime {key} du magasin de ressources puis réinstalle-le")
@@ -88,7 +99,7 @@ mod tests {
     fn repair_hints_name_the_command_that_replaces_the_resource() {
         assert_eq!(
             repair_hint("typst"),
-            "`nemo deps tools remove typst --yes` puis `nemo deps tools install --all`"
+            "`nemo deps tools remove typst --yes` puis `nemo deps tools install typst`"
         );
         let model = repair_hint("asr-models/faster-whisper/small");
         assert!(model.contains("nemo deps asr-models remove small --engine faster-whisper"));

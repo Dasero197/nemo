@@ -207,6 +207,7 @@ fn asr_model_diagnosis(
     model: &str,
     path: &Path,
 ) -> (nemo_app::CheckStatus, String) {
+    use crate::cli::hints::{asr_model_download, asr_model_remove, asr_model_verify};
     use nemo_app::CheckStatus;
     use nemo_asr::InstalledModelState;
     match state {
@@ -224,21 +225,25 @@ fn asr_model_diagnosis(
         Ok(InstalledModelState::Unverified) => (
             CheckStatus::Warning,
             format!(
-                "{label} présent dans {}, mais jamais vérifié par Nemo (copie manuelle ou ancien cache) ; `nemo deps asr-models verify {model}` le vérifie et l'enregistre",
-                path.display()
+                "{label} présent dans {}, mais jamais vérifié par Nemo (copie manuelle ou ancien cache) ; `{}` le vérifie et l'enregistre",
+                path.display(),
+                asr_model_verify(model, None)
             ),
         ),
         Ok(InstalledModelState::Altered { problems }) => (
             CheckStatus::Warning,
             format!(
-                "{label} modifié depuis sa vérification ({}) ; contrôle-le avec `nemo deps asr-models verify {model}`, ou retire-le (`nemo deps asr-models remove {model}`) puis retélécharge-le",
-                problems.join(" ; ")
+                "{label} modifié depuis sa vérification ({}) ; contrôle-le avec `{}`, ou retire-le (`{}`) puis retélécharge-le",
+                problems.join(" ; "),
+                asr_model_verify(model, None),
+                asr_model_remove(model, None)
             ),
         ),
         Ok(InstalledModelState::Missing { reason }) => (
             CheckStatus::Warning,
             format!(
-                "modèle par défaut {label} absent ou invalide : {reason} ; télécharge-le avec `nemo deps asr-models download {model}`"
+                "modèle par défaut {label} absent ou invalide : {reason} ; télécharge-le avec `{}`",
+                asr_model_download(model, None, false)
             ),
         ),
         Err(error) => (CheckStatus::Warning, format!("état du modèle {label} illisible : {error}")),
@@ -271,12 +276,10 @@ fn asr_remote_doctor_check(preferences: &AsrPreferences) -> nemo_app::DoctorChec
         Ok(profile) => {
             let inspection = inspect_provider_credential(&profile);
             if !inspection.is_available() && profile.kind.requires_api_credential() {
-                let command = match &profile.connection {
-                    Some(connection) => {
-                        format!("nemo config providers connections set-credential {connection}")
-                    }
-                    None => format!("nemo config providers set-credential {}", profile.id),
-                };
+                let command = crate::cli::hints::credential_command(
+                    &profile.id,
+                    profile.connection.as_deref(),
+                );
                 (
                     nemo_app::CheckStatus::Warning,
                     format!(

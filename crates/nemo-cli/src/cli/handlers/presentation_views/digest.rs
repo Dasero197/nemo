@@ -47,15 +47,16 @@ pub(crate) fn compaction_fallback_notice(
         CompactionSelection::Only(mode) => Some(format!(
             "{normalised} extrait(s) sur {} sans compaction `{}` : normalisation appliquée. \
              `digest prepare` ne compacte pas lui-même ; pour produire cette compaction (appel IA) : \
-             `nemo compact run --mode {} {session_reference}`, avec les mêmes options OCR et exclusions.",
+             `{}`, avec les mêmes options OCR et exclusions.",
             packet.chunks.len(),
             mode.as_str(),
-            mode.as_str()
+            crate::cli::hints::compact_run(mode.as_str(), session_reference)
         )),
         CompactionSelection::Auto if normalised == packet.chunks.len() => Some(format!(
             "Aucune compaction IA pour cette séance : normalisation appliquée à tous les extraits. \
-             Pour compacter (appel IA) : `nemo compact run --mode nettoyage {session_reference}` \
-             (ou `--mode condensation`), puis relance `digest prepare`."
+             Pour compacter (appel IA) : `{}` \
+             (ou `--mode condensation`), puis relance `digest prepare`.",
+            crate::cli::hints::compact_run(CompactionMode::Nettoyage.as_str(), session_reference)
         )),
         CompactionSelection::Auto => None,
     }
@@ -74,7 +75,7 @@ pub(crate) fn emit_digest_prepared(
         .collect::<Vec<_>>()
         .join(" · ");
     // Le plan dépend du profil fournisseur : il est calculé à la demande.
-    let plan_command = format!("nemo digest plan {}", packet.session_id);
+    let plan_command = crate::cli::hints::digest_plan(&packet.session_id.to_string()).to_string();
     let data = serde_json::json!({
         "status": packet.status,
         "reused_existing": preparation.reused_existing,
@@ -302,10 +303,7 @@ fn digest_run_outcome_presentation_model(
         kv.add("Runs abandonnés", outcome.abandoned_run_references.join(", "));
     }
     model.add_key_values(kv);
-    model.add_paragraph(format!(
-        "Revue humaine : nemo review {} approve <item-id> · reject <item-id> [--reason TEXT] · edit <item-id>",
-        outcome.run_reference
-    ));
+    model.add_paragraph(review_actions(&outcome.run_reference));
     Ok(model)
 }
 
@@ -356,7 +354,7 @@ pub(crate) fn emit_resumable_digest_runs(
         if let Some(operation_id) = run.ai_operation_id.as_deref() {
             diag.add("Opération IA", operation_id.to_owned());
         }
-        diag.add("Détails complets", format!("nemo jobs show {}", run.job_reference));
+        diag.add("Détails complets", crate::cli::hints::jobs_show(&run.job_reference).to_string());
         model.add_key_values(diag);
     }
 
@@ -373,7 +371,7 @@ pub(crate) fn emit_resumable_digest_runs(
         model.add_list(PresentationList::bullet(notes));
     }
     model.add_paragraph(
-        "Reprendre : nemo digest resume <run-ref> — seules les étapes non validées sont rejouées.",
+        "Reprendre : `nemo digest resume <run-ref>` ; seules les étapes non validées sont rejouées.",
     );
     emit_presentation(json, &model)
 }

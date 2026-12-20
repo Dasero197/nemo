@@ -3964,47 +3964,9 @@ fn every_command_cited_by_the_guide_exists() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
-fn commands_shown_by_the_setup_and_the_onboarding_exist() -> Result<(), Box<dyn std::error::Error>>
-{
-    for command in [
-        "nemo onboarding",
-        "nemo onboarding --restart",
-        "nemo guide",
-        "nemo guide vault",
-        "nemo setup --section ai --section first-course",
-        "nemo init --vault \"/tmp/mon vault\" --timezone UTC",
-        "nemo config providers connections add google --kind gemini --api-key-env GEMINI_API_KEY",
-        "nemo config providers connections add ollama --kind ollama --base-url http://localhost:11434",
-        "nemo config providers connections set-credential google",
-        "nemo config providers models --connection google --capability text_generation",
-        "nemo config providers test --connection google --model gemini-flash",
-        "nemo config providers add gemini-main --connection google --model gemini-flash --default",
-        "nemo config providers refresh --profile gemini-main --no-probe",
-        "nemo config providers set-runtime gemini-main --rpm 10 --tpm 1000 --rpd 100",
-        "nemo config providers set-capabilities gemini-main --capability text_generation --capability transcription",
-        "nemo config asr engine set faster-whisper",
-        "nemo config asr engine set remote",
-        "nemo config asr local set-model small",
-        "nemo config asr set-language fr",
-        "nemo config asr remote set-provider gemini-main",
-        "nemo config audio voice-enhancement set deep-filter",
-        "nemo deps tools install --needed --yes",
-        "nemo deps tools install tesseract typst --yes",
-        "nemo deps asr-models download medium --engine whisper.cpp --yes",
-        "nemo deps voice-enhancement install rnnoise --yes",
-        "nemo extract <document> --ocr",
-        "nemo year new \"2026-2027\"",
-        "nemo course new \"Algorithmes\"",
-        "nemo session new --title \"Séance 1\"",
-        "nemo doc add cours.pdf --source professor_material",
-        "nemo doctor",
-    ] {
-        assert_cited_command_exists(command)?;
-    }
-    // Une installation nommée ne se combine pas avec une sélection.
+fn a_named_tool_install_excludes_a_selection() {
     assert!(Cli::try_parse_from(["nemo", "deps", "tools", "install"]).is_err());
     assert!(Cli::try_parse_from(["nemo", "deps", "tools", "install", "typst", "--all"]).is_err());
-    Ok(())
 }
 
 #[test]

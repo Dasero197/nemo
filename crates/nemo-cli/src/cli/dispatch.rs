@@ -64,6 +64,10 @@ pub(super) fn run() -> Result<ExitCode> {
     };
     super::output::initialize(super::output::RendererOptions { quiet: cli.quiet });
     nemo_config::initialize().context("chargement des valeurs par défaut de Nemo")?;
+    // Une ancienne forme nomme sa remplaçante sans rien lire ni migrer.
+    if let Some(error) = super::moved::of(&cli.command) {
+        return Err(error);
+    }
     run_retired_settings_migrations();
     // `doctor` doit rester utilisable avant l'initialisation du premier vault.
     // Une erreur de résolution du chemin ne doit donc pas empêcher les contrôles
@@ -159,9 +163,9 @@ pub(super) fn run() -> Result<ExitCode> {
             )?;
             let app = NemoApp::open(&vault_path).with_context(|| {
                 format!(
-                    "ouverture du vault {}; exécute `nemo init --vault {}`",
+                    "ouverture du vault {} ; exécute `{}`",
                     vault_path.display(),
-                    vault_path.display()
+                    crate::cli::hints::init(&vault_path.display().to_string(), None)
                 )
             })?;
             if let Some(command) = args.command {
@@ -251,22 +255,8 @@ pub(super) fn run() -> Result<ExitCode> {
         Command::Config { command: ConfigCommand::Defaults { command } } => {
             run_defaults_config(command, cli.json)?;
         }
-        // Commandes déplacées : la nouvelle forme est nommée, sans ouvrir de vault.
-        Command::Pdf(moved) => return Err(super::moved::moved("pdf", "config pdf", &moved.args)),
-        Command::Course { command: CourseCommand::TranscriptionProfileSet(moved) } => {
-            return Err(super::moved::moved(
-                "course transcription-profile-set",
-                "config asr course-profile set",
-                &moved.args,
-            ));
-        }
-        Command::Course { command: CourseCommand::TranscriptionProfileReset(moved) } => {
-            return Err(super::moved::moved(
-                "course transcription-profile-reset",
-                "config asr course-profile reset",
-                &moved.args,
-            ));
-        }
+        // Routée par `moved::of` avant ce `match` ; gardée ici par exhaustivité.
+        Command::Pdf(moved) => return Err(super::moved::Moved::Pdf.error(&moved.args)),
         // Usage et cooldowns sont communs à tous les vaults : aucun vault requis.
         Command::Ai { command: command @ (AiCommand::Usage(_) | AiCommand::Cooldowns { .. }) } => {
             ai::run_global(command, cli.json)?;
@@ -277,9 +267,9 @@ pub(super) fn run() -> Result<ExitCode> {
             )?;
             let app = NemoApp::open(&vault_path).with_context(|| {
                 format!(
-                    "ouverture du vault {}; exécute `nemo init --vault {}`",
+                    "ouverture du vault {} ; exécute `{}`",
                     vault_path.display(),
-                    vault_path.display()
+                    crate::cli::hints::init(&vault_path.display().to_string(), None)
                 )
             })?;
             match command {

@@ -131,12 +131,8 @@ fn credential_commands(
         let connection = registry
             .and_then(|registry| registry.get(profile_id))
             .and_then(|profile| profile.connection.clone());
-        let command = match connection {
-            Some(connection) => {
-                format!("nemo config providers connections set-credential {connection}")
-            }
-            None => format!("nemo config providers set-credential {profile_id}"),
-        };
+        let command =
+            crate::cli::hints::credential_command(profile_id, connection.as_deref()).to_string();
         if !commands.contains(&command) {
             commands.push(command);
         }

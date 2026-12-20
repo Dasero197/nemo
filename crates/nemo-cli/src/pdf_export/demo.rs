@@ -106,7 +106,7 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
         ),
         (
             DigestItemKind::KeyCommand,
-            "nemo digest run --session analyse-01 --profile complete",
+            "nemo digest run analyse-01 --detail-level detailed",
             "Exemple de commande à présenter comme code, sans interprétation typographique.",
             None,
         ),

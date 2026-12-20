@@ -8,16 +8,17 @@ fn confirm_apply(cli: &DispatchOptions, plan: &nemo_app::ImportPlanReport) -> Re
     }
     if !can_ask(cli.json, cli.no_interactive) {
         bail!(
-            "l'application d'un import exige --yes en mode --json ou non interactif ; le plan reste \
-             disponible : nemo import apply {id} --yes (ou nemo import abandon {id})",
-            id = plan.plan_id
+            "l'application d'un import exige `--yes` en mode `--json` ou non interactif ; le plan \
+             reste disponible : `{}` (ou `{}`)",
+            crate::cli::hints::import_apply(&plan.plan_id, true),
+            crate::cli::hints::import_abandon(&plan.plan_id)
         );
     }
     if !prompt_yes_no("Appliquer ce plan d'import ?")? {
         bail!(
-            "import non appliqué ; le plan reste disponible : nemo import apply {id} \
-             (ou nemo import abandon {id})",
-            id = plan.plan_id
+            "import non appliqué ; le plan reste disponible : `{}` (ou `{}`)",
+            crate::cli::hints::import_apply(&plan.plan_id, false),
+            crate::cli::hints::import_abandon(&plan.plan_id)
         );
     }
     Ok(())
@@ -210,7 +211,7 @@ pub(super) fn dispatch(
                 }
                 Some(ImportCommand::Apply { plan, keep_local }) => {
                     if plan.trim().is_empty() {
-                        bail!("indique la référence du plan à appliquer (nemo import list)");
+                        bail!("indique la référence du plan à appliquer (`nemo import list`)");
                     }
                     let report = app
                         .list_import_plans()?
@@ -225,7 +226,7 @@ pub(super) fn dispatch(
                             apply_plan(app, cli, one, keep_local)?;
                         }
                         [] => bail!(
-                            "aucun plan d'import ne correspond à `{}` ; voir nemo import list",
+                            "aucun plan d'import ne correspond à `{}` ; voir `nemo import list`",
                             plan.trim()
                         ),
                         _ => bail!(

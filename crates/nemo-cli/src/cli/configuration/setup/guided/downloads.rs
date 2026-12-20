@@ -5,16 +5,17 @@
 //! ces mêmes commandes, l'une après l'autre.
 use super::*;
 
+use crate::cli::shell::{ShellKind, render_chain_then_doctor, render_nemo};
 use nemo_app::external_resources::{DependencySelection, ResourceContext, dependency_plan};
-use nemo_onboarding::{Shell, render_final_command};
 
 /// Téléchargements à lancer : les outils requis que Nemo sait installer, puis les
 /// choix des sections.
 pub(crate) fn final_downloads(chosen: &[Vec<String>]) -> Result<Vec<Vec<String>>> {
     let mut downloads = Vec::new();
-    if required_tools()?.installable {
-        downloads
-            .push(["deps", "tools", "install", "--needed", "--yes"].map(str::to_owned).to_vec());
+    if required_tools()?.installable
+        && let Some(needed) = crate::cli::hints::tools_install_needed(true).arguments()
+    {
+        downloads.push(needed);
     }
     for command in chosen {
         if !downloads.contains(command) {
@@ -91,11 +92,9 @@ pub(crate) fn offer_downloads(downloads: &[Vec<String>]) -> Result<bool> {
             manual.join(", ")
         ));
     }
-    let shells: &[Shell] =
-        if cfg!(windows) { &[Shell::PowerShell, Shell::Cmd] } else { &[Shell::Posix] };
-    for shell in shells {
+    for shell in ShellKind::for_copy() {
         model.add_heading(format!("À copier dans {}", shell.label()));
-        model.add_paragraph(render_final_command(downloads, *shell));
+        model.add_paragraph(render_chain_then_doctor(downloads, *shell));
     }
     emit_presentation(false, &model)?;
 
@@ -124,7 +123,7 @@ fn run_downloads(downloads: &[Vec<String>]) -> Result<()> {
 fn run_downloads_with(program: &Path, downloads: &[Vec<String>]) -> Result<()> {
     use nemo_shutdown::process::ChildOutcome;
     let run = |arguments: &[String]| -> Result<ChildOutcome> {
-        let line = format!("nemo {}", arguments.join(" "));
+        let line = render_nemo(arguments, ShellKind::for_hints());
         let mut step = PresentationModel::new();
         step.add_heading(line.clone());
         emit_presentation(false, &step)?;
@@ -148,8 +147,8 @@ fn run_downloads_with(program: &Path, downloads: &[Vec<String>]) -> Result<()> {
                 let mut stopped = PresentationModel::with_title("Téléchargements interrompus")
                     .with_badge(PresentationBadge::warning("Attention"));
                 stopped.add_paragraph(format!(
-                    "`nemo {}` a échoué : les commandes suivantes n'ont pas été lancées. Corrige le problème indiqué, puis relance la commande finale.",
-                    arguments.join(" ")
+                    "`{}` a échoué : les commandes suivantes n'ont pas été lancées. Corrige le problème indiqué, puis relance la commande finale.",
+                    render_nemo(arguments, ShellKind::for_hints())
                 ));
                 emit_presentation(false, &stopped)?;
                 break;

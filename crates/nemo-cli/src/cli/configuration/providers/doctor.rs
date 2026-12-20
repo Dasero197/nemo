@@ -7,6 +7,8 @@ use nemo_ai::{
 };
 use nemo_app::{CheckStatus, DoctorCheck};
 
+use crate::cli::hints::{self, ModelLimit, Quota};
+
 /// Ordre de la taxonomie des capacités, pour un rapport stable.
 const CAPABILITIES: [AiCapability; 4] = [
     AiCapability::TextGeneration,
@@ -118,9 +120,9 @@ fn connection_check(
             &name,
             CheckStatus::Warning,
             format!(
-                "{summary} ; {} ; `nemo config providers connections set-credential {}` l'enregistre dans le trousseau",
+                "{summary} ; {} ; `{}` l'enregistre dans le trousseau",
                 missing_credential(inspection),
-                connection.id
+                hints::connection_set_credential(&connection.id)
             ),
         );
     }
@@ -144,8 +146,9 @@ fn profile_check(
         && !inspection.is_available()
     {
         problems.push(format!(
-            "{} ; `nemo config providers set-credential {id}` l'enregistre dans le trousseau",
-            missing_credential(inspection)
+            "{} ; `{}` l'enregistre dans le trousseau",
+            missing_credential(inspection),
+            hints::profile_set_credential(id)
         ));
     }
     if profile.capabilities.iter().any(|capability| capability.uses_generation_budgets()) {
@@ -195,7 +198,8 @@ fn profile_check(
     if quotas_missing && let Some(page) = DiscoverySupport::for_kind(profile.kind).rate_limits_page
     {
         parts.push(format!(
-            "quotas non renseignés : lis-les sur {page}, puis `nemo config providers set-runtime {id} --rpm N --tpm N --rpd N`"
+            "quotas non renseignés : lis-les sur {page}, puis `{}`",
+            hints::provider_set_runtime(id, &Quota::ALL.map(|quota| (quota, None)))
         ));
         return check(&name, CheckStatus::NotConfigured, parts.join(" ; "));
     }
@@ -206,23 +210,26 @@ fn profile_check(
 /// son fournisseur publie.
 fn limits_hint(kind: ProviderKind, id: &str) -> String {
     let by_hand = format!(
-        "`nemo config providers set-model-limits {id} --max-context-tokens N --max-output-capacity-tokens N`"
+        "`{}`",
+        hints::provider_set_model_limits(id, &ModelLimit::ALL.map(|limit| (limit, None)))
     );
+    let refresh = hints::provider_refresh(id);
     match kind {
         // La liste d'Ollama donne la fenêtre d'entraînement, un maximum : la fenêtre
         // utilisée se choisit selon la mémoire de la machine.
         ProviderKind::Ollama => format!(
-            "{by_hand} avec la même valeur N pour les deux (un serveur local génère jusqu'à remplir sa fenêtre) ; Ollama réserve la mémoire de toute la fenêtre : 8192 ou 32768 conviennent à la plupart des machines, `nemo config providers models {id}` montre le maximum du modèle"
+            "{by_hand} avec la même valeur N pour les deux (un serveur local génère jusqu'à remplir sa fenêtre) ; Ollama réserve la mémoire de toute la fenêtre : 8192 ou 32768 conviennent à la plupart des machines, `{}` montre le maximum du modèle",
+            hints::provider_models(hints::ProviderTarget::Profile(id), None)
         ),
         ProviderKind::LlamaCpp => format!(
-            "`nemo config providers refresh --profile {id} --no-probe` lit la fenêtre servie par llama-server (option -c) ; sinon {by_hand} avec la valeur de -c pour les deux"
+            "`{refresh}` lit la fenêtre servie par llama-server (option -c) ; sinon {by_hand} avec la valeur de -c pour les deux"
         ),
         ProviderKind::OpenAi => format!(
             "OpenAI ne publie pas ces limites : lis-les sur la fiche du modèle, puis {by_hand}"
         ),
-        ProviderKind::Gemini | ProviderKind::Anthropic | ProviderKind::OpenAiCompatible => format!(
-            "`nemo config providers refresh --profile {id} --no-probe` complète ce que le fournisseur publie, sinon {by_hand}"
-        ),
+        ProviderKind::Gemini | ProviderKind::Anthropic | ProviderKind::OpenAiCompatible => {
+            format!("`{refresh}` complète ce que le fournisseur publie, sinon {by_hand}")
+        }
     }
 }
 

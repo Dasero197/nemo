@@ -204,6 +204,7 @@ pub(crate) mod resources;
 pub(crate) mod system;
 pub(crate) mod topics;
 pub(crate) mod transcript;
+pub(crate) mod values;
 
 pub(crate) use academic::*;
 pub(crate) use audio::*;

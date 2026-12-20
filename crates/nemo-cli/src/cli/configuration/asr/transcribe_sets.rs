@@ -45,7 +45,7 @@ pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bo
                 store.load(&id).with_context(|| format!("chargement du Transcribe Set `{id}`"))?;
             set.validate()?;
             let engines = match engine {
-                Some(engine) => vec![parse_engine(&engine)?],
+                Some(engine) => vec![parse_asr_engine(&engine)?],
                 None => vec![preferences.default_engine],
             };
             for engine in &engines {

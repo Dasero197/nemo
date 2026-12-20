@@ -137,12 +137,11 @@ fn inspect_uninitialized_vault_directory(path: &Path, full: bool) -> nemo_app::D
 }
 
 fn uninitialized_vault_detail(path: &Path) -> String {
+    let shown = path.display().to_string();
     format!(
-        "aucun vault Nemo initialisé à {}. Exécute `nemo setup --vault \"{}\"` ou \
-         `nemo init --vault \"{}\"`.",
-        path.display(),
-        path.display(),
-        path.display()
+        "aucun vault Nemo initialisé à {shown}. Exécute `{}` ou `{}`.",
+        crate::cli::hints::setup_vault(&shown),
+        crate::cli::hints::init(&shown, None)
     )
 }
 

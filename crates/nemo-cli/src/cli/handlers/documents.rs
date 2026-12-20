@@ -156,7 +156,9 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
                 created_at: material.created_at.to_rfc3339(),
                 sessions,
                 archived_at: archived_at.clone(),
-                open_command: archived_at.is_none().then(|| format!("nemo doc open {reference}")),
+                open_command: archived_at
+                    .is_none()
+                    .then(|| crate::cli::hints::doc_open(&reference).to_string()),
             })
         })
         .collect()
@@ -257,9 +259,11 @@ pub(crate) fn emit_doc_list(
 
         if archived {
             model.add_paragraph(format!(
-                "Le fichier source a été retiré du vault. Pour réactiver cette ressource avec le même identifiant et conserver sa provenance, réimporte le fichier original : `nemo ingest add <fichier> --source {} --course {}`. Son SHA-256 doit correspondre à {}.",
-                entry.source_kind,
-                short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone()),
+                "Le fichier source a été retiré du vault. Pour réactiver cette ressource avec le même identifiant et conserver sa provenance, réimporte le fichier original : `{}`. Son SHA-256 doit correspondre à {}.",
+                crate::cli::hints::ingest_add_again(
+                    &entry.source_kind,
+                    &short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone()),
+                ),
                 entry.sha256,
             ));
         }
@@ -297,10 +301,15 @@ pub(crate) fn emit_ingest_next_actions(
 ) -> Result<()> {
     let reference = material.id.short_ref();
     let mut model = PresentationModel::with_title("Étape suivante");
+    let next_command = |reference: &str| match material.media_kind {
+        MediaKind::Pdf => crate::cli::hints::extract(reference),
+        MediaKind::Audio => crate::cli::hints::transcribe(reference),
+        _ => crate::cli::hints::doc_show(reference),
+    };
     let mut actions = vec![match material.media_kind {
-        MediaKind::Pdf => format!("Extraire ce PDF : nemo extract {reference}"),
-        MediaKind::Audio => format!("Transcrire cet audio : nemo transcribe {reference}"),
-        _ => format!("Consulter la ressource : nemo doc show {reference}"),
+        MediaKind::Pdf => format!("Extraire ce PDF : `{}`", next_command(&reference)),
+        MediaKind::Audio => format!("Transcrire cet audio : `{}`", next_command(&reference)),
+        _ => format!("Consulter la ressource : `{}`", next_command(&reference)),
     }];
 
     if let Ok(result) = app.current_context_use_case(&CurrentContextInput {})
@@ -321,14 +330,7 @@ pub(crate) fn emit_ingest_next_actions(
                     _ => false,
                 })
                 .take(5)
-                .map(|candidate| {
-                    let command = match material.media_kind {
-                        MediaKind::Audio => "nemo transcribe",
-                        MediaKind::Pdf => "nemo extract",
-                        _ => "nemo doc show",
-                    };
-                    format!("{command} {}", candidate.id.short_ref())
-                })
+                .map(|candidate| next_command(&candidate.id.short_ref()).to_string())
                 .collect::<Vec<_>>();
             if !remaining.is_empty() {
                 model.add_heading(format!("Autres ressources de la séance {session_reference}"));
@@ -336,7 +338,8 @@ pub(crate) fn emit_ingest_next_actions(
             }
         }
         model.add_paragraph(format!(
-            "Préparer le contexte de digest : nemo digest prepare {session_reference}"
+            "Préparer le contexte de digest : `{}`",
+            crate::cli::hints::digest_prepare(&session_reference)
         ));
     }
 

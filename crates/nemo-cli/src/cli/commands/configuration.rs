@@ -193,6 +193,7 @@ pub(crate) enum AsrEngineCommand {
     /// Sélectionne faster-whisper, whisper.cpp ou remote.
     Set {
         /// Moteur : faster-whisper, whisper.cpp ou remote (transcription par un profil fournisseur)
+        #[arg(value_parser = super::values::asr_engine())]
         engine: String,
     },
 }
@@ -205,6 +206,7 @@ pub(crate) enum AsrLocalCommand {
     /// Choisit le modèle logique par défaut des moteurs locaux.
     SetModel {
         /// Modèle logique : tiny, base, small, medium ou large-v3 (pour le moteur par défaut)
+        #[arg(value_parser = super::values::asr_model())]
         model: String,
     },
     #[command(hide = true)]
@@ -217,6 +219,7 @@ pub(crate) enum AsrLocalCommand {
     /// Choisit le moteur local (celui de `transcribe --engine local` quand le moteur par défaut est distant).
     SetEngine {
         /// Moteur local : faster-whisper ou whisper.cpp
+        #[arg(value_parser = super::values::asr_engine())]
         engine: String,
     },
     /// Définit le délai maximal d'une transcription locale.
@@ -254,39 +257,43 @@ pub(crate) enum AsrModelCommand {
     /// Liste les modèles logiques et l'état de leurs artefacts pour un moteur.
     List {
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::asr_engine())]
         engine: Option<String>,
     },
     /// Affiche les métadonnées et le chemin résolu d'un modèle.
     Show {
         /// Modèle logique : tiny, base, small, medium ou large-v3
+        #[arg(value_parser = super::values::asr_model())]
         model: String,
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::asr_engine())]
         engine: Option<String>,
     },
     /// Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier.
     Download {
         /// Modèle logique : tiny, base, small, medium ou large-v3
+        #[arg(value_parser = super::values::asr_model())]
         model: String,
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::asr_engine())]
         engine: Option<String>,
     },
     /// Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu.
     Verify {
         /// Modèle logique : tiny, base, small, medium ou large-v3
+        #[arg(value_parser = super::values::asr_model())]
         model: String,
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::asr_engine())]
         engine: Option<String>,
     },
     /// Supprime un modèle ASR installé, après confirmation.
     Remove {
         /// Modèle logique : tiny, base, small, medium ou large-v3
+        #[arg(value_parser = super::values::asr_model())]
         model: String,
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::asr_engine())]
         engine: Option<String>,
     },
 }
@@ -313,7 +320,7 @@ pub(crate) enum TranscribeSetCommand {
         /// Identifiant du profil de transcription
         id: String,
         /// Moteur à vérifier : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::asr_engine())]
         engine: Option<String>,
     },
     /// Sélectionne le profil technique par défaut.
@@ -392,6 +399,7 @@ pub(crate) enum ProviderDefaultsCommand {
     /// Fait d'un profil le défaut d'une capacité qu'il déclare.
     Set {
         /// Capacité : text_generation, decision, transcription ou embeddings
+        #[arg(value_parser = super::values::capability())]
         capability: String,
         /// Identifiant du profil fournisseur
         id: String,
@@ -399,6 +407,7 @@ pub(crate) enum ProviderDefaultsCommand {
     /// Retire le défaut d'une capacité.
     Clear {
         /// Capacité : text_generation, decision, transcription ou embeddings
+        #[arg(value_parser = super::values::capability())]
         capability: String,
     },
 }
@@ -412,7 +421,7 @@ pub(crate) enum ProviderConnectionCommand {
         /// Identifiant local stable (par exemple google ou ollama-local).
         id: String,
         /// Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp.
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::provider_kind())]
         kind: String,
         /// URL racine ; obligatoire pour openai-compatible, sinon l'URL du type.
         #[arg(long)]
@@ -469,7 +478,7 @@ pub(crate) struct ProviderTargetArgs {
     pub(crate) profile: Option<String>,
     /// Type de fournisseur, sans rien enregistrer : anthropic, gemini, openai,
     /// openai-compatible, ollama ou llama-cpp
-    #[arg(long, group = "target")]
+    #[arg(long, group = "target", value_parser = super::values::provider_kind())]
     pub(crate) kind: Option<String>,
     /// URL racine, avec --kind ; sinon l'URL du type
     #[arg(long, requires = "kind")]
@@ -497,7 +506,11 @@ pub(crate) enum ProviderConfigCommand {
         id: String,
         /// Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp ;
         /// facultatif avec --connection, qui le fixe.
-        #[arg(long, required_unless_present = "connection")]
+        #[arg(
+            long,
+            required_unless_present = "connection",
+            value_parser = super::values::provider_kind()
+        )]
         kind: Option<String>,
         /// Identifiant exact du modèle sur le fournisseur choisi.
         #[arg(long)]
@@ -531,7 +544,7 @@ pub(crate) enum ProviderConfigCommand {
         /// Capacité déclarée : text_generation, decision, transcription ou embeddings ;
         /// option répétable. Sans elle, les capacités d'un profil existant de même
         /// modèle sont conservées, sinon text_generation.
-        #[arg(long = "capability", action = clap::ArgAction::Append)]
+        #[arg(long = "capability", action = clap::ArgAction::Append, value_parser = super::values::capability())]
         capabilities: Vec<String>,
         /// Définit ce profil comme fournisseur par défaut de chacune de ses capacités.
         #[arg(long)]
@@ -549,7 +562,7 @@ pub(crate) enum ProviderConfigCommand {
         target: ProviderTargetArgs,
         /// Ne garde que les modèles qui peuvent remplir cette capacité (annoncée ou à vérifier) :
         /// text_generation, decision, transcription ou embeddings
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::capability())]
         capability: Option<String>,
         /// Ne garde que les modèles dont l'identifiant contient ce texte (casse ignorée)
         #[arg(long)]
@@ -568,7 +581,7 @@ pub(crate) enum ProviderConfigCommand {
         models: Vec<String>,
         /// Capacité à tester ; option répétable. Par défaut, celles du profil, sinon
         /// text_generation (le même test vaut pour decision).
-        #[arg(long = "capability", action = clap::ArgAction::Append)]
+        #[arg(long = "capability", action = clap::ArgAction::Append, value_parser = super::values::capability())]
         capabilities: Vec<String>,
     },
     /// Relit la liste des modèles et teste les modèles configurés, puis propose
@@ -579,7 +592,7 @@ pub(crate) enum ProviderConfigCommand {
         connection: Option<String>,
         /// Rafraîchit tous les profils de ce type : anthropic, gemini, openai,
         /// openai-compatible, ollama ou llama-cpp
-        #[arg(long, group = "refresh_scope")]
+        #[arg(long, group = "refresh_scope", value_parser = super::values::provider_kind())]
         kind: Option<String>,
         /// Rafraîchit ce profil ; option répétable. Sans cible, tous les profils.
         #[arg(long = "profile", group = "refresh_scope", action = clap::ArgAction::Append)]
@@ -606,7 +619,12 @@ pub(crate) enum ProviderConfigCommand {
         /// Identifiant du profil fournisseur
         id: String,
         /// Capacité : text_generation, decision, transcription ou embeddings ; option répétable
-        #[arg(long = "capability", action = clap::ArgAction::Append, required = true)]
+        #[arg(
+            long = "capability",
+            action = clap::ArgAction::Append,
+            required = true,
+            value_parser = super::values::capability()
+        )]
         capabilities: Vec<String>,
     },
     /// Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne.

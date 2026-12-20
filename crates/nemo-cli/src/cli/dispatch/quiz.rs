@@ -464,7 +464,8 @@ fn finish_web_quiz(
                 "le serveur de quiz web n'a pas démarré ; la session {session_reference} a été abandonnée"
             )),
             Err(abandon_error) => error.context(format!(
-                "le serveur de quiz web n'a pas démarré ; la session {session_reference} reste ouverte ({abandon_error:#}) : `nemo quiz abandon {session_reference}`"
+                "le serveur de quiz web n'a pas démarré ; la session {session_reference} reste ouverte ({abandon_error:#}) : `{}`",
+                crate::cli::hints::quiz_abandon(session_reference)
             )),
         });
     }
@@ -487,7 +488,8 @@ fn finish_web_quiz(
             )),
             None if completed => model.add_paragraph("Session close."),
             None => model.add_paragraph(format!(
-                "Quiz non terminé : reprends-le avec `nemo quiz resume {session_reference}`."
+                "Quiz non terminé : reprends-le avec `{}`.",
+                crate::cli::hints::quiz_resume(session_reference)
             )),
         };
         crate::cli::output::emit_model_to_stderr(false, &model)?;
