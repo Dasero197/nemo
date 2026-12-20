@@ -3,8 +3,9 @@
 
 use crate::managers::PackageManager;
 use crate::model::{
-    ArchiveFormat, AssetName, BuildStep, Candidate, Feature, GithubRelease, Guidance, Importance,
-    Layout, Locate, Probe, Release, ResourceId, ResourceSpec, Source, SourceBuild,
+    ArchiveFormat, AssetName, BuildStep, Candidate, DirectDownload, Feature, GithubRelease,
+    Guidance, Importance, Layout, Locate, Probe, Release, ResourceId, ResourceSpec, Source,
+    SourceBuild,
 };
 use crate::target::{Abi, Arch, Os, TargetSelector};
 
@@ -473,6 +474,71 @@ const LLAMA_CANDIDATES: &[Candidate] = &[
     LLAMA_GUIDE[2],
 ];
 
+/// Version de DeepFilterNet installée par Nemo. Le modèle DeepFilterNet3 est
+/// embarqué dans l'exécutable. Les assets de la release ne portent pas
+/// d'empreinte GitHub : chacune est épinglée ici, mesurée sur l'asset publié.
+const DEEP_FILTER_VERSION: &str = "0.5.6";
+
+const fn deep_filter_download(
+    target: TargetSelector,
+    url: &'static str,
+    sha256: &'static str,
+    file_name: &'static str,
+) -> Candidate {
+    Candidate {
+        target,
+        source: Source::Download(DirectDownload {
+            url,
+            version: DEEP_FILTER_VERSION,
+            sha256,
+            format: ArchiveFormat::Raw,
+            layout: Layout::Executable { path: "", file_name },
+        }),
+        requires: &[],
+    }
+}
+
+const DEEP_FILTER_GUIDE: [Candidate; 3] = guided_everywhere(
+    "télécharge l'exécutable deep-filter de DeepFilterNet pour ta plateforme et place-le dans le PATH",
+    Some("https://github.com/Rikorose/DeepFilterNet/releases"),
+);
+const DEEP_FILTER_CANDIDATES: &[Candidate] = &[
+    // Binaire musl statique : il fonctionne sur toute distribution x86_64.
+    deep_filter_download(
+        TargetSelector::exact(Os::Linux, Arch::X86_64),
+        "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-x86_64-unknown-linux-musl",
+        "70775e251eee44c0f2451a1e833326cf8bcbbe304d3e7cd12851e6fce72ef7da",
+        "deep-filter",
+    ),
+    deep_filter_download(
+        TargetSelector::exact_abi(Os::Linux, Arch::Aarch64, Abi::Gnu),
+        "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-aarch64-unknown-linux-gnu",
+        "14e02a1c0028f3ca0bdf83b62b3336e56ba0556894ef295a95e8573f06557166",
+        "deep-filter",
+    ),
+    deep_filter_download(
+        TargetSelector::exact(Os::Macos, Arch::X86_64),
+        "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-x86_64-apple-darwin",
+        "d3be84003acb7c23e738ad7f70a158ec779a8d233a82e7fa3e717d112eb5b50f",
+        "deep-filter",
+    ),
+    deep_filter_download(
+        TargetSelector::exact(Os::Macos, Arch::Aarch64),
+        "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-aarch64-apple-darwin",
+        "4601e7f4e4c03e59a4c5b5000216ef3add3e808799cfccd95e14e83ea4611081",
+        "deep-filter",
+    ),
+    deep_filter_download(
+        TargetSelector::exact(Os::Windows, Arch::X86_64),
+        "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-x86_64-pc-windows-msvc.exe",
+        "75e11fa16445f560cb6b021521ddb89e89270d13b83089705d98776f58fd7915",
+        "deep-filter.exe",
+    ),
+    DEEP_FILTER_GUIDE[0],
+    DEEP_FILTER_GUIDE[1],
+    DEEP_FILTER_GUIDE[2],
+];
+
 /// Source de vérité de toutes les ressources externes de Nemo.
 pub const RESOURCE_CATALOG: &[ResourceSpec] = &[
     ResourceSpec {
@@ -492,6 +558,20 @@ pub const RESOURCE_CATALOG: &[ResourceSpec] = &[
         locate: Locate::PATH_ONLY,
         candidates: FFMPEG_CANDIDATES,
         minimum_version: None,
+    },
+    ResourceSpec {
+        id: ResourceId::DeepFilter,
+        feature: Feature::Audio,
+        importance: Importance::Optional,
+        probe: Probe::Executable { name: "deep-filter", args: VERSION_ARG },
+        locate: Locate {
+            override_env: Some("NEMO_DEEP_FILTER_BIN"),
+            sibling: false,
+            user_bin: true,
+            program_files: None,
+        },
+        candidates: DEEP_FILTER_CANDIDATES,
+        minimum_version: Some(DEEP_FILTER_VERSION),
     },
     ResourceSpec {
         id: ResourceId::Poppler,
@@ -684,7 +764,11 @@ mod tests {
         for spec in RESOURCE_CATALOG {
             for candidate in spec.candidates {
                 match candidate.source {
-                    Source::Download(download) => assert!(hex64(download.sha256)),
+                    Source::Download(download) => {
+                        assert!(hex64(download.sha256));
+                        assert!(download.url.starts_with("https://"));
+                        assert!(download.url.contains(download.version));
+                    }
                     Source::Build(build) => {
                         assert!(hex64(build.sha256));
                         assert_eq!(build.commit.len(), 40);

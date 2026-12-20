@@ -60,12 +60,15 @@ impl From<AudioEnhancementArg> for AudioEnhancementPreset {
 pub(crate) enum VoiceEnhancementArg {
     /// RNNoise, par le filtre arnndn de FFmpeg ; réglages dans le Transcribe Set.
     Rnnoise,
+    /// DeepFilterNet3, par l'exécutable deep-filter ; réglages dans le Transcribe Set.
+    DeepFilter,
 }
 
 impl From<VoiceEnhancementArg> for nemo_core::VoiceEnhancementMethod {
     fn from(value: VoiceEnhancementArg) -> Self {
         match value {
             VoiceEnhancementArg::Rnnoise => Self::Rnnoise,
+            VoiceEnhancementArg::DeepFilter => Self::DeepFilter,
         }
     }
 }
@@ -73,9 +76,9 @@ impl From<VoiceEnhancementArg> for nemo_core::VoiceEnhancementMethod {
 /// `nemo audio voice-enhancement` : ressources des débruiteurs vocaux.
 #[derive(Debug, Subcommand)]
 pub(crate) enum VoiceEnhancementCommand {
-    /// Affiche l'état des débruiteurs vocaux et de leurs modèles.
+    /// Affiche l'état des débruiteurs vocaux et de leurs ressources.
     Status,
-    /// Installe les modèles d'un débruiteur vocal (téléchargements épinglés et vérifiés).
+    /// Installe les ressources d'un débruiteur vocal (téléchargements épinglés et vérifiés).
     Install {
         /// Débruiteur à installer.
         #[arg(value_enum)]
@@ -146,7 +149,7 @@ pub(crate) enum AudioCommand {
         #[arg(long, value_enum, value_name = "METHOD", conflicts_with = "noise_sample_seconds")]
         voice_enhancement: Option<VoiceEnhancementArg>,
     },
-    /// Débruiteurs vocaux neuronaux : état et installation de leurs modèles.
+    /// Débruiteurs vocaux neuronaux : état et installation de leurs ressources.
     #[command(name = "voice-enhancement")]
     VoiceEnhancement {
         #[command(subcommand)]

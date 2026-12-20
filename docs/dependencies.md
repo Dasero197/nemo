@@ -16,6 +16,7 @@ quelles ressources Nemo demande selon la configuration (moteur ASR notamment).
 | Fonctionnalité | Ressources | Nécessité |
 |---|---|---|
 | Audio | FFmpeg et FFprobe | Requises |
+| Débruitage vocal | `deep-filter` (DeepFilterNet3) | Optionnel ; servi seulement à la demande explicite `--voice-enhancement deep-filter` |
 | Extraction PDF | Poppler : `pdftotext`, `pdfimages`, `pdftoppm` | Requis |
 | Reconnaissance vocale | Worker faster-whisper ou `whisper-cli` selon le moteur ASR configuré | Le moteur configuré est requis ; l'autre reste optionnel |
 | Modèles de transcription | Catalogue `nemo-asr` (`tiny` à `large-v3`) | Gérés par `nemo config asr local model`, stockés dans le magasin de ressources |
@@ -48,6 +49,7 @@ Les choix actuels :
 | Ressource | Ordre des méthodes |
 |---|---|
 | FFmpeg / FFprobe | Paquet (APT `ffmpeg`, DNF `ffmpeg-free`, Pacman, Homebrew, WinGet `Gyan.FFmpeg`), sinon guide |
+| deep-filter | Téléchargement direct de la release `Rikorose/DeepFilterNet` `v0.5.6`, SHA-256 épinglé par cible (ces assets n'ont pas d'empreinte GitHub) : binaire musl statique sous Linux x86_64, glibc sous Linux ARM64, macOS Intel et Apple Silicon, Windows x86_64 ; sinon guide. Version minimale **0.5.6**. Variable d'override `NEMO_DEEP_FILTER_BIN` |
 | Poppler | Paquet (`poppler-utils`, `poppler`, WinGet `oschwartz10612.Poppler`), sinon guide |
 | Tesseract | Moteur et langues `fra` et `eng` ensemble : APT `tesseract-ocr` `tesseract-ocr-eng` `tesseract-ocr-fra`, DNF `tesseract` `tesseract-langpack-eng` `tesseract-langpack-fra`, Pacman `tesseract` `tesseract-data-eng` `tesseract-data-fra`, Homebrew `tesseract` `tesseract-lang`, WinGet `tesseract-ocr.tesseract` ; sinon guide |
 | Typst | Gestionnaire de paquets d'abord (Pacman, Homebrew sur Apple Silicon, WinGet) ; sinon release GitHub `typst/typst` `v0.15.1` (archives musl sous Linux ; x86_64 et ARM64 sous Windows). Version minimale **0.14.0** : un Typst plus ancien est signalé comme inutilisable (diagnostic `Unhealthy`) et `nemo deps install` installe la release |

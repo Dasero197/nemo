@@ -333,12 +333,15 @@ ne s'applique qu'à la première fenêtre de 30 s.
 
 ### Débruitage vocal
 
-La section facultative `[voice_enhancement.rnnoise]` (`model`, `mix_percent`)
-règle RNNoise quand une transcription le demande avec
-`--voice-enhancement rnnoise`. Elle ne déclenche rien seule. Le set `standard`
-la déclare avec les valeurs par défaut de Nemo (modèle `sh`, mélange de 50 %),
-qu'un set sans cette section reçoit aussi. Détails, installation des modèles et
-mesures : [transcription-quality-pipeline.md](transcription-quality-pipeline.md).
+Les sections facultatives `[voice_enhancement.rnnoise]` (`model`,
+`mix_percent`) et `[voice_enhancement.deep_filter]` (`attenuation_limit_db`,
+`post_filter`) règlent RNNoise et DeepFilterNet3 quand une transcription les
+demande avec `--voice-enhancement rnnoise` ou `--voice-enhancement deep-filter`.
+Elles ne déclenchent rien seules. Le set `standard` les déclare avec les
+valeurs par défaut de Nemo (RNNoise : modèle `sh`, mélange de 50 % ;
+DeepFilterNet3 : atténuation limitée à 6 dB, sans post-filtre), qu'un set sans
+ces sections reçoit aussi. Détails, installation et mesures :
+[transcription-quality-pipeline.md](transcription-quality-pipeline.md).
 
 ## Résolution et workflow
 

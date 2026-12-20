@@ -14,10 +14,14 @@ use std::{
 use nemo_core::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,
     AudioNormalizationResult, AudioStreamInfo, AudioToolchainVersion, CoreError, CoreResult,
-    ExecutionProgress, ProgressCallback, RnnoiseSettings, VoiceEnhancement, VoiceEnhancementTool,
+    DeepFilterSettings, ExecutionProgress, ProgressCallback, RnnoiseSettings, VoiceEnhancement,
+    VoiceEnhancementTool,
 };
 
-use crate::voice_enhancement::{rnnoise_model_version, user_resources_root, verify_rnnoise_model};
+use crate::voice_enhancement::{
+    DEEP_FILTER_SAMPLE_RATE_HZ, deep_filter_arguments, rnnoise_model_version, user_resources_root,
+    verify_deep_filter, verify_rnnoise_model,
+};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -37,13 +41,14 @@ const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 /// préréglage. Il travaille à 48 kHz : le signal y est converti avant le
 /// débruitage, puis ramené à la fréquence de sortie. Le modèle est désigné par
 /// son seul nom de fichier ; FFmpeg s'exécute dans le dossier des modèles, ce
-/// qui évite d'échapper un chemin dans le graphe de filtres.
+/// qui évite d'échapper un chemin dans le graphe de filtres. Un signal déjà
+/// débruité par DeepFilterNet ne reçoit que la fin de chaîne du préréglage.
 fn enhancement_filter_chain(
     preset: AudioEnhancementPreset,
     noise_sample_duration_ms: Option<u64>,
     sample_rate_hz: u32,
     channels: u16,
-    rnnoise: Option<RnnoiseSettings>,
+    voice: VoiceStage,
 ) -> Option<String> {
     let conversion_to = |rate: u32| {
         if channels == 1 {
@@ -57,7 +62,15 @@ fn enhancement_filter_chain(
     let lowpass_hz = 7_600.min(sample_rate_hz.saturating_mul(19) / 40);
     let band = format!("highpass=f=100:p=2,lowpass=f={lowpass_hz}:p=2");
     const LIMITER: &str = "alimiter=limit=0.95:level=false";
-    if let Some(settings) = rnnoise {
+    if voice == VoiceStage::AlreadyDenoised {
+        return match preset {
+            AudioEnhancementPreset::Minimal => None,
+            AudioEnhancementPreset::Speech | AudioEnhancementPreset::LectureRoom => {
+                Some(format!("{},{band},{LIMITER}", conversion_to(sample_rate_hz)))
+            }
+        };
+    }
+    if let VoiceStage::Rnnoise(settings) = voice {
         let denoise = format!(
             "{},arnndn=m={}:mix={:.2},aresample={sample_rate_hz}",
             conversion_to(48_000),
@@ -86,6 +99,43 @@ fn enhancement_filter_chain(
     Some(format!("asendcmd=0.0 afftdn sn start,asendcmd={seconds} afftdn sn stop,{chain}"))
 }
 
+/// Débruitage vocal vu par la chaîne de filtres FFmpeg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VoiceStage {
+    /// Aucun : réduction de bruit `afftdn` du préréglage.
+    Absent,
+    /// RNNoise, dans le graphe de filtres.
+    Rnnoise(RnnoiseSettings),
+    /// Signal déjà débruité hors de FFmpeg (DeepFilterNet).
+    AlreadyDenoised,
+}
+
+/// Dossier de travail retiré à la fin, réussite ou échec.
+struct WorkDirectory(PathBuf);
+
+impl WorkDirectory {
+    fn create(path: PathBuf) -> CoreResult<Self> {
+        fs::create_dir(&path).map_err(|error| {
+            external_error(
+                "deep-filter",
+                "prepare",
+                format!("création du dossier de travail {} : {error}", path.display()),
+            )
+        })?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for WorkDirectory {
+    fn drop(&mut self) {
+        let _remove_result = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Adaptateur audio local fondé sur les binaires système FFmpeg et FFprobe.
 #[derive(Debug, Clone)]
 pub struct FfmpegAudioEngine {
@@ -96,6 +146,8 @@ pub struct FfmpegAudioEngine {
     /// Magasin de ressources des modèles de débruitage vocal ; absent, celui
     /// de l'utilisateur.
     resources_root: Option<PathBuf>,
+    /// Exécutable `deep-filter` imposé ; absent, résolu par `nemo-deps`.
+    deep_filter_program: Option<PathBuf>,
 }
 
 impl Default for FfmpegAudioEngine {
@@ -108,6 +160,7 @@ impl Default for FfmpegAudioEngine {
                 nemo_config::defaults().audio.normalization_timeout_seconds,
             ),
             resources_root: None,
+            deep_filter_program: None,
         }
     }
 }
@@ -133,6 +186,7 @@ impl FfmpegAudioEngine {
             probe_timeout,
             normalization_timeout,
             resources_root: None,
+            deep_filter_program: None,
         }
     }
 
@@ -140,6 +194,13 @@ impl FfmpegAudioEngine {
     #[must_use]
     pub fn with_resources_root(mut self, resources_root: impl Into<PathBuf>) -> Self {
         self.resources_root = Some(resources_root.into());
+        self
+    }
+
+    /// Utilise cet exécutable `deep-filter` au lieu de la résolution de `nemo-deps`.
+    #[must_use]
+    pub fn with_deep_filter_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.deep_filter_program = Some(program.into());
         self
     }
 
@@ -209,6 +270,16 @@ impl FfmpegAudioEngine {
         input_duration_ms: u64,
         progress: &mut ProgressCallback<'_>,
     ) -> CoreResult<()> {
+        if let Some(settings) = options.voice_enhancement.and_then(VoiceEnhancement::deep_filter) {
+            return self.normalize_with_deep_filter(
+                input,
+                temporary_output,
+                options,
+                settings,
+                input_duration_ms,
+                progress,
+            );
+        }
         let rnnoise = options.voice_enhancement.and_then(VoiceEnhancement::rnnoise);
         let mut command = Command::new(&self.ffmpeg_program);
         let (input, temporary_output) = match rnnoise {
@@ -233,42 +304,22 @@ impl FfmpegAudioEngine {
             }
             None => (input.to_path_buf(), temporary_output.to_path_buf()),
         };
-        command
-            .arg("-nostdin")
-            .arg("-hide_banner")
-            .arg("-loglevel")
-            .arg("error")
-            .arg("-progress")
-            .arg("pipe:1")
-            .arg("-nostats")
-            .arg("-y")
-            .arg("-protocol_whitelist")
-            .arg("file,pipe")
-            .arg("-i")
-            .arg(&input)
-            .arg("-map")
-            .arg("0:a:0")
-            .arg("-vn")
-            .arg("-ac")
-            .arg(options.channels.to_string())
-            .arg("-ar")
-            .arg(options.sample_rate_hz.to_string())
-            .arg("-c:a")
-            .arg("pcm_s16le")
-            .arg("-sample_fmt")
-            .arg("s16")
-            .arg("-map_metadata")
-            .arg("-1");
-        if let Some(filter_chain) = enhancement_filter_chain(
+        let voice = rnnoise.map_or(VoiceStage::Absent, VoiceStage::Rnnoise);
+        let filter_chain = enhancement_filter_chain(
             options.enhancement,
             options.noise_sample_duration_ms,
             options.sample_rate_hz,
             options.channels,
-            rnnoise,
-        ) {
-            command.arg("-af").arg(filter_chain);
-        }
-        command.arg("-f").arg("wav").arg(&temporary_output);
+            voice,
+        );
+        conversion_arguments(
+            &mut command,
+            &input,
+            &temporary_output,
+            options.channels,
+            options.sample_rate_hz,
+            filter_chain.as_deref(),
+        );
 
         progress(ExecutionProgress::activity(if rnnoise.is_some() {
             "Démarrage de la normalisation FFmpeg avec débruitage RNNoise"
@@ -285,6 +336,135 @@ impl FfmpegAudioEngine {
         )?;
         Ok(())
     }
+
+    /// DeepFilterNet3 hors de FFmpeg : conversion en 48 kHz, débruitage par
+    /// `deep-filter`, puis fin de chaîne du préréglage et format de sortie.
+    /// Les fichiers intermédiaires restent à côté de la sortie temporaire (un
+    /// cours entier en 48 kHz pèse plusieurs centaines de Mo) et sont retirés
+    /// à la fin, réussite ou échec.
+    fn normalize_with_deep_filter(
+        &self,
+        input: &Path,
+        temporary_output: &Path,
+        options: AudioNormalizationOptions,
+        settings: DeepFilterSettings,
+        input_duration_ms: u64,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<()> {
+        let program =
+            verify_deep_filter(self.deep_filter_program.as_deref(), &self.resources_root()?)?;
+        let work = WorkDirectory::create(temporary_output.with_extension("deepfilter"))?;
+        let source = work.path().join("source.wav");
+        let denoised_directory = work.path().join("denoised");
+
+        progress(ExecutionProgress::activity("Conversion en 48 kHz pour DeepFilterNet3"));
+        let mut command = Command::new(&self.ffmpeg_program);
+        conversion_arguments(
+            &mut command,
+            input,
+            &source,
+            options.channels,
+            DEEP_FILTER_SAMPLE_RATE_HZ,
+            None,
+        );
+        run_command_with_progress(
+            command,
+            self.normalization_timeout,
+            "ffmpeg",
+            "deep_filter_input",
+            input_duration_ms,
+            progress,
+        )?;
+
+        progress(ExecutionProgress::activity("Débruitage DeepFilterNet3"));
+        let mut command = Command::new(&program.program);
+        command
+            .args(deep_filter_arguments(settings))
+            .arg("-o")
+            .arg(&denoised_directory)
+            .arg(&source);
+        run_command_with_activity(
+            command,
+            self.normalization_timeout,
+            "deep-filter",
+            "denoise",
+            progress,
+        )?;
+        // `deep-filter` écrit le fichier débruité sous le même nom dans le dossier de sortie.
+        let denoised = denoised_directory.join("source.wav");
+        validate_regular_file(&denoised, "deep_filter_output")?;
+
+        progress(ExecutionProgress::activity(
+            "Démarrage de la fin de chaîne FFmpeg après DeepFilterNet3",
+        ));
+        let filter_chain = enhancement_filter_chain(
+            options.enhancement,
+            None,
+            options.sample_rate_hz,
+            options.channels,
+            VoiceStage::AlreadyDenoised,
+        );
+        let mut command = Command::new(&self.ffmpeg_program);
+        conversion_arguments(
+            &mut command,
+            &denoised,
+            temporary_output,
+            options.channels,
+            options.sample_rate_hz,
+            filter_chain.as_deref(),
+        );
+        run_command_with_progress(
+            command,
+            self.normalization_timeout,
+            "ffmpeg",
+            "normalize",
+            input_duration_ms,
+            progress,
+        )?;
+        Ok(())
+    }
+}
+
+/// Arguments FFmpeg communs : premier flux audio, WAV PCM 16 bits signé à la
+/// fréquence et au nombre de canaux demandés, sans métadonnées.
+fn conversion_arguments(
+    command: &mut Command,
+    input: &Path,
+    output: &Path,
+    channels: u16,
+    sample_rate_hz: u32,
+    filter_chain: Option<&str>,
+) {
+    command
+        .arg("-nostdin")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-progress")
+        .arg("pipe:1")
+        .arg("-nostats")
+        .arg("-y")
+        .arg("-protocol_whitelist")
+        .arg("file,pipe")
+        .arg("-i")
+        .arg(input)
+        .arg("-map")
+        .arg("0:a:0")
+        .arg("-vn")
+        .arg("-ac")
+        .arg(channels.to_string())
+        .arg("-ar")
+        .arg(sample_rate_hz.to_string())
+        .arg("-c:a")
+        .arg("pcm_s16le")
+        .arg("-sample_fmt")
+        .arg("s16")
+        .arg("-map_metadata")
+        .arg("-1");
+    if let Some(filter_chain) = filter_chain {
+        command.arg("-af").arg(filter_chain);
+    }
+    command.arg("-f").arg("wav").arg(output);
 }
 
 impl AudioEngine for FfmpegAudioEngine {
@@ -363,6 +543,20 @@ impl AudioEngine for FfmpegAudioEngine {
                 Ok(VoiceEnhancementTool {
                     name: "rnnoise (ffmpeg arnndn)".to_owned(),
                     version: rnnoise_model_version(settings.model),
+                })
+            }
+            VoiceEnhancement::DeepFilter(_) => {
+                progress(ExecutionProgress::activity(
+                    "Vérification de deep-filter (DeepFilterNet3)",
+                ));
+                let program = verify_deep_filter(
+                    self.deep_filter_program.as_deref(),
+                    &self.resources_root()?,
+                )?;
+                progress(ExecutionProgress::activity("Débruitage DeepFilterNet3 prêt"));
+                Ok(VoiceEnhancementTool {
+                    name: "deepfilternet3 (deep-filter)".to_owned(),
+                    version: program.provenance(),
                 })
             }
         }
@@ -1042,7 +1236,9 @@ mod tests {
 
     use nemo_core::{AudioEngine, AudioEnhancementPreset, AudioNormalizationOptions};
 
-    use super::{FfmpegAudioEngine, parse_duration_ms, parse_ffmpeg_progress, parse_probe_output};
+    use super::{
+        FfmpegAudioEngine, VoiceStage, parse_duration_ms, parse_ffmpeg_progress, parse_probe_output,
+    };
 
     const INPUT_PROBE: &str = r#"{
         "streams": [{
@@ -1094,7 +1290,8 @@ mod tests {
     #[test]
     fn enhancement_presets_have_distinct_safe_filter_chains() {
         use AudioEnhancementPreset::{LectureRoom, Minimal, Speech};
-        let chain = |preset| super::enhancement_filter_chain(preset, None, 16_000, 1, None);
+        let chain =
+            |preset| super::enhancement_filter_chain(preset, None, 16_000, 1, VoiceStage::Absent);
         assert_eq!(chain(Minimal), None);
         for preset in [Speech, LectureRoom] {
             let filters = chain(preset).unwrap_or_default();
@@ -1116,7 +1313,8 @@ mod tests {
     #[test]
     fn rnnoise_replaces_afftdn_at_48_khz_and_keeps_the_band_of_the_preset() {
         use nemo_core::{RnnoiseModel, RnnoiseSettings};
-        let rnnoise = Some(RnnoiseSettings { model: RnnoiseModel::Sh, mix_percent: 50 });
+        let rnnoise =
+            VoiceStage::Rnnoise(RnnoiseSettings { model: RnnoiseModel::Sh, mix_percent: 50 });
         let chain = |preset| super::enhancement_filter_chain(preset, None, 16_000, 1, rnnoise);
         let denoise = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,\
                        arnndn=m=sh.rnnn:mix=0.50,aresample=16000";
@@ -1139,7 +1337,7 @@ mod tests {
             None,
             16_000,
             1,
-            Some(RnnoiseSettings { model: RnnoiseModel::Std, mix_percent: 100 }),
+            VoiceStage::Rnnoise(RnnoiseSettings { model: RnnoiseModel::Std, mix_percent: 100 }),
         )
         .unwrap_or_default();
         assert!(full.contains("arnndn=m=std.rnnn:mix=1.00"));
@@ -1191,10 +1389,225 @@ mod tests {
     }
 
     #[test]
+    fn after_deep_filter_only_the_end_of_the_preset_chain_remains() {
+        let chain = |preset| {
+            super::enhancement_filter_chain(preset, None, 16_000, 1, VoiceStage::AlreadyDenoised)
+        };
+        for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
+            assert_eq!(
+                chain(preset).as_deref(),
+                Some(
+                    "aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono,\
+                     highpass=f=100:p=2,lowpass=f=7600:p=2,alimiter=limit=0.95:level=false"
+                )
+            );
+        }
+        // Minimal : la conversion de format suffit.
+        assert_eq!(chain(AudioEnhancementPreset::Minimal), None);
+    }
+
+    #[test]
+    fn deep_filter_arguments_compensate_the_delay_and_always_state_the_limit() {
+        use nemo_core::DeepFilterSettings;
+        assert_eq!(
+            crate::voice_enhancement::deep_filter_arguments(DeepFilterSettings::default()),
+            ["-D", "-a", "6"]
+        );
+        assert_eq!(
+            crate::voice_enhancement::deep_filter_arguments(DeepFilterSettings {
+                attenuation_limit_db: 100,
+                post_filter: true,
+            }),
+            ["-D", "-a", "100", "--pf"]
+        );
+    }
+
+    /// Faux `deep-filter` : version annoncée, journal des arguments, copie du
+    /// fichier d'entrée sous le même nom dans le dossier `-o`.
+    fn fake_deep_filter(
+        path: &Path,
+        version: &str,
+        log: &Path,
+        exit_code: u8,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        write_executable(
+            path,
+            &format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = \"--version\" ]; then echo '{version}'; exit 0; fi\n\
+                 echo \"$*\" >> '{log}'\n\
+                 if [ {exit_code} -ne 0 ]; then echo 'échec du débruitage' >&2; exit {exit_code}; fi\n\
+                 out=''; previous=''\n\
+                 for argument do\n\
+                   if [ \"$previous\" = '-o' ]; then out=\"$argument\"; fi\n\
+                   previous=\"$argument\"; last=\"$argument\"\n\
+                 done\n\
+                 mkdir -p \"$out\" && cp \"$last\" \"$out/$(basename \"$last\")\"\n",
+                log = log.display()
+            ),
+        )
+    }
+
+    fn deep_filter_engine(
+        dir: &Path,
+        deep_filter: &Path,
+    ) -> Result<(FfmpegAudioEngine, std::path::PathBuf), Box<dyn std::error::Error>> {
+        let ffprobe = dir.join("fake-ffprobe");
+        let ffmpeg = dir.join("fake-ffmpeg");
+        let ffmpeg_log = dir.join("ffmpeg.log");
+        write_executable(
+            &ffprobe,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo 'ffprobe version test'; else cat <<'JSON'\n{OUTPUT_PROBE}\nJSON\nfi\n"
+            ),
+        )?;
+        write_executable(
+            &ffmpeg,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nfor last do :; done\nprintf 'out_time_us=6250000\\nprogress=continue\\n'\nprintf 'RIFF0000WAVE' > \"$last\"\n",
+                ffmpeg_log.display()
+            ),
+        )?;
+        let engine = FfmpegAudioEngine::with_programs(
+            ffmpeg.into_os_string(),
+            ffprobe.into_os_string(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .with_resources_root(dir.join("resources"))
+        .with_deep_filter_program(deep_filter);
+        Ok((engine, ffmpeg_log))
+    }
+
+    #[test]
+    fn deep_filter_runs_between_a_48_khz_conversion_and_the_end_of_the_chain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{DeepFilterSettings, VoiceEnhancement};
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("cours.m4a");
+        fs::write(&source, b"source-audio-original")?;
+        let deep_filter = dir.path().join("deep-filter");
+        let deep_filter_log = dir.path().join("deep-filter.log");
+        fake_deep_filter(&deep_filter, "deep_filter 0.5.6", &deep_filter_log, 0)?;
+        let (engine, ffmpeg_log) = deep_filter_engine(dir.path(), &deep_filter)?;
+        let options = AudioNormalizationOptions {
+            enhancement: AudioEnhancementPreset::LectureRoom,
+            voice_enhancement: Some(VoiceEnhancement::DeepFilter(DeepFilterSettings::default())),
+            ..AudioNormalizationOptions::default()
+        };
+
+        let output = dir.path().join("normalized.wav");
+        engine.normalize(&source, &output, options)?;
+
+        assert_eq!(fs::read(&output)?, b"RIFF0000WAVE");
+        assert_eq!(fs::read(&source)?, b"source-audio-original");
+        let ffmpeg_calls = fs::read_to_string(&ffmpeg_log)?;
+        let ffmpeg_calls = ffmpeg_calls.lines().collect::<Vec<_>>();
+        assert_eq!(ffmpeg_calls.len(), 2, "{ffmpeg_calls:?}");
+        let (to_48k, end) = (ffmpeg_calls[0], ffmpeg_calls[1]);
+        assert!(to_48k.contains("-ar 48000") && !to_48k.contains("-af"), "{to_48k}");
+        assert!(to_48k.ends_with("/source.wav"), "{to_48k}");
+        assert!(end.contains("/denoised/source.wav -map"), "{end}");
+        assert!(end.contains("-ar 16000"), "{end}");
+        assert!(end.contains(
+            "-af aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono,highpass"
+        ));
+        assert!(!end.contains("afftdn") && !end.contains("arnndn"), "{end}");
+        let deep_filter_call = fs::read_to_string(&deep_filter_log)?;
+        assert!(deep_filter_call.starts_with("-D -a 6 -o "), "{deep_filter_call}");
+        assert!(deep_filter_call.trim_end().ends_with("/source.wav"), "{deep_filter_call}");
+        // Fichiers intermédiaires et sortie temporaire retirés.
+        let leftovers = fs::read_dir(dir.path())?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".nemo-audio-"))
+            .collect::<Vec<_>>();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failing_deep_filter_stops_the_normalization_and_leaves_nothing_behind()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{DeepFilterSettings, VoiceEnhancement};
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("cours.m4a");
+        fs::write(&source, b"source-audio-original")?;
+        let deep_filter = dir.path().join("deep-filter");
+        fake_deep_filter(&deep_filter, "deep_filter 0.5.6", &dir.path().join("df.log"), 3)?;
+        let (engine, _ffmpeg_log) = deep_filter_engine(dir.path(), &deep_filter)?;
+        let options = AudioNormalizationOptions {
+            voice_enhancement: Some(VoiceEnhancement::DeepFilter(DeepFilterSettings::default())),
+            ..AudioNormalizationOptions::default()
+        };
+        let output = dir.path().join("normalized.wav");
+        let error = engine
+            .normalize(&source, &output, options)
+            .err()
+            .ok_or("l'échec de deep-filter doit arrêter la normalisation")?;
+        assert!(error.to_string().contains("deep-filter"), "{error}");
+        assert!(!output.exists());
+        let leftovers = fs::read_dir(dir.path())?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".nemo-audio-"))
+            .collect::<Vec<_>>();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn deep_filter_check_requires_a_recent_enough_program_and_traces_its_digest()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{DeepFilterSettings, VoiceEnhancement};
+        let dir = tempfile::tempdir()?;
+        let enhancement = VoiceEnhancement::DeepFilter(DeepFilterSettings::default());
+        let mut no_progress = |_event: nemo_core::ExecutionProgress| {};
+        let log = dir.path().join("df.log");
+
+        let missing = dir.path().join("absent").join("deep-filter");
+        let (engine, _log) = deep_filter_engine(dir.path(), &missing)?;
+        let error = engine
+            .check_voice_enhancement(enhancement, &mut no_progress)
+            .err()
+            .ok_or("un deep-filter absent doit être refusé")?;
+        assert!(
+            error.to_string().contains(crate::voice_enhancement::DEEP_FILTER_INSTALL_COMMAND),
+            "{error}"
+        );
+
+        let old = dir.path().join("deep-filter-ancien");
+        fake_deep_filter(&old, "deep_filter 0.5.5", &log, 0)?;
+        let (engine, _log) = deep_filter_engine(dir.path(), &old)?;
+        let error = engine
+            .check_voice_enhancement(enhancement, &mut no_progress)
+            .err()
+            .ok_or("un deep-filter trop ancien doit être refusé")?;
+        assert!(error.to_string().contains("0.5.6"), "{error}");
+
+        let current = dir.path().join("deep-filter");
+        fake_deep_filter(&current, "deep_filter 0.5.6", &log, 0)?;
+        let (engine, _log) = deep_filter_engine(dir.path(), &current)?;
+        let tool = engine.check_voice_enhancement(enhancement, &mut no_progress)?;
+        assert_eq!(tool.name, "deepfilternet3 (deep-filter)");
+        let digest = nemo_deps::integrity::hash_file(
+            &current,
+            nemo_deps::integrity::DigestAlgorithm::Sha256,
+        )?;
+        assert_eq!(tool.version, format!("deep_filter 0.5.6 sha256:{digest}"));
+        Ok(())
+    }
+
+    #[test]
     fn the_lowpass_stays_below_nyquist_for_any_output_rate() {
-        let filters =
-            super::enhancement_filter_chain(AudioEnhancementPreset::Speech, None, 8_000, 2, None)
-                .unwrap_or_default();
+        let filters = super::enhancement_filter_chain(
+            AudioEnhancementPreset::Speech,
+            None,
+            8_000,
+            2,
+            VoiceStage::Absent,
+        )
+        .unwrap_or_default();
         assert!(filters.starts_with("aresample=8000,highpass"));
         assert!(filters.contains("lowpass=f=3800:"));
     }
@@ -1207,13 +1620,18 @@ mod tests {
         // mesure du bruit n'est pas oubliée par le profil Lecture Room.
         for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
             for duration_ms in [5_000_u64, 10_000, 15_000, 20_000] {
-                let filters =
-                    super::enhancement_filter_chain(preset, Some(duration_ms), 16_000, 1, None)
-                        .ok_or_else(|| {
-                            std::io::Error::other(
-                                "un profil avec amélioration doit produire une chaîne de filtres",
-                            )
-                        })?;
+                let filters = super::enhancement_filter_chain(
+                    preset,
+                    Some(duration_ms),
+                    16_000,
+                    1,
+                    VoiceStage::Absent,
+                )
+                .ok_or_else(|| {
+                    std::io::Error::other(
+                        "un profil avec amélioration doit produire une chaîne de filtres",
+                    )
+                })?;
                 let expected_stop =
                     format!("asendcmd={:.3} afftdn sn stop", duration_ms as f64 / 1_000.0);
 
@@ -1234,7 +1652,7 @@ mod tests {
                 Some(10_000),
                 16_000,
                 1,
-                None
+                VoiceStage::Absent
             ),
             None
         );
@@ -1242,12 +1660,13 @@ mod tests {
         // Sans échantillon, les profils restent utilisables avec leur chaîne
         // statique et ne doivent pas tenter d'apprendre un profil inexistant.
         for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
-            let filters = super::enhancement_filter_chain(preset, None, 16_000, 1, None)
-                .ok_or_else(|| {
-                    std::io::Error::other(
-                        "un profil avec amélioration doit produire une chaîne de filtres",
-                    )
-                })?;
+            let filters =
+                super::enhancement_filter_chain(preset, None, 16_000, 1, VoiceStage::Absent)
+                    .ok_or_else(|| {
+                        std::io::Error::other(
+                            "un profil avec amélioration doit produire une chaîne de filtres",
+                        )
+                    })?;
             assert!(!filters.contains("asendcmd"));
             assert!(filters.contains("afftdn"));
         }

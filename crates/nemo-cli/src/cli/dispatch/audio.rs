@@ -345,6 +345,11 @@ fn describe_voice_enhancement(enhancement: nemo_core::VoiceEnhancement) -> Strin
             settings.model.as_str(),
             settings.mix_percent
         ),
+        nemo_core::VoiceEnhancement::DeepFilter(settings) => format!(
+            "DeepFilterNet3, atténuation limitée à {} dB{}",
+            settings.attenuation_limit_db,
+            if settings.post_filter { ", post-filtre" } else { "" }
+        ),
     }
 }
 

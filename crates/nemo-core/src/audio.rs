@@ -48,6 +48,8 @@ pub struct AudioNormalizationOptions {
 pub enum VoiceEnhancementMethod {
     /// RNNoise, par le filtre `arnndn` de FFmpeg.
     Rnnoise,
+    /// DeepFilterNet3, par l'exécutable `deep-filter`.
+    DeepFilter,
 }
 
 impl VoiceEnhancementMethod {
@@ -55,6 +57,7 @@ impl VoiceEnhancementMethod {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Rnnoise => "rnnoise",
+            Self::DeepFilter => "deep_filter",
         }
     }
 }
@@ -70,6 +73,7 @@ impl std::fmt::Display for VoiceEnhancementMethod {
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum VoiceEnhancement {
     Rnnoise(RnnoiseSettings),
+    DeepFilter(DeepFilterSettings),
 }
 
 impl VoiceEnhancement {
@@ -77,6 +81,7 @@ impl VoiceEnhancement {
     pub const fn method(self) -> VoiceEnhancementMethod {
         match self {
             Self::Rnnoise(_) => VoiceEnhancementMethod::Rnnoise,
+            Self::DeepFilter(_) => VoiceEnhancementMethod::DeepFilter,
         }
     }
 
@@ -85,6 +90,16 @@ impl VoiceEnhancement {
     pub const fn rnnoise(self) -> Option<RnnoiseSettings> {
         match self {
             Self::Rnnoise(settings) => Some(settings),
+            Self::DeepFilter(_) => None,
+        }
+    }
+
+    /// Réglages DeepFilterNet, si c'est la méthode demandée.
+    #[must_use]
+    pub const fn deep_filter(self) -> Option<DeepFilterSettings> {
+        match self {
+            Self::DeepFilter(settings) => Some(settings),
+            Self::Rnnoise(_) => None,
         }
     }
 
@@ -92,6 +107,7 @@ impl VoiceEnhancement {
     pub fn validate(self) -> CoreResult<Self> {
         match self {
             Self::Rnnoise(settings) => settings.validate().map(Self::Rnnoise),
+            Self::DeepFilter(settings) => settings.validate().map(Self::DeepFilter),
         }
     }
 }
@@ -161,6 +177,38 @@ impl RnnoiseSettings {
         if !(1..=100).contains(&self.mix_percent) {
             return Err(crate::CoreError::Conflict(
                 "le mélange RNNoise doit être compris entre 1 et 100 %".to_owned(),
+            ));
+        }
+        Ok(self)
+    }
+}
+
+/// Réglages de DeepFilterNet3. La limite d'atténuation mélange la sortie au
+/// signal d'origine : le bruit n'est jamais réduit de plus de ce nombre de
+/// décibels, ce qui épargne à Whisper les artefacts d'un débruitage complet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeepFilterSettings {
+    /// Réduction maximale du bruit, de 1 à 100 dB (100 : sans limite).
+    pub attenuation_limit_db: u8,
+    /// Post-filtre de DeepFilterNet, qui atténue davantage les trames bruitées.
+    #[serde(default)]
+    pub post_filter: bool,
+}
+
+impl Default for DeepFilterSettings {
+    /// Réglage doux retenu par les mesures (docs/asr-benchmarks.md).
+    fn default() -> Self {
+        Self { attenuation_limit_db: 6, post_filter: false }
+    }
+}
+
+impl DeepFilterSettings {
+    pub fn validate(self) -> CoreResult<Self> {
+        if !(1..=100).contains(&self.attenuation_limit_db) {
+            return Err(crate::CoreError::Conflict(
+                "la limite d'atténuation de DeepFilterNet doit être comprise entre 1 et 100 dB"
+                    .to_owned(),
             ));
         }
         Ok(self)
@@ -346,7 +394,8 @@ mod tests {
 
     use super::{
         AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
-        AudioStreamInfo, AudioToolchainVersion, RnnoiseModel, RnnoiseSettings, VoiceEnhancement,
+        AudioStreamInfo, AudioToolchainVersion, DeepFilterSettings, RnnoiseModel, RnnoiseSettings,
+        VoiceEnhancement,
     };
     use crate::{CoreResult, ExecutionProgress};
 
@@ -475,6 +524,23 @@ mod tests {
         let back: AudioNormalizationOptions = serde_json::from_value(json)?;
         assert_eq!(back, options);
         assert!(options.validate().is_ok());
+
+        let deep_filter = AudioNormalizationOptions {
+            voice_enhancement: Some(VoiceEnhancement::DeepFilter(DeepFilterSettings::default())),
+            ..default
+        };
+        let json = serde_json::to_value(deep_filter)?;
+        assert_eq!(
+            json["voice_enhancement"],
+            serde_json::json!({
+                "method": "deep_filter",
+                "attenuation_limit_db": 6,
+                "post_filter": false
+            })
+        );
+        let back: AudioNormalizationOptions = serde_json::from_value(json)?;
+        assert_eq!(back, deep_filter);
+        assert!(deep_filter.validate().is_ok());
         Ok(())
     }
 
@@ -490,12 +556,27 @@ mod tests {
             };
             assert!(options.validate().is_err());
         }
-        let both = AudioNormalizationOptions {
-            noise_sample_duration_ms: Some(10_000),
-            voice_enhancement: Some(VoiceEnhancement::Rnnoise(RnnoiseSettings::default())),
-            ..AudioNormalizationOptions::default()
-        };
-        assert!(both.validate().is_err());
+        for attenuation_limit_db in [0, 101] {
+            let options = AudioNormalizationOptions {
+                voice_enhancement: Some(VoiceEnhancement::DeepFilter(DeepFilterSettings {
+                    attenuation_limit_db,
+                    post_filter: false,
+                })),
+                ..AudioNormalizationOptions::default()
+            };
+            assert!(options.validate().is_err());
+        }
+        for enhancement in [
+            VoiceEnhancement::Rnnoise(RnnoiseSettings::default()),
+            VoiceEnhancement::DeepFilter(DeepFilterSettings::default()),
+        ] {
+            let both = AudioNormalizationOptions {
+                noise_sample_duration_ms: Some(10_000),
+                voice_enhancement: Some(enhancement),
+                ..AudioNormalizationOptions::default()
+            };
+            assert!(both.validate().is_err());
+        }
     }
 
     #[test]

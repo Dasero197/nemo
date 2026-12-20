@@ -106,10 +106,11 @@ Aucun débruiteur neuronal n'est appliqué par défaut. Whisper est entraîné s
 de l'audio bruité ; les artefacts du débruitage le gênent davantage que le
 bruit de salle. Sur la voix lointaine du professeur, le levier mesuré reste la
 taille du modèle : medium transcrit des passages entiers que small et tous
-les débruiteurs perdent. RNNoise est disponible sur demande explicite
-(`--voice-enhancement rnnoise`), avec par défaut le réglage doux mesuré ici
-(modèle `sh`, moitié d'original), pour les audios de qualité moyenne où
-l'écoute le justifie ; voir
+les débruiteurs perdent. RNNoise et DeepFilterNet3 sont disponibles sur
+demande explicite (`--voice-enhancement rnnoise` ou `deep-filter`), avec par
+défaut les réglages doux mesurés ici (RNNoise `sh` à moitié d'original,
+DeepFilterNet3 limité à 6 dB), pour les audios de qualité moyenne où l'écoute
+le justifie ; voir
 [transcription-quality-pipeline.md](transcription-quality-pipeline.md).
 
 ## Limites de qualité
