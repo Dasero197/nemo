@@ -16,6 +16,7 @@ Nouveau ? Lis le [README](../README.md) (5 minutes), puis le
 - [Révisions de transcription](./transcription-revisions.md)
 - [Qualité et résilience des transcriptions audio](./transcription-quality-pipeline.md)
 - [Fournisseurs IA](./llm-providers.md)
+- [Fournisseurs IA, un par un : accès, découverte, quotas](./ai-provider-guides.md)
 - [Compaction des sources avant le Digest](./source-compaction.md)
 - [Revue humaine interactive (`nemo iter`)](./review-iterations.md)
 - [Taxonomie des topics](./topics.md)

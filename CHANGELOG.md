@@ -25,6 +25,14 @@
   historique est inchangé.
 - `nemo deps tools install <outil>…` installe les outils nommés (par exemple
   `tesseract typst`), à côté de `--needed` et `--all`.
+- `nemo doctor` diagnostique les fournisseurs IA sans rien leur envoyer : profil
+  retenu pour chaque capacité, clé lisible pour chaque connexion et chaque profil
+  (trousseau ou variable, jamais affichée), fenêtre de contexte et sortie maximale
+  connues, quotas renseignés ou page du fournisseur où les lire. Chaque
+  avertissement donne la commande qui le corrige.
+- Documentation : [Fournisseurs IA, un par un](docs/ai-provider-guides.md), le mode
+  d'emploi de chaque type (accès, ce que Nemo découvre seul, ce qu'il reste à
+  renseigner, coût d'un test).
 - `nemo config providers refresh` fait le point sur les profils, à la demande :
   relit la liste des modèles de chaque compte, teste les modèles configurés (coût
   annoncé et confirmé ; `--no-probe` pour s'en passer), puis propose de compléter

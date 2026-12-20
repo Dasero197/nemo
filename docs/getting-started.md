@@ -217,7 +217,8 @@ récupère sans relancer la transcription. Détails :
 
 ## 6. Générer un digest IA
 
-> **Il faut un fournisseur IA.** Voir [Fournisseurs IA](./llm-providers.md).
+> **Il faut un fournisseur IA.** `nemo setup --section ai` en configure un pas à
+> pas ; [Fournisseurs IA, un par un](./ai-provider-guides.md) compare les six types.
 > Avec un fournisseur distant, les sources envoyées quittent ta machine ; un
 > fournisseur local (Ollama, llama.cpp) l'évite.
 
@@ -374,6 +375,9 @@ Détails : [Import et export](./import-export.md).
   `nemo context use <ref>` ou une référence explicite.
 - **« le cours est terminé / archivé »** : `nemo course reopen <cours>`.
 - **Un traitement a échoué** : `nemo jobs list`, puis `nemo jobs retry <job>`.
+- **L'IA ne répond pas** : `nemo doctor` dit ce qui manque (clé, fenêtre,
+  profil par défaut, quotas), sans rien envoyer ; `nemo config providers test
+  <profil>` vérifie ensuite le modèle, coût annoncé avant l'envoi.
 - **Une option oubliée** : `nemo <commande> --help` ou la
   [référence CLI](./cli-reference.md).
 - **Perdu** : `nemo guide aide` rappelle les commandes à taper dans le doute.

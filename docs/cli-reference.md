@@ -450,6 +450,12 @@ la plateforme : un outil optionnel n'est pas une erreur
 bloquante, et les prérequis de build ne sont affichés que lorsqu'ils sont
 nécessaires. Pour installer les éléments manquants, utilise
 `nemo deps tools install --needed` ou `--all` après avoir consulté le plan.
+Les fournisseurs IA sont diagnostiqués sans aucun appel réseau : profil retenu
+pour chaque capacité (`ai_defaults`), clé de chaque connexion
+(`ai_connection_<id>`), puis pour chaque profil sa clé, sa fenêtre de contexte, sa
+sortie maximale et ses quotas (`ai_profile_<id>`). Ces contrôles ne sont jamais
+bloquants ; `nemo config providers test <profil>` vérifie un modèle en ligne, coût
+annoncé avant l'envoi.
 
 ## `nemo deps`
 
