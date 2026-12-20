@@ -114,6 +114,58 @@ un autre profil. En cas de nouvelle passe, la normalisation repart de
 l'original. En mode JSON ou `--no-interactive`, Nemo utilise directement le
 profil explicitement fourni ou le défaut configuré.
 
+## Débruitage vocal neuronal, sur demande
+
+Un débruiteur neuronal n'est appliqué que si la commande le demande avec
+`--voice-enhancement`, sur `nemo audio normalize` comme sur `nemo transcribe`.
+Sans cette option, la chaîne reste celle du profil, et la transcription est
+identique à celle d'une installation sans débruiteur. Les mesures de
+[asr-benchmarks.md](asr-benchmarks.md) expliquent ce choix : à pleine force,
+ces débruiteurs gênent Whisper sur la voix lointaine d'un cours en salle ; en
+version douce, ils peuvent aider sur un audio de qualité moyenne, rarement sur
+un audio médiocre. C'est à l'utilisateur d'en juger après écoute.
+
+RNNoise passe par le filtre `arnndn` de FFmpeg (FFmpeg 4.3 ou plus récent). Il
+remplace la réduction de bruit `afftdn` du profil, au même endroit de la
+chaîne. FFmpeg passe d'abord en 48 kHz, fréquence de travail de RNNoise, puis
+`arnndn` débruite et le signal revient en 16 kHz mono. Les filtres de bande
+et le limiteur du profil `speech` ou `lecture-room` s'appliquent ensuite ;
+`minimal` n'ajoute que le débruitage. Les modèles RNNoise s'installent une
+fois :
+
+```bash
+nemo audio voice-enhancement install rnnoise
+nemo audio voice-enhancement status
+nemo transcribe RESOURCE --enhance lecture-room --voice-enhancement rnnoise
+```
+
+Les six modèles du dépôt `richardpl/arnndn-models` sont épinglés à une
+révision et à leur SHA-256. Ils sont rangés dans le magasin de ressources de
+Nemo (`audio-models/rnnoise/<révision>/`), avec un `NOTICE.txt` qui indique
+leur provenance et leur licence. Les réglages viennent du Transcribe Set :
+
+```toml
+[voice_enhancement.rnnoise]
+model = "sh"       # std, sh, bd, cb, lq ou mp
+mix_percent = 50   # part du signal débruité, de 1 à 100
+```
+
+Sans section dans le set, Nemo applique ces mêmes valeurs. Ce sont les
+réglages doux qui ont évité les défauts de la pleine force dans les mesures.
+Le débruitage vocal ne se combine pas avec un préambule de bruit : RNNoise
+n'en a pas besoin, et la commande refuse les deux options ensemble.
+
+Le débruitage est vérifié avant toute normalisation : filtre `arnndn` présent
+dans FFmpeg, modèle installé et intact. Si l'un manque, la commande s'arrête,
+sans job ni repli silencieux sur `afftdn`, et donne la commande d'installation.
+La méthode, ses réglages et la version exacte du modèle (révision et SHA-256)
+sont enregistrés dans les options du run et dans `normalization.json`. Une
+normalisation est donc réutilisée seulement avec le même débruiteur et les
+mêmes réglages. Les normalisations sans débruiteur gardent leurs options
+d'origine et restent réutilisables. `nemo doctor` ne signale le débruiteur que
+s'il est installé, et `nemo deps verify` renvoie vers la commande
+d'installation quand un modèle est altéré.
+
 ## Qualité et récupération ASR
 
 Le parseur Whisper conserve les segments dont le texte et les timestamps sont

@@ -36,6 +36,143 @@ pub struct AudioNormalizationOptions {
     /// Valeurs prises en charge : 5, 10, 15 ou 20 secondes.
     #[serde(default)]
     pub noise_sample_duration_ms: Option<u64>,
+    /// Débruitage vocal neuronal, appliqué seulement à la demande explicite de
+    /// l'utilisateur. Il remplace la réduction de bruit `afftdn` du préréglage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_enhancement: Option<VoiceEnhancement>,
+}
+
+/// Débruiteur vocal neuronal demandé pour une normalisation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceEnhancementMethod {
+    /// RNNoise, par le filtre `arnndn` de FFmpeg.
+    Rnnoise,
+}
+
+impl VoiceEnhancementMethod {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rnnoise => "rnnoise",
+        }
+    }
+}
+
+impl std::fmt::Display for VoiceEnhancementMethod {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Débruitage vocal neuronal et ses réglages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum VoiceEnhancement {
+    Rnnoise(RnnoiseSettings),
+}
+
+impl VoiceEnhancement {
+    #[must_use]
+    pub const fn method(self) -> VoiceEnhancementMethod {
+        match self {
+            Self::Rnnoise(_) => VoiceEnhancementMethod::Rnnoise,
+        }
+    }
+
+    /// Réglages RNNoise, si c'est la méthode demandée.
+    #[must_use]
+    pub const fn rnnoise(self) -> Option<RnnoiseSettings> {
+        match self {
+            Self::Rnnoise(settings) => Some(settings),
+        }
+    }
+
+    /// Vérifie les réglages avant de les transmettre à l'adaptateur audio.
+    pub fn validate(self) -> CoreResult<Self> {
+        match self {
+            Self::Rnnoise(settings) => settings.validate().map(Self::Rnnoise),
+        }
+    }
+}
+
+/// Modèle RNNoise. `std` est le modèle d'origine de Xiph ; les autres ont été
+/// entraînés par Gregor Richards sur d'autres couples voix/bruit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RnnoiseModel {
+    Std,
+    Sh,
+    Bd,
+    Cb,
+    Lq,
+    Mp,
+}
+
+impl RnnoiseModel {
+    pub const ALL: [Self; 6] = [Self::Std, Self::Sh, Self::Bd, Self::Cb, Self::Lq, Self::Mp];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Std => "std",
+            Self::Sh => "sh",
+            Self::Bd => "bd",
+            Self::Cb => "cb",
+            Self::Lq => "lq",
+            Self::Mp => "mp",
+        }
+    }
+
+    /// Nom du fichier de modèle lu par `arnndn`.
+    #[must_use]
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::Std => "std.rnnn",
+            Self::Sh => "sh.rnnn",
+            Self::Bd => "bd.rnnn",
+            Self::Cb => "cb.rnnn",
+            Self::Lq => "lq.rnnn",
+            Self::Mp => "mp.rnnn",
+        }
+    }
+}
+
+/// Réglages de RNNoise. Le mélange garde une part du signal d'origine : à
+/// 100 %, la sortie est entièrement débruitée ; en dessous, les artefacts du
+/// débruitage, qui gênent Whisper, s'atténuent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RnnoiseSettings {
+    pub model: RnnoiseModel,
+    /// Part du signal débruité dans la sortie, de 1 à 100 %.
+    pub mix_percent: u8,
+}
+
+impl Default for RnnoiseSettings {
+    /// Réglage doux retenu par les mesures (docs/asr-benchmarks.md).
+    fn default() -> Self {
+        Self { model: RnnoiseModel::Sh, mix_percent: 50 }
+    }
+}
+
+impl RnnoiseSettings {
+    pub fn validate(self) -> CoreResult<Self> {
+        if !(1..=100).contains(&self.mix_percent) {
+            return Err(crate::CoreError::Conflict(
+                "le mélange RNNoise doit être compris entre 1 et 100 %".to_owned(),
+            ));
+        }
+        Ok(self)
+    }
+}
+
+/// Outil qui exécutera un débruitage vocal, vérifié avant usage : nom et
+/// version exacte, consignés dans la trace de la normalisation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceEnhancementTool {
+    pub name: String,
+    pub version: String,
 }
 
 /// Amélioration déterministe optionnelle appliquée avant Whisper.
@@ -81,6 +218,16 @@ impl AudioNormalizationOptions {
                 ));
             }
         }
+        if let Some(voice_enhancement) = self.voice_enhancement {
+            voice_enhancement.validate()?;
+            if self.noise_sample_duration_ms.is_some() {
+                return Err(crate::CoreError::Conflict(
+                    "le préambule de bruit règle la réduction de bruit afftdn, que le débruitage \
+                     vocal remplace : ne demande pas les deux"
+                        .to_owned(),
+                ));
+            }
+        }
         Ok(self)
     }
 }
@@ -100,6 +247,7 @@ impl Default for AudioNormalizationOptions {
             channels: defaults.channels,
             enhancement,
             noise_sample_duration_ms: None,
+            voice_enhancement: None,
         }
     }
 }
@@ -162,6 +310,20 @@ pub trait AudioEngine: Send + Sync {
         options: AudioNormalizationOptions,
     ) -> CoreResult<AudioNormalizationResult>;
 
+    /// Vérifie, avant toute normalisation, que le débruitage vocal demandé est
+    /// exécutable : outil présent, modèle installé et intègre. Retourne l'outil
+    /// qui l'exécutera. Un adaptateur sans débruitage vocal le refuse.
+    fn check_voice_enhancement(
+        &self,
+        enhancement: VoiceEnhancement,
+        _progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<VoiceEnhancementTool> {
+        Err(crate::CoreError::Conflict(format!(
+            "le débruitage vocal {} n'est pas pris en charge par cet adaptateur audio",
+            enhancement.method()
+        )))
+    }
+
     /// Variante observable. Les adaptateurs qui disposent d'une progression native
     /// la publient ; les autres annoncent au minimum le démarrage et la fin.
     fn normalize_with_progress(
@@ -184,7 +346,7 @@ mod tests {
 
     use super::{
         AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
-        AudioStreamInfo, AudioToolchainVersion,
+        AudioStreamInfo, AudioToolchainVersion, RnnoiseModel, RnnoiseSettings, VoiceEnhancement,
     };
     use crate::{CoreResult, ExecutionProgress};
 
@@ -294,6 +456,59 @@ mod tests {
     }
 
     #[test]
+    fn voice_enhancement_is_absent_by_default_and_round_trips()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let default = AudioNormalizationOptions::default();
+        assert_eq!(default.voice_enhancement, None);
+        // Absent, le champ n'est pas sérialisé : les traces existantes restent identiques.
+        assert!(!serde_json::to_string(&default)?.contains("voice_enhancement"));
+
+        let options = AudioNormalizationOptions {
+            voice_enhancement: Some(VoiceEnhancement::Rnnoise(RnnoiseSettings::default())),
+            ..default
+        };
+        let json = serde_json::to_value(options)?;
+        assert_eq!(
+            json["voice_enhancement"],
+            serde_json::json!({"method": "rnnoise", "model": "sh", "mix_percent": 50})
+        );
+        let back: AudioNormalizationOptions = serde_json::from_value(json)?;
+        assert_eq!(back, options);
+        assert!(options.validate().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn voice_enhancement_rejects_an_empty_mix_and_a_noise_preamble() {
+        for mix_percent in [0, 101] {
+            let options = AudioNormalizationOptions {
+                voice_enhancement: Some(VoiceEnhancement::Rnnoise(RnnoiseSettings {
+                    model: RnnoiseModel::Std,
+                    mix_percent,
+                })),
+                ..AudioNormalizationOptions::default()
+            };
+            assert!(options.validate().is_err());
+        }
+        let both = AudioNormalizationOptions {
+            noise_sample_duration_ms: Some(10_000),
+            voice_enhancement: Some(VoiceEnhancement::Rnnoise(RnnoiseSettings::default())),
+            ..AudioNormalizationOptions::default()
+        };
+        assert!(both.validate().is_err());
+    }
+
+    #[test]
+    fn an_adapter_without_voice_enhancement_refuses_it() {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        let result = FakeAudioEngine.check_voice_enhancement(
+            VoiceEnhancement::Rnnoise(RnnoiseSettings::default()),
+            &mut no_progress,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn normalization_options_reject_unsupported_bounds() {
         assert!(
             AudioNormalizationOptions {
@@ -301,6 +516,7 @@ mod tests {
                 channels: 1,
                 enhancement: super::AudioEnhancementPreset::Minimal,
                 noise_sample_duration_ms: None,
+                voice_enhancement: None,
             }
             .validate()
             .is_err()
@@ -311,6 +527,7 @@ mod tests {
                 channels: 1,
                 enhancement: super::AudioEnhancementPreset::Minimal,
                 noise_sample_duration_ms: None,
+                voice_enhancement: None,
             }
             .validate()
             .is_err()
@@ -321,6 +538,7 @@ mod tests {
                 channels: 0,
                 enhancement: super::AudioEnhancementPreset::Minimal,
                 noise_sample_duration_ms: None,
+                voice_enhancement: None,
             }
             .validate()
             .is_err()
@@ -331,6 +549,7 @@ mod tests {
                 channels: 9,
                 enhancement: super::AudioEnhancementPreset::Minimal,
                 noise_sample_duration_ms: None,
+                voice_enhancement: None,
             }
             .validate()
             .is_err()

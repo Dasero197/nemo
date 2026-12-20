@@ -81,6 +81,40 @@ impl AudioEngine for FakeAudioEngine {
             channels: options.channels,
         })
     }
+
+    fn check_voice_enhancement(
+        &self,
+        enhancement: nemo_core::VoiceEnhancement,
+        _progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<nemo_core::VoiceEnhancementTool> {
+        Ok(nemo_core::VoiceEnhancementTool {
+            name: format!("{} de test", enhancement.method()),
+            version: "modèle de test".to_owned(),
+        })
+    }
+}
+
+/// Adaptateur audio sans débruitage vocal : le contrôle par défaut le refuse.
+#[derive(Debug)]
+struct AudioEngineWithoutVoiceEnhancement;
+
+impl AudioEngine for AudioEngineWithoutVoiceEnhancement {
+    fn versions(&self) -> CoreResult<AudioToolchainVersion> {
+        FakeAudioEngine.versions()
+    }
+
+    fn inspect(&self, input: &Path) -> CoreResult<AudioInspection> {
+        FakeAudioEngine.inspect(input)
+    }
+
+    fn normalize(
+        &self,
+        input: &Path,
+        output: &Path,
+        options: AudioNormalizationOptions,
+    ) -> CoreResult<AudioNormalizationResult> {
+        FakeAudioEngine.normalize(input, output, options)
+    }
 }
 
 #[derive(Debug)]
@@ -1725,6 +1759,109 @@ fn identical_normalization_is_reused_and_existing_transcription_is_reported()
     assert!(
         app.find_reusable_audio_normalization(&reference, defaults, &mut no_progress)?.is_none()
     );
+    Ok(())
+}
+
+#[test]
+fn a_voice_enhanced_normalization_is_traced_and_reused_only_with_the_same_settings()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_core::{RnnoiseModel, RnnoiseSettings, VoiceEnhancement};
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(FakeTranscriptionEngine),
+    )?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Débruitage", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A voice source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let reference = imported.material.id.short_ref();
+    let mut no_progress = |_event| {};
+    let defaults = AudioNormalizationOptions::default();
+    let rnnoise = AudioNormalizationOptions {
+        voice_enhancement: Some(VoiceEnhancement::Rnnoise(RnnoiseSettings::default())),
+        ..defaults
+    };
+
+    let enhanced = app.normalize_audio_with_options(&reference, rnnoise)?;
+    assert_eq!(
+        enhanced.run.options["voice_enhancement"],
+        serde_json::json!({"method": "rnnoise", "model": "sh", "mix_percent": 50})
+    );
+    assert_eq!(enhanced.run.options["voice_enhancement_tool"]["name"], "rnnoise de test");
+    let manifest_path = Path::new(&enhanced.output_path)
+        .parent()
+        .ok_or("dossier du run")?
+        .join("normalization.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(app.vault().resolve_relative(&manifest_path)?)?)?;
+    assert_eq!(manifest["voice_enhancement_tool"]["version"], "modèle de test");
+
+    // Mêmes réglages : réutilisée. Sans débruitage ou avec d'autres réglages : non.
+    let reused = app
+        .find_reusable_audio_normalization(&reference, rnnoise, &mut no_progress)?
+        .ok_or("la normalisation débruitée doit être réutilisée")?;
+    assert_eq!(reused.run.id, enhanced.run.id);
+    assert!(
+        app.find_reusable_audio_normalization(&reference, defaults, &mut no_progress)?.is_none()
+    );
+    let other = AudioNormalizationOptions {
+        voice_enhancement: Some(VoiceEnhancement::Rnnoise(RnnoiseSettings {
+            model: RnnoiseModel::Std,
+            mix_percent: 50,
+        })),
+        ..defaults
+    };
+    assert!(app.find_reusable_audio_normalization(&reference, other, &mut no_progress)?.is_none());
+
+    // La normalisation habituelle garde exactement ses options : aucune clé ajoutée.
+    let plain = app.normalize_audio(&reference)?;
+    assert!(plain.run.options.get("voice_enhancement").is_none());
+    let reused_plain = app
+        .find_reusable_audio_normalization(&reference, defaults, &mut no_progress)?
+        .ok_or("la normalisation habituelle doit être réutilisée")?;
+    assert_eq!(reused_plain.run.id, plain.run.id);
+    Ok(())
+}
+
+#[test]
+fn an_unavailable_voice_enhancement_stops_before_any_job() -> Result<(), Box<dyn std::error::Error>>
+{
+    use nemo_core::{RnnoiseSettings, VoiceEnhancement};
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(AudioEngineWithoutVoiceEnhancement),
+        Arc::new(FakeTranscriptionEngine),
+    )?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Sans débruitage", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A plain source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let options = AudioNormalizationOptions {
+        voice_enhancement: Some(VoiceEnhancement::Rnnoise(RnnoiseSettings::default())),
+        ..AudioNormalizationOptions::default()
+    };
+    let error = app
+        .normalize_audio_with_options(&imported.material.id.short_ref(), options)
+        .err()
+        .ok_or("un débruitage indisponible doit être refusé")?;
+    assert!(error.to_string().contains("rnnoise"), "{error}");
+    let jobs = app.repository.list_processing_jobs_for_target(
+        nemo_domain::ProcessingTarget::Material(imported.material.id),
+        nemo_domain::ProcessingJobType::Transcription,
+        10,
+    )?;
+    assert!(jobs.is_empty(), "aucun job ne doit être créé");
     Ok(())
 }
 

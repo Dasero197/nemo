@@ -14,6 +14,18 @@
   `ggml-silero-v6.2.0.bin`, révision et SHA-256 épinglés) : installé par
   `nemo config asr local model download <modèle> --engine whisper.cpp`, vérifié
   au préflight et par `nemo doctor` quand le set active le VAD.
+- Débruitage vocal RNNoise, seulement sur demande explicite :
+  `nemo audio normalize` et `nemo transcribe` acceptent
+  `--voice-enhancement rnnoise`. Le filtre `arnndn` de FFmpeg remplace alors la
+  réduction de bruit `afftdn` du profil. Les réglages (`model`, `mix_percent`)
+  viennent de la section `[voice_enhancement.rnnoise]` du Transcribe Set, avec
+  par défaut le modèle `sh` mélangé à 50 %. Les six modèles
+  `richardpl/arnndn-models` (révision et SHA-256 épinglés) s'installent avec
+  `nemo audio voice-enhancement install rnnoise`, et
+  `nemo audio voice-enhancement status` donne leur état. Un filtre ou un modèle
+  manquant arrête la commande avant toute normalisation, sans repli silencieux.
+  La méthode, ses réglages et la version du modèle entrent dans les options du
+  run : une normalisation n'est réutilisée qu'avec le même débruitage.
 
 ### Modifié
 

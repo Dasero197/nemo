@@ -90,6 +90,7 @@ mod shutdown;
 mod support;
 mod transcript_workspace;
 mod update;
+mod voice_enhancement;
 
 use crate::{history, pdf_export, presentation};
 use discovery::{discover_cli_tree, discovery_presentation_model};

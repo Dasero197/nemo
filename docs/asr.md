@@ -331,6 +331,15 @@ Avec whisper.cpp, `condition_on_previous_text = false` devient
 contexte : le prompt du cours n'est alors pas appliqué. Avec faster-whisper, il
 ne s'applique qu'à la première fenêtre de 30 s.
 
+### Débruitage vocal
+
+La section facultative `[voice_enhancement.rnnoise]` (`model`, `mix_percent`)
+règle RNNoise quand une transcription le demande avec
+`--voice-enhancement rnnoise`. Elle ne déclenche rien seule. Le set `standard`
+la déclare avec les valeurs par défaut de Nemo (modèle `sh`, mélange de 50 %),
+qu'un set sans cette section reçoit aussi. Détails, installation des modèles et
+mesures : [transcription-quality-pipeline.md](transcription-quality-pipeline.md).
+
 ## Résolution et workflow
 
 La langue effective suit cette priorité : option explicite d'exécution, profil

@@ -25,7 +25,28 @@ pub(crate) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
     // Les modèles sont diagnostiqués séparément des dépendances système.
     checks.push(asr_model_doctor_check()?);
     checks.extend(whisper_cpp_vad_doctor_check()?);
+    checks.extend(voice_enhancement_doctor_checks()?);
     Ok(checks)
+}
+
+/// Modèles des débruiteurs vocaux, diagnostiqués seulement une fois installés :
+/// le débruitage vocal est facultatif et jamais appliqué d'office. Lecture seule.
+fn voice_enhancement_doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
+    let statuses = nemo_app::voice_enhancement::voice_enhancement_status()
+        .context("état des débruiteurs vocaux")?;
+    Ok(statuses
+        .into_iter()
+        .filter(|status| status.state != "missing")
+        .map(|status| nemo_app::DoctorCheck {
+            name: format!("voice_enhancement_{}", status.method),
+            status: if status.state == "installed" {
+                nemo_app::CheckStatus::Ok
+            } else {
+                nemo_app::CheckStatus::Warning
+            },
+            detail: status.detail,
+        })
+        .collect())
 }
 
 /// Modèle VAD de whisper.cpp, diagnostiqué seulement quand le moteur par défaut

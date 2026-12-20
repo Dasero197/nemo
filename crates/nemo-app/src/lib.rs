@@ -10,6 +10,7 @@ mod operations;
 mod resource_lifecycle;
 mod service;
 mod use_cases;
+pub mod voice_enhancement;
 pub use resource_lifecycle::{ResourceSimilarity, compare_resource_text};
 
 pub use backup::{

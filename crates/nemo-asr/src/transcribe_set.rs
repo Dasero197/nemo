@@ -11,7 +11,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use nemo_core::{AsrEngineId, AsrIdentifierError, validate_profile_id};
+use nemo_core::{
+    AsrEngineId, AsrIdentifierError, RnnoiseSettings, VoiceEnhancement, VoiceEnhancementMethod,
+    validate_profile_id,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -31,6 +34,25 @@ pub struct TranscribeSet {
     pub description: String,
     pub common: CommonTranscribeOptions,
     pub engines: EngineTranscribeOptions,
+    /// Réglages des débruiteurs vocaux. Ils ne s'appliquent qu'à la demande
+    /// explicite (`--voice-enhancement`), jamais d'office.
+    #[serde(default, skip_serializing_if = "VoiceEnhancementOptions::is_empty")]
+    pub voice_enhancement: VoiceEnhancementOptions,
+}
+
+/// Réglages des débruiteurs vocaux neuronaux. Une section absente garde les
+/// réglages par défaut de Nemo pour ce débruiteur.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceEnhancementOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rnnoise: Option<RnnoiseSettings>,
+}
+
+impl VoiceEnhancementOptions {
+    fn is_empty(&self) -> bool {
+        self.rnnoise.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -227,7 +249,26 @@ impl TranscribeSet {
         if let Some(options) = &self.engines.whisper_cpp {
             validate_whisper_cpp_options(options)?;
         }
+        if let Some(settings) = self.voice_enhancement.rnnoise {
+            settings.validate().map_err(|_| {
+                TranscribeSetError::Invalid(
+                    "voice_enhancement.rnnoise.mix_percent doit être compris entre 1 et 100"
+                        .to_owned(),
+                )
+            })?;
+        }
         Ok(())
+    }
+
+    /// Débruitage vocal demandé, avec les réglages de ce set ou, à défaut,
+    /// ceux de Nemo.
+    #[must_use]
+    pub fn voice_enhancement(&self, method: VoiceEnhancementMethod) -> VoiceEnhancement {
+        match method {
+            VoiceEnhancementMethod::Rnnoise => {
+                VoiceEnhancement::Rnnoise(self.voice_enhancement.rnnoise.unwrap_or_default())
+            }
+        }
     }
 
     /// Vérifie que le set possède une section explicitement prise en charge par le moteur.
@@ -942,6 +983,54 @@ no_speech_threshold = 0.6
         assert!(!set.requires_vad_model(AsrEngineId::WhisperCpp));
         // Le TOML réécrit ne gagne aucun champ facultatif.
         assert!(!set.to_toml()?.contains("vad_parameters"));
+        assert!(!set.to_toml()?.contains("voice_enhancement"));
+        Ok(())
+    }
+
+    #[test]
+    fn voice_enhancement_settings_come_from_the_set_or_from_nemo()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{RnnoiseModel, RnnoiseSettings, VoiceEnhancement, VoiceEnhancementMethod};
+        let standard = TranscribeSet::builtin_standard()?;
+        assert_eq!(
+            standard.voice_enhancement(VoiceEnhancementMethod::Rnnoise),
+            VoiceEnhancement::Rnnoise(RnnoiseSettings { model: RnnoiseModel::Sh, mix_percent: 50 })
+        );
+        // Le débruitage n'entre jamais dans les options du moteur ASR.
+        let faster = standard.engine_options(AsrEngineId::FasterWhisper)?;
+        assert!(faster.get("voice_enhancement").is_none());
+
+        // Un set sans section garde les réglages par défaut de Nemo.
+        let older = TranscribeSet::parse(SET_WITHOUT_OPTIONAL_OPTIONS)?;
+        assert_eq!(
+            older.voice_enhancement(VoiceEnhancementMethod::Rnnoise),
+            VoiceEnhancement::Rnnoise(RnnoiseSettings::default())
+        );
+
+        // Réglages personnalisés, conservés à la réécriture.
+        let source = include_str!("../profiles/standard.toml");
+        let tuned = TranscribeSet::parse(
+            &source
+                .replace("model = \"sh\"", "model = \"std\"")
+                .replace("mix_percent = 50", "mix_percent = 80"),
+        )?;
+        assert_eq!(
+            tuned.voice_enhancement(VoiceEnhancementMethod::Rnnoise),
+            VoiceEnhancement::Rnnoise(RnnoiseSettings {
+                model: RnnoiseModel::Std,
+                mix_percent: 80
+            })
+        );
+        assert_eq!(TranscribeSet::parse(&tuned.to_toml()?)?, tuned);
+
+        for invalid in [
+            source.replace("mix_percent = 50", "mix_percent = 0"),
+            source.replace("mix_percent = 50", "mix_percent = 101"),
+            source.replace("model = \"sh\"", "model = \"xx\""),
+            source.replace("mix_percent = 50", "mix_percent = 50\nstrength = 2"),
+        ] {
+            assert!(TranscribeSet::parse(&invalid).is_err());
+        }
         Ok(())
     }
 

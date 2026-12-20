@@ -140,7 +140,8 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             // Listes : voir `explicit_context_targets`.
             AudioCommand::Inspect { .. }
             | AudioCommand::Normalize { .. }
-            | AudioCommand::Devices => None,
+            | AudioCommand::Devices
+            | AudioCommand::VoiceEnhancement { .. } => None,
         },
         Command::Transcript { command } => Some(match command {
             TranscriptCommand::Recover(args) => {

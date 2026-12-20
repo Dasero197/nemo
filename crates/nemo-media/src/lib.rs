@@ -6,6 +6,7 @@
 
 mod audio_capture;
 mod ffmpeg;
+pub mod voice_enhancement;
 
 pub use audio_capture::CpalAudioCaptureEngine;
 pub use ffmpeg::FfmpegAudioEngine;

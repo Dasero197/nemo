@@ -28,7 +28,8 @@ pub use asr::{
 };
 pub use audio::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,
-    AudioNormalizationResult, AudioStreamInfo, AudioToolchainVersion,
+    AudioNormalizationResult, AudioStreamInfo, AudioToolchainVersion, RnnoiseModel,
+    RnnoiseSettings, VoiceEnhancement, VoiceEnhancementMethod, VoiceEnhancementTool,
 };
 pub use audio_capture::{
     AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,

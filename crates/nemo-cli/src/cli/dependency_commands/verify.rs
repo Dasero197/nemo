@@ -58,6 +58,9 @@ fn repair_hint(key: &str) -> String {
         let id = spec.id.as_str();
         return format!("`nemo deps remove {id} --yes` puis `nemo deps install --all`");
     }
+    if key == "audio-models/rnnoise" {
+        return "`nemo audio voice-enhancement install rnnoise`".to_owned();
+    }
     let mut parts = key.split('/');
     if let (Some("asr-models"), Some(engine), Some(model)) =
         (parts.next(), parts.next(), parts.next())
@@ -85,5 +88,9 @@ mod tests {
             model.contains("nemo config asr local model download small --engine faster-whisper")
         );
         assert!(repair_hint("inconnu").contains("magasin de ressources"));
+        assert_eq!(
+            repair_hint("audio-models/rnnoise"),
+            "`nemo audio voice-enhancement install rnnoise`"
+        );
     }
 }
