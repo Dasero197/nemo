@@ -1,4 +1,6 @@
-//! Commandes `nemo deps` : affichage du plan et des événements de `nemo-deps`.
+//! Commandes `nemo deps`, rangées par domaine : `tools` (catalogue
+//! `nemo-deps`), `asr-models` et `voice-enhancement` ; `list` et `verify`
+//! couvrent tous les domaines.
 //!
 //! Toute la résolution et l'installation vivent dans `nemo-deps` (mécanismes)
 //! et `nemo-app` (politique : quelles ressources selon la configuration). Ce
@@ -10,7 +12,7 @@ use nemo_app::external_resources::{
     DependencySelection, ResourceContext, dependency_doctor_checks, dependency_plan, origin_label,
 };
 use nemo_asr::artifact_for;
-use nemo_core::{AsrEngineId, AsrPreferences};
+use nemo_core::{AsrEngineId, AsrPreferences, voice_enhancement_name};
 use nemo_deps::install::{
     FallbackRequest, InstallEvent, InstallObserver, InstallReport, Installer, StepOutcome,
 };
@@ -28,10 +30,11 @@ mod remove;
 mod upgrade;
 mod verify;
 mod view;
+mod voice_enhancement;
 
 pub(crate) use doctor::doctor_checks;
 use install::install_dependencies;
-use list::list_dependencies;
+use list::{list_dependencies, list_overview};
 use remove::remove_dependencies;
 use upgrade::upgrade_dependencies;
 use verify::verify_dependencies;
@@ -62,29 +65,65 @@ pub(super) fn run(
     yes: bool,
 ) -> Result<ExitCode> {
     match command {
-        DepsCommand::List => list_dependencies(json)?,
-        DepsCommand::Install { all, .. } => {
-            let selection =
-                if all { DependencySelection::All } else { DependencySelection::Needed };
-            install_dependencies(selection, json, no_interactive, yes)?;
-        }
-        DepsCommand::Remove { resource, all } => {
-            let ids = match resource {
-                Some(resource) if !all => vec![parse_resource(&resource)?],
-                _ => Vec::new(),
-            };
-            remove_dependencies(&ids, json, no_interactive, yes)?;
-        }
-        DepsCommand::Upgrade { resources } => {
-            let ids = resources
-                .iter()
-                .map(|resource| parse_resource(resource))
-                .collect::<Result<Vec<_>>>()?;
-            upgrade_dependencies(&ids, json, no_interactive, yes)?;
-        }
+        DepsCommand::List => list_overview(json)?,
         DepsCommand::Verify => verify_dependencies(json)?,
+        DepsCommand::Tools { command } => run_tools(command, json, no_interactive, yes)?,
+        DepsCommand::AsrModels { command } => {
+            super::configuration::run_asr_model_command(command, json, no_interactive, yes)?;
+        }
+        DepsCommand::VoiceEnhancement { command } => {
+            voice_enhancement::run(command, json, no_interactive, yes)?;
+        }
+        DepsCommand::Install(moved) => {
+            return Err(super::moved::moved("deps install", "deps tools install", &moved.args));
+        }
+        DepsCommand::Remove(moved) => {
+            return Err(super::moved::moved("deps remove", "deps tools remove", &moved.args));
+        }
+        DepsCommand::Upgrade(moved) => {
+            return Err(super::moved::moved("deps upgrade", "deps tools upgrade", &moved.args));
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `nemo deps tools` : outils du catalogue, hors ressources des débruiteurs.
+fn run_tools(command: DepsToolsCommand, json: bool, no_interactive: bool, yes: bool) -> Result<()> {
+    match command {
+        DepsToolsCommand::List => list_dependencies(json),
+        DepsToolsCommand::Install { all, .. } => {
+            let selection =
+                if all { DependencySelection::All } else { DependencySelection::Needed };
+            install_dependencies(selection, json, no_interactive, yes)
+        }
+        DepsToolsCommand::Upgrade { resources } => {
+            let ids = resources
+                .iter()
+                .map(|resource| parse_tool(resource))
+                .collect::<Result<Vec<_>>>()?;
+            upgrade_dependencies(&ids, json, no_interactive, yes)
+        }
+        DepsToolsCommand::Remove { resource, all } => {
+            let ids = match resource {
+                Some(resource) if !all => vec![parse_tool(&resource)?],
+                _ => Vec::new(),
+            };
+            remove_dependencies(&ids, json, no_interactive, yes)
+        }
+    }
+}
+
+/// Outil du catalogue ; une ressource de débruiteur renvoie à son domaine.
+fn parse_tool(value: &str) -> Result<ResourceId> {
+    let id = parse_resource(value)?;
+    if let Some(method) = nemo_app::voice_enhancement::voice_enhancement_of_resource(id) {
+        bail!(
+            "{} appartient aux débruiteurs vocaux : utilise `nemo deps voice-enhancement install|remove {}`",
+            id.display_name(),
+            voice_enhancement_name(Some(method))
+        );
+    }
+    Ok(id)
 }
 
 fn parse_resource(value: &str) -> Result<ResourceId> {
@@ -98,11 +137,13 @@ fn parse_resource(value: &str) -> Result<ResourceId> {
     })
 }
 
-/// Ressources du catalogue installées dans le magasin de Nemo.
+/// Outils du catalogue installés dans le magasin de Nemo, hors ressources des
+/// débruiteurs vocaux.
 fn managed_resources(context: &ResourceContext) -> Vec<ResourceId> {
     nemo_deps::RESOURCE_CATALOG
         .iter()
         .map(|spec| spec.id)
+        .filter(|id| nemo_app::voice_enhancement::voice_enhancement_of_resource(*id).is_none())
         .filter(|id| {
             std::fs::symlink_metadata(context.store().root().join(resource_key(*id).as_str()))
                 .is_ok()

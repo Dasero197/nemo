@@ -37,13 +37,15 @@ pub fn effective_importance(spec: &ResourceSpec, engine: AsrEngineId) -> Importa
     }
 }
 
-/// Racines du plan : les prérequis (gestionnaires, outils de compilation) ne
-/// sont jamais des racines, ils apparaissent seulement quand une racine en a
-/// besoin.
+/// Racines du plan des outils : les prérequis (gestionnaires, outils de
+/// compilation) ne sont jamais des racines, ils apparaissent seulement quand
+/// une racine en a besoin. Les ressources des débruiteurs vocaux ont leur
+/// propre domaine (`nemo deps voice-enhancement`) et n'en font pas partie.
 #[must_use]
 pub fn dependency_roots(engine: AsrEngineId, selection: DependencySelection) -> Vec<Root> {
     RESOURCE_CATALOG
         .iter()
+        .filter(|spec| !crate::voice_enhancement::VOICE_ENHANCEMENT_RESOURCES.contains(&spec.id))
         .filter_map(|spec| {
             let importance = effective_importance(spec, engine);
             let selected = match importance {
@@ -299,9 +301,9 @@ fn node_check(node: &PlanNode) -> DoctorCheck {
     let action = match &node.decision {
         Decision::Install { .. } => {
             let command = if node.importance == Importance::Optional {
-                "nemo deps install --all"
+                "nemo deps tools install --all"
             } else {
-                "nemo deps install --needed"
+                "nemo deps tools install --needed"
             };
             let method = node
                 .selected()
@@ -338,6 +340,10 @@ mod tests {
         assert_eq!(importance_of(&roots, ResourceId::WhisperCli), Some(Importance::Required));
         assert_eq!(importance_of(&roots, ResourceId::FasterWhisperWorker), None);
         assert!(roots.iter().all(|root| root.importance == Importance::Required));
+
+        // Le débruiteur vocal s'installe dans son propre domaine.
+        let roots = dependency_roots(AsrEngineId::FasterWhisper, DependencySelection::All);
+        assert_eq!(importance_of(&roots, ResourceId::DeepFilter), None);
     }
 
     #[test]

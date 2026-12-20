@@ -20,7 +20,7 @@ pub(crate) fn stdin_and_stdout_are_ttys() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
-/// Sortie standard des outils lancés par `nemo deps install` (apt, brew,
+/// Sortie standard des outils lancés par `nemo deps tools install` (apt, brew,
 /// cmake…) : redirigée vers la sortie d'erreur, pour que la sortie standard de
 /// Nemo ne contienne que son résultat, JSON compris.
 pub(crate) fn tool_output() -> std::process::Stdio {

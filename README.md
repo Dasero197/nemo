@@ -46,9 +46,9 @@ voir [Installation](./docs/installation.md).
 Chaque commande affiche une « Étape suivante » : tu peux simplement la suivre.
 
 ```bash
-nemo doctor                    # ce qui manque sur ta machine (aucun vault requis)
-nemo deps install --needed     # installe les outils requis, après confirmation
-nemo setup                     # crée ton vault, règle le fuseau et (facultatif) une IA
+nemo doctor                        # ce qui manque sur ta machine (aucun vault requis)
+nemo deps tools install --needed   # installe les outils requis, après confirmation
+nemo setup                         # crée ton vault, règle le fuseau et (facultatif) une IA
 
 nemo year new "2025-2026"      # chaque création devient le contexte courant…
 nemo course new "Algorithmique"
@@ -71,7 +71,7 @@ Ensuite, selon ce que tu as :
 | Résumer la séance | `nemo digest prepare` puis `nemo digest run` | Nécessite un fournisseur IA (`nemo config providers add`, voir [Fournisseurs IA](./docs/llm-providers.md)). |
 | Relire le résumé | `nemo iter start digest --run <run>` | Seuls les éléments approuvés servent ensuite. |
 | Réviser | `nemo questions generate --run <run>`, `nemo iter start questions`, `nemo quiz` | `nemo quiz web` ouvre le quiz dans le navigateur. |
-| Un support PDF | `nemo build --profile understanding --open` | Requiert Typst (`nemo deps install --all`). |
+| Un support PDF | `nemo build --profile understanding --open` | Requiert Typst (`nemo deps tools install --all`). |
 
 Sans IA ni audio, Nemo reste utile : organisation, import, extraction PDF,
 recherche (`nemo search`), questions écrites à la main et quiz.

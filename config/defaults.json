@@ -11,7 +11,6 @@
     "quiz_sessions_limit": 20,
     "question_list_limit": 50,
     "review_history_limit": 10,
-    "audio_enhancement": "speech",
     "pdf_build_format": "pdf",
     "pdf_build_profile": "understanding",
     "pdf_detail_level": "standard",
@@ -32,6 +31,12 @@
     "asr.whisper_cpp_program": "whisper-cli",
     "asr.local.engine": "faster-whisper",
     "asr.remote.segment_seconds": "420",
+    "audio.profile": "speech",
+    "audio.voice_enhancement": "none",
+    "audio.rnnoise.model": "sh",
+    "audio.rnnoise.mix_percent": "50",
+    "audio.deep_filter.attenuation_limit_db": "6",
+    "audio.deep_filter.post_filter": "false",
     "notifications.enabled": "true",
     "notifications.events": "task_completed,task_failed,input_required",
     "notifications.min_task_seconds": "30",
@@ -49,8 +54,7 @@
     "normalization_timeout_seconds": 7200,
     "normalization": {
       "sample_rate_hz": 16000,
-      "channels": 1,
-      "enhancement": "speech"
+      "channels": 1
     },
     "ffmpeg_program": "ffmpeg",
     "ffprobe_program": "ffprobe"

@@ -15,7 +15,7 @@ use nemo_deps::{
 };
 
 /// Commande qui installe `deep-filter`.
-pub const DEEP_FILTER_INSTALL_COMMAND: &str = "nemo audio voice-enhancement install deep-filter";
+pub const DEEP_FILTER_INSTALL_COMMAND: &str = "nemo deps voice-enhancement install deep-filter";
 
 /// Fréquence de travail de DeepFilterNet.
 pub const DEEP_FILTER_SAMPLE_RATE_HZ: u32 = 48_000;

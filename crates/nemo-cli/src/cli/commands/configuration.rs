@@ -11,6 +11,16 @@ pub(crate) enum ConfigCommand {
         #[command(subcommand)]
         command: AsrConfigCommand,
     },
+    /// Configure la préparation audio : profil de normalisation et débruitage vocal par défaut.
+    Audio {
+        #[command(subcommand)]
+        command: AudioConfigCommand,
+    },
+    /// Configure les documents PDF : thèmes Typst.
+    Pdf {
+        #[command(subcommand)]
+        command: PdfConfigCommand,
+    },
     /// Consulte et modifie les choix par défaut, séparés du contexte courant.
     Defaults {
         #[command(subcommand)]
@@ -51,6 +61,128 @@ pub(crate) enum AsrConfigCommand {
         #[command(subcommand)]
         command: AsrRemoteCommand,
     },
+    /// Profil ASR d'un cours : langue, prompt et lexique propres au cours.
+    CourseProfile {
+        #[command(subcommand)]
+        command: CourseProfileCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum CourseProfileCommand {
+    /// Modifie les champs fournis du profil ASR persistant d'un cours.
+    Set {
+        /// Cours cible ; à défaut, cours courant ou cours unique de l'année active.
+        reference: Option<String>,
+        /// Langue prioritaire unique du cours : auto, fr, en, pt, etc.
+        #[arg(long)]
+        language: Option<String>,
+        /// Efface la langue du cours et rétablit l'héritage global.
+        #[arg(long, conflicts_with = "language")]
+        clear_language: bool,
+        /// Contexte permanent envoyé au prompt initial de Whisper.
+        #[arg(long)]
+        prompt: Option<String>,
+        /// Efface le prompt permanent.
+        #[arg(long, conflicts_with = "prompt")]
+        clear_prompt: bool,
+        /// Fichier UTF-8 contenant un terme du lexique par ligne.
+        #[arg(long)]
+        lexicon: Option<std::path::PathBuf>,
+        /// Efface le lexique permanent.
+        #[arg(long, conflicts_with = "lexicon")]
+        clear_lexicon: bool,
+    },
+    /// Efface le profil ASR du cours explicite ou du cours courant.
+    Reset {
+        /// Cours cible ; à défaut, cours courant ou cours unique de l'année active.
+        reference: Option<String>,
+    },
+}
+
+/// `nemo config audio` : réglages de la préparation audio appliqués quand
+/// `audio normalize` ou `transcribe` ne les précisent pas.
+#[derive(Debug, Subcommand)]
+#[command(rename_all = "kebab-case")]
+pub(crate) enum AudioConfigCommand {
+    /// Affiche le profil audio, le débruitage par défaut et l'état de ses ressources.
+    Show,
+    /// Choisit le profil de normalisation appliqué sans `--enhance`.
+    SetProfile {
+        /// Profil : minimal, speech ou lecture-room
+        #[arg(value_enum)]
+        profile: super::AudioEnhancementArg,
+    },
+    /// Débruitage vocal : débruiteur appliqué par défaut et réglages de chaque débruiteur.
+    VoiceEnhancement {
+        #[command(subcommand)]
+        command: VoiceEnhancementConfigCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(rename_all = "kebab-case")]
+pub(crate) enum VoiceEnhancementConfigCommand {
+    /// Affiche le débruiteur par défaut et les réglages de chaque débruiteur.
+    Show,
+    /// Choisit le débruiteur appliqué à chaque normalisation ; none le désactive.
+    Set {
+        /// Débruiteur : none, rnnoise ou deep-filter
+        #[arg(value_enum)]
+        method: super::VoiceEnhancementChoice,
+    },
+    /// Règle RNNoise ; sans option, affiche ses réglages.
+    Rnnoise {
+        /// Modèle : std (Xiph), sh, bd, cb, lq ou mp (Gregor Richards)
+        #[arg(long, value_enum)]
+        model: Option<RnnoiseModelArg>,
+        /// Part du signal débruité dans la sortie, de 1 à 100 %
+        #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(1..=100))]
+        mix_percent: Option<u8>,
+    },
+    /// Règle DeepFilterNet3 ; sans option, affiche ses réglages.
+    DeepFilter {
+        /// Réduction maximale du bruit, de 1 à 100 dB (100 : sans limite)
+        #[arg(long, value_name = "DB", value_parser = clap::value_parser!(u8).range(1..=100))]
+        attenuation_limit_db: Option<u8>,
+        /// Post-filtre qui atténue davantage les trames bruitées : true ou false
+        #[arg(long, value_name = "BOOL")]
+        post_filter: Option<bool>,
+    },
+}
+
+/// Modèle RNNoise choisi dans la configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum RnnoiseModelArg {
+    Std,
+    Sh,
+    Bd,
+    Cb,
+    Lq,
+    Mp,
+}
+
+impl From<RnnoiseModelArg> for nemo_core::RnnoiseModel {
+    fn from(value: RnnoiseModelArg) -> Self {
+        match value {
+            RnnoiseModelArg::Std => Self::Std,
+            RnnoiseModelArg::Sh => Self::Sh,
+            RnnoiseModelArg::Bd => Self::Bd,
+            RnnoiseModelArg::Cb => Self::Cb,
+            RnnoiseModelArg::Lq => Self::Lq,
+            RnnoiseModelArg::Mp => Self::Mp,
+        }
+    }
+}
+
+/// `nemo config pdf` : réglages des documents PDF.
+#[derive(Debug, Subcommand)]
+pub(crate) enum PdfConfigCommand {
+    /// Gère les thèmes Typst stockés dans la configuration utilisateur.
+    Theme {
+        #[command(subcommand)]
+        command: super::PdfThemeCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -70,11 +202,13 @@ pub(crate) enum AsrEngineCommand {
 pub(crate) enum AsrLocalCommand {
     /// Affiche la configuration des moteurs locaux et l'état du modèle par défaut.
     Show,
-    /// Consulte et gère les modèles ASR du catalogue.
-    Model {
-        #[command(subcommand)]
-        command: AsrModelCommand,
+    /// Choisit le modèle logique par défaut des moteurs locaux.
+    SetModel {
+        /// Modèle logique : tiny, base, small, medium ou large-v3 (pour le moteur par défaut)
+        model: String,
     },
+    #[command(hide = true)]
+    Model(super::MovedArgs),
     /// Gère les profils techniques versionnés de transcription (threads, décodage).
     TranscribeSet {
         #[command(subcommand)]
@@ -154,11 +288,6 @@ pub(crate) enum AsrModelCommand {
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long)]
         engine: Option<String>,
-    },
-    /// Définit l'identifiant logique du modèle par défaut.
-    SetDefault {
-        /// Modèle logique : tiny, base, small, medium ou large-v3 (pour le moteur par défaut)
-        model: String,
     },
 }
 

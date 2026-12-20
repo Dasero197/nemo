@@ -47,19 +47,3 @@ threshold = 0.5
 min_speech_duration_ms = 250
 min_silence_duration_ms = 1000
 speech_pad_ms = 400
-
-# Débruitage vocal, appliqué seulement sur demande explicite
-# (`nemo transcribe --voice-enhancement rnnoise`) : il remplace la réduction de
-# bruit afftdn du profil audio. Mesuré sur des cours en salle, un débruitage
-# complet fait halluciner Whisper ; un mélange à 50 % avec l'original l'évite.
-# Modèles : std (Xiph), sh, bd, cb, lq, mp (Gregor Richards).
-[voice_enhancement.rnnoise]
-model = "sh"
-mix_percent = 50
-
-# DeepFilterNet3 (`--voice-enhancement deep-filter`) : réduction du bruit
-# limitée à 6 dB, réglage doux qui a évité les défauts d'un débruitage complet
-# dans les mesures. `post_filter` atténue davantage les trames bruitées.
-[voice_enhancement.deep_filter]
-attenuation_limit_db = 6
-post_filter = false

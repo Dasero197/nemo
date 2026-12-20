@@ -1,4 +1,4 @@
-//! Commande `nemo deps install`.
+//! Commande `nemo deps tools install`.
 
 use super::*;
 

@@ -32,6 +32,21 @@ pub(crate) fn strip_retired_provider_defaults(value: &mut serde_json::Value) {
     }
 }
 
+/// Profil audio par défaut retiré du fichier livré : il est désormais la
+/// préférence `audio.profile` (`nemo config audio`). Un `defaults.json` installé
+/// par une version antérieure contient encore `cli.audio_enhancement` et
+/// `audio.normalization.enhancement` : ils sont ignorés à la lecture.
+pub(crate) fn strip_retired_audio_defaults(value: &mut serde_json::Value) {
+    if let Some(cli) = value.get_mut("cli").and_then(serde_json::Value::as_object_mut) {
+        cli.remove("audio_enhancement");
+    }
+    if let Some(normalization) =
+        value.pointer_mut("/audio/normalization").and_then(serde_json::Value::as_object_mut)
+    {
+        normalization.remove("enhancement");
+    }
+}
+
 pub(crate) fn migrate_legacy_llm_defaults(
     value: &mut serde_json::Value,
 ) -> Result<(), DefaultsError> {

@@ -89,7 +89,7 @@ MANAGED_FILES=(
 )
 MANAGED_TREES=(
   "$DATA_DIR/logs"
-  # Ressources installées par `nemo deps install` et modèles ASR.
+  # Ressources installées par `nemo deps` et modèles ASR.
   "$DATA_DIR/resources"
   # Emplacements des versions antérieures (runtime privé du worker, scripts).
   "$DATA_DIR/runtime"

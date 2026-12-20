@@ -56,7 +56,7 @@ pub(crate) struct PdfBuildArgs {
     /// Écrit un nouveau fichier de sortie ; sans cette option, un nom Nemo unique est choisi.
     #[arg(long)]
     pub(crate) output: Option<PathBuf>,
-    /// Thème personnalisé installé via `nemo pdf theme init`.
+    /// Thème personnalisé installé via `nemo config pdf theme init`.
     #[arg(long, conflicts_with = "theme_file")]
     pub(crate) theme: Option<String>,
     /// Charge un thème TOML local sans template personnalisé.
@@ -118,15 +118,6 @@ pub(crate) struct PdfBuildCatalogRecord {
 
 pub(crate) const PDF_BUILD_CATALOG_DIRECTORY: &str = ".nemo/exports/builds";
 pub(crate) const MAX_PDF_BUILD_RECORD_BYTES: u64 = 64 * 1024;
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum PdfCommand {
-    /// Gère les thèmes Typst stockés dans la configuration utilisateur.
-    Theme {
-        #[command(subcommand)]
-        command: PdfThemeCommand,
-    },
-}
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum PdfThemeCommand {

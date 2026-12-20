@@ -38,9 +38,9 @@ pub(crate) enum Command {
     Init(InitArgs),
     /// Diagnostique l'environnement et, s'il existe, le vault.
     Doctor(DoctorArgs),
-    /// Vérifie et installe explicitement les dépendances externes.
+    /// Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux.
     Deps(DepsArgs),
-    /// Gère la configuration utilisateur (fournisseurs IA, defaults) et celle du vault.
+    /// Configure Nemo : ASR, audio, PDF, fournisseurs IA, defaults et vault.
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -161,11 +161,8 @@ pub(crate) enum Command {
         #[command(flatten)]
         args: PdfBuildArgs,
     },
-    /// Gère les thèmes PDF Typst.
-    Pdf {
-        #[command(subcommand)]
-        command: PdfCommand,
-    },
+    #[command(hide = true)]
+    Pdf(MovedArgs),
     // ─── Traitements, sauvegardes et historique ───
     /// Consulte et pilote les traitements enregistrés.
     Jobs {

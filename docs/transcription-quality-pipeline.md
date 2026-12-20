@@ -16,22 +16,22 @@ Exemples :
 
 ```bash
 # Définir le profil du cours courant (contexte affiché par `nemo context show`)
-nemo course transcription-profile-set --language fr \
+nemo config asr course-profile set --language fr \
   --prompt "Cours de bases de données distribuées" \
   --lexicon ~/.config/nemo/lexicons/bases-distribuees.txt
 
 # Cibler explicitement un autre cours
-nemo course transcription-profile-set COURSE --language en
+nemo config asr course-profile set COURSE --language en
 
 # Effacer uniquement le prompt du cours courant
-nemo course transcription-profile-set --clear-prompt
+nemo config asr course-profile set --clear-prompt
 
 # Réinitialiser le profil complet du cours courant
-nemo course transcription-profile-reset
+nemo config asr course-profile reset
 ```
 
-La référence de cours est facultative pour `transcription-profile-set` et
-`transcription-profile-reset`. Sans référence, Nemo utilise d'abord le cours du
+La référence de cours est facultative pour `course-profile set` et
+`course-profile reset`. Sans référence, Nemo utilise d'abord le cours du
 contexte courant ; si aucun cours n'est sélectionné, il infère le cours unique
 actif de l'année courante ou active. Si plusieurs cours conviennent, la commande
 refuse de choisir arbitrairement et affiche les références possibles. Une
@@ -73,8 +73,11 @@ Les profils disponibles sont :
 
 - `minimal` : conversion au format WAV PCM 16 kHz mono sans amélioration
   acoustique ;
-- `speech` : profil par défaut, réduction de bruit modérée ;
+- `speech` : profil livré par défaut, réduction de bruit modérée ;
 - `lecture-room` : réduction de bruit plus forte pour une salle difficile.
+
+`--enhance` choisit le profil d'une commande ; sans cette option, Nemo applique
+celui de `nemo config audio set-profile minimal|speech|lecture-room`.
 
 Les deux profils améliorés suivent la même chaîne FFmpeg :
 
@@ -114,17 +117,24 @@ un autre profil. En cas de nouvelle passe, la normalisation repart de
 l'original. En mode JSON ou `--no-interactive`, Nemo utilise directement le
 profil explicitement fourni ou le défaut configuré.
 
-## Débruitage vocal neuronal, sur demande
+## Débruitage vocal neuronal, au choix de l'utilisateur
 
-Un débruiteur neuronal n'est appliqué que si la commande le demande avec
-`--voice-enhancement rnnoise` ou `--voice-enhancement deep-filter`, sur
-`nemo audio normalize` comme sur `nemo transcribe`.
-Sans cette option, la chaîne reste celle du profil, et la transcription est
-identique à celle d'une installation sans débruiteur. Les mesures de
-[asr-benchmarks.md](asr-benchmarks.md) expliquent ce choix : à pleine force,
-ces débruiteurs gênent Whisper sur la voix lointaine d'un cours en salle ; en
-version douce, ils peuvent aider sur un audio de qualité moyenne, rarement sur
-un audio médiocre. C'est à l'utilisateur d'en juger après écoute.
+Nemo est livré sans débruiteur neuronal : la chaîne reste celle du profil. Un
+débruiteur s'applique de deux façons, sur `nemo audio normalize` comme sur
+`nemo transcribe` :
+
+- pour une commande, avec `--voice-enhancement rnnoise` ou
+  `--voice-enhancement deep-filter` ;
+- à chaque normalisation, une fois choisi par défaut avec
+  `nemo config audio voice-enhancement set rnnoise|deep-filter`.
+  `--voice-enhancement none` l'écarte alors pour une commande, et
+  `voice-enhancement set none` le désactive.
+
+Les mesures de [asr-benchmarks.md](asr-benchmarks.md) expliquent ce choix : à
+pleine force, ces débruiteurs gênent Whisper sur la voix lointaine d'un cours
+en salle ; en version douce, ils peuvent aider sur un audio de qualité moyenne,
+rarement sur un audio médiocre. C'est à l'utilisateur d'en juger après écoute,
+avant d'en faire un défaut.
 
 RNNoise passe par le filtre `arnndn` de FFmpeg (FFmpeg 4.3 ou plus récent). Il
 remplace la réduction de bruit `afftdn` du profil, au même endroit de la
@@ -135,24 +145,24 @@ et le limiteur du profil `speech` ou `lecture-room` s'appliquent ensuite ;
 fois :
 
 ```bash
-nemo audio voice-enhancement install rnnoise
-nemo audio voice-enhancement status
+nemo deps voice-enhancement install rnnoise
+nemo deps voice-enhancement list
 nemo transcribe RESOURCE --enhance lecture-room --voice-enhancement rnnoise
 ```
 
 Les six modèles du dépôt `richardpl/arnndn-models` sont épinglés à une
 révision et à leur SHA-256. Ils sont rangés dans le magasin de ressources de
 Nemo (`audio-models/rnnoise/<révision>/`), avec un `NOTICE.txt` qui indique
-leur provenance et leur licence. Les réglages viennent du Transcribe Set :
+leur provenance et leur licence. Les réglages se changent dans la
+configuration audio :
 
-```toml
-[voice_enhancement.rnnoise]
-model = "sh"       # std, sh, bd, cb, lq ou mp
-mix_percent = 50   # part du signal débruité, de 1 à 100
+```bash
+# modèle : std, sh, bd, cb, lq ou mp ; mélange : part du signal débruité, de 1 à 100
+nemo config audio voice-enhancement rnnoise --model sh --mix-percent 50
 ```
 
-Sans section dans le set, Nemo applique ces mêmes valeurs. Ce sont les
-réglages doux qui ont évité les défauts de la pleine force dans les mesures.
+Nemo est livré avec ces valeurs, réglages doux qui ont évité les défauts de la
+pleine force dans les mesures.
 
 DeepFilterNet3 passe par l'exécutable `deep-filter` (DeepFilterNet 0.5.6, qui
 embarque son modèle), hors de FFmpeg, en trois étapes :
@@ -166,20 +176,20 @@ embarque son modèle), hors de FFmpeg, en trois étapes :
 Les fichiers intermédiaires sont écrits à côté de la sortie : un cours entier en
 48 kHz pèse plusieurs centaines de Mo. Ils sont retirés à la fin, que l'opération
 réussisse ou échoue. `deep-filter` est une ressource du catalogue des
-dépendances (`deep_filter`) : la release officielle est téléchargée avec un
+dépendances (`deep_filter`), rangée avec les débruiteurs et non avec les
+outils : la release officielle est téléchargée avec un
 SHA-256 épinglé par plateforme dans le magasin de ressources. Un `deep-filter`
 déjà présent (variable `NEMO_DEEP_FILTER_BIN`, `~/.local/bin` ou `PATH`) est
 utilisé s'il annonce au moins la version 0.5.6.
 
 ```bash
-nemo audio voice-enhancement install deep-filter
+nemo deps voice-enhancement install deep-filter
 nemo transcribe RESOURCE --enhance lecture-room --voice-enhancement deep-filter
 ```
 
-```toml
-[voice_enhancement.deep_filter]
-attenuation_limit_db = 6   # réduction maximale du bruit, de 1 à 100 dB
-post_filter = false        # post-filtre de DeepFilterNet (--pf)
+```bash
+# réduction maximale du bruit, de 1 à 100 dB ; post-filtre de DeepFilterNet (--pf)
+nemo config audio voice-enhancement deep-filter --attenuation-limit-db 6 --post-filter false
 ```
 
 La limite d'atténuation mélange la sortie au signal d'origine : le bruit n'est
@@ -189,23 +199,25 @@ réglage par défaut, qui évite les défauts de la pleine force. Le débruitage
 a duré environ un sixième de la durée de l'audio sur la machine de mesure.
 
 Le débruitage vocal ne se combine pas avec un préambule de bruit : ni RNNoise
-ni DeepFilterNet3 n'en ont besoin, et la commande refuse les deux options
-ensemble.
+ni DeepFilterNet3 n'en ont besoin. La commande refuse `--noise-sample-seconds`
+avec un débruiteur ; quand celui-ci vient de la configuration, elle indique
+d'ajouter `--voice-enhancement none`.
 
 Le débruitage est vérifié avant toute normalisation. Pour RNNoise : filtre
 `arnndn` présent dans FFmpeg, modèle installé et intact. Pour DeepFilterNet3 :
 `deep-filter` trouvé, assez récent, et son empreinte relevée. Si l'un manque,
 la commande s'arrête, sans job ni repli silencieux sur `afftdn`, et donne la
-commande d'installation.
+commande d'installation (`nemo deps voice-enhancement install …`). Un
+débruiteur par défaut n'est donc jamais ignoré en silence.
 La méthode, ses réglages et la version exacte de l'outil (révision et SHA-256
 du modèle RNNoise, ou version et SHA-256 de `deep-filter`) sont enregistrés
 dans les options du run et dans `normalization.json`. Une
 normalisation est donc réutilisée seulement avec le même débruiteur et les
 mêmes réglages. Les normalisations sans débruiteur gardent leurs options
-d'origine et restent réutilisables. `nemo doctor` ne signale les modèles RNNoise
-que s'ils sont installés ; `deep-filter` y figure parmi les dépendances
-facultatives. `nemo deps verify` renvoie vers la commande d'installation quand
-un modèle ou l'exécutable est altéré.
+d'origine et restent réutilisables. `nemo doctor` signale toujours le
+débruiteur par défaut, en erreur si ses ressources manquent ; les autres n'y
+figurent qu'une fois installés. `nemo deps verify` renvoie vers la commande de
+réinstallation quand un modèle ou l'exécutable est altéré.
 
 ## Qualité et récupération ASR
 

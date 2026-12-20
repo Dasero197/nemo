@@ -1,8 +1,9 @@
 //! Débruiteurs vocaux neuronaux : état et installation de leurs ressources.
 //!
 //! Ces opérations ne touchent aucun vault : les modèles et exécutables vivent
-//! dans le magasin de ressources de l'utilisateur. Le débruitage lui-même passe
-//! par la normalisation audio, à la demande explicite de l'utilisateur.
+//! dans le magasin de ressources de l'utilisateur (`nemo deps voice-enhancement`).
+//! Le débruitage lui-même passe par la normalisation audio : débruiteur choisi
+//! pour la commande, sinon celui de `nemo config audio`.
 //!
 //! RNNoise ne demande que ses modèles, épinglés par `nemo-media`. DeepFilterNet3
 //! demande l'exécutable `deep-filter`, ressource du catalogue `nemo-deps` : son
@@ -17,8 +18,8 @@ use nemo_deps::{Decision, DepsError, Importance, ResourceId, Root, resource_key}
 use nemo_media::voice_enhancement::{
     DEEP_FILTER_INSTALL_COMMAND, DeepFilterProgram, DeepFilterState, RNNOISE_INSTALL_COMMAND,
     RNNOISE_MODELS_REPOSITORY, RNNOISE_MODELS_REVISION, inspect_deep_filter,
-    install_rnnoise_models, rnnoise_models_directory, rnnoise_models_present, user_resources_root,
-    verify_rnnoise_models,
+    install_rnnoise_models, remove_rnnoise_models, rnnoise_models_directory,
+    rnnoise_models_present, user_resources_root, verify_rnnoise_models,
 };
 use serde::Serialize;
 
@@ -30,6 +31,25 @@ pub use nemo_media::voice_enhancement::RnnoiseModelsReport;
 /// Méthodes de débruitage vocal disponibles.
 pub const VOICE_ENHANCEMENT_METHODS: [VoiceEnhancementMethod; 2] =
     [VoiceEnhancementMethod::Rnnoise, VoiceEnhancementMethod::DeepFilter];
+
+/// Ressources du catalogue `nemo-deps` qui appartiennent aux débruiteurs
+/// vocaux : elles s'installent par `nemo deps voice-enhancement`, pas avec les
+/// outils.
+pub const VOICE_ENHANCEMENT_RESOURCES: [ResourceId; 1] = [ResourceId::DeepFilter];
+
+/// Débruiteur dont `id` est la ressource du catalogue.
+#[must_use]
+pub fn voice_enhancement_of_resource(id: ResourceId) -> Option<VoiceEnhancementMethod> {
+    (id == ResourceId::DeepFilter).then_some(VoiceEnhancementMethod::DeepFilter)
+}
+
+/// Ressources d'un débruiteur retirées du magasin.
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceEnhancementRemoval {
+    pub method: VoiceEnhancementMethod,
+    pub version: Option<String>,
+    pub directory: PathBuf,
+}
 
 /// État des ressources d'un débruiteur vocal.
 #[derive(Debug, Clone, Serialize)]
@@ -74,9 +94,7 @@ pub fn voice_enhancement_status() -> Result<Vec<VoiceEnhancementStatus>, AppErro
                 let (state, detail) = if !rnnoise_models_present(&root) {
                     (
                         "missing",
-                        format!(
-                            "modèles RNNoise non installés (facultatif) ; `{RNNOISE_INSTALL_COMMAND}`"
-                        ),
+                        format!("modèles RNNoise non installés ; `{RNNOISE_INSTALL_COMMAND}`"),
                     )
                 } else {
                     match verify_rnnoise_models(&root) {
@@ -110,7 +128,7 @@ pub fn voice_enhancement_status() -> Result<Vec<VoiceEnhancementStatus>, AppErro
                         source: pinned,
                         directory: managed,
                         detail: format!(
-                            "deep-filter non installé (facultatif) ; `{DEEP_FILTER_INSTALL_COMMAND}`"
+                            "deep-filter non installé ; `{DEEP_FILTER_INSTALL_COMMAND}`"
                         ),
                     },
                     Ok(DeepFilterState::Unusable(reason)) => VoiceEnhancementStatus {
@@ -151,6 +169,40 @@ pub fn install_voice_enhancement(
             install_deep_filter(progress).map(VoiceEnhancementInstallReport::DeepFilter)
         }
     }
+}
+
+/// Vrai si Nemo a installé des ressources de ce débruiteur dans son magasin.
+pub fn voice_enhancement_installed_by_nemo(
+    method: VoiceEnhancementMethod,
+) -> Result<bool, AppError> {
+    let root = user_resources_root()?;
+    Ok(match method {
+        VoiceEnhancementMethod::Rnnoise => rnnoise_models_present(&root),
+        VoiceEnhancementMethod::DeepFilter => {
+            std::fs::symlink_metadata(root.join(resource_key(ResourceId::DeepFilter).as_str()))
+                .is_ok()
+        }
+    })
+}
+
+/// Retire du magasin les ressources installées par Nemo pour un débruiteur ;
+/// `None` si elles n'y étaient pas. Un `deep-filter` du système (PATH,
+/// `NEMO_DEEP_FILTER_BIN`) n'est jamais touché.
+pub fn remove_voice_enhancement(
+    method: VoiceEnhancementMethod,
+) -> Result<Option<VoiceEnhancementRemoval>, AppError> {
+    let root = user_resources_root()?;
+    let removal = match method {
+        VoiceEnhancementMethod::Rnnoise => remove_rnnoise_models(&root)?,
+        VoiceEnhancementMethod::DeepFilter => nemo_deps::ResourceStore::new(&root)
+            .remove(&resource_key(ResourceId::DeepFilter))
+            .map_err(deps_error)?,
+    };
+    Ok(removal.map(|removal| VoiceEnhancementRemoval {
+        method,
+        version: removal.version,
+        directory: removal.directory,
+    }))
 }
 
 /// Version épinglée par le catalogue, pour l'affichage.

@@ -6,8 +6,8 @@ pub(crate) fn pdf_themes_directory() -> Result<PathBuf> {
     Ok(pdf_export::themes_directory(directories.config_dir()))
 }
 
-pub(crate) fn run_pdf_theme_command(command: PdfCommand, json_output: bool) -> Result<()> {
-    let PdfCommand::Theme { command } = command;
+/// `nemo config pdf theme`.
+pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool) -> Result<()> {
     let directory = pdf_themes_directory()?;
     match command {
         PdfThemeCommand::List => {

@@ -1,4 +1,6 @@
-//! Commandes `config asr local model` : catalogue, téléchargement, vérification et suppression des modèles locaux.
+//! Modèles des moteurs locaux : catalogue, téléchargement, vérification et
+//! suppression (`nemo deps asr-models`), et choix du modèle par défaut
+//! (`nemo config asr local set-model`).
 use super::*;
 
 pub(super) fn artifact_path(
@@ -18,7 +20,10 @@ pub(super) fn artifact_is_structurally_installed(
     descriptor.validate_local_structure(cache_root).is_ok()
 }
 
-pub(super) fn run_asr_model_command(
+/// `nemo deps asr-models` : téléchargement, vérification et retrait des modèles
+/// des moteurs locaux. Le choix du modèle par défaut reste dans
+/// `nemo config asr local set-model`.
+pub(crate) fn run_asr_model_command(
     command: AsrModelCommand,
     json: bool,
     no_interactive: bool,
@@ -48,7 +53,28 @@ pub(super) fn run_asr_model_command(
                     "path":path,
                 }));
             }
-            emit(json, &serde_json::json!({"engine":engine,"models":models}))
+            let mut table = nemo_core::PresentationTable::new(["Modèle", "Statut", "Format"]);
+            for entry in &models {
+                let text = |key: &str| {
+                    entry.get(key).and_then(serde_json::Value::as_str).unwrap_or("—").to_owned()
+                };
+                let flag =
+                    |key: &str| entry.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+                let status = match (flag("installed"), flag("default")) {
+                    (true, true) => "installé (par défaut)",
+                    (true, false) => "installé",
+                    (false, true) => "absent (par défaut)",
+                    (false, false) => "absent",
+                };
+                table.add_row([text("model"), status.to_owned(), text("format")]);
+            }
+            let data = serde_json::json!({"engine":engine,"models":models});
+            let mut model = presentation_from_data(format!("Modèles ASR de {engine}"), &data)?;
+            model.add_table(table);
+            model.add_paragraph(
+                "Télécharge un modèle avec `nemo deps asr-models download <modèle>` ; choisis celui par défaut avec `nemo config asr local set-model <modèle>`.",
+            );
+            emit_presentation(json, &model)
         }
         AsrModelCommand::Show { model, engine } => {
             let defaults = defaults_registry()?;
@@ -217,35 +243,62 @@ pub(super) fn run_asr_model_command(
                 }),
             )
         }
-        AsrModelCommand::SetDefault { model } => {
-            let defaults_path = defaults_config_path()?;
-            let mut defaults = load_defaults(&defaults_path)?;
-            let preferences = resolved_preferences(&defaults)?;
-            let model = parse_model(&model)?;
-            // Avec le moteur distant, le modèle choisi prépare le retour au local : il est
-            // enregistré sans vérification de cache (`installed` vaut alors null).
-            let installed = if preferences.default_engine.uses_local_model() {
-                let descriptor = descriptor_for(preferences.default_engine, model)?;
-                Some(artifact_is_structurally_installed(descriptor, &asr_cache_root()?))
-            } else {
-                None
-            };
-            defaults.values.insert("asr.default_model".to_owned(), model.to_string());
-            defaults.values.remove("asr.legacy_model_reference");
-            let updated = resolved_preferences(&defaults)?;
-            save_defaults(&defaults_path, &defaults)?;
-            emit(
-                json,
-                &serde_json::json!({
-                    "status":"updated",
-                    "default_engine":updated.default_engine,
-                    "default_model":updated.default_model,
-                    "installed":installed,
-                    "warning":if installed == Some(false) {Some("le modèle n'est pas présent dans le cache ; le préflight de transcription le signalera")} else {None},
-                }),
-            )
+    }
+}
+
+/// Modèles des moteurs locaux pour la vue d'ensemble de `nemo deps list` : ceux
+/// installés, et le modèle par défaut du moteur local préféré même absent.
+pub(crate) fn asr_models_overview() -> Result<Vec<serde_json::Value>> {
+    let preferences = resolved_preferences(&defaults_registry()?)?;
+    let cache_root = asr_cache_root()?;
+    let mut models = Vec::new();
+    for engine in [AsrEngineId::FasterWhisper, AsrEngineId::WhisperCpp] {
+        for model in logical_models() {
+            let descriptor = descriptor_for(engine, model)?;
+            let installed = artifact_is_structurally_installed(descriptor, &cache_root);
+            let default = engine == preferences.preferred_local_engine()
+                && model == preferences.default_model;
+            if installed || default {
+                models.push(serde_json::json!({
+                    "engine": engine,
+                    "model": model,
+                    "installed": installed,
+                    "default": default,
+                }));
+            }
         }
     }
+    Ok(models)
+}
+
+/// `nemo config asr local set-model` : modèle logique par défaut.
+pub(super) fn set_default_model(model: &str, json: bool) -> Result<()> {
+    let defaults_path = defaults_config_path()?;
+    let mut defaults = load_defaults(&defaults_path)?;
+    let preferences = resolved_preferences(&defaults)?;
+    let model = parse_model(model)?;
+    // Avec le moteur distant, le modèle choisi prépare le retour au local : il est
+    // enregistré sans vérification de cache (`installed` vaut alors null).
+    let installed = if preferences.default_engine.uses_local_model() {
+        let descriptor = descriptor_for(preferences.default_engine, model)?;
+        Some(artifact_is_structurally_installed(descriptor, &asr_cache_root()?))
+    } else {
+        None
+    };
+    defaults.values.insert("asr.default_model".to_owned(), model.to_string());
+    defaults.values.remove("asr.legacy_model_reference");
+    let updated = resolved_preferences(&defaults)?;
+    save_defaults(&defaults_path, &defaults)?;
+    emit(
+        json,
+        &serde_json::json!({
+            "status":"updated",
+            "default_engine":updated.default_engine,
+            "default_model":updated.default_model,
+            "installed":installed,
+            "warning":if installed == Some(false) {Some(format!("le modèle n'est pas installé ; télécharge-le avec `nemo deps asr-models download {model}`"))} else {None},
+        }),
+    )
 }
 
 pub(super) fn model_artifact_exists(cache_root: &Path, target: &Path) -> Result<bool> {

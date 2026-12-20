@@ -176,7 +176,7 @@ Remove-ManagedFile $whisperBinary
 Remove-ManagedTree $configDirectory
 Remove-ManagedFile (Join-Path $defaultsDirectory "defaults.json")
 Remove-ManagedTree (Join-Path $dataDirectory "logs")
-# Ressources installées par `nemo deps install` et modèles ASR, puis
+# Ressources installées par `nemo deps` et modèles ASR, puis
 # emplacements des versions antérieures.
 Remove-ManagedTree (Join-Path $localDataDirectory "resources")
 Remove-ManagedTree (Join-Path $dataDirectory "resources")

@@ -36,8 +36,9 @@ pub struct AudioNormalizationOptions {
     /// Valeurs prises en charge : 5, 10, 15 ou 20 secondes.
     #[serde(default)]
     pub noise_sample_duration_ms: Option<u64>,
-    /// Débruitage vocal neuronal, appliqué seulement à la demande explicite de
-    /// l'utilisateur. Il remplace la réduction de bruit `afftdn` du préréglage.
+    /// Débruitage vocal neuronal, choisi pour la commande ou par défaut dans la
+    /// configuration audio (aucun à l'installation). Il remplace la réduction de
+    /// bruit `afftdn` du préréglage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_enhancement: Option<VoiceEnhancement>,
 }
@@ -282,14 +283,19 @@ impl AudioNormalizationOptions {
 
 impl Default for AudioNormalizationOptions {
     fn default() -> Self {
-        let defaults = &nemo_config::defaults().audio.normalization;
-        let enhancement = match defaults.enhancement.as_str() {
-            "minimal" | "passthrough" => AudioEnhancementPreset::Minimal,
-            "speech" => AudioEnhancementPreset::Speech,
-            "lecture_room" | "broadcast" => AudioEnhancementPreset::LectureRoom,
-            // Valeur déjà refusée par la validation des defaults : repli sans panique.
-            _ => AudioEnhancementPreset::default(),
+        let defaults = nemo_config::defaults();
+        // Profil livré avec Nemo (`audio.profile`), déjà validé au chargement des
+        // defaults ; les commandes appliquent celui de l'utilisateur.
+        let enhancement = match defaults
+            .user_defaults
+            .get(crate::audio_preferences::AUDIO_PROFILE_KEY)
+            .map(String::as_str)
+        {
+            Some("speech") => AudioEnhancementPreset::Speech,
+            Some("lecture-room") => AudioEnhancementPreset::LectureRoom,
+            _ => AudioEnhancementPreset::Minimal,
         };
+        let defaults = &defaults.audio.normalization;
         Self {
             sample_rate_hz: defaults.sample_rate_hz,
             channels: defaults.channels,

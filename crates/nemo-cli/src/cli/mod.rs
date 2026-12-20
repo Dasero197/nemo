@@ -84,13 +84,13 @@ mod editor;
 mod handlers;
 mod interactions;
 mod logging;
+mod moved;
 mod notifications;
 pub(crate) mod output;
 mod shutdown;
 mod support;
 mod transcript_workspace;
 mod update;
-mod voice_enhancement;
 
 use crate::{history, pdf_export, presentation};
 use discovery::{discover_cli_tree, discovery_presentation_model};
@@ -102,7 +102,7 @@ pub(crate) use commands::Cli;
 #[cfg(test)]
 pub(crate) use commands::Command;
 #[cfg(test)]
-pub(crate) use commands::{audio::*, digest::*, iteration::*, topics::*};
+pub(crate) use commands::{academic::*, audio::*, digest::*, iteration::*, topics::*};
 pub(crate) use commands::{
     configuration::*, pdf::*, questions::*, quiz::*, resources::*, system::*, transcript::*,
 };

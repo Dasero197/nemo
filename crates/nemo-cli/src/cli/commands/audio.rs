@@ -55,12 +55,12 @@ impl From<AudioEnhancementArg> for AudioEnhancementPreset {
     }
 }
 
-/// Débruiteur vocal neuronal demandé explicitement.
+/// Débruiteur vocal neuronal : ressources à installer dans `nemo deps`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum VoiceEnhancementArg {
-    /// RNNoise, par le filtre arnndn de FFmpeg ; réglages dans le Transcribe Set.
+    /// RNNoise, par le filtre arnndn de FFmpeg.
     Rnnoise,
-    /// DeepFilterNet3, par l'exécutable deep-filter ; réglages dans le Transcribe Set.
+    /// DeepFilterNet3, par l'exécutable deep-filter.
     DeepFilter,
 }
 
@@ -73,17 +73,28 @@ impl From<VoiceEnhancementArg> for nemo_core::VoiceEnhancementMethod {
     }
 }
 
-/// `nemo audio voice-enhancement` : ressources des débruiteurs vocaux.
-#[derive(Debug, Subcommand)]
-pub(crate) enum VoiceEnhancementCommand {
-    /// Affiche l'état des débruiteurs vocaux et de leurs ressources.
-    Status,
-    /// Installe les ressources d'un débruiteur vocal (téléchargements épinglés et vérifiés).
-    Install {
-        /// Débruiteur à installer.
-        #[arg(value_enum)]
-        method: VoiceEnhancementArg,
-    },
+/// Débruitage vocal d'une normalisation : `none` l'écarte, même s'il est
+/// configuré par défaut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum VoiceEnhancementChoice {
+    /// Aucun débruiteur neuronal : réduction de bruit du profil audio.
+    None,
+    /// RNNoise, par le filtre arnndn de FFmpeg.
+    Rnnoise,
+    /// DeepFilterNet3, par l'exécutable deep-filter.
+    DeepFilter,
+}
+
+impl From<VoiceEnhancementChoice> for Option<nemo_core::VoiceEnhancementMethod> {
+    fn from(value: VoiceEnhancementChoice) -> Self {
+        match value {
+            VoiceEnhancementChoice::None => None,
+            VoiceEnhancementChoice::Rnnoise => Some(nemo_core::VoiceEnhancementMethod::Rnnoise),
+            VoiceEnhancementChoice::DeepFilter => {
+                Some(nemo_core::VoiceEnhancementMethod::DeepFilter)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -135,25 +146,20 @@ pub(crate) enum AudioCommand {
         /// Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
         #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
         references: Vec<String>,
-        /// Chaîne déterministe appliquée avant la conversion mono 16 kHz.
-        #[arg(long, value_enum, default_value = nemo_config::defaults().cli.audio_enhancement.as_str())]
-        enhance: AudioEnhancementArg,
+        /// Chaîne déterministe appliquée avant la conversion mono 16 kHz ;
+        /// à défaut, profil de `nemo config audio`.
+        #[arg(long, value_enum)]
+        enhance: Option<AudioEnhancementArg>,
         /// Ouvre la dérivation produite avec l'application système.
         #[arg(long)]
         open: bool,
         /// Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes).
         #[arg(long, value_name = "SECONDS", value_parser = parse_audio_noise_sample_seconds)]
         noise_sample_seconds: Option<u64>,
-        /// Débruitage vocal neuronal, à la place de la réduction de bruit du profil ;
-        /// réglages du Transcribe Set par défaut. Jamais appliqué sans cette option.
-        #[arg(long, value_enum, value_name = "METHOD", conflicts_with = "noise_sample_seconds")]
-        voice_enhancement: Option<VoiceEnhancementArg>,
-    },
-    /// Débruiteurs vocaux neuronaux : état et installation de leurs ressources.
-    #[command(name = "voice-enhancement")]
-    VoiceEnhancement {
-        #[command(subcommand)]
-        command: VoiceEnhancementCommand,
+        /// Débruitage vocal neuronal, à la place de la réduction de bruit du profil :
+        /// none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio`.
+        #[arg(long, value_enum, value_name = "METHOD")]
+        voice_enhancement: Option<VoiceEnhancementChoice>,
     },
 }
 
@@ -181,16 +187,16 @@ pub(crate) struct TranscribeArgs {
     /// Fichier UTF-8 contenant un terme du lexique par ligne.
     #[arg(long)]
     pub(crate) lexicon: Option<PathBuf>,
-    /// Profil audio préparé avant l'ASR ; par défaut speech.
-    #[arg(long, value_enum, default_value = nemo_config::defaults().audio.normalization.enhancement.as_str())]
-    pub(crate) enhance: AudioEnhancementArg,
+    /// Profil audio préparé avant l'ASR ; à défaut, profil de `nemo config audio`.
+    #[arg(long, value_enum)]
+    pub(crate) enhance: Option<AudioEnhancementArg>,
     /// Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes).
     #[arg(long, value_name = "SECONDS", value_parser = parse_audio_noise_sample_seconds)]
     pub(crate) noise_sample_seconds: Option<u64>,
-    /// Débruitage vocal neuronal, à la place de la réduction de bruit du profil ;
-    /// réglages du Transcribe Set. Jamais appliqué sans cette option.
-    #[arg(long, value_enum, value_name = "METHOD", conflicts_with = "noise_sample_seconds")]
-    pub(crate) voice_enhancement: Option<VoiceEnhancementArg>,
+    /// Débruitage vocal neuronal, à la place de la réduction de bruit du profil :
+    /// none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio`.
+    #[arg(long, value_enum, value_name = "METHOD")]
+    pub(crate) voice_enhancement: Option<VoiceEnhancementChoice>,
     /// Remplace le prompt permanent du cours au lieu de le compléter.
     #[arg(long)]
     pub(crate) replace_prompt: bool,

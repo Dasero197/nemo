@@ -135,7 +135,7 @@ try {
     New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
     Copy-Item -LiteralPath $stagedDefaults -Destination (Join-Path $dataDirectory "defaults.json") -Force
     # Les versions antérieures copiaient des scripts d'installation de dépendances ;
-    # Nemo installe désormais ses dépendances lui-même (`nemo deps install`).
+    # Nemo installe désormais ses dépendances lui-même (`nemo deps tools install`).
     $legacyScripts = Join-Path $dataDirectory "dependency-scripts"
     if (Test-Path -LiteralPath $legacyScripts -PathType Container) {
         $legacyItem = Get-Item -LiteralPath $legacyScripts -Force

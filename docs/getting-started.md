@@ -52,22 +52,24 @@ Installe Nemo en suivant [Installation](./installation.md), puis ouvre un
 
 ```bash
 nemo --version
-nemo doctor                  # ce qui manque, sans rien modifier
-nemo deps install --needed   # outils requis (FFmpeg, Poppler…), après confirmation
-nemo deps install --all      # en plus : OCR (Tesseract), PDF (Typst), runtimes locaux
+nemo doctor                        # ce qui manque, sans rien modifier
+nemo deps tools install --needed   # outils requis (FFmpeg, Poppler…), après confirmation
+nemo deps tools install --all      # en plus : OCR (Tesseract), PDF (Typst), runtimes locaux
 ```
 
 `nemo doctor` fonctionne même sans vault et n'installe rien. `nemo deps`
-affiche son plan avant d'agir ; en mode non interactif, confirme avec `--yes`.
+télécharge (outils, modèles ASR, débruiteurs vocaux) et affiche son plan avant
+d'agir ; en mode non interactif, confirme avec `--yes`. `nemo config` règle
+tout le reste (ASR, audio, PDF, fournisseurs IA, defaults).
 
 | Pour… | Il faut | Comment |
 | --- | --- | --- |
-| Lire des PDF | Poppler | `nemo deps install --needed` |
-| PDF scannés | Tesseract (optionnel) | `nemo deps install --all` |
-| Audio | FFmpeg | `nemo deps install --needed` |
+| Lire des PDF | Poppler | `nemo deps tools install --needed` |
+| PDF scannés | Tesseract (optionnel) | `nemo deps tools install --all` |
+| Audio | FFmpeg | `nemo deps tools install --needed` |
 | Transcrire | un moteur ASR : worker faster-whisper (fourni à part), `whisper-cli` ou un service distant | [Guide ASR](./asr.md) |
 | Digest, questions IA | un fournisseur IA local ou distant | [Fournisseurs IA](./llm-providers.md) |
-| Supports PDF | Typst (optionnel) | `nemo deps install --all` |
+| Supports PDF | Typst (optionnel) | `nemo deps tools install --all` |
 
 Détails par système : [Gestion des dépendances](./dependencies.md).
 
@@ -155,7 +157,7 @@ obligatoire : `nemo digest prepare` extrait lui-même ce qui manque.
 
 > **Il faut un moteur ASR.** En local : le worker faster-whisper (fourni à
 > part) ou whisper.cpp, avec un modèle téléchargé par
-> `nemo config asr local model download <modèle>`. Sinon, un service distant
+> `nemo deps asr-models download <modèle>`. Sinon, un service distant
 > via `--engine remote`. `nemo config asr show` dit ce qui est prêt. Voir le
 > [guide ASR](./asr.md).
 
@@ -175,7 +177,9 @@ immuable.
 
 Retranscrire une ressource déjà transcrite demande `--recompute` (avec
 confirmation, ou `--yes`). Le profil de transcription d'un cours (langue,
-prompt, lexique) se règle avec `nemo course transcription-profile-set`. Si un
+prompt, lexique) se règle avec `nemo config asr course-profile set`, la
+préparation audio (profil, débruitage vocal par défaut) avec `nemo config
+audio`. Si un
 run a échoué en laissant son résultat brut, `nemo transcript recover <job>` le
 récupère sans relancer la transcription. Détails :
 [Révisions de transcription](./transcription-revisions.md).
@@ -275,7 +279,7 @@ ou archivé.
 
 ## 10. Exporter en PDF
 
-> **Il faut Typst** (`nemo deps install --all`).
+> **Il faut Typst** (`nemo deps tools install --all`).
 
 ```bash
 nemo build list-elements <séance>
@@ -336,7 +340,7 @@ Détails : [Import et export](./import-export.md).
 
 ## 13. Quand quelque chose bloque
 
-- **Un outil manque** : `nemo doctor`, puis `nemo deps install --needed`.
+- **Un outil manque** : `nemo doctor`, puis `nemo deps tools install --needed`.
 - **« Référence ambiguë » ou « aucune séance »** : `nemo context show`, puis
   `nemo context use <ref>` ou une référence explicite.
 - **« le cours est terminé / archivé »** : `nemo course reopen <cours>`.

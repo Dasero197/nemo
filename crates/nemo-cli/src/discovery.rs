@@ -3,8 +3,11 @@ use crate::presentation::{PresentationTree, TreeNode};
 use clap::CommandFactory as _;
 
 pub(crate) fn discover_command(command: &clap::Command) -> serde_json::Value {
+    // Les commandes et arguments cachés (anciennes formes déplacées) ne sont
+    // pas annoncés : ils n'existent que pour nommer leur remplaçant.
     let arguments = command
         .get_arguments()
+        .filter(|argument| !argument.is_hide_set())
         .map(|argument| {
             let long = argument.get_long().map(ToString::to_string);
             let short = argument.get_short().map(|value| value.to_string());
@@ -27,7 +30,11 @@ pub(crate) fn discover_command(command: &clap::Command) -> serde_json::Value {
         })
         .collect::<Vec<_>>();
 
-    let subcommands = command.get_subcommands().map(discover_command).collect::<Vec<_>>();
+    let subcommands = command
+        .get_subcommands()
+        .filter(|subcommand| !subcommand.is_hide_set())
+        .map(discover_command)
+        .collect::<Vec<_>>();
 
     serde_json::json!({
         "name": command.get_name(),
@@ -55,11 +62,15 @@ pub(crate) fn discover_cli_tree(filter: Option<&str>) -> serde_json::Value {
 
     let mut current = &command;
     for segment in segments {
-        let Some(next) =
-            current.get_subcommands().find(|candidate| candidate.get_name() == *segment)
+        let Some(next) = current
+            .get_subcommands()
+            .find(|candidate| !candidate.is_hide_set() && candidate.get_name() == *segment)
         else {
-            let available =
-                current.get_subcommands().map(|candidate| candidate.get_name()).collect::<Vec<_>>();
+            let available = current
+                .get_subcommands()
+                .filter(|candidate| !candidate.is_hide_set())
+                .map(|candidate| candidate.get_name())
+                .collect::<Vec<_>>();
             return serde_json::json!({
                 "name": "nemo",
                 "error": format!("commande inconnue dans le chemin `{filter}` : `{segment}`"),

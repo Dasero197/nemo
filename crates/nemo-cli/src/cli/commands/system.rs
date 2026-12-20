@@ -58,35 +58,92 @@ pub(crate) struct DepsArgs {
     pub(crate) command: DepsCommand,
 }
 
+/// `nemo deps` télécharge et entretient tout ce que Nemo installe, rangé par
+/// domaine ; les réglages qui s'en servent vivent dans `nemo config`.
 #[derive(Debug, Subcommand)]
+#[command(rename_all = "kebab-case")]
 pub(crate) enum DepsCommand {
-    /// Liste les dépendances, leur statut et les méthodes de résolution connues.
+    /// Vue d'ensemble : outils, modèles ASR et débruiteurs vocaux, avec leur état.
     List,
-    /// Installe les dépendances manquantes après affichage du plan.
+    /// Vérifie l'intégrité de tout ce que Nemo a installé dans son magasin.
+    Verify,
+    /// Outils externes : FFmpeg, moteurs ASR, Typst, Tesseract, Node…
+    Tools {
+        #[command(subcommand)]
+        command: DepsToolsCommand,
+    },
+    /// Modèles de transcription des moteurs locaux (faster-whisper, whisper.cpp).
+    AsrModels {
+        #[command(subcommand)]
+        command: super::AsrModelCommand,
+    },
+    /// Débruiteurs vocaux : modèles RNNoise et exécutable DeepFilterNet.
+    VoiceEnhancement {
+        #[command(subcommand)]
+        command: DepsVoiceEnhancementCommand,
+    },
+    #[command(hide = true)]
+    Install(MovedArgs),
+    #[command(hide = true)]
+    Remove(MovedArgs),
+    #[command(hide = true)]
+    Upgrade(MovedArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum DepsToolsCommand {
+    /// Liste les outils, leur statut et les méthodes de résolution connues.
+    List,
+    /// Installe les outils manquants après affichage du plan.
     Install {
-        /// Installe les dépendances requises par les fonctionnalités disponibles.
+        /// Installe les outils requis par les fonctionnalités disponibles.
         #[arg(long, required_unless_present = "all", conflicts_with = "all")]
         needed: bool,
-        /// Installe aussi les dépendances optionnelles.
+        /// Installe aussi les outils optionnels.
         #[arg(long)]
         all: bool,
     },
-    /// Supprime une ressource installée par Nemo, ou toutes (jamais un paquet système).
-    Remove {
-        /// Identifiant de la ressource, tel qu'affiché par `nemo deps list --json`.
-        #[arg(required_unless_present = "all", conflicts_with = "all")]
-        resource: Option<String>,
-        /// Supprime toutes les dépendances installées par Nemo (les modèles ASR restent).
-        #[arg(long)]
-        all: bool,
-    },
-    /// Met à jour les dépendances installées par Nemo vers la version du catalogue.
+    /// Met à jour les outils installés par Nemo vers la version du catalogue.
     Upgrade {
-        /// Ressources à mettre à jour ; toutes celles installées par Nemo si omis.
+        /// Outils à mettre à jour ; tous ceux installés par Nemo si omis.
         resources: Vec<String>,
     },
-    /// Vérifie l'intégrité des ressources installées par Nemo.
-    Verify,
+    /// Supprime un outil installé par Nemo, ou tous (jamais un paquet système).
+    Remove {
+        /// Identifiant de l'outil, tel qu'affiché par `nemo deps tools list --json`.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        resource: Option<String>,
+        /// Supprime tous les outils installés par Nemo (modèles et débruiteurs restent).
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum DepsVoiceEnhancementCommand {
+    /// Affiche l'état des débruiteurs vocaux et de leurs ressources.
+    List,
+    /// Installe ou met à jour les ressources d'un débruiteur (téléchargements épinglés et vérifiés).
+    Install {
+        /// Débruiteur : rnnoise ou deep-filter
+        #[arg(value_enum)]
+        method: super::VoiceEnhancementArg,
+    },
+    /// Supprime les ressources d'un débruiteur installées par Nemo.
+    Remove {
+        /// Débruiteur : rnnoise ou deep-filter
+        #[arg(value_enum)]
+        method: super::VoiceEnhancementArg,
+    },
+}
+
+// Arguments d'une commande déplacée, capturés tels quels pour nommer la
+// nouvelle commande équivalente. Le texte ci-dessous sert d'aide à l'ancienne forme.
+/// Commande déplacée : lance-la avec ses arguments pour obtenir la commande qui la remplace.
+#[derive(Debug, Args)]
+pub(crate) struct MovedArgs {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    pub(crate) args: Vec<String>,
 }
 
 #[derive(Debug, Args)]

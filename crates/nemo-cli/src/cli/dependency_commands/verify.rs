@@ -55,25 +55,26 @@ fn repair_hint(key: &str) -> String {
     if let Some(spec) =
         nemo_deps::RESOURCE_CATALOG.iter().find(|spec| resource_key(spec.id).as_str() == key)
     {
+        // Le débruiteur a son domaine ; `tools install --all` installerait
+        // aussi tous les outils facultatifs, d'où sa commande propre.
+        if let Some(method) = nemo_app::voice_enhancement::voice_enhancement_of_resource(spec.id) {
+            let name = voice_enhancement_name(Some(method));
+            return format!(
+                "`nemo deps voice-enhancement remove {name} --yes` puis `nemo deps voice-enhancement install {name}`"
+            );
+        }
         let id = spec.id.as_str();
-        // `deps install --all` installerait aussi toutes les ressources
-        // facultatives : le débruiteur a sa propre commande d'installation.
-        let install = if spec.id == ResourceId::DeepFilter {
-            "nemo audio voice-enhancement install deep-filter"
-        } else {
-            "nemo deps install --all"
-        };
-        return format!("`nemo deps remove {id} --yes` puis `{install}`");
+        return format!("`nemo deps tools remove {id} --yes` puis `nemo deps tools install --all`");
     }
     if key == "audio-models/rnnoise" {
-        return "`nemo audio voice-enhancement install rnnoise`".to_owned();
+        return "`nemo deps voice-enhancement install rnnoise`".to_owned();
     }
     let mut parts = key.split('/');
     if let (Some("asr-models"), Some(engine), Some(model)) =
         (parts.next(), parts.next(), parts.next())
     {
         return format!(
-            "`nemo config asr local model remove {model} --engine {engine}` puis `nemo config asr local model download {model} --engine {engine}`"
+            "`nemo deps asr-models remove {model} --engine {engine}` puis `nemo deps asr-models download {model} --engine {engine}`"
         );
     }
     format!("supprime {key} du magasin de ressources puis réinstalle-le")
@@ -87,22 +88,20 @@ mod tests {
     fn repair_hints_name_the_command_that_replaces_the_resource() {
         assert_eq!(
             repair_hint("typst"),
-            "`nemo deps remove typst --yes` puis `nemo deps install --all`"
+            "`nemo deps tools remove typst --yes` puis `nemo deps tools install --all`"
         );
         let model = repair_hint("asr-models/faster-whisper/small");
-        assert!(model.contains("nemo config asr local model remove small --engine faster-whisper"));
-        assert!(
-            model.contains("nemo config asr local model download small --engine faster-whisper")
-        );
+        assert!(model.contains("nemo deps asr-models remove small --engine faster-whisper"));
+        assert!(model.contains("nemo deps asr-models download small --engine faster-whisper"));
         assert!(repair_hint("inconnu").contains("magasin de ressources"));
         assert_eq!(
             repair_hint("audio-models/rnnoise"),
-            "`nemo audio voice-enhancement install rnnoise`"
+            "`nemo deps voice-enhancement install rnnoise`"
         );
         assert_eq!(
             repair_hint("deep_filter"),
-            "`nemo deps remove deep_filter --yes` puis \
-             `nemo audio voice-enhancement install deep-filter`"
+            "`nemo deps voice-enhancement remove deep-filter --yes` puis \
+             `nemo deps voice-enhancement install deep-filter`"
         );
     }
 }

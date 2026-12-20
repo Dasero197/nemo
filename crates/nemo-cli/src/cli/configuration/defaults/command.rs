@@ -106,6 +106,10 @@ pub(crate) fn validate_default_value(key: &str, value: &str) -> Result<()> {
         key if key.starts_with("asr.") => {
             bail!("`{key}` se règle avec `nemo config asr` : {}", asr_command_for(key));
         }
+        // Profil audio et débruitage vocal : `nemo config audio`.
+        key if key.starts_with("audio.") => {
+            bail!("`{key}` se règle avec `nemo config audio` : {}", audio_command_for(key));
+        }
         _ => bail!("clé de default non prise en charge : {key}"),
     }
     Ok(())
@@ -116,16 +120,33 @@ fn asr_command_for(key: &str) -> &'static str {
     match key {
         "asr.default_engine" => "`nemo config asr engine set <faster-whisper|whisper.cpp|remote>`",
         "asr.language" => "`nemo config asr set-language <auto|code>`",
-        "asr.default_model" => "`nemo config asr local model set-default <modèle>`",
+        "asr.default_model" => "`nemo config asr local set-model <modèle>`",
         "asr.default_transcribe_set" => "`nemo config asr local transcribe-set set-default <id>`",
         "asr.timeout_seconds" => "`nemo config asr local set-timeout <secondes>`",
         "asr.whisper_cpp_program" => "`nemo config asr local set-whisper-cpp-program <programme>`",
         "asr.local.engine" => "`nemo config asr local set-engine <faster-whisper|whisper.cpp>`",
         "asr.remote.segment_seconds" => "`nemo config asr remote set-segment-seconds <secondes>`",
         "asr.legacy_model_reference" => {
-            "réservée à la migration ; choisis un modèle du catalogue avec `nemo config asr local model set-default`"
+            "réservée à la migration ; choisis un modèle du catalogue avec `nemo config asr local set-model`"
         }
         _ => "`nemo config asr --help`",
+    }
+}
+
+/// Commande `nemo config audio` qui remplace `config defaults set` pour une clé audio.
+fn audio_command_for(key: &str) -> &'static str {
+    match key {
+        "audio.profile" => "`nemo config audio set-profile <minimal|speech|lecture-room>`",
+        "audio.voice_enhancement" => {
+            "`nemo config audio voice-enhancement set <none|rnnoise|deep-filter>`"
+        }
+        "audio.rnnoise.model" | "audio.rnnoise.mix_percent" => {
+            "`nemo config audio voice-enhancement rnnoise --model <modèle> --mix-percent <1-100>`"
+        }
+        "audio.deep_filter.attenuation_limit_db" | "audio.deep_filter.post_filter" => {
+            "`nemo config audio voice-enhancement deep-filter --attenuation-limit-db <1-100> --post-filter <true|false>`"
+        }
+        _ => "`nemo config audio --help`",
     }
 }
 

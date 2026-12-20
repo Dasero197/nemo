@@ -1,4 +1,4 @@
-//! Commande `nemo deps upgrade`.
+//! Commande `nemo deps tools upgrade`.
 
 use super::*;
 use super::{observer::CliObserver, view::outcome_label};

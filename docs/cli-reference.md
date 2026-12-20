@@ -50,7 +50,7 @@
   directement.
 
 Les programmes interactifs lancés par Nemo partagent le terminal et gèrent Ctrl+C
-eux-mêmes : installateurs (`deps install`, `upgrade`), `sudo`, éditeur de texte, Git.
+eux-mêmes : installateurs (`deps tools install`, `upgrade`), `sudo`, éditeur de texte, Git.
 
 ## Notifications
 
@@ -101,12 +101,12 @@ Exemple : `nemo config defaults set notifications.events task_failed,input_requi
 
 | Groupe | Commandes | Rôle |
 |---|---|---|
-| Démarrage et configuration | `setup`, `init`, `doctor`, `deps`, `config`, `upgrade` | Créer le vault, vérifier l'environnement, configurer fournisseurs IA, ASR et defaults. |
+| Démarrage et configuration | `setup`, `init`, `doctor`, `deps`, `config`, `upgrade` | Créer le vault et vérifier l'environnement. `config` configure (ASR, audio, PDF, fournisseurs IA, defaults) ; `deps` télécharge (outils, modèles ASR, débruiteurs vocaux) ; `upgrade` met à jour le binaire Nemo. |
 | Organisation académique | `year`, `course`, `session`, `context`, `today` | Structurer années, cours et séances ; choisir le contexte courant. |
 | Sources | `ingest`, `doc`, `audio`, `transcribe`, `transcript`, `extract` | Importer ou enregistrer, préparer l'audio, transcrire et valider, extraire le texte des PDF. |
 | Étude assistée par IA et revue | `digest`, `review`, `runs`, `topics`, `questions`, `iter`, `quiz`, `stats`, `ai` | Générer le digest, le relire, organiser les notions, produire des questions, réviser, suivre les opérations IA. |
 | Recherche | `search`, `index`, `open` | Retrouver une année, un cours, une séance, un document ou un passage de texte ; ouvrir une ressource. |
-| Documents PDF | `build`, `pdf` | Compiler les fiches PDF et gérer les thèmes Typst. |
+| Documents PDF | `build` | Compiler les fiches PDF ; les thèmes Typst se gèrent avec `nemo config pdf theme`. |
 | Traitements, sauvegardes, historique | `jobs`, `backup`, `restore`, `history` | Piloter les jobs, sauvegarder et restaurer le vault, versionner avec Git. |
 | Découverte | `discover` | Décrire toute la CLI (aussi en JSON). |
 
@@ -164,41 +164,45 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
   - `nemo course reopen <cours>...` remet en cours un cours terminé ou archivé.
   - `nemo course archive <cours>... [--jobs cancel|interrupt]` rend le cours en lecture seule : plus aucun traitement, revue, nouvelle séance, renommage ni modification ; les quiz restent possibles. Un traitement actif bloque l'archivage, sauf `--jobs cancel` (annulé) ou `--jobs interrupt` (interrompu, relançable avec `nemo jobs retry` après désarchivage). Un traitement qui s'exécute dans un autre terminal est seulement marqué : son processus n'est pas arrêté (Ctrl+C dans ce terminal).
   - La déduction implicite d'un cours ou d'une séance considère les cours non archivés ; une nouvelle séance déduite ne peut naître que dans un cours en cours.
-- `nemo course transcription-profile-set [<référence>] [--language <code>] [--prompt <texte>] [--lexicon <fichier>]` modifie uniquement les champs fournis du profil ASR ; `--clear-language`, `--clear-prompt` et `--clear-lexicon` effacent un champ sans toucher aux autres. Sans référence, Nemo utilise le cours courant ou, à défaut, le cours unique actif de l'année courante/active ; une sélection ambiguë est refusée. `nemo course transcription-profile-reset [<référence>]` applique la même résolution puis rétablit entièrement l'héritage global Nemo.
 - `nemo audio list [--session <référence>] [--course <référence>] [--year <référence>]` liste les ressources audio persistées.
 - `nemo audio show <audio-id> [--session <référence>] [--course <référence>] [--year <référence>]` affiche leurs métadonnées techniques et leur état inspectable.
 - `nemo ingest add <fichier.pdf> --session <séance> --pages 3 --pages 7-9` (ou `--pages 1-5,12`) importe le PDF en entier mais ne retient pour la séance que ces pages : digest, compaction et questions de la séance ne lisent qu'elles, et l'extraction ne traite et ne passe à l'OCR que l'union des pages retenues par les séances liées. Les bornes sont vérifiées à l'import (`pdfinfo`) : une page hors du document est refusée et rien n'est importé. Sans `--pages`, la séance utilise tout le document. `--pages` est répétable, exige une séance et ne s'applique qu'aux PDF. `nemo doc link <ressource> --session <séance> --pages …` fixe ou change la portion d'un lien (un même PDF peut servir des pages différentes à plusieurs séances) ; `--pages all` rend le document entier ; sans `--pages`, un lien existant garde sa portion. `nemo doc list` affiche la portion de chaque séance.
 - `nemo ingest add <fichier> [--noise-sample-seconds 5|10|15|20]` et `nemo ingest record [--noise-sample-seconds 5|10|15|20]` associent facultativement un préambule de bruit conservé dans le fichier ; en interactif, Nemo demande si le préambule est présent.
-- `nemo audio normalize <ressource> --enhance minimal|speech|lecture-room [--noise-sample-seconds <secondes>] [--voice-enhancement rnnoise|deep-filter] [--open]` produit une dérivation indépendante de l'original. Les alias `passthrough` et `broadcast` restent acceptés.
-- `nemo audio voice-enhancement status` indique si les modèles de chaque débruiteur vocal sont installés et intacts ; `nemo audio voice-enhancement install rnnoise` télécharge les six modèles RNNoise épinglés (SHA-256 vérifiés) dans le magasin de ressources, et `nemo audio voice-enhancement install deep-filter` l'exécutable DeepFilterNet3 de la plateforme (release 0.5.6, SHA-256 épinglé). Aucune de ces commandes n'ouvre le vault.
+- `nemo audio normalize <ressource> [--enhance minimal|speech|lecture-room] [--noise-sample-seconds <secondes>] [--voice-enhancement none|rnnoise|deep-filter] [--open]` produit une dérivation indépendante de l'original. Sans `--enhance` ni `--voice-enhancement`, le profil et le débruiteur viennent de `nemo config audio` (voir [Configuration audio](#configuration-audio)). Les alias `passthrough` et `broadcast` restent acceptés.
 - `nemo audio play <ressource> [--normalized]` ouvre l'original ou la dernière dérivation normalisée.
 
 ## Transcriptions
 
-- `nemo transcribe <ressource> [--language <code>] [--prompt <texte>] [--lexicon <fichier>] [--replace-prompt] [--replace-lexicon] [--enhance minimal|speech|lecture-room] [--voice-enhancement rnnoise|deep-filter]` utilise le profil du cours propriétaire puis les options explicites de l'exécution. En mode interactif, l'audio est préparé et présenté à l'écoute avant le lancement de Whisper.
+- `nemo transcribe <ressource> [--language <code>] [--prompt <texte>] [--lexicon <fichier>] [--replace-prompt] [--replace-lexicon] [--enhance minimal|speech|lecture-room] [--voice-enhancement none|rnnoise|deep-filter]` utilise le profil ASR du cours propriétaire puis les options explicites de l'exécution ; le profil audio et le débruiteur viennent de `nemo config audio` quand les options sont absentes. En mode interactif, l'audio est préparé et présenté à l'écoute avant le lancement de Whisper.
 - `nemo transcript recover <job>` crée une récupération locale depuis le JSON brut d'un job Whisper échoué/interrompu, sans relancer l'inférence. Le job historique et le JSON brut restent intacts.
 - `nemo transcript show <ressource>` affiche la transcription la plus récente.
 - `nemo transcript edit <ressource>` prépare/ouvre un document de travail persistant ; enregistrer ou fermer un éditeur ne valide jamais. `path` affiche son chemin, `validate` approuve explicitement une nouvelle révision et `reconcile` réévalue la quarantaine sans valider le transcript principal.
 
 ## Configuration ASR
 
-Toute la configuration de la transcription est centralisée sous `nemo config asr` : les commandes communes à tous les moteurs, puis les groupes `local` (faster-whisper, whisper.cpp) et `remote`. `nemo config defaults set asr.*` est refusé et indique la commande à utiliser. `nemo transcribe <ressource>` reste la commande d'exécution ; elle ne sert pas à administrer le catalogue.
+Toute la configuration de la transcription est centralisée sous `nemo config asr` : les commandes communes à tous les moteurs, puis les groupes `local` (faster-whisper, whisper.cpp), `remote` et `course-profile`. `nemo config defaults set asr.*` est refusé et indique la commande à utiliser. Les modèles se téléchargent avec `nemo deps asr-models` (voir [Dépendances et ressources](#dépendances-et-ressources)). `nemo transcribe <ressource>` reste la commande d'exécution.
 
 - `nemo config asr show` affiche le moteur actif, la langue, l'état des moteurs locaux (modèle, chemin de cache, Transcribe Set, délai, exécutable whisper.cpp) et celui du moteur distant (profil résolu, modèle, durée des morceaux).
-- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp|remote` change le moteur après validation de la compatibilité du Transcribe Set par défaut. Pour `remote`, un profil de capacité `transcription` (Gemini) doit être résolu. Le moteur distant n'a pas de modèle local : les commandes `local model` le refusent et `--model` est refusé à la transcription (voir [asr.md](asr.md#moteur-distant)).
+- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp|remote` change le moteur après validation de la compatibilité du Transcribe Set par défaut. Pour `remote`, un profil de capacité `transcription` (Gemini) doit être résolu. Le moteur distant n'a pas de modèle local : `nemo deps asr-models` demande alors `--engine` et `--model` est refusé à la transcription (voir [asr.md](asr.md#moteur-distant)).
 - `nemo config asr set-language auto|<code>` définit la langue parlée, commune à tous les moteurs.
-- `nemo config asr local show` résume les moteurs locaux ; `local set-timeout <secondes>` (1 à 86400) et `local set-whisper-cpp-program <programme>` règlent le délai d'exécution et l'exécutable whisper.cpp.
+- `nemo config asr local show` résume les moteurs locaux ; `local set-model <model>` choisit l'ID logique du modèle par défaut (il peut être choisi avant son installation : le préflight de transcription signalera alors son absence) ; `local set-timeout <secondes>` (1 à 86400) et `local set-whisper-cpp-program <programme>` règlent le délai d'exécution et l'exécutable whisper.cpp.
 - `nemo config asr remote show` affiche le profil de transcription résolu ; `remote set-provider <profil>` en fait le profil par défaut de la capacité `transcription` (même réglage que `nemo config providers defaults set transcription <profil>`) ; `remote set-segment-seconds <secondes>` (60 à 1800) règle la durée des morceaux.
-- `nemo config asr local model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local ; `show` indique aussi l'intégrité connue (`verified`, `altered`, `unverified` ou `missing`).
-- `nemo config asr local model verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier du modèle. Un modèle complet que Nemo n'avait pas encore enregistré (copie manuelle, installation antérieure) l'est alors avec l'empreinte de son manifeste (`status` `recorded`, sinon `verified`) ; `nemo doctor` le reconnaît ensuite comme vérifié.
-- `nemo config asr local model set-default <model>` met à jour l'ID logique global. Le modèle peut être sélectionné avant son installation ; le préflight de transcription signalera alors son absence.
-- `nemo config asr local model remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
-- `nemo config asr local model download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
 - `nemo config asr local transcribe-set list|show <id>` consulte les profils intégrés et personnalisés ; `clone <source> <id>` crée une copie éditable.
 - `nemo config asr local transcribe-set validate <id> [--engine <engine>]` vérifie le schéma et les capacités du moteur actif (ou explicitement choisi) ; `set-default <id>` refuse un profil incompatible.
 - `nemo config asr local transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
+- `nemo config asr course-profile set [<référence>] [--language <code>] [--prompt <texte>] [--lexicon <fichier>]` modifie uniquement les champs fournis du profil ASR ; `--clear-language`, `--clear-prompt` et `--clear-lexicon` effacent un champ sans toucher aux autres. Sans référence, Nemo utilise le cours courant ou, à défaut, le cours unique actif de l'année courante/active ; une sélection ambiguë est refusée. `nemo config asr course-profile reset [<référence>]` applique la même résolution puis rétablit entièrement l'héritage global Nemo.
 
-Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe Sets personnalisés dans le répertoire utilisateur `transcribe-sets/` et les modèles dans le magasin de ressources `resources/asr-models/` du répertoire de données. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
+Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe Sets personnalisés dans le répertoire utilisateur `transcribe-sets/`, les profils de cours dans le vault et les modèles dans le magasin de ressources `resources/asr-models/` du répertoire de données. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
+
+## Configuration audio
+
+`nemo config audio` règle la préparation audio appliquée quand `nemo audio normalize` ou `nemo transcribe` ne la précisent pas. Les valeurs vivent dans `defaults.toml` (clés `audio.*`) ; `nemo config defaults set audio.*` est refusé et indique la commande à utiliser. Une option de la commande prime toujours sur la configuration.
+
+- `nemo config audio show` affiche le profil audio, le débruiteur par défaut, les réglages de chaque débruiteur et l'état de leurs ressources.
+- `nemo config audio set-profile minimal|speech|lecture-room` choisit le profil de normalisation appliqué sans `--enhance` (livré : `speech`).
+- `nemo config audio voice-enhancement set none|rnnoise|deep-filter` choisit le débruiteur vocal appliqué à chaque normalisation (livré : `none`). Le choix est enregistré même si ses ressources manquent ; la commande le signale, et chaque normalisation échoue ensuite en nommant `nemo deps voice-enhancement install <débruiteur>`. `--voice-enhancement none` écarte le débruiteur par défaut pour une commande.
+- `nemo config audio voice-enhancement rnnoise [--model std|sh|bd|cb|lq|mp] [--mix-percent <1-100>]` et `nemo config audio voice-enhancement deep-filter [--attenuation-limit-db <1-100>] [--post-filter true|false]` règlent chaque débruiteur ; sans option, ils affichent leurs réglages (livrés : `sh` à 50 %, 6 dB sans post-filtre).
+- Un débruiteur remplace la réduction de bruit du profil : `--noise-sample-seconds` est alors refusé, et avec un débruiteur par défaut il faut ajouter `--voice-enhancement none` pour s'en servir.
 
 ## Opérations IA communes
 
@@ -224,7 +228,20 @@ Suivi des opérations :
 - `nemo topics compare [--course <référence>]` signale les formulations proches dans la taxonomie.
 - Ces commandes ne suppriment ni ne fusionnent automatiquement les ressources.
 
-## Dépendances externes
+## Dépendances et ressources
+
+`nemo deps` télécharge et entretient tout ce que Nemo installe, rangé par
+domaine ; les réglages qui s'en servent vivent dans `nemo config`. Aucune de
+ces commandes n'ouvre le vault.
+
+- `nemo deps list` donne la vue d'ensemble : outils (statut, méthode retenue et
+  replis pour la plateforme courante), modèles ASR installés ou par défaut, et
+  débruiteurs vocaux.
+- `nemo deps verify` revérifie tous les fichiers installés par Nemo dans le
+  magasin de ressources (outils, modèles, débruiteurs) et indique la commande
+  qui répare une ressource altérée.
+
+### Outils : `nemo deps tools`
 
 Le catalogue compilé de `nemo-deps` est la source de vérité pour les contrôles
 et les méthodes d'installation (paquets système, releases GitHub, téléchargements
@@ -233,31 +250,42 @@ script n'est exécuté. `nemo doctor` vérifie les dépendances `Required` et
 `Optional`, puis les prérequis `Conditional` réellement nécessaires au plan de
 résolution sur la plateforme courante. Il reste en lecture seule.
 
-- `nemo deps list` affiche les dépendances, leur statut, la méthode retenue et
-  ses replis pour la plateforme courante.
-- `nemo deps install --needed` propose les entrées `Required` absentes et leurs
+- `nemo deps tools list` affiche le plan des outils seul.
+- `nemo deps tools install --needed` propose les entrées `Required` absentes et leurs
   prérequis conditionnels.
-- `nemo deps install --all` inclut aussi les entrées `Optional`.
-- `nemo deps verify` revérifie les fichiers installés par Nemo dans le magasin
-  de ressources ; `nemo deps remove <ressource>` en retire une, et
-  `nemo deps remove --all` les retire toutes (les modèles ASR restent).
-- `nemo deps upgrade [ressource…]` installe la version que le catalogue
+- `nemo deps tools install --all` inclut aussi les entrées `Optional`.
+- `nemo deps tools remove <ressource>` retire un outil installé par Nemo, et
+  `nemo deps tools remove --all` les retire tous (modèles ASR et débruiteurs restent).
+- `nemo deps tools upgrade [ressource…]` installe la version que le catalogue
   installerait aujourd'hui (dernière release du worker, version épinglée de
-  Typst ou de whisper.cpp) pour les ressources installées par Nemo. Nemo ne
+  Typst ou de whisper.cpp) pour les outils installés par Nemo. Nemo ne
   désinstalle ni ne met à jour un paquet système : son gestionnaire s'en charge.
 - Nemo présente les actions, les sources et les étapes manuelles avant de
   demander confirmation, et redemande confirmation si un repli exige de
   nouveaux droits ou prérequis. `--yes` confirme explicitement le plan ; cette option
   est nécessaire lorsque le mode interactif n'est pas disponible ou est
   désactivé.
-- `nemo doctor` et `nemo deps list` sont en lecture seule. Les modèles sont
-  administrés sous `nemo config asr local model` et non par `nemo deps install`.
-  `model download` télécharge depuis une révision Hugging Face épinglée et
-  vérifie chaque fichier ; `model verify` compare en ligne les empreintes des
-  fichiers installés à cette même révision et enregistre un modèle que Nemo ne
-  connaissait pas encore.
 
 Les options globales `--json` et `--no-interactive` exigent `--yes` pour exécuter un plan d'installation.
+
+### Modèles ASR : `nemo deps asr-models`
+
+- `nemo deps asr-models list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local ; `show` indique aussi l'intégrité connue (`verified`, `altered`, `unverified` ou `missing`).
+- `nemo deps asr-models verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier du modèle. Un modèle complet que Nemo n'avait pas encore enregistré (copie manuelle, installation antérieure) l'est alors avec l'empreinte de son manifeste (`status` `recorded`, sinon `verified`) ; `nemo doctor` le reconnaît ensuite comme vérifié.
+- `nemo deps asr-models remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
+- `nemo deps asr-models download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
+
+### Débruiteurs vocaux : `nemo deps voice-enhancement`
+
+- `nemo deps voice-enhancement list` indique si les ressources de chaque débruiteur sont installées et intactes.
+- `nemo deps voice-enhancement install rnnoise` télécharge les six modèles RNNoise épinglés (SHA-256 vérifiés) dans le magasin de ressources ; `nemo deps voice-enhancement install deep-filter` installe l'exécutable DeepFilterNet3 de la plateforme (release 0.5.6, SHA-256 épinglé). Relancée, l'installation revérifie les ressources et remplace une version altérée ou trop ancienne.
+- `nemo deps voice-enhancement remove rnnoise|deep-filter` retire les ressources installées par Nemo, après confirmation (`--yes` hors terminal) ; un `deep-filter` du système n'est jamais touché.
+
+Le débruiteur appliqué par défaut se choisit avec `nemo config audio` (voir [Configuration audio](#configuration-audio)).
+
+### Commandes déplacées
+
+Les anciennes formes restent reconnues, cachées de l'aide, et échouent en nommant leur remplaçante : `nemo deps install|remove|upgrade` (→ `nemo deps tools …`), `nemo config asr local model …` (→ `nemo deps asr-models …`, ou `nemo config asr local set-model` pour `set-default`), `nemo course transcription-profile-set|reset` (→ `nemo config asr course-profile set|reset`) et `nemo pdf theme …` (→ `nemo config pdf theme …`).
 
 ## Aide de chaque commande
 
@@ -276,8 +304,8 @@ Commands:
   setup       Configure Nemo pas à pas (vault, fuseau horaire et fournisseur IA facultatif)
   init        Initialise un nouveau vault
   doctor      Diagnostique l'environnement et, s'il existe, le vault
-  deps        Vérifie et installe explicitement les dépendances externes
-  config      Gère la configuration utilisateur (fournisseurs IA, defaults) et celle du vault
+  deps        Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux
+  config      Configure Nemo : ASR, audio, PDF, fournisseurs IA, defaults et vault
   upgrade     Vérifie et installe explicitement la dernière version de Nemo
   year        Gère les années académiques
   course      Gère les cours (matières) d'une année
@@ -287,7 +315,7 @@ Commands:
   ingest      Importe des fichiers sources (PDF, texte, audio) dans la bibliothèque d'un cours
   doc         Gère les ressources importées et leurs associations aux séances
   audio       Inspecte et prépare les ressources audio locales
-  transcribe  Transcrit une ressource audio importée avec le moteur ASR configuré (local ou distant)
+  transcribe  Transcrit une ou plusieurs ressources audio importées avec le moteur ASR configuré (local ou distant)
   transcript  Consulte, récupère et corrige les transcriptions
   extract     Extrait le texte natif d'un PDF, avec OCR facultatif
   compact     Compacte les extraits d'une séance par l'IA avant le Digest (nettoyage, condensation)
@@ -304,7 +332,6 @@ Commands:
   index       Reconstruit l'index de recherche local
   open        Ouvre une ressource Nemo par identifiant, ou un chemin existant
   build       Compile un document PDF ou consulte le catalogue de construction
-  pdf         Gère les thèmes PDF Typst
   jobs        Consulte et pilote les traitements enregistrés
   backup      Crée, liste et vérifie les sauvegardes du vault
   restore     Prévalide ou restaure une sauvegarde du vault
@@ -365,91 +392,240 @@ système de s'exécuter. En JSON, l'absence de vault est représentée par le st
 Le modèle ASR par défaut est sain lorsqu'il a été téléchargé ou vérifié par Nemo
 et que ses fichiers ont gardé la taille enregistrée ; un modèle jamais vérifié
 ou modifié reste un avertissement qui indique la commande
-`nemo config asr local model verify <model>`.
+`nemo deps asr-models verify <model>`.
 Un outil absent est présenté selon son importance et la résolution possible pour
 la plateforme : un outil optionnel n'est pas une erreur
 bloquante, et les prérequis de build ne sont affichés que lorsqu'ils sont
 nécessaires. Pour installer les éléments manquants, utilise
-`nemo deps install --needed` ou `--all` après avoir consulté le plan.
+`nemo deps tools install --needed` ou `--all` après avoir consulté le plan.
 
 ## `nemo deps`
 
 ```text
-Vérifie et installe explicitement les dépendances externes
+Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux
 
 Usage: nemo deps [OPTIONS] <COMMAND>
 
 Commands:
-  list     Liste les dépendances, leur statut et les méthodes de résolution connues
-  install  Installe les dépendances manquantes après affichage du plan
-  remove   Supprime une ressource installée par Nemo, ou toutes (jamais un paquet système)
-  upgrade  Met à jour les dépendances installées par Nemo vers la version du catalogue
-  verify   Vérifie l'intégrité des ressources installées par Nemo
+  list               Vue d'ensemble : outils, modèles ASR et débruiteurs vocaux, avec leur état
+  verify             Vérifie l'intégrité de tout ce que Nemo a installé dans son magasin
+  tools              Outils externes : FFmpeg, moteurs ASR, Typst, Tesseract, Node…
+  asr-models         Modèles de transcription des moteurs locaux (faster-whisper, whisper.cpp)
+  voice-enhancement  Débruiteurs vocaux : modèles RNNoise et exécutable DeepFilterNet
 ```
 
 ## `nemo deps list`
 
 ```text
-Liste les dépendances, leur statut et les méthodes de résolution connues
+Vue d'ensemble : outils, modèles ASR et débruiteurs vocaux, avec leur état
 
 Usage: nemo deps list [OPTIONS]
-```
-
-## `nemo deps install`
-
-```text
-Installe les dépendances manquantes après affichage du plan
-
-Usage: nemo deps install [OPTIONS]
-
-Options:
-      --needed          Installe les dépendances requises par les fonctionnalités disponibles
-      --all             Installe aussi les dépendances optionnelles
-```
-
-## `nemo deps remove`
-
-```text
-Supprime une ressource installée par Nemo, ou toutes (jamais un paquet système)
-
-Usage: nemo deps remove [OPTIONS] [RESOURCE]
-
-Arguments:
-  [RESOURCE]  Identifiant de la ressource, tel qu'affiché par `nemo deps list --json`
-
-Options:
-      --all             Supprime toutes les dépendances installées par Nemo (les modèles ASR restent)
-```
-
-## `nemo deps upgrade`
-
-```text
-Met à jour les dépendances installées par Nemo vers la version du catalogue
-
-Usage: nemo deps upgrade [OPTIONS] [RESOURCES]...
-
-Arguments:
-  [RESOURCES]...  Ressources à mettre à jour ; toutes celles installées par Nemo si omis
 ```
 
 ## `nemo deps verify`
 
 ```text
-Vérifie l'intégrité des ressources installées par Nemo
+Vérifie l'intégrité de tout ce que Nemo a installé dans son magasin
 
 Usage: nemo deps verify [OPTIONS]
+```
+
+## `nemo deps tools`
+
+```text
+Outils externes : FFmpeg, moteurs ASR, Typst, Tesseract, Node…
+
+Usage: nemo deps tools [OPTIONS] <COMMAND>
+
+Commands:
+  list     Liste les outils, leur statut et les méthodes de résolution connues
+  install  Installe les outils manquants après affichage du plan
+  upgrade  Met à jour les outils installés par Nemo vers la version du catalogue
+  remove   Supprime un outil installé par Nemo, ou tous (jamais un paquet système)
+```
+
+## `nemo deps tools list`
+
+```text
+Liste les outils, leur statut et les méthodes de résolution connues
+
+Usage: nemo deps tools list [OPTIONS]
+```
+
+## `nemo deps tools install`
+
+```text
+Installe les outils manquants après affichage du plan
+
+Usage: nemo deps tools install [OPTIONS]
+
+Options:
+      --needed          Installe les outils requis par les fonctionnalités disponibles
+      --all             Installe aussi les outils optionnels
+```
+
+## `nemo deps tools upgrade`
+
+```text
+Met à jour les outils installés par Nemo vers la version du catalogue
+
+Usage: nemo deps tools upgrade [OPTIONS] [RESOURCES]...
+
+Arguments:
+  [RESOURCES]...  Outils à mettre à jour ; tous ceux installés par Nemo si omis
+```
+
+## `nemo deps tools remove`
+
+```text
+Supprime un outil installé par Nemo, ou tous (jamais un paquet système)
+
+Usage: nemo deps tools remove [OPTIONS] [RESOURCE]
+
+Arguments:
+  [RESOURCE]  Identifiant de l'outil, tel qu'affiché par `nemo deps tools list --json`
+
+Options:
+      --all             Supprime tous les outils installés par Nemo (modèles et débruiteurs restent)
+```
+
+## `nemo deps asr-models`
+
+```text
+Modèles de transcription des moteurs locaux (faster-whisper, whisper.cpp)
+
+Usage: nemo deps asr-models [OPTIONS] <COMMAND>
+
+Commands:
+  list      Liste les modèles logiques et l'état de leurs artefacts pour un moteur
+  show      Affiche les métadonnées et le chemin résolu d'un modèle
+  download  Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
+  verify    Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu
+  remove    Supprime un modèle ASR installé, après confirmation
+```
+
+## `nemo deps asr-models list`
+
+```text
+Liste les modèles logiques et l'état de leurs artefacts pour un moteur
+
+Usage: nemo deps asr-models list [OPTIONS]
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo deps asr-models show`
+
+```text
+Affiche les métadonnées et le chemin résolu d'un modèle
+
+Usage: nemo deps asr-models show [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo deps asr-models download`
+
+```text
+Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
+
+Usage: nemo deps asr-models download [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo deps asr-models verify`
+
+```text
+Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu
+
+Usage: nemo deps asr-models verify [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo deps asr-models remove`
+
+```text
+Supprime un modèle ASR installé, après confirmation
+
+Usage: nemo deps asr-models remove [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo deps voice-enhancement`
+
+```text
+Débruiteurs vocaux : modèles RNNoise et exécutable DeepFilterNet
+
+Usage: nemo deps voice-enhancement [OPTIONS] <COMMAND>
+
+Commands:
+  list     Affiche l'état des débruiteurs vocaux et de leurs ressources
+  install  Installe ou met à jour les ressources d'un débruiteur (téléchargements épinglés et vérifiés)
+  remove   Supprime les ressources d'un débruiteur installées par Nemo
+```
+
+## `nemo deps voice-enhancement list`
+
+```text
+Affiche l'état des débruiteurs vocaux et de leurs ressources
+
+Usage: nemo deps voice-enhancement list [OPTIONS]
+```
+
+## `nemo deps voice-enhancement install`
+
+```text
+Installe ou met à jour les ressources d'un débruiteur (téléchargements épinglés et vérifiés)
+
+Usage: nemo deps voice-enhancement install [OPTIONS] <METHOD>
+
+Arguments:
+  <METHOD>  Débruiteur : rnnoise ou deep-filter [possible values: rnnoise, deep-filter]
+```
+
+## `nemo deps voice-enhancement remove`
+
+```text
+Supprime les ressources d'un débruiteur installées par Nemo
+
+Usage: nemo deps voice-enhancement remove [OPTIONS] <METHOD>
+
+Arguments:
+  <METHOD>  Débruiteur : rnnoise ou deep-filter [possible values: rnnoise, deep-filter]
 ```
 
 ## `nemo config`
 
 ```text
-Gère la configuration utilisateur (fournisseurs IA, defaults) et celle du vault
+Configure Nemo : ASR, audio, PDF, fournisseurs IA, defaults et vault
 
 Usage: nemo config [OPTIONS] <COMMAND>
 
 Commands:
   show       Affiche la configuration du vault courant (`nemo-vault.toml`)
   asr        Configure toute la transcription : moteur, langue, moteurs locaux et moteur distant
+  audio      Configure la préparation audio : profil de normalisation et débruitage vocal par défaut
+  pdf        Configure les documents PDF : thèmes Typst
   defaults   Consulte et modifie les choix par défaut, séparés du contexte courant
   providers  Gère les profils LLM dans la configuration utilisateur, hors du vault
 ```
@@ -470,11 +646,12 @@ Configure toute la transcription : moteur, langue, moteurs locaux et moteur dist
 Usage: nemo config asr [OPTIONS] <COMMAND>
 
 Commands:
-  show          Affiche toute la configuration ASR effective : moteur, langue, moteurs locaux et distant
-  engine        Choisit le moteur de transcription par défaut
-  set-language  Définit la langue parlée, commune à tous les moteurs
-  local         Configure les moteurs locaux : modèles, profils techniques, délai et exécutable
-  remote        Configure le moteur distant : profil fournisseur et découpage de l'audio
+  show            Affiche toute la configuration ASR effective : moteur, langue, moteurs locaux et distant
+  engine          Choisit le moteur de transcription par défaut
+  set-language    Définit la langue parlée, commune à tous les moteurs
+  local           Configure les moteurs locaux : modèles, profils techniques, délai et exécutable
+  remote          Configure le moteur distant : profil fournisseur et découpage de l'audio
+  course-profile  Profil ASR d'un cours : langue, prompt et lexique propres au cours
 ```
 
 ## `nemo config asr show`
@@ -536,7 +713,7 @@ Usage: nemo config asr local [OPTIONS] <COMMAND>
 
 Commands:
   show                     Affiche la configuration des moteurs locaux et l'état du modèle par défaut
-  model                    Consulte et gère les modèles ASR du catalogue
+  set-model                Choisit le modèle logique par défaut des moteurs locaux
   transcribe-set           Gère les profils techniques versionnés de transcription (threads, décodage)
   set-engine               Choisit le moteur local (celui de `transcribe --engine local` quand le moteur par défaut est distant)
   set-timeout              Définit le délai maximal d'une transcription locale
@@ -551,95 +728,12 @@ Affiche la configuration des moteurs locaux et l'état du modèle par défaut
 Usage: nemo config asr local show [OPTIONS]
 ```
 
-## `nemo config asr local model`
+## `nemo config asr local set-model`
 
 ```text
-Consulte et gère les modèles ASR du catalogue
+Choisit le modèle logique par défaut des moteurs locaux
 
-Usage: nemo config asr local model [OPTIONS] <COMMAND>
-
-Commands:
-  list         Liste les modèles logiques et l'état de leurs artefacts pour un moteur
-  show         Affiche les métadonnées et le chemin résolu d'un modèle
-  download     Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
-  verify       Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu
-  remove       Supprime un modèle ASR installé, après confirmation
-  set-default  Définit l'identifiant logique du modèle par défaut
-```
-
-## `nemo config asr local model list`
-
-```text
-Liste les modèles logiques et l'état de leurs artefacts pour un moteur
-
-Usage: nemo config asr local model list [OPTIONS]
-
-Options:
-      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-```
-
-## `nemo config asr local model show`
-
-```text
-Affiche les métadonnées et le chemin résolu d'un modèle
-
-Usage: nemo config asr local model show [OPTIONS] <MODEL>
-
-Arguments:
-  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
-
-Options:
-      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-```
-
-## `nemo config asr local model download`
-
-```text
-Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
-
-Usage: nemo config asr local model download [OPTIONS] <MODEL>
-
-Arguments:
-  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
-
-Options:
-      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-```
-
-## `nemo config asr local model verify`
-
-```text
-Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu
-
-Usage: nemo config asr local model verify [OPTIONS] <MODEL>
-
-Arguments:
-  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
-
-Options:
-      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-```
-
-## `nemo config asr local model remove`
-
-```text
-Supprime un modèle ASR installé, après confirmation
-
-Usage: nemo config asr local model remove [OPTIONS] <MODEL>
-
-Arguments:
-  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
-
-Options:
-      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
-```
-
-## `nemo config asr local model set-default`
-
-```text
-Définit l'identifiant logique du modèle par défaut
-
-Usage: nemo config asr local model set-default [OPTIONS] <MODEL>
+Usage: nemo config asr local set-model [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3 (pour le moteur par défaut)
@@ -818,6 +912,207 @@ Usage: nemo config asr remote set-segment-seconds [OPTIONS] <SECONDS>
 
 Arguments:
   <SECONDS>  Durée en secondes (60 à 1800)
+```
+
+## `nemo config asr course-profile`
+
+```text
+Profil ASR d'un cours : langue, prompt et lexique propres au cours
+
+Usage: nemo config asr course-profile [OPTIONS] <COMMAND>
+
+Commands:
+  set    Modifie les champs fournis du profil ASR persistant d'un cours
+  reset  Efface le profil ASR du cours explicite ou du cours courant
+```
+
+## `nemo config asr course-profile set`
+
+```text
+Modifie les champs fournis du profil ASR persistant d'un cours
+
+Usage: nemo config asr course-profile set [OPTIONS] [REFERENCE]
+
+Arguments:
+  [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
+
+Options:
+      --language <LANGUAGE>  Langue prioritaire unique du cours : auto, fr, en, pt, etc
+      --clear-language       Efface la langue du cours et rétablit l'héritage global
+      --prompt <PROMPT>      Contexte permanent envoyé au prompt initial de Whisper
+      --clear-prompt         Efface le prompt permanent
+      --lexicon <LEXICON>    Fichier UTF-8 contenant un terme du lexique par ligne
+      --clear-lexicon        Efface le lexique permanent
+```
+
+## `nemo config asr course-profile reset`
+
+```text
+Efface le profil ASR du cours explicite ou du cours courant
+
+Usage: nemo config asr course-profile reset [OPTIONS] [REFERENCE]
+
+Arguments:
+  [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
+```
+
+## `nemo config audio`
+
+```text
+Configure la préparation audio : profil de normalisation et débruitage vocal par défaut
+
+Usage: nemo config audio [OPTIONS] <COMMAND>
+
+Commands:
+  show               Affiche le profil audio, le débruitage par défaut et l'état de ses ressources
+  set-profile        Choisit le profil de normalisation appliqué sans `--enhance`
+  voice-enhancement  Débruitage vocal : débruiteur appliqué par défaut et réglages de chaque débruiteur
+```
+
+## `nemo config audio show`
+
+```text
+Affiche le profil audio, le débruitage par défaut et l'état de ses ressources
+
+Usage: nemo config audio show [OPTIONS]
+```
+
+## `nemo config audio set-profile`
+
+```text
+Choisit le profil de normalisation appliqué sans `--enhance`
+
+Usage: nemo config audio set-profile [OPTIONS] <PROFILE>
+
+Arguments:
+  <PROFILE>  Profil : minimal, speech ou lecture-room [possible values: minimal, speech, lecture-room]
+```
+
+## `nemo config audio voice-enhancement`
+
+```text
+Débruitage vocal : débruiteur appliqué par défaut et réglages de chaque débruiteur
+
+Usage: nemo config audio voice-enhancement [OPTIONS] <COMMAND>
+
+Commands:
+  show         Affiche le débruiteur par défaut et les réglages de chaque débruiteur
+  set          Choisit le débruiteur appliqué à chaque normalisation ; none le désactive
+  rnnoise      Règle RNNoise ; sans option, affiche ses réglages
+  deep-filter  Règle DeepFilterNet3 ; sans option, affiche ses réglages
+```
+
+## `nemo config audio voice-enhancement show`
+
+```text
+Affiche le débruiteur par défaut et les réglages de chaque débruiteur
+
+Usage: nemo config audio voice-enhancement show [OPTIONS]
+```
+
+## `nemo config audio voice-enhancement set`
+
+```text
+Choisit le débruiteur appliqué à chaque normalisation ; none le désactive
+
+Usage: nemo config audio voice-enhancement set [OPTIONS] <METHOD>
+
+Arguments:
+  <METHOD>  Débruiteur : none, rnnoise ou deep-filter [possible values: none, rnnoise, deep-filter]
+```
+
+## `nemo config audio voice-enhancement rnnoise`
+
+```text
+Règle RNNoise ; sans option, affiche ses réglages
+
+Usage: nemo config audio voice-enhancement rnnoise [OPTIONS]
+
+Options:
+      --model <MODEL>          Modèle : std (Xiph), sh, bd, cb, lq ou mp (Gregor Richards) [possible values: std, sh, bd, cb, lq, mp]
+      --mix-percent <PERCENT>  Part du signal débruité dans la sortie, de 1 à 100 %
+```
+
+## `nemo config audio voice-enhancement deep-filter`
+
+```text
+Règle DeepFilterNet3 ; sans option, affiche ses réglages
+
+Usage: nemo config audio voice-enhancement deep-filter [OPTIONS]
+
+Options:
+      --attenuation-limit-db <DB>  Réduction maximale du bruit, de 1 à 100 dB (100 : sans limite)
+      --post-filter <BOOL>         Post-filtre qui atténue davantage les trames bruitées : true ou false [possible values: true, false]
+```
+
+## `nemo config pdf`
+
+```text
+Configure les documents PDF : thèmes Typst
+
+Usage: nemo config pdf [OPTIONS] <COMMAND>
+
+Commands:
+  theme  Gère les thèmes Typst stockés dans la configuration utilisateur
+```
+
+## `nemo config pdf theme`
+
+```text
+Gère les thèmes Typst stockés dans la configuration utilisateur
+
+Usage: nemo config pdf theme [OPTIONS] <COMMAND>
+
+Commands:
+  list      Liste les thèmes installés
+  init      Crée un nouveau thème de départ sans écraser un thème existant
+  validate  Valide le thème et compile un document de fixture complet
+  demo      Génère un PDF de démonstration avec toutes les catégories et données Typst
+```
+
+## `nemo config pdf theme list`
+
+```text
+Liste les thèmes installés
+
+Usage: nemo config pdf theme list [OPTIONS]
+```
+
+## `nemo config pdf theme init`
+
+```text
+Crée un nouveau thème de départ sans écraser un thème existant
+
+Usage: nemo config pdf theme init [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Nom du thème à créer (ASCII alphanumérique, `-` et `_`)
+```
+
+## `nemo config pdf theme validate`
+
+```text
+Valide le thème et compile un document de fixture complet
+
+Usage: nemo config pdf theme validate [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Nom du thème installé
+```
+
+## `nemo config pdf theme demo`
+
+```text
+Génère un PDF de démonstration avec toutes les catégories et données Typst
+
+Usage: nemo config pdf theme demo [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  Thème installé à prévisualiser ; absent, le renderer intégré est utilisé
+
+Options:
+      --output <OUTPUT>  Chemin du PDF à créer ; sans cette option, un nom Nemo est choisi
+      --open             Ouvre le PDF après sa création
 ```
 
 ## `nemo config defaults`
@@ -1384,15 +1679,13 @@ Gère les cours (matières) d'une année
 Usage: nemo course [OPTIONS] <COMMAND>
 
 Commands:
-  new                          Crée un cours dans l'année active ou avec --year
-  list                         Liste les cours
-  show                         Affiche un cours
-  rename                       Renomme un cours sans changer son identifiant
-  transcription-profile-set    Modifie les champs fournis du profil ASR persistant d'un cours
-  transcription-profile-reset  Efface le profil ASR du cours explicite ou du cours courant
-  end                          Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et séances sont figés ; traitements, lecture et quiz restent possibles
-  reopen                       Remet en cours un ou plusieurs cours terminés ou archivés
-  archive                      Archive un ou plusieurs cours sans supprimer leur historique : lecture seule, quiz exceptés. Réversible avec `course reopen` ou `course end`
+  new      Crée un cours dans l'année active ou avec --year
+  list     Liste les cours
+  show     Affiche un cours
+  rename   Renomme un cours sans changer son identifiant
+  end      Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et séances sont figés ; traitements, lecture et quiz restent possibles
+  reopen   Remet en cours un ou plusieurs cours terminés ou archivés
+  archive  Archive un ou plusieurs cours sans supprimer leur historique : lecture seule, quiz exceptés. Réversible avec `course reopen` ou `course end`
 ```
 
 ## `nemo course new`
@@ -1441,36 +1734,6 @@ Usage: nemo course rename [OPTIONS] <REFERENCE> <NAME>
 Arguments:
   <REFERENCE>  Cours : nom, identifiant complet ou court
   <NAME>       Nouveau nom
-```
-
-## `nemo course transcription-profile-set`
-
-```text
-Modifie les champs fournis du profil ASR persistant d'un cours
-
-Usage: nemo course transcription-profile-set [OPTIONS] [REFERENCE]
-
-Arguments:
-  [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
-
-Options:
-      --language <LANGUAGE>  Langue prioritaire unique du cours : auto, fr, en, pt, etc
-      --clear-language       Efface la langue du cours et rétablit l'héritage global
-      --prompt <PROMPT>      Contexte permanent envoyé au prompt initial de Whisper
-      --clear-prompt         Efface le prompt permanent
-      --lexicon <LEXICON>    Fichier UTF-8 contenant un terme du lexique par ligne
-      --clear-lexicon        Efface le lexique permanent
-```
-
-## `nemo course transcription-profile-reset`
-
-```text
-Efface le profil ASR du cours explicite ou du cours courant
-
-Usage: nemo course transcription-profile-reset [OPTIONS] [REFERENCE]
-
-Arguments:
-  [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
 ```
 
 ## `nemo course end`
@@ -1582,7 +1845,6 @@ Usage: nemo session archive [OPTIONS] <SESSION>...
 Arguments:
   <SESSION>...  Séances : titre, identifiant complet ou court ; plusieurs références archivent chacune
 ```
-
 
 ## `nemo session unarchive`
 
@@ -1864,13 +2126,12 @@ Inspecte et prépare les ressources audio locales
 Usage: nemo audio [OPTIONS] <COMMAND>
 
 Commands:
-  devices            Liste les périphériques d'entrée audio locaux
-  list               Liste les ressources audio persistées
-  show               Affiche les métadonnées et l'état de traitement d'une ressource audio
-  inspect            Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées
-  play               Ouvre l'original ou la dernière dérivation normalisée dans l'application système
-  normalize          Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original
-  voice-enhancement  Débruiteurs vocaux neuronaux : état et installation de leurs ressources
+  devices    Liste les périphériques d'entrée audio locaux
+  list       Liste les ressources audio persistées
+  show       Affiche les métadonnées et l'état de traitement d'une ressource audio
+  inspect    Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées
+  play       Ouvre l'original ou la dernière dérivation normalisée dans l'application système
+  normalize  Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original
 ```
 
 ## `nemo audio devices`
@@ -1946,41 +2207,10 @@ Arguments:
   <RESOURCE>...  Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
 Options:
-      --enhance <ENHANCE>               Chaîne déterministe appliquée avant la conversion mono 16 kHz [default: speech] [possible values: minimal, speech, lecture-room]
+      --enhance <ENHANCE>               Chaîne déterministe appliquée avant la conversion mono 16 kHz ; à défaut, profil de `nemo config audio` [possible values: minimal, speech, lecture-room]
       --open                            Ouvre la dérivation produite avec l'application système
       --noise-sample-seconds <SECONDS>  Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes)
-      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil ; réglages du Transcribe Set par défaut. Jamais appliqué sans cette option [possible values: rnnoise, deep-filter]
-```
-
-## `nemo audio voice-enhancement`
-
-```text
-Débruiteurs vocaux neuronaux : état et installation de leurs ressources
-
-Usage: nemo audio voice-enhancement [OPTIONS] <COMMAND>
-
-Commands:
-  status   Affiche l'état des débruiteurs vocaux et de leurs ressources
-  install  Installe les ressources d'un débruiteur vocal (téléchargements épinglés et vérifiés)
-```
-
-## `nemo audio voice-enhancement status`
-
-```text
-Affiche l'état des débruiteurs vocaux et de leurs ressources
-
-Usage: nemo audio voice-enhancement status [OPTIONS]
-```
-
-## `nemo audio voice-enhancement install`
-
-```text
-Installe les ressources d'un débruiteur vocal (téléchargements épinglés et vérifiés)
-
-Usage: nemo audio voice-enhancement install [OPTIONS] <METHOD>
-
-Arguments:
-  <METHOD>  Débruiteur à installer [possible values: rnnoise, deep-filter]
+      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio` [possible values: none, rnnoise, deep-filter]
 ```
 
 ## `nemo transcribe`
@@ -2000,9 +2230,9 @@ Options:
       --language <LANGUAGE>             Langue prioritaire de cette exécution ; remplace celle du cours
       --prompt <PROMPT>                 Contexte additionnel transmis au moteur ASR (400 caractères max après composition)
       --lexicon <LEXICON>               Fichier UTF-8 contenant un terme du lexique par ligne
-      --enhance <ENHANCE>               Profil audio préparé avant l'ASR ; par défaut speech [default: speech] [possible values: minimal, speech, lecture-room]
+      --enhance <ENHANCE>               Profil audio préparé avant l'ASR ; à défaut, profil de `nemo config audio` [possible values: minimal, speech, lecture-room]
       --noise-sample-seconds <SECONDS>  Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes)
-      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil ; réglages du Transcribe Set. Jamais appliqué sans cette option [possible values: rnnoise, deep-filter]
+      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio` [possible values: none, rnnoise, deep-filter]
       --replace-prompt                  Remplace le prompt permanent du cours au lieu de le compléter
       --replace-lexicon                 Remplace le lexique permanent du cours au lieu de le compléter
       --recompute                       Retranscrit même si une transcription réussie existe déjà (en attente de validation ou approuvée) ; sans cette option, Nemo demande confirmation en terminal et refuse sinon
@@ -3303,7 +3533,7 @@ Options:
       --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [default: standard] [possible values: compact, standard, detailed]
       --open                         Ouvre le fichier produit avec l'application système associée
       --output <OUTPUT>              Écrit un nouveau fichier de sortie ; sans cette option, un nom Nemo unique est choisi
-      --theme <THEME>                Thème personnalisé installé via `nemo pdf theme init`
+      --theme <THEME>                Thème personnalisé installé via `nemo config pdf theme init`
       --theme-file <THEME_FILE>      Charge un thème TOML local sans template personnalisé
 ```
 
@@ -3338,76 +3568,6 @@ Options:
 ```
 
 `nemo build list-builds --course <cours>` liste les sorties PDF et Typst cataloguées, leur disponibilité et leur commande `nemo open`. `nemo build list-elements [séance]` montre le catalogue de contenu avant rendu. Les nouvelles sorties sont cataloguées automatiquement; les fichiers créés avant cette fonctionnalité ou en dehors de `nemo build` ne sont pas ajoutés rétroactivement.
-
-## `nemo pdf`
-
-```text
-Gère les thèmes PDF Typst
-
-Usage: nemo pdf [OPTIONS] <COMMAND>
-
-Commands:
-  theme  Gère les thèmes Typst stockés dans la configuration utilisateur
-```
-
-## `nemo pdf theme`
-
-```text
-Gère les thèmes Typst stockés dans la configuration utilisateur
-
-Usage: nemo pdf theme [OPTIONS] <COMMAND>
-
-Commands:
-  list      Liste les thèmes installés
-  init      Crée un nouveau thème de départ sans écraser un thème existant
-  validate  Valide le thème et compile un document de fixture complet
-  demo      Génère un PDF de démonstration avec toutes les catégories et données Typst
-```
-
-## `nemo pdf theme list`
-
-```text
-Liste les thèmes installés
-
-Usage: nemo pdf theme list [OPTIONS]
-```
-
-## `nemo pdf theme init`
-
-```text
-Crée un nouveau thème de départ sans écraser un thème existant
-
-Usage: nemo pdf theme init [OPTIONS] <NAME>
-
-Arguments:
-  <NAME>  Nom du thème à créer (ASCII alphanumérique, `-` et `_`)
-```
-
-## `nemo pdf theme validate`
-
-```text
-Valide le thème et compile un document de fixture complet
-
-Usage: nemo pdf theme validate [OPTIONS] <NAME>
-
-Arguments:
-  <NAME>  Nom du thème installé
-```
-
-## `nemo pdf theme demo`
-
-```text
-Génère un PDF de démonstration avec toutes les catégories et données Typst
-
-Usage: nemo pdf theme demo [OPTIONS] [NAME]
-
-Arguments:
-  [NAME]  Thème installé à prévisualiser ; absent, le renderer intégré est utilisé
-
-Options:
-      --output <OUTPUT>  Chemin du PDF à créer ; sans cette option, un nom Nemo est choisi
-      --open             Ouvre le PDF après sa création
-```
 
 ## `nemo jobs`
 

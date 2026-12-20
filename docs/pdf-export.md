@@ -10,7 +10,7 @@ partir du digest approuvé et la personnalisation des thèmes et templates.
 Typst ; `nemo build [séance] --format pdf --output support.pdf` compile un PDF.
 La compilation PDF nécessite l'exécutable `typst` dans `PATH`. Typst est une
 dépendance `Optional` du catalogue : `nemo doctor` vérifie sa disponibilité et
-`nemo deps install --all` propose une installation lorsqu'une source est prise
+`nemo deps tools install --all` propose une installation lorsqu'une source est prise
 en charge pour la plateforme courante. Une installation manuelle reste
 possible. Nemo ne remplace pas une destination existante et accompagne chaque
 PDF d'un manifeste JSON `support.pdf.manifest.json`.
@@ -71,10 +71,10 @@ orphelins en haut d'une page suivante.
 Un utilisateur ordinaire n'a besoin que du thème TOML. Les templates sont
 destinés aux personnes qui souhaitent personnaliser la hiérarchie, l'ordre ou
 la structure des pages. Les commandes de gestion sont
-`nemo pdf theme list|init|validate|demo`.
+`nemo config pdf theme list|init|validate|demo`.
 
-`nemo pdf theme demo` compile un PDF autonome avec le renderer intégré.
-`nemo pdf theme demo <nom>` charge le `theme.toml`, le `template.typ` et les
+`nemo config pdf theme demo` compile un PDF autonome avec le renderer intégré.
+`nemo config pdf theme demo <nom>` charge le `theme.toml`, le `template.typ` et les
 assets du thème installé, puis compile le même dataset de démonstration avec
 ce template. Il n'existe pas de sélection globale persistée d'un template
 installé : `nemo build --theme <nom>` choisit un thème pour cette commande
@@ -83,8 +83,8 @@ template personnalisé. Sans nom, `demo` exerce le renderer intégré et son
 thème TOML par défaut. Exemples :
 
 ```sh
-nemo pdf theme demo --open
-nemo pdf theme demo academic --output ./academic-preview.pdf --open
+nemo config pdf theme demo --open
+nemo config pdf theme demo academic --output ./academic-preview.pdf --open
 ```
 
 La sortie par défaut est `nemo-theme-demo.pdf` ou
@@ -100,7 +100,7 @@ optionnels (variantes compactes/détaillées, LaTeX, explication, importance,
 finalités, sujets et preuves), plusieurs types de provenance (pages et
 intervalles temporels), plusieurs ressources et plusieurs preuves pour un
 même élément. Aucun vault, digest réel ou fournisseur IA n'est requis.
-`nemo pdf theme validate <nom>` compile également ce dataset complet dans un
+`nemo config pdf theme validate <nom>` compile également ce dataset complet dans un
 répertoire temporaire, sans publier de PDF dans le répertoire courant.
 
 Le thème TOML utilise les tables `[theme]`, `[page]`, `[typography]`, `[colors]` et `[elements.<category>]`. Le schéma actuel est volontairement borné : formats A4/A5/Letter, orientation portrait/paysage, longueurs en `pt`, `mm`, `cm` ou `in`, couleurs `#RRGGBB`, colonnes de 1 à 4 et dispositions `auto`, `card`, `formula_block` ou `code_block`. Le nom de police est traité comme une valeur textuelle ; Nemo ne télécharge pas de police.

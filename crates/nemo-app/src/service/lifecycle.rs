@@ -64,7 +64,7 @@ fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
     {
         tracing::warn!(
             target: "nemo::asr::migration",
-            "ancienne référence de modèle conservée mais inactive ; choisis un ID du catalogue avec `nemo config asr local model set-default`"
+            "ancienne référence de modèle conservée mais inactive ; choisis un ID du catalogue avec `nemo config asr local set-model`"
         );
     }
     AsrPreferences::from_layers(defaults, &overrides)
@@ -288,7 +288,7 @@ impl NemoApp {
         };
         descriptor.validate_path(&path).map_err(|error| {
             CoreError::Conflict(format!(
-                "{error} ; le modèle `{model}` doit être installé ; Nemo ne le télécharge jamais automatiquement : lance `nemo config asr local model download {model}`."
+                "{error} ; le modèle `{model}` doit être installé ; Nemo ne le télécharge jamais automatiquement : lance `nemo deps asr-models download {model}`."
             ))
         })?;
         Ok(path)

@@ -1,9 +1,13 @@
 //! Toute la configuration ASR, centralisée sous `nemo config asr`.
 //!
 //! - commandes communes à tous les moteurs : `show`, `engine`, `set-language` ;
-//! - `local` : faster-whisper et whisper.cpp (modèles, Transcribe Sets, délai,
-//!   exécutable whisper.cpp) ;
-//! - `remote` : profil fournisseur de transcription et découpage de l'audio.
+//! - `local` : faster-whisper et whisper.cpp (modèle par défaut, Transcribe Sets,
+//!   délai, exécutable whisper.cpp) ;
+//! - `remote` : profil fournisseur de transcription et découpage de l'audio ;
+//! - `course-profile` : langue, prompt et lexique d'un cours (dans le vault).
+//!
+//! Les modèles se téléchargent avec `nemo deps asr-models`, servi par le module
+//! `models` d'ici, qui partage la résolution du moteur et du cache.
 //!
 //! Les préférences globales restent dans `defaults.toml`, les profils techniques
 //! dans `transcribe-sets/` et les modèles dans le magasin de ressources
@@ -21,22 +25,19 @@ use std::{
     str::FromStr,
 };
 
-pub(crate) fn run_asr_config(
-    command: AsrConfigCommand,
-    json: bool,
-    no_interactive: bool,
-    yes: bool,
-) -> Result<()> {
+/// `nemo config asr`, hors `course-profile` qui demande le vault.
+pub(crate) fn run_asr_config(command: AsrConfigCommand, json: bool) -> Result<()> {
     match command {
         AsrConfigCommand::Show => show_asr_configuration(json),
         AsrConfigCommand::Engine { command } => run_asr_engine_command(command, json),
         AsrConfigCommand::SetLanguage { language } => {
             save_asr_value("asr.language", language.trim(), json)
         }
-        AsrConfigCommand::Local { command } => {
-            run_asr_local_command(command, json, no_interactive, yes)
-        }
+        AsrConfigCommand::Local { command } => run_asr_local_command(command, json),
         AsrConfigCommand::Remote { command } => run_asr_remote_command(command, json),
+        AsrConfigCommand::CourseProfile { .. } => {
+            bail!("commande interne non routée : `config asr course-profile` demande le vault")
+        }
     }
 }
 
@@ -49,6 +50,7 @@ mod transcribe_sets;
 use engine::*;
 use local::*;
 use models::*;
+pub(crate) use models::{asr_models_overview, run_asr_model_command};
 use remote::*;
 use transcribe_sets::*;
 
@@ -98,7 +100,7 @@ fn parse_engine(value: &str) -> Result<AsrEngineId> {
     })
 }
 
-/// Moteur local visé par une commande `config asr local model` : `--engine`, sinon le moteur
+/// Moteur local visé par une commande `deps asr-models` : `--engine`, sinon le moteur
 /// par défaut. Un moteur distant n'a pas de modèle local : l'option devient obligatoire.
 fn selected_engine(explicit: Option<&str>, defaults: &DefaultsRegistry) -> Result<AsrEngineId> {
     let engine = match explicit {

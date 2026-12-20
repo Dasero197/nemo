@@ -7,7 +7,9 @@ use serde::Deserialize;
 
 use crate::{
     DefaultsError, DefaultsFile,
-    legacy::{migrate_legacy_llm_defaults, strip_retired_provider_defaults},
+    legacy::{
+        migrate_legacy_llm_defaults, strip_retired_audio_defaults, strip_retired_provider_defaults,
+    },
     paths::user_config_directory,
 };
 
@@ -22,6 +24,7 @@ impl DefaultsFile {
         let mut value: serde_json::Value = serde_json::from_str(source)
             .map_err(|error| DefaultsError::Invalid(error.to_string()))?;
         strip_retired_provider_defaults(&mut value);
+        strip_retired_audio_defaults(&mut value);
         migrate_legacy_llm_defaults(&mut value)?;
         let defaults: Self = serde_json::from_value(value)
             .map_err(|error| DefaultsError::Invalid(error.to_string()))?;

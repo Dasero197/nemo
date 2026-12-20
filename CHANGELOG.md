@@ -12,34 +12,64 @@
   valeur par défaut : un set existant transmet les mêmes options qu'avant.
 - Modèle Silero VAD de whisper.cpp (`ggml-org/whisper-vad`,
   `ggml-silero-v6.2.0.bin`, révision et SHA-256 épinglés) : installé par
-  `nemo config asr local model download <modèle> --engine whisper.cpp`, vérifié
+  `nemo deps asr-models download <modèle> --engine whisper.cpp`, vérifié
   au préflight et par `nemo doctor` quand le set active le VAD.
-- Débruitage vocal RNNoise, seulement sur demande explicite :
-  `nemo audio normalize` et `nemo transcribe` acceptent
-  `--voice-enhancement rnnoise`. Le filtre `arnndn` de FFmpeg remplace alors la
-  réduction de bruit `afftdn` du profil. Les réglages (`model`, `mix_percent`)
-  viennent de la section `[voice_enhancement.rnnoise]` du Transcribe Set, avec
-  par défaut le modèle `sh` mélangé à 50 %. Les six modèles
+- `nemo config audio` : profil de normalisation (`set-profile
+  minimal|speech|lecture-room`) et débruitage vocal appliqués quand une commande
+  ne les précise pas. `voice-enhancement set none|rnnoise|deep-filter` choisit
+  le débruiteur par défaut (livré : `none`) ; `voice-enhancement rnnoise` et
+  `voice-enhancement deep-filter` règlent chacun (livrés : modèle `sh` à 50 %,
+  6 dB sans post-filtre). Les valeurs vivent dans `defaults.toml` (clés
+  `audio.*`), que `nemo config defaults set` refuse en nommant la commande.
+  `nemo doctor` signale en erreur un débruiteur par défaut sans ses ressources.
+- Débruitage vocal RNNoise : `nemo audio normalize` et `nemo transcribe`
+  acceptent `--voice-enhancement rnnoise`, ou l'appliquent quand il est le
+  débruiteur par défaut. Le filtre `arnndn` de FFmpeg remplace alors la
+  réduction de bruit `afftdn` du profil. Les six modèles
   `richardpl/arnndn-models` (révision et SHA-256 épinglés) s'installent avec
-  `nemo audio voice-enhancement install rnnoise`, et
-  `nemo audio voice-enhancement status` donne leur état. Un filtre ou un modèle
+  `nemo deps voice-enhancement install rnnoise`. Un filtre ou un modèle
   manquant arrête la commande avant toute normalisation, sans repli silencieux.
   La méthode, ses réglages et la version du modèle entrent dans les options du
   run : une normalisation n'est réutilisée qu'avec le même débruitage.
-- Débruitage vocal DeepFilterNet3, seulement sur demande explicite :
-  `--voice-enhancement deep-filter`. FFmpeg convertit l'audio en 48 kHz,
-  l'exécutable `deep-filter` le débruite, puis FFmpeg applique la fin de chaîne
-  du profil sans `afftdn`. Les réglages viennent de
-  `[voice_enhancement.deep_filter]` (`attenuation_limit_db`, par défaut 6 dB ;
-  `post_filter`). `deep-filter` (DeepFilterNet 0.5.6, version minimale) entre
-  dans le catalogue des dépendances : la release officielle est téléchargée
-  avec un SHA-256 épinglé par plateforme, par
-  `nemo audio voice-enhancement install deep-filter` ou
-  `nemo deps install --all`. La version et l'empreinte de l'exécutable sont
-  consignées dans la trace de la normalisation.
+- Débruitage vocal DeepFilterNet3 : `--voice-enhancement deep-filter`, ou
+  débruiteur par défaut. FFmpeg convertit l'audio en 48 kHz, l'exécutable
+  `deep-filter` le débruite, puis FFmpeg applique la fin de chaîne du profil
+  sans `afftdn`. `deep-filter` (DeepFilterNet 0.5.6, version minimale) entre
+  dans le catalogue des dépendances, rangé avec les débruiteurs : la release
+  officielle est téléchargée avec un SHA-256 épinglé par plateforme par
+  `nemo deps voice-enhancement install deep-filter`. La version et l'empreinte
+  de l'exécutable sont consignées dans la trace de la normalisation.
+- `nemo deps voice-enhancement list|install|remove` : état, installation et
+  retrait des ressources des débruiteurs vocaux.
+- `nemo config asr local set-model <modèle>` choisit le modèle par défaut des
+  moteurs locaux.
 
 ### Modifié
 
+- `nemo config` configure, `nemo deps` télécharge. `nemo deps` est rangé par
+  domaine : `tools list|install|upgrade|remove` (outils du catalogue),
+  `asr-models list|show|download|verify|remove` (modèles des moteurs locaux)
+  et `voice-enhancement list|install|remove` ; `deps list` donne la vue
+  d'ensemble des trois et `deps verify` revérifie tout le magasin.
+  `nemo setup`, `nemo init` et `nemo upgrade` (le binaire Nemo) restent au
+  premier niveau.
+- Commandes déplacées : `nemo deps install|remove|upgrade` devient
+  `nemo deps tools install|remove|upgrade` ; `nemo config asr local model
+  list|show|download|verify|remove` devient `nemo deps asr-models …` et
+  `model set-default` devient `nemo config asr local set-model` ;
+  `nemo course transcription-profile-set|reset` devient
+  `nemo config asr course-profile set|reset` ; `nemo pdf theme …` devient
+  `nemo config pdf theme …`. Les anciennes formes restent reconnues, cachées de
+  l'aide et de `nemo discover`, et échouent en nommant la nouvelle commande.
+- `--enhance` n'a plus de valeur figée dans l'aide : sans l'option, le profil
+  vient de `nemo config audio` (livré : `speech`, comme avant). Les champs
+  `cli.audio_enhancement` et `audio.normalization.enhancement` du
+  `defaults.json` livré sont retirés ; un fichier installé qui les contient
+  encore reste lisible.
+- `nemo deps list --json` ajoute `asr_models` et `voice_enhancement` à côté de
+  `target` et `resources`, inchangés.
+- `nemo deps asr-models list` affiche un tableau (modèle, statut, format) au
+  lieu de la liste brute des champs ; la sortie `--json` ne change pas.
 - Set `standard` : Silero VAD actif sur les deux moteurs locaux (seuil 0,5,
   coupure après 1 s de silence, marge de 400 ms), replis de température
   `[0.0, 0.4, 0.8]` avec deux tirages (`best_of = 2`), `suppress_non_speech_tokens`

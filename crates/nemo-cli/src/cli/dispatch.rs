@@ -222,8 +222,19 @@ pub(super) fn run() -> Result<ExitCode> {
             }
             emit(cli.json, &question_input_examples())?;
         }
-        Command::Config { command: ConfigCommand::Asr { command } } => {
-            run_asr_config(command, cli.json, cli.no_interactive, cli.yes)?;
+        // Le profil ASR d'un cours vit dans le vault : routé avec les commandes du vault.
+        Command::Config { command: ConfigCommand::Asr { command } }
+            if !matches!(command, AsrConfigCommand::CourseProfile { .. }) =>
+        {
+            run_asr_config(command, cli.json)?;
+        }
+        Command::Config { command: ConfigCommand::Audio { command } } => {
+            run_audio_config(command, cli.json)?;
+        }
+        Command::Config {
+            command: ConfigCommand::Pdf { command: PdfConfigCommand::Theme { command } },
+        } => {
+            run_pdf_theme_command(command, cli.json)?;
         }
         Command::Config { command: ConfigCommand::Providers { command } } => {
             run_provider_config(command, cli.json, cli.no_interactive)?;
@@ -231,10 +242,21 @@ pub(super) fn run() -> Result<ExitCode> {
         Command::Config { command: ConfigCommand::Defaults { command } } => {
             run_defaults_config(command, cli.json)?;
         }
-        Command::Pdf { command } => run_pdf_theme_command(command, cli.json)?,
-        // Les modèles de débruitage vivent dans le magasin de ressources : aucun vault requis.
-        Command::Audio { command: AudioCommand::VoiceEnhancement { command } } => {
-            super::voice_enhancement::run(command, cli.json)?;
+        // Commandes déplacées : la nouvelle forme est nommée, sans ouvrir de vault.
+        Command::Pdf(moved) => return Err(super::moved::moved("pdf", "config pdf", &moved.args)),
+        Command::Course { command: CourseCommand::TranscriptionProfileSet(moved) } => {
+            return Err(super::moved::moved(
+                "course transcription-profile-set",
+                "config asr course-profile set",
+                &moved.args,
+            ));
+        }
+        Command::Course { command: CourseCommand::TranscriptionProfileReset(moved) } => {
+            return Err(super::moved::moved(
+                "course transcription-profile-reset",
+                "config asr course-profile reset",
+                &moved.args,
+            ));
         }
         // Usage et cooldowns sont communs à tous les vaults : aucun vault requis.
         Command::Ai { command: command @ (AiCommand::Usage(_) | AiCommand::Cooldowns { .. }) } => {

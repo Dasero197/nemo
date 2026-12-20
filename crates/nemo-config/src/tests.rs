@@ -179,3 +179,50 @@ fn older_installed_defaults_receive_new_asr_keys_without_overwriting_existing_va
     );
     Ok(())
 }
+
+#[test]
+fn an_installed_file_from_before_the_audio_preferences_still_loads()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    value
+        .get_mut("cli")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("cli")?
+        .insert("audio_enhancement".to_owned(), "speech".into());
+    value
+        .pointer_mut("/audio/normalization")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("audio.normalization")?
+        .insert("enhancement".to_owned(), "lecture_room".into());
+    let user_defaults = value
+        .get_mut("user_defaults")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("user_defaults")?;
+    user_defaults.retain(|key, _| !key.starts_with("audio."));
+
+    let mut older = DefaultsFile::parse(&serde_json::to_string(&value)?)?;
+    assert!(!older.user_defaults.contains_key("audio.profile"));
+    merge_embedded_user_defaults(&mut older).map_err(std::io::Error::other)?;
+    assert_eq!(older.user_defaults.get("audio.profile").map(String::as_str), Some("speech"));
+    assert_eq!(
+        older.user_defaults.get("audio.voice_enhancement").map(String::as_str),
+        Some("none")
+    );
+    Ok(())
+}
+
+#[test]
+fn shipped_audio_preferences_are_validated() {
+    for (valid, invalid) in [
+        ("\"audio.profile\": \"speech\"", "\"audio.profile\": \"lecture_room\""),
+        ("\"audio.voice_enhancement\": \"none\"", "\"audio.voice_enhancement\": \"deep_filter\""),
+        ("\"audio.rnnoise.mix_percent\": \"50\"", "\"audio.rnnoise.mix_percent\": \"0\""),
+        (
+            "\"audio.deep_filter.attenuation_limit_db\": \"6\"",
+            "\"audio.deep_filter.attenuation_limit_db\": \"101\"",
+        ),
+    ] {
+        assert!(EMBEDDED_DEFAULTS.contains(valid), "{valid}");
+        assert!(DefaultsFile::parse(&EMBEDDED_DEFAULTS.replace(valid, invalid)).is_err());
+    }
+}

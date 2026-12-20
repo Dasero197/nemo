@@ -31,10 +31,7 @@ impl DefaultsFile {
         {
             return Err(invalid("une limite CLI par défaut est hors de sa plage autorisée"));
         }
-        if !matches!(
-            self.cli.audio_enhancement.as_str(),
-            "minimal" | "passthrough" | "speech" | "lecture_room" | "broadcast"
-        ) || !matches!(self.cli.pdf_build_format.as_str(), "pdf" | "typst")
+        if !matches!(self.cli.pdf_build_format.as_str(), "pdf" | "typst")
             || !matches!(
                 self.cli.pdf_build_profile.as_str(),
                 "essential" | "understanding" | "practice" | "exam" | "complete"
@@ -54,10 +51,6 @@ impl DefaultsFile {
             || !(1..=86_400).contains(&self.audio.normalization_timeout_seconds)
             || !(8_000..=192_000).contains(&self.audio.normalization.sample_rate_hz)
             || !(1..=8).contains(&self.audio.normalization.channels)
-            || !matches!(
-                self.audio.normalization.enhancement.as_str(),
-                "minimal" | "passthrough" | "speech" | "lecture_room" | "broadcast"
-            )
         {
             return Err(invalid("audio.normalization contient une valeur hors limites"));
         }
@@ -112,6 +105,14 @@ impl DefaultsFile {
             None | Some("true" | "false")
         ) {
             return Err(invalid("user_defaults.digest.enrichment doit valoir true ou false"));
+        }
+        // Clés `audio.*` facultatives ici : un fichier installé antérieur ne les
+        // contient pas, la fusion avec les defaults embarqués les ajoute.
+        for (key, value) in &self.user_defaults {
+            if key.starts_with("audio.") {
+                crate::user_defaults::validate_audio_value(key, value)
+                    .map_err(|error| DefaultsError::Invalid(format!("user_defaults : {error}")))?;
+            }
         }
         let max_questions = self
             .user_defaults
