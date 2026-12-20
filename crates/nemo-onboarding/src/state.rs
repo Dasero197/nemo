@@ -147,14 +147,6 @@ impl OnboardingState {
         }
     }
 
-    /// L'accueil n'a jamais commencé : une installation déjà configurée n'en a
-    /// pas besoin.
-    #[must_use]
-    pub fn never_started(&self) -> bool {
-        matches!(self.status, OnboardingStatus::NotStarted | OnboardingStatus::Postponed)
-            && self.step.is_none()
-    }
-
     pub fn dismiss(&mut self) {
         self.status = OnboardingStatus::Dismissed;
         self.postponed_until = None;
@@ -170,8 +162,6 @@ pub struct LaunchContext<'a> {
     pub automated: bool,
     /// Nom de la commande de premier niveau (`ingest`, `config`…).
     pub command: &'a str,
-    /// Un vault ou un fournisseur est déjà configuré : l'utilisateur connaît Nemo.
-    pub already_configured: bool,
     pub now: DateTime<Utc>,
 }
 
@@ -192,6 +182,10 @@ const QUIET_COMMANDS: [&str; 8] =
     ["setup", "init", "onboarding", "guide", "doctor", "discover", "upgrade", "help"];
 
 /// Décide s'il faut proposer l'accueil avant la commande lancée.
+///
+/// Seul l'état de l'accueil compte, jamais l'ancienneté de l'installation : un
+/// utilisateur qui a configuré Nemo avant l'arrivée de l'accueil le voit une fois,
+/// comme un nouveau venu.
 #[must_use]
 pub fn first_run_offer(
     state: Option<&OnboardingState>,
@@ -201,7 +195,7 @@ pub fn first_run_offer(
         return FirstRunOffer::Skip;
     }
     let Some(state) = state else {
-        return if context.already_configured { FirstRunOffer::Skip } else { FirstRunOffer::Offer };
+        return FirstRunOffer::Offer;
     };
     match state.status {
         OnboardingStatus::Completed | OnboardingStatus::Dismissed => FirstRunOffer::Skip,
@@ -210,11 +204,6 @@ pub fn first_run_offer(
         {
             FirstRunOffer::Skip
         }
-        _ => match state.resume_step() {
-            Some(step) => FirstRunOffer::Resume(step),
-            // Repoussé sans avoir commencé, puis configuré à la main entre-temps.
-            None if context.already_configured => FirstRunOffer::Skip,
-            None => FirstRunOffer::Offer,
-        },
+        _ => state.resume_step().map_or(FirstRunOffer::Offer, FirstRunOffer::Resume),
     }
 }

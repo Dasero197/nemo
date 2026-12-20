@@ -14,13 +14,7 @@ fn now() -> DateTime<Utc> {
 }
 
 fn launch(command: &str) -> LaunchContext<'_> {
-    LaunchContext {
-        terminal: true,
-        automated: false,
-        command,
-        already_configured: false,
-        now: now(),
-    }
+    LaunchContext { terminal: true, automated: false, command, now: now() }
 }
 
 fn downloads() -> Vec<Vec<String>> {
@@ -101,11 +95,9 @@ fn an_unknown_state_file_is_rejected() -> TestResult {
 }
 
 #[test]
-fn the_offer_is_made_only_to_a_new_user_in_a_terminal() {
+fn the_offer_is_made_in_a_terminal_until_the_onboarding_has_run() {
+    // Pas d'état : l'accueil n'a jamais tourné, que Nemo soit neuf ou déjà configuré.
     assert_eq!(first_run_offer(None, &launch("today")), FirstRunOffer::Offer);
-
-    let configured = LaunchContext { already_configured: true, ..launch("today") };
-    assert_eq!(first_run_offer(None, &configured), FirstRunOffer::Skip);
 
     let piped = LaunchContext { terminal: false, ..launch("today") };
     assert_eq!(first_run_offer(None, &piped), FirstRunOffer::Skip);
@@ -144,26 +136,7 @@ fn later_on_an_interrupted_onboarding_keeps_its_step() {
     let tomorrow = LaunchContext { now: now() + Duration::hours(25), ..launch("today") };
     assert_eq!(state.resume_step(), Some(OnboardingStep::Ai));
     assert_eq!(first_run_offer(Some(&state), &tomorrow), FirstRunOffer::Resume(OnboardingStep::Ai));
-    // L'accueil interrompu a créé le vault : il reste proposé.
-    let configured = LaunchContext { already_configured: true, ..tomorrow };
-    assert_eq!(
-        first_run_offer(Some(&state), &configured),
-        FirstRunOffer::Resume(OnboardingStep::Ai)
-    );
     assert_eq!(state.downloads.len(), 1);
-}
-
-#[test]
-fn a_configuration_made_by_hand_after_later_ends_the_offer() {
-    let mut state = OnboardingState::default();
-    state.postpone(now());
-    assert!(state.never_started());
-    let tomorrow = LaunchContext {
-        now: now() + Duration::hours(25),
-        already_configured: true,
-        ..launch("today")
-    };
-    assert_eq!(first_run_offer(Some(&state), &tomorrow), FirstRunOffer::Skip);
 }
 
 #[test]
