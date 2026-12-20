@@ -169,7 +169,9 @@ impl FasterWhisperEngine {
         if let Some(completed) = run.completed_payload.as_ref() {
             validate_completed_payload(completed, output_json, &bytes, run.observed_segment_count)?;
         }
-        let output = crate::parse_whisper_json_for_recovery(&bytes)?;
+        // faster-whisper soumet le prompt à la première fenêtre : un écho y est possible.
+        let prompt = options.effective_prompt();
+        let output = crate::parse_whisper_json_for_recovery(&bytes, prompt.as_deref())?;
         if let Some(callback) = progress.as_mut() {
             callback(ExecutionProgress::activity("Transcription faster-whisper validée"));
         }

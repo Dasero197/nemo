@@ -327,7 +327,7 @@ fn validate_catalog_descriptor(descriptor: ModelArtifactDescriptor) -> CoreResul
     Ok(())
 }
 
-fn http_client() -> CoreResult<HttpClient> {
+pub(crate) fn http_client() -> CoreResult<HttpClient> {
     HttpClient::new().map_err(deps_error)
 }
 
@@ -426,16 +426,16 @@ pub fn remove_model(descriptor: ModelArtifactDescriptor, models_root: &Path) -> 
     store.remove(&key).map(|removed| removed.is_some()).map_err(deps_error)
 }
 
-struct DownloadContext<'a> {
-    http: &'a HttpClient,
-    repository: &'a str,
-    revision: &'a str,
-    engine: &'a str,
-    model: &'a str,
-    total_size: u64,
+pub(crate) struct DownloadContext<'a> {
+    pub(crate) http: &'a HttpClient,
+    pub(crate) repository: &'a str,
+    pub(crate) revision: &'a str,
+    pub(crate) engine: &'a str,
+    pub(crate) model: &'a str,
+    pub(crate) total_size: u64,
 }
 
-fn download_one(
+pub(crate) fn download_one(
     context: &DownloadContext<'_>,
     expected: &ManifestFile,
     destination: &Path,

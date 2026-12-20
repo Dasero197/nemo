@@ -29,6 +29,8 @@ const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
 pub struct WhisperCliEngine {
     program: OsString,
     timeout: Duration,
+    /// Racine des modèles ASR, où se trouve le modèle VAD exigé par `--vad`.
+    models_root: Option<PathBuf>,
 }
 
 impl Default for WhisperCliEngine {
@@ -49,6 +51,7 @@ impl WhisperCliEngine {
                 PathBuf::into_os_string,
             ),
             timeout: Duration::from_secs(nemo_config::defaults().transcription.timeout_seconds),
+            models_root: None,
         }
     }
 
@@ -63,7 +66,23 @@ impl WhisperCliEngine {
     /// Constructeur déterministe, notamment destiné aux tests avec exécutable simulé.
     #[must_use]
     pub fn with_program(program: impl Into<OsString>, timeout: Duration) -> Self {
-        Self { program: program.into(), timeout }
+        Self { program: program.into(), timeout, models_root: None }
+    }
+
+    /// Racine des modèles ASR où chercher le modèle VAD quand le set active `--vad`.
+    #[must_use]
+    pub fn with_models_root(mut self, models_root: impl Into<PathBuf>) -> Self {
+        self.models_root = Some(models_root.into());
+        self
+    }
+
+    /// Chemin vérifié du modèle VAD ; sans racine configurée, celle du magasin.
+    fn vad_model_path(&self) -> CoreResult<PathBuf> {
+        let root = match &self.models_root {
+            Some(root) => root.clone(),
+            None => resources::models_root()?,
+        };
+        crate::vad_model::verify_whisper_cpp_vad_model(&root)
     }
 
     fn execute_transcription(
@@ -97,7 +116,9 @@ impl WhisperCliEngine {
         if let Some(prompt) = options.effective_prompt() {
             command.arg("--prompt").arg(prompt);
         }
-        append_whisper_cpp_options(&mut command, &engine_options)?;
+        if append_whisper_cpp_options(&mut command, &engine_options)? {
+            command.arg("--vad-model").arg(self.vad_model_path()?);
+        }
 
         command.arg("--model").arg(model_path).arg("--file").arg(input_audio);
 
@@ -160,7 +181,13 @@ impl WhisperCliEngine {
                 format!("la sortie JSON dépasse la limite de {MAX_JSON_BYTES} octets"),
             ));
         }
-        match parse_whisper_json_with_diagnostics(&bytes) {
+        let prompt = options.effective_prompt();
+        let submitted_prompt = crate::prompt_submitted_to_model(
+            nemo_core::AsrEngineId::WhisperCpp,
+            &engine_options,
+            prompt.as_deref(),
+        );
+        match parse_whisper_json_with_diagnostics(&bytes, submitted_prompt) {
             Ok((output, repaired_unicode)) => {
                 if let Some(callback) = progress.as_mut() {
                     if repaired_unicode {
@@ -186,6 +213,21 @@ impl WhisperCliEngine {
 }
 
 impl TranscriptionEngine for WhisperCliEngine {
+    /// whisper.cpp lit Silero VAD dans un fichier à part : son absence arrête la
+    /// commande avant la normalisation, pas au milieu de la transcription.
+    fn preflight_engine_options(
+        &self,
+        engine_options: &Value,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<()> {
+        let vad = engine_options.get("vad_filter").and_then(Value::as_bool).unwrap_or(false);
+        if vad {
+            progress(ExecutionProgress::activity("Vérification du modèle VAD de whisper.cpp"));
+            self.vad_model_path()?;
+        }
+        Ok(())
+    }
+
     fn version(&self) -> CoreResult<String> {
         let mut command = Command::new(&self.program);
         command.arg("--version");
@@ -278,9 +320,11 @@ impl TranscriptionEngine for WhisperCliEngine {
     }
 }
 
-fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreResult<()> {
+/// Traduit les options du Transcribe Set en arguments `whisper-cli`. Retourne
+/// vrai si le VAD est demandé : l'appelant ajoute alors `--vad-model`.
+fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreResult<bool> {
     if options.is_null() {
-        return Ok(());
+        return Ok(false);
     }
     let object = options.as_object().ok_or_else(|| {
         external_error("validate_options", "les options whisper.cpp doivent être un objet JSON")
@@ -291,6 +335,12 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
         "temperature",
         "temperature_increment",
         "no_speech_threshold",
+        "best_of",
+        "entropy_threshold",
+        "log_prob_threshold",
+        "suppress_non_speech_tokens",
+        "vad_filter",
+        "vad_parameters",
     ];
     if let Some(unknown) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(external_error(
@@ -312,7 +362,11 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
             external_error("validate_options", "condition_on_previous_text absent ou invalide")
         })?;
     if !condition_on_previous_text {
-        command.arg("--no-context");
+        // `whisper-cli` n'a pas d'option `--no-context` : sans contexte textuel
+        // conservé, le texte précédent ne conditionne plus la fenêtre suivante.
+        // Le prompt initial passe par ce même contexte et cesse donc aussi de
+        // s'appliquer (comportement de whisper-cli 1.9.6, documenté).
+        command.arg("--max-context").arg("0");
     }
 
     for (key, flag) in [
@@ -328,6 +382,100 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
                 external_error("validate_options", format!("{key} absent ou invalide"))
             })?;
         command.arg(flag).arg(number.to_string());
+    }
+
+    // Options facultatives : absentes, `whisper-cli` garde sa valeur par défaut.
+    if let Some(value) = object.get("best_of") {
+        let best_of = value
+            .as_u64()
+            .filter(|value| (1..=10).contains(value))
+            .ok_or_else(|| external_error("validate_options", "best_of whisper.cpp invalide"))?;
+        command.arg("--best-of").arg(best_of.to_string());
+    }
+    for (key, flag, bounds) in [
+        ("entropy_threshold", "--entropy-thold", 0.0..=10.0),
+        ("log_prob_threshold", "--logprob-thold", -20.0..=0.0),
+    ] {
+        if let Some(value) = object.get(key) {
+            let number = value
+                .as_f64()
+                .filter(|value| value.is_finite() && bounds.contains(value))
+                .ok_or_else(|| external_error("validate_options", format!("{key} invalide")))?;
+            command.arg(flag).arg(number.to_string());
+        }
+    }
+    if optional_flag(object, "suppress_non_speech_tokens")? {
+        command.arg("--suppress-nst");
+    }
+    let vad = optional_flag(object, "vad_filter")?;
+    if vad {
+        command.arg("--vad");
+        if let Some(parameters) = object.get("vad_parameters") {
+            append_vad_parameters(command, parameters)?;
+        }
+    } else if object.contains_key("vad_parameters") {
+        return Err(external_error(
+            "validate_options",
+            "vad_parameters whisper.cpp exige vad_filter",
+        ));
+    }
+    Ok(vad)
+}
+
+fn optional_flag(object: &serde_json::Map<String, Value>, key: &str) -> CoreResult<bool> {
+    match object.get(key) {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| external_error("validate_options", format!("{key} invalide"))),
+    }
+}
+
+/// Réglages Silero VAD de `whisper-cli`, mêmes noms que ceux de faster-whisper.
+fn append_vad_parameters(command: &mut Command, parameters: &Value) -> CoreResult<()> {
+    let object = parameters.as_object().ok_or_else(|| {
+        external_error("validate_options", "vad_parameters whisper.cpp doit être un objet")
+    })?;
+    let threshold = object
+        .get("threshold")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+        .ok_or_else(|| external_error("validate_options", "vad_parameters.threshold invalide"))?;
+    command.arg("--vad-threshold").arg(threshold.to_string());
+    for (key, flag) in [
+        ("min_speech_duration_ms", "--vad-min-speech-duration-ms"),
+        ("min_silence_duration_ms", "--vad-min-silence-duration-ms"),
+        ("speech_pad_ms", "--vad-speech-pad-ms"),
+    ] {
+        let value =
+            object.get(key).and_then(Value::as_u64).filter(|value| *value <= 60_000).ok_or_else(
+                || external_error("validate_options", format!("vad_parameters.{key} invalide")),
+            )?;
+        command.arg(flag).arg(value.to_string());
+    }
+    if let Some(value) = object.get("max_speech_duration_s") {
+        let seconds = value
+            .as_f64()
+            .filter(|value| value.is_finite() && (1.0..=3600.0).contains(value))
+            .ok_or_else(|| {
+                external_error("validate_options", "vad_parameters.max_speech_duration_s invalide")
+            })?;
+        command.arg("--vad-max-speech-duration-s").arg(seconds.to_string());
+    }
+    if let Some(unknown) = object.keys().find(|key| {
+        ![
+            "threshold",
+            "min_speech_duration_ms",
+            "min_silence_duration_ms",
+            "speech_pad_ms",
+            "max_speech_duration_s",
+        ]
+        .contains(&key.as_str())
+    }) {
+        return Err(external_error(
+            "validate_options",
+            format!("réglage VAD whisper.cpp inconnu : {unknown}"),
+        ));
     }
     Ok(())
 }

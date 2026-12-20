@@ -27,12 +27,12 @@ members = [
 version = "0.5.2"
 edition = "2024"
 rust-version = "1.85"
-authors = ["Nemo contributors"]
+authors = ["Dayane Assogba & Nemo contributors"]
 license = "AGPL-3.0-only"
 
 [workspace.dependencies]
-chrono = { version = "0.4.42", features = ["serde", "clock"] }
-chrono-tz = "0.10"
+chrono = { version = "0.4.46", features = ["serde", "clock"] }
+chrono-tz = "0.10.4"
 nemo-config = { path = "crates/nemo-config" }
 nemo-ai = { path = "crates/nemo-ai" }
 nemo-deps = { path = "crates/nemo-deps" }
@@ -44,35 +44,35 @@ nemo-package = { path = "crates/nemo-package" }
 cpal = "=0.18.2"
 hound = "=3.5.1"
 rtrb = "=0.4.1"
-clap = { version = "4.5.53", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 directories = "6.0.0"
 fs2 = "0.4.3"
 hex = "0.4.3"
-keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "crypto-rust", "sync-secret-service", "windows-native"] }
-rusqlite = { version = "0.37.0", features = ["bundled", "backup"] }
+keyring = { version = "4.2.0" }
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
-semver = "1.0"
-rand = "0.8.8"
-rpassword = "7.4.0"
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
-sha2 = "0.10.9"
-sha1 = "0.10.7"
-flate2 = "1.1"
+semver = "1.0.28"
+rand = "0.10.5"
+rpassword = "7.5.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sha1 = "0.11.0"
+flate2 = "1.1.11"
 lzma-rs = "0.3.0"
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-thiserror = "2.0.17"
-toml = "0.9.8"
-tracing = "0.1.41"
-tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt"] }
-uuid = { version = "1.18.1", features = ["serde", "v7"] }
-anyhow = "1.0.100"
-tempfile = "3.23.0"
-aho-corasick = "1.1.3"
-age = { version = "0.12.1", default-features = false }
+thiserror = "2.0.21"
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+uuid = { version = "1.29.3", features = ["serde", "v7"] }
+anyhow = "1.0.105"
+tempfile = "3.27.0"
+aho-corasick = "1.1.5"
+age = { version = "0.13.0", default-features = false }
 zeroize = "1.9.2"
-tar = { version = "0.4.46", default-features = false }
-zstd = { version = "0.14.3", default-features = false, features = ["zstdmt"] }
+tar = { version = "0.4.47", default-features = false }
+zstd = { version = "0.14.5", default-features = false, features = ["zstdmt"] }
 tokenizers = { version = "=0.21.4", default-features = false, features = ["fancy-regex"] }
 tiktoken-rs = "0.12.1"
 sentencepiece-rs = "0.2.2"

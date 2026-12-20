@@ -19,6 +19,7 @@ mod progress_supervisor;
 mod remote;
 pub mod resources;
 mod transcribe_set;
+mod vad_model;
 mod whisper_cpp;
 mod whisper_json;
 mod worker_protocol;
@@ -41,9 +42,16 @@ pub use remote::{
 pub use resources::{LegacyModels, legacy_models_directory, migrate_legacy_models, models_root};
 pub use transcribe_set::{
     BUILTIN_STANDARD_ID, MAX_TRANSCRIBE_SET_BYTES, TRANSCRIBE_SET_SCHEMA_VERSION, TranscribeSet,
-    TranscribeSetError, TranscribeSetStore, TranscribeSetSummary,
+    TranscribeSetError, TranscribeSetStore, TranscribeSetSummary, VadParameters,
+};
+pub use vad_model::{
+    VadModelReport, WHISPER_CPP_VAD_FILE, WHISPER_CPP_VAD_REPOSITORY, WHISPER_CPP_VAD_REVISION,
+    download_whisper_cpp_vad_model_with_progress, verify_whisper_cpp_vad_model,
+    whisper_cpp_vad_model_path,
 };
 
 pub(crate) use process::{is_text_file_busy, run_command};
 pub use whisper_cpp::WhisperCliEngine;
-pub use whisper_json::parse_whisper_json_for_recovery;
+pub use whisper_json::{
+    is_removed_decoding_artifact, parse_whisper_json_for_recovery, prompt_submitted_to_model,
+};

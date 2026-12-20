@@ -143,7 +143,7 @@ impl NemoApp {
         let transcript_absolute = self.vault.resolve_relative(transcript_relative)?;
         let transcript_bytes =
             read_regular_file_limited(&transcript_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
-        let transcript_sha256 = format!("{:x}", Sha256::digest(&transcript_bytes));
+        let transcript_sha256 = hex::encode(Sha256::digest(&transcript_bytes));
         let transcript_size_bytes = u64::try_from(transcript_bytes.len()).map_err(|error| {
             CoreError::Persistence(format!("taille du transcript non représentable : {error}"))
         })?;
@@ -349,7 +349,7 @@ impl NemoApp {
             )
             .into());
         }
-        let revision_sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let revision_sha256 = hex::encode(Sha256::digest(&bytes));
         self.vault.write_atomic(&revision_relative, &bytes)?;
         let revision_path = revision_relative.to_string_lossy().replace('\\', "/");
 

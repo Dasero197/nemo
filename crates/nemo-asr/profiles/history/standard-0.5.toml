@@ -1,0 +1,25 @@
+schema_version = 1
+id = "standard"
+name = "Standard"
+description = "Profil polyvalent livré avec Nemo"
+
+[common.execution]
+threads = 4
+
+[common.decoding]
+beam_size = 5
+
+[engines.faster_whisper]
+compute_type = "int8"
+condition_on_previous_text = false
+temperature = [0.0, 0.2, 0.4, 0.6]
+compression_ratio_threshold = 2.4
+log_prob_threshold = -1.0
+no_speech_threshold = 0.6
+vad_filter = false
+
+[engines.whisper_cpp]
+condition_on_previous_text = false
+temperature = 0.0
+temperature_increment = 0.2
+no_speech_threshold = 0.6

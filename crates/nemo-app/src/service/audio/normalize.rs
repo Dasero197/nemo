@@ -5,7 +5,7 @@ use super::*;
 /// Version de la chaîne de normalisation (filtres, préréglages, format de sortie).
 /// À incrémenter dès qu'elle change : une normalisation d'une autre version n'est
 /// jamais réutilisée.
-const NORMALIZATION_PIPELINE_VERSION: &str = "audio-normalization-v1";
+const NORMALIZATION_PIPELINE_VERSION: &str = "audio-normalization-v2";
 
 impl NemoApp {
     /// Cas d'usage typé de normalisation audio avec progression.

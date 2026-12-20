@@ -22,22 +22,36 @@ use uuid::Uuid;
 const MAX_STDERR_BYTES: usize = 4 * 1024;
 const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 
+/// Chaîne de filtres d'un préréglage. La conversion au format de sortie vient
+/// en tête : les filtres travaillent sur le signal final (16 kHz mono par
+/// défaut) et non sur l'original, souvent 48 kHz stéréo.
+///
+/// Les préréglages ne normalisent pas le volume : Whisper normalise lui-même
+/// son spectrogramme, et une normalisation dynamique remonte le bruit et les
+/// voix lointaines dans les pauses, ce qui favorise les hallucinations. Le
+/// limiteur final évite seulement l'écrêtage.
 fn enhancement_filter_chain(
     preset: AudioEnhancementPreset,
     noise_sample_duration_ms: Option<u64>,
+    sample_rate_hz: u32,
+    channels: u16,
 ) -> Option<String> {
-    let (base, noise_reduction) = match preset {
+    let noise_reduction = match preset {
         AudioEnhancementPreset::Minimal => return None,
-        AudioEnhancementPreset::Speech => (
-            "highpass=f=80:p=2,lowpass=f=12000:p=2,{denoiser},acompressor=threshold=0.125:ratio=2:attack=20:release=250,loudnorm=I=-16:LRA=11:TP=-1.5",
-            "afftdn=nr=12:nf=-50:tn=1",
-        ),
-        AudioEnhancementPreset::LectureRoom => (
-            "highpass=f=70:p=2,lowpass=f=14000:p=2,{denoiser},dynaudnorm=p=0.90:s=5:g=15,acompressor=threshold=0.10:ratio=2.5:attack=20:release=300,loudnorm=I=-16:LRA=11:TP=-1.5",
-            "afftdn=nr=18:nf=-50:tn=1:gs=5",
-        ),
+        AudioEnhancementPreset::Speech => "afftdn=nr=10:nf=-50:tn=1",
+        AudioEnhancementPreset::LectureRoom => "afftdn=nr=14:nf=-45:tn=1",
     };
-    let chain = base.replace("{denoiser}", noise_reduction);
+    let conversion = if channels == 1 {
+        format!("aresample={sample_rate_hz},aformat=sample_fmts=fltp:channel_layouts=mono")
+    } else {
+        format!("aresample={sample_rate_hz}")
+    };
+    // La parole utile à l'ASR s'arrête sous 8 kHz ; le passe-bas reste sous la
+    // fréquence de Nyquist quelle que soit la fréquence de sortie.
+    let lowpass_hz = 7_600.min(sample_rate_hz.saturating_mul(19) / 40);
+    let chain = format!(
+        "{conversion},highpass=f=100:p=2,lowpass=f={lowpass_hz}:p=2,{noise_reduction},alimiter=limit=0.95:level=false"
+    );
     let Some(duration_ms) = noise_sample_duration_ms else {
         return Some(chain);
     };
@@ -168,9 +182,12 @@ impl FfmpegAudioEngine {
             .arg("s16")
             .arg("-map_metadata")
             .arg("-1");
-        if let Some(filter_chain) =
-            enhancement_filter_chain(options.enhancement, options.noise_sample_duration_ms)
-        {
+        if let Some(filter_chain) = enhancement_filter_chain(
+            options.enhancement,
+            options.noise_sample_duration_ms,
+            options.sample_rate_hz,
+            options.channels,
+        ) {
             command.arg("-af").arg(filter_chain);
         }
         command.arg("-f").arg("wav").arg(temporary_output);
@@ -967,16 +984,33 @@ mod tests {
 
     #[test]
     fn enhancement_presets_have_distinct_safe_filter_chains() {
-        assert_eq!(super::enhancement_filter_chain(AudioEnhancementPreset::Minimal, None), None);
-        assert!(
-            super::enhancement_filter_chain(AudioEnhancementPreset::Speech, None)
-                .is_some_and(|filters| filters.contains("afftdn") && filters.contains("loudnorm"))
-        );
-        assert!(
-            super::enhancement_filter_chain(AudioEnhancementPreset::LectureRoom, None).is_some_and(
-                |filters| filters.contains("dynaudnorm") && filters.contains("loudnorm")
-            )
-        );
+        use AudioEnhancementPreset::{LectureRoom, Minimal, Speech};
+        let chain = |preset| super::enhancement_filter_chain(preset, None, 16_000, 1);
+        assert_eq!(chain(Minimal), None);
+        for preset in [Speech, LectureRoom] {
+            let filters = chain(preset).unwrap_or_default();
+            // Conversion d'abord : les filtres travaillent à 16 kHz mono.
+            assert!(
+                filters
+                    .starts_with("aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono,")
+            );
+            assert!(filters.contains("lowpass=f=7600"));
+            assert!(filters.contains("afftdn"));
+            // Pas de normalisation dynamique : elle remonte le bruit des pauses.
+            assert!(!filters.contains("loudnorm"));
+            assert!(!filters.contains("dynaudnorm"));
+            assert!(filters.ends_with("alimiter=limit=0.95:level=false"));
+        }
+        assert_ne!(chain(Speech), chain(LectureRoom));
+    }
+
+    #[test]
+    fn the_lowpass_stays_below_nyquist_for_any_output_rate() {
+        let filters =
+            super::enhancement_filter_chain(AudioEnhancementPreset::Speech, None, 8_000, 2)
+                .unwrap_or_default();
+        assert!(filters.starts_with("aresample=8000,highpass"));
+        assert!(filters.contains("lowpass=f=3800:"));
     }
 
     #[test]
@@ -987,7 +1021,7 @@ mod tests {
         // mesure du bruit n'est pas oubliée par le profil Lecture Room.
         for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
             for duration_ms in [5_000_u64, 10_000, 15_000, 20_000] {
-                let filters = super::enhancement_filter_chain(preset, Some(duration_ms))
+                let filters = super::enhancement_filter_chain(preset, Some(duration_ms), 16_000, 1)
                     .ok_or_else(|| {
                         std::io::Error::other(
                             "un profil avec amélioration doit produire une chaîne de filtres",
@@ -1008,18 +1042,24 @@ mod tests {
         // Minimal ne doit pas apprendre ni appliquer un filtre de bruit, même
         // si des métadonnées de préambule sont présentes sur la ressource.
         assert_eq!(
-            super::enhancement_filter_chain(AudioEnhancementPreset::Minimal, Some(10_000)),
+            super::enhancement_filter_chain(
+                AudioEnhancementPreset::Minimal,
+                Some(10_000),
+                16_000,
+                1
+            ),
             None
         );
 
         // Sans échantillon, les profils restent utilisables avec leur chaîne
         // statique et ne doivent pas tenter d'apprendre un profil inexistant.
         for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
-            let filters = super::enhancement_filter_chain(preset, None).ok_or_else(|| {
-                std::io::Error::other(
-                    "un profil avec amélioration doit produire une chaîne de filtres",
-                )
-            })?;
+            let filters =
+                super::enhancement_filter_chain(preset, None, 16_000, 1).ok_or_else(|| {
+                    std::io::Error::other(
+                        "un profil avec amélioration doit produire une chaîne de filtres",
+                    )
+                })?;
             assert!(!filters.contains("asendcmd"));
             assert!(filters.contains("afftdn"));
         }

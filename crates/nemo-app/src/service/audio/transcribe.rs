@@ -297,7 +297,7 @@ impl NemoApp {
             transcription.validate()?;
             // Le moteur a fini : quarantaine, transcript et index s'écrivent d'un bloc.
             let _persisting = nemo_shutdown::protect("enregistrement de la transcription");
-            let raw_output_sha256 = format!("{:x}", Sha256::digest(&raw_output_bytes));
+            let raw_output_sha256 = hex::encode(Sha256::digest(&raw_output_bytes));
             let quarantine_path = if let Some(quarantine) = build_transcription_quarantine_artifact(
                 &raw_output_bytes,
                 &transcription,
@@ -378,7 +378,7 @@ impl NemoApp {
                 )
                 .into());
             }
-            let transcript_sha256 = format!("{:x}", Sha256::digest(&bytes));
+            let transcript_sha256 = hex::encode(Sha256::digest(&bytes));
             let transcript_size_bytes = u64::try_from(bytes.len()).map_err(|error| {
                 CoreError::Persistence(format!("taille du transcript non représentable : {error}"))
             })?;

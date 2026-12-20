@@ -28,6 +28,46 @@ Sur ce jeu d'essai, faster-whisper a été environ 2,11 fois plus rapide que
 whisper.cpp, avec un pic mémoire supérieur. Ce résultat ne peut pas être
 extrapolé à d'autres CPU, modèles, quantifications, systèmes ou fichiers.
 
+## Profil audio v2, VAD et replis courts (décembre 2026)
+
+Même machine, faster-whisper 1.2.1 (CTranslate2 4.9.2, INT8) par le worker
+Nemo 0.1.0, whisper-cli 1.9.6, 4 threads sauf mention. Jeu d'essai : cinq
+extraits de 3 min d'un cours enregistré en salle (voix lointaine, bruit de
+salle, pauses, brouhaha) et deux notes personnelles dictées (4,5 min), langue
+et prompt du cours. Une mesure par extrait ; les temps incluent la
+normalisation FFmpeg.
+
+| Configuration | Cours en salle (15 min) | Notes claires (4,5 min) |
+|---|---:|---:|
+| Medium, profil `lecture-room` v1, set 0.5.2 | 1 101 s (0,82x) | 138 s (1,95x) |
+| Medium, profil `lecture-room` v2, set `standard` actuel | 325 s (2,77x) | 90 s (2,98x) |
+| Small, profil `speech` v1, set 0.5.2 | 599 s (1,50x) | 56 s (4,82x) |
+| Small, profil `lecture-room` v2, set `standard` actuel | 139 s (6,48x) | 35 s (7,65x) |
+| whisper.cpp small Q5_1, profil `speech` v1, set 0.5.2 corrigé | 507 s (1,78x) | 107 s (2,51x) |
+| whisper.cpp small Q5_1, profil `lecture-room` v2, set `standard` actuel | 306 s (2,95x) | 91 s (2,95x) |
+
+- La normalisation FFmpeg des sept extraits passe de 64 à 82 s (chaînes v1 à
+  48 kHz stéréo, `loudnorm` en deux passes) à 6,5 s (chaînes v2 à 16 kHz mono).
+- Medium : les échos du prompt passent de 11 à 1, les phrases parasites
+  connues (« Merci d'avoir regardé cette vidéo », sous-titres Amara) de 2 à 0,
+  les segments répétés de 7 à 0.
+- 8 threads sur ce processeur à 4 cœurs physiques ralentissent medium : 0,70x
+  et 0,79x au lieu de 1,22x et 1,60x sur les deux mêmes extraits.
+- Seuil VAD 0,35 au lieu de 0,5 (small) : 5,27x au lieu de 6,48x sur les cours
+  en salle, sans gain mesurable.
+- `beam_size = 2` n'accélère pas davantage que les replis courts et ajoute des
+  phrases parasites ; `hallucination_silence_threshold = 2` ralentit à 3,23x
+  sans gain mesurable. Ni l'un ni l'autre n'entre dans `standard`.
+- Sur l'audio brut ou la chaîne v1, Silero VAD ne détecte aucune parole dans le
+  premier extrait (voix lointaine dans le bruit) ; après la chaîne v2 il en
+  détecte environ 56 s. La réduction de bruit à 16 kHz conditionne donc l'usage
+  du VAD sur ce type d'enregistrement.
+
+Ces mesures n'ont pas de transcription de référence : elles comptent des
+défauts visibles, pas un WER. Sur la voix lointaine du professeur, toutes les
+configurations restent peu fidèles ; le gain porte sur le temps et sur le texte
+inventé, pas sur l'intelligibilité.
+
 ## Limites de qualité
 
 Le laboratoire initial a relevé des répétitions, mais n'a pas calculé de WER,

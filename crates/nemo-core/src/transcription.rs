@@ -348,6 +348,17 @@ pub trait TranscriptionEngine: Send + Sync {
         Ok(version)
     }
 
+    /// Vérifie, avant toute transformation audio, ce que les options propres au
+    /// moteur exigent en plus du modèle Whisper (par exemple un modèle VAD
+    /// installé à part). Sans exigence de ce type, rien n'est vérifié.
+    fn preflight_engine_options(
+        &self,
+        _engine_options: &serde_json::Value,
+        _progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+
     /// Transcrit un WAV PCM normalisé et écrit la sortie brute du moteur dans `output_json`.
     /// La destination doit être un nouveau fichier `.json` dans un dossier existant.
     fn transcribe(

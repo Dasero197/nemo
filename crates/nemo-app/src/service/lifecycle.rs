@@ -210,12 +210,12 @@ impl NemoApp {
         engine: Option<Arc<dyn TranscriptionEngine>>,
     ) -> Result<AsrRuntime, AppError> {
         preferences.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        let model_cache_root = asr_models_root(&self.user_cache_directory)?;
         let engine = engine.unwrap_or_else(|| {
             // Morceaux déjà transcrits par le moteur distant, pour la reprise.
             let remote_work_root = self.vault.root().join(".nemo").join("asr-remote");
-            AsrEngineFactory::create(&preferences, &remote_work_root)
+            AsrEngineFactory::create(&preferences, &remote_work_root, &model_cache_root)
         });
-        let model_cache_root = asr_models_root(&self.user_cache_directory)?;
         Ok(AsrRuntime { preferences, engine, model_cache_root })
     }
 

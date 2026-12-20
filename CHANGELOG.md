@@ -1,5 +1,55 @@
 # Changelog
 
+## [Unreleased]
+### Ajouté
+
+- Transcribe Sets : options facultatives `best_of`, `vad_parameters` (seuil,
+  durées minimales de parole et de silence, marge, durée maximale),
+  `repetition_penalty`, `no_repeat_ngram_size` et
+  `hallucination_silence_threshold` pour faster-whisper ; `vad_filter`,
+  `vad_parameters`, `best_of`, `entropy_threshold`, `log_prob_threshold` et
+  `suppress_non_speech_tokens` pour whisper.cpp. Absentes, le moteur garde sa
+  valeur par défaut : un set existant transmet les mêmes options qu'avant.
+- Modèle Silero VAD de whisper.cpp (`ggml-org/whisper-vad`,
+  `ggml-silero-v6.2.0.bin`, révision et SHA-256 épinglés) : installé par
+  `nemo config asr local model download <modèle> --engine whisper.cpp`, vérifié
+  au préflight et par `nemo doctor` quand le set active le VAD.
+
+### Modifié
+
+- Set `standard` : Silero VAD actif sur les deux moteurs locaux (seuil 0,5,
+  coupure après 1 s de silence, marge de 400 ms), replis de température
+  `[0.0, 0.4, 0.8]` avec deux tirages (`best_of = 2`), `suppress_non_speech_tokens`
+  pour whisper.cpp. Les sets personnalisés (clonés, importés ou modifiés) ne
+  changent pas.
+- Profils audio `speech` et `lecture-room` : conversion en 16 kHz mono avant
+  les filtres, passe-haut à 100 Hz, passe-bas à 7,6 kHz, réduction de bruit
+  `afftdn` puis limiteur ; plus de `loudnorm`, `dynaudnorm` ni compresseur. Une
+  normalisation produite par les anciennes chaînes n'est plus réutilisée.
+- Les boucles de décodage avérées sont retirées du transcript au lieu d'être
+  seulement signalées : segments consécutifs identiques au-delà du premier
+  (cinq occurrences, ou trois dès quatre mots) et segments bouclant sur une
+  courte séquence. Ils rejoignent la quarantaine avec la décision `discard`
+  proposée ; `transcript reconcile` peut les réintégrer.
+- Les segments qui recopient le prompt du cours au lieu de transcrire l'audio
+  (`prompt_echo`) sont retirés de la même façon. Seul le prompt que le modèle a
+  réellement reçu est comparé.
+- Les sets `legacy-threads-N` jamais modifiés suivent désormais le `standard`
+  courant, threads conservés ; l'ancienne version est sauvegardée à côté.
+- Dépendances mises à jour (`keyring` 4, `rusqlite` 0.44, `rand` 0.10, `sha2`
+  et `sha1` 0.11, `toml` 1, `age` 0.13, `clap` 4.6 et versions correctives).
+  `keyring` 4 relit les identifiants enregistrés par la version 3.
+
+### Corrigé
+
+- whisper.cpp : `condition_on_previous_text = false` passait `--no-context`,
+  option que `whisper-cli` 1.9.6 ne connaît pas ; toute transcription locale
+  whisper.cpp avec le set `standard` échouait au lancement. L'option devient
+  `--max-context 0`, et un test vérifie chaque option transmise contre l'aide
+  de la version épinglée.
+- `cargo` signalait le champ `authors` du workspace comme inutilisé : chaque
+  crate en hérite désormais.
+
 ## [0.5.2] — 2026-12-18
 ### Modifié
 

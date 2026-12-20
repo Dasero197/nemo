@@ -171,14 +171,19 @@ pub(crate) fn resolve_manifest(
         )));
     }
     files.sort_by(|left, right| left.name.cmp(&right.name));
+    let sha256 = manifest_sha256(&files);
+    Ok(ResolvedManifest { files, total_size_bytes, sha256 })
+}
+
+/// Empreinte canonique d'un manifeste, triée par nom de fichier.
+pub(crate) fn manifest_sha256(files: &[ManifestFile]) -> String {
     let canonical = files
         .iter()
         .map(|file| {
             format!("{}\0{}\0{:?}\0{}\n", file.name, file.size, file.digest_kind, file.digest)
         })
         .collect::<String>();
-    let sha256 = hex::encode(Sha256::digest(canonical.as_bytes()));
-    Ok(ResolvedManifest { files, total_size_bytes, sha256 })
+    hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
 pub(crate) fn expected_digest(expected: &ManifestFile) -> CoreResult<ResourceDigest> {

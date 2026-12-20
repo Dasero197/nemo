@@ -24,7 +24,37 @@ pub(crate) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
     };
     // Les modèles sont diagnostiqués séparément des dépendances système.
     checks.push(asr_model_doctor_check()?);
+    checks.extend(whisper_cpp_vad_doctor_check()?);
     Ok(checks)
+}
+
+/// Modèle VAD de whisper.cpp, diagnostiqué seulement quand le moteur par défaut
+/// est whisper.cpp et que son Transcribe Set active le VAD. Lecture seule.
+fn whisper_cpp_vad_doctor_check() -> Result<Option<nemo_app::DoctorCheck>> {
+    let defaults = load_defaults(&defaults_config_path()?)?;
+    let preferences =
+        AsrPreferences::from_layers(&nemo_config::defaults().user_defaults, &defaults.values)
+            .context("résolution des préférences ASR pour le diagnostic")?;
+    if preferences.default_engine != nemo_core::AsrEngineId::WhisperCpp {
+        return Ok(None);
+    }
+    let store = nemo_asr::TranscribeSetStore::new(
+        nemo_config::user_config_directory()?.join("transcribe-sets"),
+    );
+    let requires_vad = store
+        .load(&preferences.default_transcribe_set)
+        .is_ok_and(|set| set.requires_vad_model(preferences.default_engine));
+    if !requires_vad {
+        return Ok(None);
+    }
+    let (status, detail) = match nemo_asr::verify_whisper_cpp_vad_model(&nemo_asr::models_root()?) {
+        Ok(path) => (
+            nemo_app::CheckStatus::Ok,
+            format!("modèle VAD de whisper.cpp vérifié : {}", path.display()),
+        ),
+        Err(error) => (nemo_app::CheckStatus::Warning, error.to_string()),
+    };
+    Ok(Some(nemo_app::DoctorCheck { name: "asr_vad_model".to_owned(), status, detail }))
 }
 
 /// Langues OCR utilisées par `nemo pdf extract` sans option explicite.
