@@ -575,9 +575,12 @@ pub(crate) enum ProviderConfigCommand {
         /// Retire la variable d'environnement du profil existant : seule la clé du trousseau sert.
         #[arg(long)]
         no_api_key_env: bool,
-        /// Délai maximal en secondes (1 à 600) ; sans elle, celui du profil existant,
+        /// Délai maximal en secondes (1 à 1800) ; sans elle, celui du profil existant,
         /// sinon le défaut de Nemo.
-        #[arg(long)]
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(u64).range(1..=nemo_ai::MAX_PROVIDER_TIMEOUT_SECONDS)
+        )]
         timeout_seconds: Option<u64>,
         /// Taille de contexte maximale déclarée pour ce modèle.
         #[arg(long)]
@@ -911,4 +914,46 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cli::Cli;
+    use clap::CommandFactory;
+
+    fn provider_add(timeout: &str) -> Result<clap::ArgMatches, clap::Error> {
+        Cli::command().try_get_matches_from([
+            "nemo",
+            "config",
+            "providers",
+            "add",
+            "local",
+            "--kind",
+            "ollama",
+            "--model",
+            "qwen3",
+            "--timeout-seconds",
+            timeout,
+        ])
+    }
+
+    /// L'aide de `--timeout-seconds` annonce la borne que le profil applique,
+    /// et Clap refuse ce qui la dépasse avant toute écriture.
+    #[test]
+    fn the_timeout_help_and_check_follow_the_profile_cap() {
+        let maximum = nemo_ai::MAX_PROVIDER_TIMEOUT_SECONDS;
+        let cli = Cli::command();
+        let help = ["config", "providers", "add"]
+            .iter()
+            .try_fold(&cli, |command, name| command.find_subcommand(name))
+            .and_then(|add| add.get_arguments().find(|arg| arg.get_id() == "timeout_seconds"))
+            .and_then(|arg| arg.get_help())
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(help.contains(&format!("1 à {maximum}")), "aide : {help}");
+
+        assert!(provider_add(&maximum.to_string()).is_ok());
+        assert!(provider_add(&(maximum + 1).to_string()).is_err());
+        assert!(provider_add("0").is_err());
+    }
 }

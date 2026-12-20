@@ -300,6 +300,18 @@ impl DefaultsFile {
                 "ai.registry.backups_kept doit être compris entre 1 et 50".to_owned(),
             ));
         }
+        let presets = &ai.ollama.context_window_presets;
+        if presets.is_empty()
+            || presets.len() > 8
+            || presets.first().is_some_and(|first| *first == 0)
+            || presets.last().is_some_and(|last| *last > 4_194_304)
+            || presets.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(DefaultsError::Invalid(
+                "ai.ollama.context_window_presets doit lister de 1 à 8 tailles croissantes, entre 1 et 4 194 304 tokens"
+                    .to_owned(),
+            ));
+        }
 
         for (name, value) in [
             ("anthropic", &ai.base_urls.anthropic),

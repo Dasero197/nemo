@@ -111,6 +111,12 @@
   retrait des ressources des débruiteurs vocaux.
 - `nemo config asr local set-model <modèle>` choisit le modèle par défaut des
   moteurs locaux.
+- `nemo doctor` affiche le `num_ctx` envoyé pour chaque profil Ollama, et
+  avertit quand la fenêtre dépasse les tailles proposées sans avoir été
+  confirmée. Ces tailles viennent de `ai.ollama.context_window_presets` (8 192 et
+  32 768) et servent au setup guidé, au doctor et à la documentation. Une plus
+  grande fenêtre se confirme dans `nemo setup` ou par `set-context-limit` (question,
+  ou `--yes`) et reste notée dans le profil (`large_context_confirmed`).
 
 ### Modifié
 
@@ -188,6 +194,19 @@
 - Un outil, un modèle ou un moteur ASR, un type de fournisseur ou une capacité
   inconnus sont refusés dès la lecture des arguments, avant tout chargement,
   avec le même message qu'avant, sous le titre « Arguments invalides ».
+
+### Compatibilité et migration
+
+- **Changement de comportement (Ollama)** : Nemo envoie désormais la fenêtre du
+  profil (`max_context_tokens`) dans `options.num_ctx`. Avant, Ollama appliquait
+  sa propre valeur (souvent 2 048 à 4 096 jetons, ou `OLLAMA_CONTEXT_LENGTH`) et
+  tronquait les longues entrées sans erreur. Un profil réglé sur une grande
+  fenêtre (par exemple 131 072) fait maintenant réserver cette mémoire au
+  chargement du modèle : chargement plus lent, voire échec. `nemo doctor` affiche
+  la valeur envoyée et avertit tant qu'une grande fenêtre n'est pas confirmée ;
+  pour la réduire : `nemo config providers set-context-limit <profil> --tokens
+  32768`. Les profils `openai-compatible` qui visent l'API `/v1` d'Ollama ne sont
+  pas concernés.
 
 ### Corrigé
 
@@ -469,6 +488,9 @@
   n'écrit rien si la connexion ou le profil ont changé entre-temps. Une nouvelle
   adresse qui emmène des profils est confirmée d'abord, et la saisie de la clé
   n'est plus proposée quand le trousseau est hors d'atteinte.
+- L'aide de `nemo config providers add --timeout-seconds` annonçait 1 à 600
+  secondes, alors qu'un profil en accepte jusqu'à 1 800. Elle donne la vraie
+  borne, et une valeur hors bornes est refusée dès la lecture des arguments.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

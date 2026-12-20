@@ -371,6 +371,25 @@
             "backups_kept"
           ]
         },
+        "ollama": {
+          "type": "object",
+          "properties": {
+            "context_window_presets": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4194304
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "context_window_presets"
+          ]
+        },
         "token_budget": {
           "type": "object",
           "properties": {
@@ -513,6 +532,7 @@
         "retry",
         "discovery",
         "registry",
+        "ollama",
         "provider_pages"
       ]
     },

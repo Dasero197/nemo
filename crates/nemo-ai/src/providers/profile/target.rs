@@ -90,6 +90,7 @@ impl ProviderProfile {
         clear(self.capabilities != capabilities, ModelBoundValue::Capabilities);
         self.capabilities = capabilities;
         clear(self.max_context_tokens.take().is_some(), ModelBoundValue::ContextWindow);
+        self.large_context_confirmed = None;
         clear(self.max_input_tokens.take().is_some(), ModelBoundValue::InputLimit);
         clear(self.max_supported_output_tokens.take().is_some(), ModelBoundValue::OutputLimit);
         self.legacy_max_output_tokens = None;

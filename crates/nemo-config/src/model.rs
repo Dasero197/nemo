@@ -141,6 +141,17 @@ pub struct AiDefaults {
     pub retry: RetryDefaults,
     pub discovery: DiscoveryDefaults,
     pub registry: RegistryDefaults,
+    pub ollama: OllamaDefaults,
+}
+
+/// Serveurs Ollama.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OllamaDefaults {
+    /// Fenêtres de contexte proposées, croissantes : Ollama réserve la mémoire de
+    /// toute la fenêtre demandée. Au-delà de la plus grande, `nemo doctor` avertit
+    /// tant que l'utilisateur n'a pas confirmé la fenêtre du profil.
+    pub context_window_presets: Vec<u32>,
 }
 
 /// Registre des fournisseurs (`ai/providers.toml`).

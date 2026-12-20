@@ -151,6 +151,9 @@
     "registry": {
       "backups_kept": 5
     },
+    "ollama": {
+      "context_window_presets": [8192, 32768]
+    },
     "generation": {
       "timeout_seconds": 120,
       "temperature": 0.2

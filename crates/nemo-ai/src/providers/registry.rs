@@ -102,10 +102,11 @@ impl ProviderRegistry {
     #[must_use]
     pub fn required_schema_version(&self) -> u32 {
         let uses_v5 = !self.connections.is_empty()
-            || self
-                .providers
-                .iter()
-                .any(|profile| profile.connection.is_some() || !profile.discovered.is_empty());
+            || self.providers.iter().any(|profile| {
+                profile.connection.is_some()
+                    || !profile.discovered.is_empty()
+                    || profile.large_context_confirmed.is_some()
+            });
         if uses_v5 { Self::CURRENT_SCHEMA_VERSION } else { Self::PRE_CONNECTIONS_SCHEMA_VERSION }
     }
 

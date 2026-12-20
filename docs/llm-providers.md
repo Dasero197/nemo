@@ -44,6 +44,11 @@ et donne la même valeur à la sortie maximale, puisqu'un serveur local génère
 jusqu'à remplir sa fenêtre ; à la main, `set-model-limits` avec la même valeur
 pour `--max-context-tokens` et `--max-output-capacity-tokens`.
 
+Un profil `openai-compatible` qui vise l'API `/v1` d'Ollama ne transmet pas
+`num_ctx` : cette API n'expose pas ce réglage, et Ollama applique
+`OLLAMA_CONTEXT_LENGTH` ou le `PARAMETER num_ctx` du Modelfile, souvent plus
+petit que la fenêtre déclarée, en tronquant sans erreur. Préfère `--kind ollama`.
+
 Les fournisseurs compatibles OpenAI utilisent par défaut le mode JSON portable
 (schéma dans le prompt) ; le champ de profil `structured_output_mode`
 (`protocol_default`, `json_schema`, `json_object`) permet de déclarer
@@ -680,7 +685,7 @@ nemo config providers inspect <profile-id>
 nemo config providers list
 ```
 
-Les paramètres absents d'une commande restent inchangés. `set-model-limits` préserve les ratios, le runtime et les réglages de retry, et enregistre les ratios par défaut dans les profils historiques qui en étaient dépourvus ; `set-budget-ratios` n'est nécessaire que pour les personnaliser. `set-context-limit <profile-id> --tokens <n>` modifie seulement la fenêtre de contexte déclarée ; `--clear` l'efface explicitement.
+Les paramètres absents d'une commande restent inchangés. `set-model-limits` préserve les ratios, le runtime et les réglages de retry, et enregistre les ratios par défaut dans les profils historiques qui en étaient dépourvus ; `set-budget-ratios` n'est nécessaire que pour les personnaliser. `set-context-limit <profile-id> --tokens <n>` modifie seulement la fenêtre de contexte déclarée ; `--clear` l'efface explicitement. Pour un profil Ollama, une fenêtre au-delà de la plus grande taille de `ai.ollama.context_window_presets` (32 768 par défaut) se confirme : Ollama en réserve toute la mémoire au chargement du modèle. La commande le demande, ou l'accepte avec `--yes`, et note la fenêtre confirmée dans le profil (`large_context_confirmed`, registre v5) ; `nemo doctor` avertit tant qu'une telle fenêtre n'est pas confirmée.
 
 En mode humain, `providers list` présente les capacités, les budgets sûrs et les budgets One-Shot/Map/Reduce calculés (entrée/sortie), le fan-in Reduce, puis le tokenizer, les quotas runtime et les fallbacks. Les valeurs RPM/TPM indiquent uniquement les limites locales configurées dans Nemo ; « non configuré » ne signifie pas que le fournisseur n'impose aucun quota. `providers inspect <id>` affiche le même résumé pour un profil, suivi de sa configuration détaillée. Les deux commandes conservent une structure destinée aux scripts avec `--json`.
 

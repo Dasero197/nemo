@@ -280,11 +280,14 @@ fn openai_compatible_adapter_uses_portable_json_mode_and_prompt_schema()
 -> Result<(), Box<dyn Error>> {
     let body = r#"{"choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}"#;
     let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
-    let profile = profile(ProviderKind::OpenAiCompatible, format!("{base_url}/v1"), false);
+    let mut profile = profile(ProviderKind::OpenAiCompatible, format!("{base_url}/v1"), false);
+    profile.max_context_tokens = Some(32_768);
     let adapter = ProviderAdapter::from_profile(profile, &StaticResolver)?;
     assert_success(&adapter)?;
     let captured = finish_server(receiver, handle)?;
     assert!(captured.starts_with("POST /v1/chat/completions HTTP/1.1"));
+    // L'API `/v1` d'Ollama n'expose pas `num_ctx` : seul le protocole natif l'envoie.
+    assert!(!captured.contains("num_ctx"), "{captured}");
     assert!(captured.contains("\"json_object\""));
     assert!(captured.contains("\"max_tokens\":1024"));
     assert!(captured.contains("Le JSON doit respecter ce schéma JSON"));

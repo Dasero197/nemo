@@ -153,11 +153,17 @@ au moins un modèle téléchargé par Ollama (`ollama pull <modèle>`). Aucune c
 
 **À renseigner.** La fenêtre à utiliser. Nemo l'envoie à Ollama avec chaque
 requête (`num_ctx`), et Ollama réserve la mémoire de toute la fenêtre : 8 192
-tokens conviennent à la plupart des machines, 32 768 demandent beaucoup de
-mémoire, le maximum du modèle rarement possible. `nemo setup` pose la question ;
-à la main, `nemo config providers set-model-limits <profil> --max-context-tokens N
---max-output-capacity-tokens N`. La sortie maximale prend la même valeur : un
-serveur local génère jusqu'à remplir sa fenêtre.
+convient à la plupart des machines ; 32 768 demande nettement plus de mémoire ;
+le maximum du modèle est rarement possible. Ces tailles viennent de
+`ai.ollama.context_window_presets` dans `config/defaults.json`. `nemo setup` pose
+la question ; à la main, `nemo config providers set-model-limits <profil>
+--max-context-tokens N --max-output-capacity-tokens N`. La sortie maximale prend
+la même valeur : un serveur local génère jusqu'à remplir sa fenêtre.
+
+Une fenêtre plus grande que ces tailles se confirme : `nemo setup` et
+`set-context-limit <profil> --tokens N` le demandent (`--yes` hors terminal), et
+`nemo doctor` avertit tant qu'elle ne l'est pas. Il affiche aussi le `num_ctx`
+envoyé pour chaque profil Ollama.
 
 **Un test** ne coûte rien et `nemo setup` le lance sans demander. Le premier
 appel charge le modèle en mémoire et peut prendre du temps. Nemo teste la

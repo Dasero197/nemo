@@ -30,13 +30,14 @@ pub use legacy::RetiredAudioProfile;
 pub use load::{defaults, initialize, load_from_path, load_user_default_overrides};
 pub use model::{
     AiDefaults, AppDefaults, AudioDefaults, AudioNormalizationDefaults, CliDefaults, DefaultsError,
-    DefaultsFile, DiscoveryDefaults, DocumentExtractionDefaults, LlmDefaults, PdfColorDefaults,
-    PdfDefaults, PdfElementDefaults, PdfPageDefaults, PdfThemeDefaults, PdfTypographyDefaults,
-    ProcessingDefaults, ProviderBaseUrlsDefaults, ProviderDigestBudgetDefaults,
-    ProviderGenerationDefaults, ProviderModelContractDefaults, ProviderOutputEstimationDefaults,
-    ProviderPages, ProviderPagesDefaults, ProviderRequestAccountingDefaults,
-    ProviderRuntimeDefaults, ProviderTokenBudgetDefaults, ProviderTokenizerDefaults, QuizDefaults,
-    RegistryDefaults, RetryDefaults, TranscriptionDefaults, WebQuizDefaults,
+    DefaultsFile, DiscoveryDefaults, DocumentExtractionDefaults, LlmDefaults, OllamaDefaults,
+    PdfColorDefaults, PdfDefaults, PdfElementDefaults, PdfPageDefaults, PdfThemeDefaults,
+    PdfTypographyDefaults, ProcessingDefaults, ProviderBaseUrlsDefaults,
+    ProviderDigestBudgetDefaults, ProviderGenerationDefaults, ProviderModelContractDefaults,
+    ProviderOutputEstimationDefaults, ProviderPages, ProviderPagesDefaults,
+    ProviderRequestAccountingDefaults, ProviderRuntimeDefaults, ProviderTokenBudgetDefaults,
+    ProviderTokenizerDefaults, QuizDefaults, RegistryDefaults, RetryDefaults,
+    TranscriptionDefaults, WebQuizDefaults,
 };
 pub use paths::{
     user_cache_directory, user_config_directory, user_data_directory, user_resources_directory,

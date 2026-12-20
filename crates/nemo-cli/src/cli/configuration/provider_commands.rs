@@ -225,7 +225,8 @@ pub(crate) fn run_provider_config(
             set_provider_fallbacks(&mut registry, &store, json, id, fallback_profiles)?;
         }
         ProviderConfigCommand::SetContextLimit { id, tokens, clear } => {
-            set_provider_context_limit(&mut registry, &store, json, id, tokens, clear)?;
+            let interaction = KeyInteraction { json, no_interactive, yes };
+            set_provider_context_limit(&mut registry, &store, interaction, id, tokens, clear)?;
         }
         ProviderConfigCommand::SetModelLimits {
             id,

@@ -398,6 +398,19 @@ pub(crate) fn provider_refresh_profile(profile: &str) -> NemoCommand {
     )
 }
 
+/// `nemo config providers set-context-limit <p> --tokens <n> [--yes]` ; `--yes`
+/// confirme une grande fenêtre Ollama.
+pub(crate) fn provider_set_context_limit(
+    profile: &str,
+    tokens: u32,
+    confirmed: bool,
+) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "set-context-limit"])
+        .value("profil", profile)
+        .option_value("--tokens", "tokens", tokens.to_string())
+        .flag_if("--yes", confirmed)
+}
+
 /// `nemo config providers set-runtime` ; un quota sans valeur s'écrit `N`.
 pub(crate) fn provider_set_runtime(profile: &str, quotas: &[(Quota, Option<u64>)]) -> NemoCommand {
     quotas.iter().fold(
@@ -859,6 +872,8 @@ mod tests {
             provider_models(ProviderTarget::Connection("google"), Some("text_generation")),
             provider_refresh("gemini-main"),
             provider_refresh_profile("gemini-main"),
+            provider_set_context_limit("local", 32_768, false),
+            provider_set_context_limit("local", 131_072, true),
             provider_model_search("gemini-main", "flash"),
             provider_remove("gemini-main"),
             provider_set_runtime("gemini-main", &Quota::ALL.map(|quota| (quota, None))),

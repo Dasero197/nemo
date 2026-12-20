@@ -133,6 +133,20 @@ fn ai_retry_defaults_do_not_have_the_legacy_ten_attempt_ceiling()
 }
 
 #[test]
+fn ollama_window_presets_must_be_a_non_empty_increasing_list()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    let shipped = DefaultsFile::parse(EMBEDDED_DEFAULTS)?;
+    assert_eq!(shipped.ai.ollama.context_window_presets, [8_192, 32_768]);
+    for invalid in [serde_json::json!([]), serde_json::json!([32768, 8192]), serde_json::json!([0])]
+    {
+        value["ai"]["ollama"]["context_window_presets"] = invalid.clone();
+        assert!(DefaultsFile::parse(&value.to_string()).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_ai_token_budget_defaults_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
     let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
     value["ai"]["token_budget"]["map_input_context_divisor"] = serde_json::json!(0);

@@ -16,7 +16,7 @@ use crate::{
 
 const SCHEMA: &str = include_str!("../../../schemas/defaults.schema.json");
 
-const SUPPORTED_KEYWORDS: [&str; 15] = [
+const SUPPORTED_KEYWORDS: [&str; 18] = [
     "$schema",
     "title",
     "description",
@@ -32,6 +32,9 @@ const SUPPORTED_KEYWORDS: [&str; 15] = [
     "properties",
     "additionalProperties",
     "propertyNames",
+    "items",
+    "minItems",
+    "maxItems",
 ];
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -112,6 +115,29 @@ fn validate(schema: &Value, value: &Value, path: &str, errors: &mut Vec<String>)
     }
     if let Some(object) = value.as_object() {
         validate_object(rules, object, path, errors);
+    }
+    if let Some(items) = value.as_array() {
+        validate_array(rules, items, path, errors);
+    }
+}
+
+fn validate_array(
+    rules: &Map<String, Value>,
+    items: &[Value],
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    let count = items.len() as u64;
+    if rules.get("minItems").and_then(Value::as_u64).is_some_and(|minimum| count < minimum) {
+        errors.push(format!("{path} : {count} élément(s), moins que le minimum"));
+    }
+    if rules.get("maxItems").and_then(Value::as_u64).is_some_and(|maximum| count > maximum) {
+        errors.push(format!("{path} : {count} élément(s), plus que le maximum"));
+    }
+    if let Some(schema) = rules.get("items") {
+        for (index, item) in items.iter().enumerate() {
+            validate(schema, item, &format!("{path}[{index}]"), errors);
+        }
     }
 }
 
@@ -202,7 +228,7 @@ fn check_schema_shape(schema: &Value, path: &str, errors: &mut Vec<String>) {
             check_schema_shape(child, &format!("{path}.{name}"), errors);
         }
     }
-    for keyword in ["additionalProperties", "propertyNames"] {
+    for keyword in ["additionalProperties", "propertyNames", "items"] {
         if let Some(child) = rules.get(keyword).filter(|child| child.is_object()) {
             check_schema_shape(child, &format!("{path}[{keyword}]"), errors);
         }
@@ -276,5 +302,23 @@ fn the_legacy_normalisation_changes_nothing_in_the_shipped_file() -> TestResult 
     assert_eq!(strip_retired_audio_defaults(&mut normalised), RetiredAudioProfile::default());
     migrate_legacy_llm_defaults(&mut normalised)?;
     assert_eq!(normalised, shipped);
+    Ok(())
+}
+
+#[test]
+fn the_validator_checks_array_lengths_and_items() -> TestResult {
+    let shipped = parse(EMBEDDED_DEFAULTS)?;
+    let presets = "/ai/ollama/context_window_presets";
+    for (invalid, expected) in [
+        (serde_json::json!([]), "moins que le minimum"),
+        (serde_json::json!([1, 2, 3, 4, 5, 6, 7, 8, 9]), "plus que le maximum"),
+        (serde_json::json!(["8192"]), "type attendu"),
+        (serde_json::json!([0]), "minimum"),
+    ] {
+        let mut value = shipped.clone();
+        *value.pointer_mut(presets).ok_or("presets")? = invalid.clone();
+        let errors = errors_for(&value)?;
+        assert!(errors.iter().any(|error| error.contains(expected)), "{invalid} : {errors:?}");
+    }
     Ok(())
 }

@@ -585,6 +585,30 @@ fn a_registry_without_connections_keeps_the_pre_connection_schema()
 }
 
 #[test]
+fn a_confirmed_large_window_needs_the_current_schema_and_leaves_with_the_target()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut local = profile("local", ProviderKind::Ollama);
+    local.max_context_tokens = Some(131_072);
+    local.large_context_confirmed = Some(131_072);
+    assert!(local.large_context_is_confirmed());
+    registry.upsert(local.clone())?;
+    // Un Nemo antérieur refuserait ce champ : le registre annonce la v5.
+    assert_eq!(registry.required_schema_version(), ProviderRegistry::CURRENT_SCHEMA_VERSION);
+
+    // Une autre fenêtre n'est pas confirmée par l'ancienne réponse.
+    local.max_context_tokens = Some(65_536);
+    assert!(!local.large_context_is_confirmed());
+
+    // Un autre modèle remet la fenêtre et sa confirmation à zéro.
+    let previous = local.model_target();
+    local.model = "other-model".to_owned();
+    local.reset_after_target_change(&previous);
+    assert_eq!(local.large_context_confirmed, None);
+    Ok(())
+}
+
+#[test]
 fn a_registry_with_connections_cannot_claim_the_pre_connection_schema()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();

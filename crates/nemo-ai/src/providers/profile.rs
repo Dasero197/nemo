@@ -78,6 +78,11 @@ pub struct ProviderProfile {
     /// Limite de contexte déclarée par l'utilisateur pour ce modèle précis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u32>,
+    /// Grande fenêtre Ollama confirmée par l'utilisateur : Ollama réserve la
+    /// mémoire de toute la fenêtre demandée. La confirmation ne vaut que tant que
+    /// `max_context_tokens` garde cette valeur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_context_confirmed: Option<u32>,
     /// Capacité maximale d'entrée déclarée séparément lorsqu'elle diffère de la fenêtre globale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_input_tokens: Option<u32>,
@@ -125,6 +130,7 @@ impl ProviderProfile {
             temperature: default_temperature(),
             retry_policy: RetryPolicy::default(),
             max_context_tokens: None,
+            large_context_confirmed: None,
             max_input_tokens: None,
             max_supported_output_tokens: None,
             model_contract: ProviderModelContract::default(),
@@ -134,6 +140,12 @@ impl ProviderProfile {
             pricing: None,
             discovered: ProviderDiscoveredValues::default(),
         }
+    }
+
+    /// La fenêtre actuelle est celle que l'utilisateur a confirmée.
+    #[must_use]
+    pub fn large_context_is_confirmed(&self) -> bool {
+        self.max_context_tokens.is_some() && self.large_context_confirmed == self.max_context_tokens
     }
 
     /// Indique si ce profil peut remplir une fonction donnée.

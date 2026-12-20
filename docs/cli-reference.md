@@ -1317,7 +1317,7 @@ Options:
       --no-api-key-env
           Retire la variable d'environnement du profil existant : seule la clé du trousseau sert
       --timeout-seconds <TIMEOUT_SECONDS>
-          Délai maximal en secondes (1 à 600) ; sans elle, celui du profil existant, sinon le défaut de Nemo
+          Délai maximal en secondes (1 à 1800) ; sans elle, celui du profil existant, sinon le défaut de Nemo
       --max-context-tokens <MAX_CONTEXT_TOKENS>
           Taille de contexte maximale déclarée pour ce modèle
       --max-supported-output-tokens <MAX_SUPPORTED_OUTPUT_TOKENS>

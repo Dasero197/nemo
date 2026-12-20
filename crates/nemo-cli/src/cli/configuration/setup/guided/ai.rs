@@ -606,7 +606,14 @@ fn complete_model_limits(
         ProviderKind::Ollama | ProviderKind::LlamaCpp => {
             if missing_context {
                 profile.max_context_tokens = Some(match profile.kind {
-                    ProviderKind::Ollama => choose_ollama_window(&profile.model, maximum)?,
+                    ProviderKind::Ollama => {
+                        let window = choose_ollama_window(&profile.id, &profile.model, maximum)?;
+                        // Une grande fenêtre vient d'être confirmée par sa question.
+                        profile.large_context_confirmed =
+                            needs_window_confirmation(ProviderKind::Ollama, window)
+                                .then_some(window);
+                        window
+                    }
                     _ => prompt_served_window(maximum)?,
                 });
             }
@@ -642,9 +649,10 @@ fn complete_model_limits(
 }
 
 /// Fenêtre d'un modèle Ollama : Nemo la lui demande à chaque appel (`num_ctx`), et
-/// Ollama en réserve toute la mémoire. Les tailles proposées ne dépassent jamais le
-/// maximum publié par le modèle.
-fn choose_ollama_window(model: &str, maximum: Option<u32>) -> Result<u32> {
+/// Ollama en réserve toute la mémoire. Les tailles proposées viennent de
+/// `ai.ollama.context_window_presets` et ne dépassent jamais le maximum publié par
+/// le modèle ; une fenêtre plus grande que ces tailles se confirme.
+fn choose_ollama_window(id: &str, model: &str, maximum: Option<u32>) -> Result<u32> {
     let mut page = PresentationModel::with_title(format!("Fenêtre de contexte de {model}"))
         .with_badge(PresentationBadge::info("Mémoire"));
     page.add_paragraph(
@@ -657,8 +665,9 @@ fn choose_ollama_window(model: &str, maximum: Option<u32>) -> Result<u32> {
         ));
     }
     emit_presentation(false, &page)?;
+    let presets = ollama_window_presets();
     let mut sizes: Vec<u32> =
-        [8_192, 32_768].into_iter().filter(|size| maximum.is_none_or(|max| *size < max)).collect();
+        presets.iter().copied().filter(|size| maximum.is_none_or(|max| *size < max)).collect();
     sizes.extend(maximum);
     let mut labels: Vec<String> = sizes
         .iter()
@@ -666,28 +675,38 @@ fn choose_ollama_window(model: &str, maximum: Option<u32>) -> Result<u32> {
             let tokens = format_provider_tokens(Some(u64::from(*size)), "?");
             if Some(*size) == maximum {
                 format!("{tokens} tokens : le maximum du modèle, le plus de mémoire")
-            } else if *size == 8_192 {
-                format!("{tokens} tokens : le moins de mémoire")
+            } else if Some(size) == presets.first() {
+                format!("{tokens} tokens : convient à la plupart des machines")
             } else {
-                format!("{tokens} tokens : plus de texte, plus de mémoire")
+                format!("{tokens} tokens : plus de texte, nettement plus de mémoire")
             }
         })
         .collect();
     labels.push("Saisir une autre taille".to_owned());
-    let choice = prompt_function_key_choice("Fenêtre", &labels)?;
-    match sizes.get(choice) {
-        Some(size) => Ok(*size),
-        None => loop {
-            if let Some(tokens) = prompt_optional_tokens("Fenêtre, en tokens")? {
-                if maximum.is_none_or(|max| tokens <= max) {
-                    return Ok(tokens);
+    loop {
+        let choice = prompt_function_key_choice("Fenêtre", &labels)?;
+        let window = match sizes.get(choice) {
+            Some(size) => *size,
+            None => loop {
+                if let Some(tokens) = prompt_optional_tokens("Fenêtre, en tokens")? {
+                    if maximum.is_none_or(|max| tokens <= max) {
+                        break tokens;
+                    }
+                    crate::nemo_eprintln!(
+                        "Ce modèle n'accepte pas plus de {} tokens.",
+                        maximum.unwrap_or(tokens)
+                    );
                 }
-                crate::nemo_eprintln!(
-                    "Ce modèle n'accepte pas plus de {} tokens.",
-                    maximum.unwrap_or(tokens)
-                );
-            }
-        },
+            },
+        };
+        if !needs_window_confirmation(ProviderKind::Ollama, window)
+            || prompt_yes_no(&format!(
+                "{}. Garder cette fenêtre ?",
+                large_window_warning(id, window)
+            ))?
+        {
+            return Ok(window);
+        }
     }
 }
 

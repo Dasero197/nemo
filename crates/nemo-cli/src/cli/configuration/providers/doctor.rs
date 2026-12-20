@@ -250,6 +250,19 @@ fn profile_check(
             problems.push(error.to_string());
         }
     }
+    // Ollama réserve la mémoire de toute la fenêtre demandée (`num_ctx`).
+    let window = profile.max_context_tokens.filter(|_| profile.kind == ProviderKind::Ollama);
+    if let Some(window) = window
+        && super::limits::needs_window_confirmation(profile.kind, window)
+        && !profile.large_context_is_confirmed()
+    {
+        problems.push(format!(
+            "Ollama réservera la mémoire de {} tokens au chargement : si le modèle ne se charge plus ou ralentit, réduis la fenêtre avec `{}` ; pour la garder, confirme-la avec `{}`",
+            format_provider_tokens(Some(u64::from(window)), "?"),
+            hints::provider_set_context_limit(id, super::limits::largest_ollama_preset(), false),
+            hints::provider_set_context_limit(id, window, true)
+        ));
+    }
 
     let mut summary = format!("{} / {}", profile.kind.as_str(), profile.model);
     if let Some(connection) = &profile.connection {
@@ -261,6 +274,13 @@ fn profile_check(
     }
 
     let mut parts = vec![summary];
+    if let Some(window) = window {
+        parts.push(format!(
+            "num_ctx envoyé : {} (fenêtre du profil{})",
+            format_provider_tokens(Some(u64::from(window)), "?"),
+            if profile.large_context_is_confirmed() { ", confirmée" } else { "" }
+        ));
+    }
     if let Some(inspection) = credential {
         parts.push(format!("clé : {}", credential_source(profile.kind, inspection)));
     }
@@ -298,7 +318,8 @@ fn limits_hint(kind: ProviderKind, id: &str) -> String {
         // La liste d'Ollama donne la fenêtre d'entraînement, un maximum : la fenêtre
         // utilisée se choisit selon la mémoire de la machine.
         ProviderKind::Ollama => format!(
-            "{by_hand} avec la même valeur N pour les deux (un serveur local génère jusqu'à remplir sa fenêtre) ; Ollama réserve la mémoire de toute la fenêtre : 8192 ou 32768 conviennent à la plupart des machines, `{}` montre le maximum du modèle",
+            "{by_hand} avec la même valeur N pour les deux (un serveur local génère jusqu'à remplir sa fenêtre) ; Ollama réserve la mémoire de toute la fenêtre : {}, `{}` montre le maximum du modèle",
+            super::limits::ollama_presets_sentence(),
             hints::provider_models(hints::ProviderTarget::Profile(id), None)
         ),
         ProviderKind::LlamaCpp => format!(
@@ -415,6 +436,61 @@ mod tests {
 
     fn find<'a>(checks: &'a [DoctorCheck], name: &str) -> Result<&'a DoctorCheck, String> {
         checks.iter().find(|check| check.name == name).ok_or_else(|| format!("{name} absent"))
+    }
+
+    #[test]
+    fn the_ollama_window_is_shown_and_a_large_one_waits_for_confirmation() -> TestResult {
+        let diagnose = |window: u32,
+                        confirmed: Option<u32>|
+         -> Result<DoctorCheck, Box<dyn std::error::Error>> {
+            let mut registry = ProviderRegistry::default();
+            let mut local = ready("local", ProviderKind::Ollama);
+            local.max_context_tokens = Some(window);
+            local.large_context_confirmed = confirmed;
+            registry.upsert(local)?;
+            let checks = diagnose_providers(
+                &registry,
+                |_| inspection(CredentialSource::None),
+                |_| inspection(CredentialSource::None),
+            );
+            Ok(find(&checks, "ai_profile_local")?.clone())
+        };
+
+        let usual = diagnose(8_192, None)?;
+        assert_eq!(usual.status, CheckStatus::Ok, "{}", usual.detail);
+        assert!(
+            usual.detail.contains("num_ctx envoyé : 8 192 (fenêtre du profil)"),
+            "{}",
+            usual.detail
+        );
+
+        let large = diagnose(131_072, None)?;
+        assert_eq!(large.status, CheckStatus::Warning);
+        assert!(
+            large.detail.contains("réservera la mémoire de 131 072 tokens"),
+            "{}",
+            large.detail
+        );
+        assert!(
+            large.detail.contains("`nemo config providers set-context-limit local --tokens 32768`"),
+            "{}",
+            large.detail
+        );
+        assert!(
+            large
+                .detail
+                .contains("`nemo config providers set-context-limit local --tokens 131072 --yes`"),
+            "{}",
+            large.detail
+        );
+
+        let confirmed = diagnose(131_072, Some(131_072))?;
+        assert_eq!(confirmed.status, CheckStatus::Ok, "{}", confirmed.detail);
+        assert!(confirmed.detail.contains("131 072 (fenêtre du profil, confirmée)"));
+
+        // Une confirmation donnée pour une autre fenêtre ne vaut pas.
+        assert_eq!(diagnose(65_536, Some(131_072))?.status, CheckStatus::Warning);
+        Ok(())
     }
 
     #[test]
