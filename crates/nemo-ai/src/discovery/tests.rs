@@ -570,3 +570,160 @@ fn an_embedding_probe_reports_the_vector_size() -> TestResult {
     assert_eq!(report.outcome, ProbeOutcome::Available { embedding_dimensions: Some(4) });
     Ok(())
 }
+
+fn listed_model(id: &str, context: u32, output: u32) -> DiscoveredModel {
+    let mut model = DiscoveredModel::new(id, ProviderKind::Gemini);
+    model.context_tokens = Some(context);
+    model.output_tokens = Some(output);
+    model.capabilities.insert(AiCapability::TextGeneration, Evidence::Stated);
+    model.capabilities.insert(AiCapability::Decision, Evidence::Stated);
+    model
+}
+
+fn gemini_profile(id: &str, model: &str) -> crate::ProviderProfile {
+    crate::ProviderProfile::new(id.to_owned(), ProviderKind::Gemini, model.to_owned())
+}
+
+#[test]
+fn a_refresh_fills_empty_values_and_keeps_those_set_by_hand() -> TestResult {
+    let listing = ModelListing {
+        kind: ProviderKind::Gemini,
+        models: vec![listed_model("flash", 1_048_576, 65_536)],
+    };
+    let mut profile = gemini_profile("flash-profile", "flash");
+    let plan = plan_profile_refresh(&profile, Some(&listing), &[]);
+    assert_eq!(plan.status, ModelStatus::Listed);
+    assert_eq!(plan.updates.len(), 2);
+    apply_refresh(&mut profile, &plan.updates, "2026-12-20T10:00:00Z")?;
+    assert_eq!(profile.max_context_tokens, Some(1_048_576));
+    assert_eq!(profile.discovered.max_context_tokens, Some(1_048_576));
+    assert_eq!(RefreshField::MaxContextTokens.origin(&profile), ValueOrigin::Discovered);
+
+    // Le fournisseur change ses limites : une valeur écrite par refresh suit.
+    let grown = ModelListing {
+        kind: ProviderKind::Gemini,
+        models: vec![listed_model("flash", 2_000_000, 65_536)],
+    };
+    let plan = plan_profile_refresh(&profile, Some(&grown), &[]);
+    assert_eq!(plan.updates.len(), 1);
+    assert_eq!(plan.updates[0].proposed, 2_000_000);
+
+    // Une valeur changée à la main n'est plus jamais remplacée.
+    profile.max_context_tokens = Some(200_000);
+    assert_eq!(RefreshField::MaxContextTokens.origin(&profile), ValueOrigin::Manual);
+    let plan = plan_profile_refresh(&profile, Some(&grown), &[]);
+    assert!(plan.updates.is_empty());
+    assert_eq!(plan.manual.len(), 1);
+    assert_eq!(plan.manual[0].published, 2_000_000);
+    let forced = FieldUpdate {
+        field: RefreshField::MaxContextTokens,
+        current: Some(200_000),
+        proposed: 2_000_000,
+        source: ValueSource::Listing,
+    };
+    assert!(apply_refresh(&mut profile, &[forced], "2026-12-20T11:00:00Z").is_err());
+    assert_eq!(profile.max_context_tokens, Some(200_000));
+    Ok(())
+}
+
+#[test]
+fn a_profile_set_before_any_refresh_counts_as_set_by_hand() {
+    let listing = ModelListing {
+        kind: ProviderKind::Gemini,
+        models: vec![listed_model("flash", 1_048_576, 65_536)],
+    };
+    let mut profile = gemini_profile("flash-profile", "flash");
+    profile.max_context_tokens = Some(1_048_576);
+    profile.max_supported_output_tokens = Some(8_192);
+    let plan = plan_profile_refresh(&profile, Some(&listing), &[]);
+    assert!(plan.updates.is_empty(), "aucune valeur existante n'est remplacée");
+    assert_eq!(plan.manual.len(), 1, "seule la valeur différente est signalée");
+}
+
+#[test]
+fn quotas_observed_by_a_test_are_proposed_only_with_a_known_window() {
+    let mut profile = gemini_profile("compat", "m");
+    profile.kind = ProviderKind::OpenAiCompatible;
+    let report = |rate_limits: ObservedRateLimits| ProbeReport {
+        model: "m".to_owned(),
+        capability: AiCapability::TextGeneration,
+        outcome: ProbeOutcome::Available { embedding_dimensions: None },
+        rate_limits,
+        elapsed_ms: 1,
+    };
+    let unqualified = ObservedRateLimits {
+        unqualified_requests_limit: Some(14_400),
+        ..ObservedRateLimits::default()
+    };
+    let plan = plan_profile_refresh(&profile, None, &[report(unqualified)]);
+    assert!(plan.updates.is_empty());
+    assert_eq!(plan.status, ModelStatus::Unknown);
+
+    let per_minute =
+        ObservedRateLimits { requests_per_minute: Some(50), ..ObservedRateLimits::default() };
+    let plan = plan_profile_refresh(&profile, None, &[report(per_minute)]);
+    assert_eq!(plan.updates[0].field, RefreshField::MaxRequestsPerMinute);
+    assert_eq!(plan.updates[0].source, ValueSource::ResponseHeaders);
+}
+
+#[test]
+fn a_model_is_missing_only_when_the_list_and_the_tests_agree() {
+    let listing = ModelListing { kind: ProviderKind::Gemini, models: Vec::new() };
+    let profile = gemini_profile("old", "old-model");
+    let probe = |outcome: ProbeOutcome| ProbeReport {
+        model: "old-model".to_owned(),
+        capability: AiCapability::TextGeneration,
+        outcome,
+        rate_limits: ObservedRateLimits::default(),
+        elapsed_ms: 1,
+    };
+    assert!(plan_profile_refresh(&profile, Some(&listing), &[]).missing);
+    assert!(
+        plan_profile_refresh(&profile, Some(&listing), &[probe(ProbeOutcome::NotFound)]).missing
+    );
+    let exhausted =
+        ProbeOutcome::QuotaExhausted { limit: None, window: None, retry_after_seconds: None };
+    assert!(!plan_profile_refresh(&profile, Some(&listing), &[probe(exhausted)]).missing);
+    assert!(!plan_profile_refresh(&profile, None, &[]).missing, "sans liste, rien n'est conclu");
+}
+
+#[test]
+fn suggestions_rely_only_on_published_criteria() {
+    let mut deprecated = listed_model("old", 128_000, 8_192);
+    deprecated.lifecycle = Some("deprecated".to_owned());
+    let mut unknown_limits = DiscoveredModel::new("mystery", ProviderKind::Gemini);
+    unknown_limits.capabilities.insert(AiCapability::TextGeneration, Evidence::Unknown);
+    let listing = ModelListing {
+        kind: ProviderKind::Gemini,
+        models: vec![
+            listed_model("current", 128_000, 8_192),
+            listed_model("bigger", 1_000_000, 65_536),
+            listed_model("smaller", 32_000, 8_192),
+            listed_model("same", 128_000, 8_192),
+            deprecated,
+            unknown_limits,
+        ],
+    };
+    let profile = gemini_profile("main", "current");
+    let suggestions = suggest_models(&listing, &[&profile], &[]);
+    assert_eq!(suggestions.len(), 1);
+    assert_eq!(suggestions[0].model, "bigger");
+    assert!(
+        suggestions[0]
+            .reasons
+            .contains(&SuggestionReason::LargerContext { current: 128_000, candidate: 1_000_000 })
+    );
+
+    let gone = gemini_profile("gone", "vanished");
+    let replacements = suggest_models(&listing, &[&gone], &["bigger"]);
+    assert!(
+        replacements
+            .iter()
+            .all(|suggestion| suggestion.reasons[0] == SuggestionReason::CurrentMissing)
+    );
+    assert!(
+        replacements
+            .iter()
+            .all(|suggestion| suggestion.model != "old" && suggestion.model != "mystery")
+    );
+}

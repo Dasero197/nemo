@@ -173,6 +173,16 @@ pub(crate) fn run_provider_config(
                 yes,
             )?;
         }
+        ProviderConfigCommand::Refresh { connection, kind, profiles, no_probe, remove_missing } => {
+            refresh_providers(
+                &mut registry,
+                &store,
+                json,
+                no_interactive,
+                yes,
+                RefreshOptions { connection, kind, profiles, no_probe, remove_missing },
+            )?;
+        }
         ProviderConfigCommand::Connections { command } => {
             run_provider_connections(&mut registry, &store, json, no_interactive, command)?;
         }

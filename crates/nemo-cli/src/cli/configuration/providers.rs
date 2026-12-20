@@ -27,6 +27,7 @@ mod credentials;
 mod limits;
 mod models;
 mod profile;
+mod refresh;
 mod runtime;
 mod summary;
 
@@ -35,5 +36,6 @@ pub(crate) use credentials::*;
 pub(crate) use limits::*;
 pub(crate) use models::*;
 pub(crate) use profile::*;
+pub(crate) use refresh::*;
 pub(crate) use runtime::*;
 pub(crate) use summary::*;

@@ -19,6 +19,16 @@ pub struct ResolvedDefault {
     pub source: DefaultSource,
 }
 
+/// Profil supprimé avec ses références.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RetiredProfile {
+    pub id: String,
+    /// Capacités dont il était le défaut ; elles n'ont plus de défaut explicite.
+    pub cleared_defaults: Vec<AiCapability>,
+    /// Profils dont la chaîne de secours le citait.
+    pub pruned_fallbacks: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedProvider<'a> {
     pub profile: &'a ProviderProfile,
@@ -66,12 +76,13 @@ impl ProviderRegistry {
     /// Version 1 n'a qu'un défaut unique ; la version 2 introduit les defaults
     /// par capacité et la version 3 le mode de sortie structuré. La version 4
     /// retire le défaut unique : seuls restent les defaults par capacité. La
-    /// version 5 ajoute les connexions partagées.
+    /// version 5 ajoute les connexions partagées et les valeurs écrites par un
+    /// rafraîchissement (`discovered`).
     ///
     /// Le fichier porte la version minimale qui décrit son contenu
-    /// ([`Self::required_schema_version`]) : sans connexion il reste en v4 et un
-    /// Nemo plus ancien continue de le lire ; avec une connexion il passe en v5,
-    /// que ce Nemo plus ancien refuse au lieu d'ignorer en silence la clé
+    /// ([`Self::required_schema_version`]) : sans connexion ni valeur rafraîchie
+    /// il reste en v4 et un Nemo plus ancien continue de le lire ; sinon il passe
+    /// en v5, que ce Nemo plus ancien refuse au lieu d'ignorer en silence la clé
     /// partagée de ses profils.
     pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
@@ -81,13 +92,12 @@ impl ProviderRegistry {
     /// Version minimale capable de décrire ce registre.
     #[must_use]
     pub fn required_schema_version(&self) -> u32 {
-        let uses_connections = !self.connections.is_empty()
-            || self.providers.iter().any(|profile| profile.connection.is_some());
-        if uses_connections {
-            Self::CURRENT_SCHEMA_VERSION
-        } else {
-            Self::PRE_CONNECTIONS_SCHEMA_VERSION
-        }
+        let uses_v5 = !self.connections.is_empty()
+            || self
+                .providers
+                .iter()
+                .any(|profile| profile.connection.is_some() || !profile.discovered.is_empty());
+        if uses_v5 { Self::CURRENT_SCHEMA_VERSION } else { Self::PRE_CONNECTIONS_SCHEMA_VERSION }
     }
 
     /// Migre les registres v1 à v3 vers le schéma courant sans perdre les profils.
@@ -271,6 +281,9 @@ impl ProviderRegistry {
         } else {
             self.providers.push(profile);
         }
+        // Un profil qui note des valeurs rafraîchies exige la v5 ; jamais de baisse ici,
+        // l'enregistrement écrit la version minimale.
+        self.schema_version = self.schema_version.max(self.required_schema_version());
         self.validate()
     }
 
@@ -281,6 +294,27 @@ impl ProviderRegistry {
         self.providers.remove(index);
         self.default_providers.retain(|_, default_id| default_id != id);
         self.validate()
+    }
+
+    /// Supprime un profil et ses références : défauts de capacité et chaînes de
+    /// secours des autres profils. Rend ce qui a été retiré, pour l'annoncer.
+    pub fn retire_profile(&mut self, id: &str) -> Result<RetiredProfile, ProviderConfigError> {
+        if self.get(id).is_none() {
+            return Err(ProviderConfigError::NotFound(id.to_owned()));
+        }
+        let mut next = self.clone();
+        let cleared_defaults = next.default_capabilities_of(id);
+        let mut pruned_fallbacks = Vec::new();
+        for profile in &mut next.providers {
+            let before = profile.fallback_profiles.len();
+            profile.fallback_profiles.retain(|fallback| fallback != id);
+            if profile.fallback_profiles.len() != before {
+                pruned_fallbacks.push(profile.id.clone());
+            }
+        }
+        next.remove(id)?;
+        *self = next;
+        Ok(RetiredProfile { id: id.to_owned(), cleared_defaults, pruned_fallbacks })
     }
 
     #[must_use]

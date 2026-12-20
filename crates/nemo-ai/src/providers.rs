@@ -26,10 +26,12 @@ pub use model::{
     ProviderTokenizerConfig,
 };
 pub use profile::{
-    MAX_PROVIDER_TIMEOUT_SECONDS, ProviderKind, ProviderPricing, ProviderProfile, ProviderProtocol,
-    ProviderStructuredOutputMode,
+    MAX_PROVIDER_TIMEOUT_SECONDS, ProviderDiscoveredValues, ProviderKind, ProviderPricing,
+    ProviderProfile, ProviderProtocol, ProviderStructuredOutputMode,
 };
-pub use registry::{DefaultSource, ProviderRegistry, ResolvedDefault, ResolvedProvider};
+pub use registry::{
+    DefaultSource, ProviderRegistry, ResolvedDefault, ResolvedProvider, RetiredProfile,
+};
 
 use thiserror::Error;
 

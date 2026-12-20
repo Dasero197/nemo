@@ -17,9 +17,11 @@ use super::{
 
 mod base_url;
 mod budgets;
+mod discovered;
 mod kind;
 mod pricing;
 
+pub use discovered::ProviderDiscoveredValues;
 pub use kind::{ProviderKind, ProviderProtocol, ProviderStructuredOutputMode};
 pub use pricing::ProviderPricing;
 
@@ -93,6 +95,10 @@ pub struct ProviderProfile {
     /// Tarification explicite et versionnée ; sans elle, aucun coût n'est calculé.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ProviderPricing>,
+    /// Valeurs écrites par le dernier rafraîchissement : une valeur actuelle qui en
+    /// diffère a été choisie à la main et n'est plus remplacée.
+    #[serde(default, skip_serializing_if = "ProviderDiscoveredValues::is_empty")]
+    pub discovered: ProviderDiscoveredValues,
 }
 
 impl ProviderProfile {
@@ -121,6 +127,7 @@ impl ProviderProfile {
             fallback_profiles: Vec::new(),
             runtime: ProviderRuntimeConfig::default(),
             pricing: None,
+            discovered: ProviderDiscoveredValues::default(),
         }
     }
 
@@ -230,6 +237,7 @@ impl ProviderProfile {
         }
         self.retry_policy.validate().map_err(ProviderConfigError::Invalid)?;
         self.runtime.validate()?;
+        self.discovered.validate()?;
         if self.max_context_tokens == Some(0) || self.max_input_tokens == Some(0) {
             return Err(ProviderConfigError::Invalid(
                 "max_context_tokens et max_input_tokens doivent être strictement positifs"

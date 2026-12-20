@@ -97,7 +97,7 @@ pub(crate) fn resolve_discovery_target(
 }
 
 /// Message d'erreur avec la commande qui corrige le problème, sans jamais citer la clé.
-fn discovery_error(
+pub(super) fn discovery_error(
     error: DiscoveryError,
     profile: Option<&ProviderProfile>,
     connection: Option<&str>,
@@ -456,7 +456,7 @@ fn plan_probes(models: &[String], capabilities: &[AiCapability]) -> Vec<PlannedP
     plan
 }
 
-fn cost_sentence(cost: ProbeCost, requests: usize) -> String {
+pub(super) fn cost_sentence(cost: ProbeCost, requests: usize) -> String {
     let count = format!("{requests} requête{}", plural(requests));
     match cost {
         ProbeCost::DailyQuota => format!(
@@ -562,7 +562,7 @@ fn rate_limit_rows(limits: &ObservedRateLimits) -> Vec<(&'static str, String)> {
     .collect()
 }
 
-fn outcome_status(outcome: &ProbeOutcome) -> &'static str {
+pub(super) fn outcome_status(outcome: &ProbeOutcome) -> &'static str {
     match outcome {
         ProbeOutcome::Available { .. } => "OK",
         ProbeOutcome::QuotaExhausted { .. } | ProbeOutcome::Unavailable { .. } => "Attention",
@@ -575,7 +575,7 @@ fn outcome_status(outcome: &ProbeOutcome) -> &'static str {
     }
 }
 
-fn outcome_label(kind: ProviderKind, outcome: &ProbeOutcome) -> String {
+pub(super) fn outcome_label(kind: ProviderKind, outcome: &ProbeOutcome) -> String {
     match outcome {
         ProbeOutcome::Available { embedding_dimensions: Some(dimensions) } => {
             format!("disponible (vecteurs de {dimensions} dimensions)")
@@ -632,7 +632,7 @@ fn outcome_label(kind: ProviderKind, outcome: &ProbeOutcome) -> String {
     }
 }
 
-fn capability_label(capability: AiCapability) -> &'static str {
+pub(super) fn capability_label(capability: AiCapability) -> &'static str {
     match capability {
         AiCapability::TextGeneration => "texte (JSON)",
         AiCapability::Decision => "décision (JSON)",
@@ -641,6 +641,6 @@ fn capability_label(capability: AiCapability) -> &'static str {
     }
 }
 
-fn plural(count: usize) -> &'static str {
+pub(super) fn plural(count: usize) -> &'static str {
     if count > 1 { "s" } else { "" }
 }

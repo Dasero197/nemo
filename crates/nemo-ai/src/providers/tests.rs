@@ -643,3 +643,39 @@ fn an_attached_profile_reads_the_connection_keyring_entry_never_its_own()
     assert_eq!(profile_keyring_account(&own)?, "connection:google");
     Ok(())
 }
+
+#[test]
+fn retiring_a_profile_prunes_defaults_and_fallback_chains() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut registry = ProviderRegistry::default();
+    let mut main = ProviderProfile::new("main".to_owned(), ProviderKind::Ollama, "a".to_owned());
+    main.fallback_profiles = vec!["backup".to_owned()];
+    registry.upsert(ProviderProfile::new(
+        "backup".to_owned(),
+        ProviderKind::Ollama,
+        "b".to_owned(),
+    ))?;
+    registry.upsert(main)?;
+    registry.set_default_for(AiCapability::TextGeneration, "backup")?;
+    let retired = registry.retire_profile("backup")?;
+    assert_eq!(retired.cleared_defaults, [AiCapability::TextGeneration]);
+    assert_eq!(retired.pruned_fallbacks, ["main"]);
+    assert!(registry.get("backup").is_none());
+    assert!(registry.get("main").is_some_and(|profile| profile.fallback_profiles.is_empty()));
+    assert!(registry.retire_profile("backup").is_err());
+    Ok(())
+}
+
+#[test]
+fn values_written_by_a_refresh_require_the_connections_schema() {
+    let mut registry = ProviderRegistry::default();
+    let mut profile = ProviderProfile::new("p".to_owned(), ProviderKind::Ollama, "m".to_owned());
+    registry.providers.push(profile.clone());
+    assert_eq!(
+        registry.required_schema_version(),
+        ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION
+    );
+    profile.discovered.max_context_tokens = Some(8_192);
+    registry.providers[0] = profile;
+    assert_eq!(registry.required_schema_version(), ProviderRegistry::CURRENT_SCHEMA_VERSION);
+}

@@ -302,13 +302,59 @@ Précisions par fournisseur :
 - **llama.cpp** : quand le serveur sert un seul modèle, la fenêtre affichée est
   celle de son option `-c`, plus juste que celle de l'entraînement.
 
+### Rafraîchir les profils
+
+Les fournisseurs retirent des modèles, changent leurs limites et en publient de
+nouveaux. `providers refresh` fait le point, uniquement quand vous le lancez :
+
+```bash
+nemo config providers refresh --connection google --no-probe   # liste seule : gratuit
+nemo config providers refresh --kind ollama                    # liste et tests des profils ollama
+nemo config providers refresh --profile gemini-flash           # un profil (option répétable)
+nemo config providers refresh                                  # tous les profils
+```
+
+Pour chaque compte (une connexion, ou des profils qui partagent la même clé), la
+liste des modèles est lue une seule fois. Sauf `--no-probe`, chaque modèle configuré
+est ensuite testé pour ses capacités ; le coût est annoncé et confirmé avant tout
+envoi (`--yes` l'accepte d'avance ; sur un serveur local, rien n'est demandé). Le
+bilan montre ensuite :
+
+- l'état de chaque profil : modèle listé, arrêt annoncé, retiré ou absent de la
+  liste, et le résultat des tests ;
+- les **mises à jour proposées** : fenêtre de contexte et sortie maximale publiées
+  dans la liste ; requêtes et tokens par minute lus dans les en-têtes d'une réponse
+  (Anthropic, OpenAI) ; quota par jour ou par minute cité par un refus 429 (Gemini).
+  Les limites sans fenêtre documentée (compatibles OpenAI) ne sont jamais reportées ;
+- les **valeurs choisies à la main**, conservées, avec la commande qui adopterait
+  la valeur du fournisseur ;
+- les **modèles à envisager** : seulement ceux qui sont meilleurs sur un critère
+  publié par le fournisseur (fenêtre ou sortie plus grande, publication plus
+  récente, gratuité), ou qui remplaceraient un modèle disparu, retiré ou dont
+  l'arrêt est annoncé. Rien n'est créé : le bilan donne les commandes `providers
+  test` et `providers add` pour essayer puis adopter un modèle.
+
+Un réglage n'est mis à jour que s'il est vide, ou s'il vaut encore ce qu'un
+rafraîchissement précédent y a écrit : Nemo note ces valeurs dans le profil
+(`discovered`). Une valeur que vous avez changée depuis, ou posée avant tout
+rafraîchissement (par `providers add`, `set-model-limits`, `set-runtime` ou un
+script), n'est jamais remplacée.
+
+Les mises à jour s'appliquent après confirmation, ou avec `--yes`. Un profil dont le
+modèle a disparu (absent ou retiré de la liste, et aucun test ne prouve le
+contraire) n'est retiré qu'après sa propre question, ou avec `--remove-missing` :
+`--yes` seul ne retire jamais de profil. Le retrait enlève aussi le profil des
+chaînes de secours et des défauts de capacité qu'il occupait. Sans terminal et sans
+`--yes`, la commande n'affiche que le bilan.
+
 ### Format de `ai/providers.toml`
 
 Le fichier porte sa propre version (`schema_version = 1`) et contient le
 registre des profils dans la table `providers`. Le registre porte la version
-minimale qui décrit son contenu : v4 sans connexion, v5 dès qu'une connexion
-existe. Un Nemo antérieur aux connexions continue donc de lire un registre sans
-connexion, et refuse un registre v5 au lieu d'ignorer la clé partagée de ses
+minimale qui décrit son contenu : v4 sans connexion ni valeur rafraîchie, v5 dès
+qu'une connexion existe ou qu'un profil note des valeurs écrites par
+`providers refresh` (table `discovered`). Un Nemo antérieur continue donc de lire
+un registre v4, et refuse un registre v5 au lieu d'ignorer la clé partagée de ses
 profils. Les registres v1 à v3 sont migrés durablement à l'ouverture. Les
 commandes `nemo config providers …` écrivent ce fichier ; une édition manuelle
 doit respecter cette structure :
@@ -356,6 +402,24 @@ capabilities = ["text_generation"]
 [[providers.connections]]
 id = "google"
 kind = "gemini"
+```
+
+Après `providers refresh`, un profil note les valeurs que le rafraîchissement y a
+écrites. Ne modifiez pas cette table à la main : changer la valeur du profil
+lui-même suffit à la protéger des rafraîchissements suivants.
+
+```toml
+[[providers.providers]]
+id = "gemini-main"
+kind = "gemini"
+model = "gemini-model"
+max_context_tokens = 1048576
+max_supported_output_tokens = 65536
+
+[providers.providers.discovered]
+max_context_tokens = 1048576
+max_supported_output_tokens = 65536
+refreshed_at = "2026-12-20T10:00:00Z"
 ```
 
 Les valeurs de capacité ci-dessus sont des exemples : elles doivent provenir de

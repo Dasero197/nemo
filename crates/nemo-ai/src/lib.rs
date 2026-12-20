@@ -75,9 +75,11 @@ pub use contracts::{
     StructuredResponse, TokenUsage,
 };
 pub use discovery::{
-    DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence, ModelListing,
-    ObservedRateLimits, ProbeCost, ProbeOutcome, ProbeReport, ProviderDiscovery, QuotaWindow,
-    RateLimitReporting, Support,
+    DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence, FieldUpdate,
+    ManualValue, ModelListing, ModelStatus, ModelSuggestion, ObservedRateLimits, ProbeCost,
+    ProbeOutcome, ProbeReport, ProfileRefresh, ProviderDiscovery, QuotaWindow, RateLimitReporting,
+    RefreshField, SuggestionReason, Support, ValueOrigin, ValueSource, apply_refresh,
+    plan_profile_refresh, suggest_models,
 };
 pub use fallback::{FallbackProvider, ProviderRoute};
 pub use outcome::{
@@ -88,12 +90,12 @@ pub use providers::{
     CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource,
     EnvironmentCredentialResolver, KeyringCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS,
     ProviderConfigError, ProviderConnection, ProviderContextAccounting,
-    ProviderCredentialInspection, ProviderKind, ProviderModelContract, ProviderOutputEstimation,
-    ProviderPricing, ProviderProfile, ProviderProtocol, ProviderRegistry,
+    ProviderCredentialInspection, ProviderDiscoveredValues, ProviderKind, ProviderModelContract,
+    ProviderOutputEstimation, ProviderPricing, ProviderProfile, ProviderProtocol, ProviderRegistry,
     ProviderRequestAccounting, ProviderRuntimeConfig, ProviderStructuredOutputMode,
     ProviderTokenBudgetRatios, ProviderTokenBudgets, ProviderTokenCountingScope,
     ProviderTokenizerBackend, ProviderTokenizerConfig, ResolvedDefault, ResolvedProvider,
-    copy_connection_credential_to_provider, copy_provider_credential_to_connection,
+    RetiredProfile, copy_connection_credential_to_provider, copy_provider_credential_to_connection,
     delete_connection_credential, delete_provider_credential, inspect_connection_credential,
     inspect_provider_credential, provider_has_own_credential, resolve_connection_credential,
     store_connection_credential, store_provider_credential,

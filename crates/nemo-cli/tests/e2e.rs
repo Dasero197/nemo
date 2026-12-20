@@ -1459,3 +1459,93 @@ fn provider_models_lists_and_tests_a_local_server_without_saving_anything() -> R
     assert!(message.contains("--yes"), "{message}");
     Ok(())
 }
+
+#[test]
+fn provider_refresh_fills_empty_values_keeps_manual_ones_and_removes_only_on_request() -> Result<()>
+{
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let providers_file = config_home.join("nemo").join("ai").join("providers.toml");
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    let tags = serde_json::json!({ "models": [{ "name": "qwen3:8b" }] }).to_string();
+    let show = |context: u32| {
+        serde_json::json!({
+            "capabilities": ["completion"],
+            "model_info": { "general.architecture": "qwen3", "qwen3.context_length": context }
+        })
+        .to_string()
+    };
+    let (base_url, server) = spawn_fake_ollama(vec![
+        tags.clone(),
+        show(40960),
+        tags.clone(),
+        show(65536),
+        tags.clone(),
+        show(65536),
+        tags,
+        show(65536),
+    ])?;
+    nemo(&[
+        "config",
+        "providers",
+        "add",
+        "qwen",
+        "--kind",
+        "ollama",
+        "--base-url",
+        &base_url,
+        "--model",
+        "qwen3:8b",
+    ])?;
+    nemo(&[
+        "config",
+        "providers",
+        "add",
+        "old",
+        "--kind",
+        "ollama",
+        "--base-url",
+        &base_url,
+        "--model",
+        "old:1b",
+    ])?;
+
+    let filled =
+        nemo(&["--yes", "config", "providers", "refresh", "--profile", "qwen", "--no-probe"])?;
+    assert_eq!(filled["applied_updates"], serde_json::json!(["qwen"]), "{filled:#}");
+    let registry = fs::read_to_string(&providers_file)?;
+    assert!(registry.contains("max_context_tokens = 40960"));
+    assert!(registry.contains("schema_version = 5"), "les valeurs notées exigent la v5");
+
+    nemo(&["config", "providers", "set-context-limit", "qwen", "--tokens", "32768"])?;
+    let kept =
+        nemo(&["--yes", "config", "providers", "refresh", "--profile", "qwen", "--no-probe"])?;
+    let profile = &kept["accounts"][0]["profiles"][0];
+    assert_eq!(profile["updates"], serde_json::json!([]));
+    assert_eq!(profile["manual"][0]["published"], 65536);
+    assert!(fs::read_to_string(&providers_file)?.contains("max_context_tokens = 32768"));
+
+    let flagged =
+        nemo(&["--yes", "config", "providers", "refresh", "--profile", "old", "--no-probe"])?;
+    assert_eq!(flagged["accounts"][0]["profiles"][0]["missing"], true);
+    assert_eq!(flagged["retired"], serde_json::json!([]), "--yes seul ne retire aucun profil");
+    let removed = nemo(&[
+        "config",
+        "providers",
+        "refresh",
+        "--profile",
+        "old",
+        "--no-probe",
+        "--remove-missing",
+    ])?;
+    assert_eq!(removed["retired"][0]["id"], "old");
+    assert!(!fs::read_to_string(&providers_file)?.contains("old:1b"));
+    let requests = server.join().map_err(|_| anyhow::anyhow!("serveur interrompu"))?;
+    assert_eq!(requests.len(), 8);
+    assert!(
+        requests.iter().all(|request| !request.starts_with("POST /api/chat")),
+        "--no-probe n'envoie aucun test"
+    );
+    Ok(())
+}

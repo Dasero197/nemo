@@ -571,6 +571,26 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long = "capability", action = clap::ArgAction::Append)]
         capabilities: Vec<String>,
     },
+    /// Relit la liste des modèles et teste les modèles configurés, puis propose
+    /// les mises à jour ; une valeur choisie à la main n'est jamais remplacée.
+    Refresh {
+        /// Rafraîchit les profils de cette connexion
+        #[arg(long, group = "refresh_scope")]
+        connection: Option<String>,
+        /// Rafraîchit tous les profils de ce type : anthropic, gemini, openai,
+        /// openai-compatible, ollama ou llama-cpp
+        #[arg(long, group = "refresh_scope")]
+        kind: Option<String>,
+        /// Rafraîchit ce profil ; option répétable. Sans cible, tous les profils.
+        #[arg(long = "profile", group = "refresh_scope", action = clap::ArgAction::Append)]
+        profiles: Vec<String>,
+        /// Relit seulement la liste des modèles : aucun test, aucun coût
+        #[arg(long)]
+        no_probe: bool,
+        /// Retire sans question les profils dont le modèle a disparu (--yes ne le fait pas)
+        #[arg(long)]
+        remove_missing: bool,
+    },
     /// Connexions partagées : une adresse et une clé communes à plusieurs profils.
     Connections {
         #[command(subcommand)]

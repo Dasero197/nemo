@@ -21,12 +21,18 @@ mod listing;
 mod model;
 mod probe;
 mod rate_limits;
+mod refresh;
 mod support;
 mod target;
 
 pub use model::{DiscoveredModel, Evidence, ModelListing};
 pub use probe::{ProbeOutcome, ProbeReport, QuotaWindow};
 pub use rate_limits::ObservedRateLimits;
+pub use refresh::{
+    FieldUpdate, ManualValue, ModelStatus, ModelSuggestion, ProfileRefresh, RefreshField,
+    SuggestionReason, ValueOrigin, ValueSource, apply_refresh, plan_profile_refresh,
+    suggest_models,
+};
 pub use support::{DiscoverySupport, ProbeCost, RateLimitReporting, Support};
 pub use target::DiscoveryTarget;
 

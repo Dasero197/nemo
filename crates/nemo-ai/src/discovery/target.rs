@@ -127,6 +127,15 @@ impl DiscoveryTarget {
         self.credential.as_deref()
     }
 
+    /// Même compte : même type, même adresse et même clé. Sert à ne lister qu'une
+    /// fois les modèles de profils qui partagent un compte sans connexion.
+    #[must_use]
+    pub fn same_account(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.base_url == other.base_url
+            && self.credential == other.credential
+    }
+
     /// Connexion ou profil nommé dans les messages d'erreur.
     #[must_use]
     pub fn owner(&self) -> &str {
