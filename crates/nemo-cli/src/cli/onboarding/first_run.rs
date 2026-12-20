@@ -33,7 +33,10 @@ pub(crate) fn offer_onboarding(
         terminal,
         automated,
         command,
-        already_configured: state.is_none() && already_configured(vault_path),
+        // Seul un accueil jamais commencé cède la place à une configuration existante :
+        // celui qui a été interrompu a lui-même créé le vault.
+        already_configured: state.as_ref().is_none_or(OnboardingState::never_started)
+            && already_configured(vault_path),
         now: Utc::now(),
     };
     let offer = first_run_offer(state.as_ref(), &context);
@@ -65,9 +68,9 @@ pub(crate) fn offer_onboarding(
             model
         }
     };
-    model.add_paragraph(format!(
-        "Si tu commences maintenant, relance `nemo {command}` après l'accueil. « Plus tard » lance ta commande et repropose l'accueil dans 24 h ; `nemo onboarding` le lance quand tu veux."
-    ));
+    model.add_paragraph(
+        "Si tu commences maintenant, ta commande ne s'exécute pas : relance-la après l'accueil. « Plus tard » la lance tout de suite et repropose l'accueil dans 24 h ; `nemo onboarding` le lance quand tu veux.",
+    );
     emit_presentation(false, &model)?;
     let choices = [
         if matches!(offer, FirstRunOffer::Resume(_)) {
@@ -79,7 +82,13 @@ pub(crate) fn offer_onboarding(
         "Plus tard : lancer ma commande".to_owned(),
         "Ne plus demander".to_owned(),
     ];
-    let selected = prompt_function_key_choice("Accueil", &choices)?;
+    let selected = match prompt_function_key_choice("Accueil", &choices) {
+        Ok(selected) => selected,
+        // Échap laisse la question sans réponse : la commande demandée s'exécute, et
+        // l'accueil sera proposé à la prochaine.
+        Err(error) if error.is::<SelectionCancelled>() => return Ok(false),
+        Err(error) => return Err(error),
+    };
     let mut state = state.unwrap_or_default();
     match selected {
         0 => {

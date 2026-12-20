@@ -177,12 +177,16 @@ fn configure_provider(
         connection.base_url =
             (address != kind.default_base_url().trim_end_matches('/')).then_some(address);
     }
+    // Une clé enregistrée pour une autre adresse ne sert plus : `save_connection` la retire.
+    let retargeted = connection_target_changed(registry, &connection);
+    let stored_key =
+        !retargeted && nemo_ai::inspect_connection_credential(&connection).is_available();
     // Un service compatible OpenAI peut exiger une clé ou non : il faut le demander.
     let needs_key = kind.requires_api_credential()
         || (kind == ProviderKind::OpenAiCompatible
-            && (nemo_ai::inspect_connection_credential(&connection).is_available()
-                || prompt_yes_no("Ce service demande-t-il une clé d'API ?")?));
-    let entered_key = if needs_key { choose_credential(&mut connection, &support)? } else { None };
+            && (stored_key || prompt_yes_no("Ce service demande-t-il une clé d'API ?")?));
+    let entered_key =
+        if needs_key { choose_credential(&mut connection, &support, stored_key)? } else { None };
     save_connection(registry, store, connection.clone())?;
     commands.push(connection_command(&connection));
     if let Some(key) = entered_key {
@@ -221,18 +225,38 @@ fn configure_provider(
     let refresh = plan_profile_refresh(&profile, listing.as_ref(), &probes);
     apply_refresh(&mut profile, &refresh.updates, &Utc::now().to_rfc3339())
         .map_err(anyhow::Error::from)?;
+    if complete_model_limits(&mut profile, listing.as_ref())? {
+        commands.push(format!(
+            "nemo config providers set-model-limits {} --max-context-tokens {} --max-output-capacity-tokens {}",
+            profile.id,
+            profile.max_context_tokens.map_or_else(|| "N".to_owned(), |tokens| tokens.to_string()),
+            profile
+                .max_supported_output_tokens
+                .map_or_else(|| "N".to_owned(), |tokens| tokens.to_string()),
+        ));
+    }
+    if profile.max_context_tokens.is_none() || profile.max_supported_output_tokens.is_none() {
+        notes.push(format!(
+            "Sans fenêtre de contexte ni sortie maximale, le moteur IA refuse ce profil : relève-les dans la documentation du modèle, puis `nemo config providers set-model-limits {} --max-context-tokens N --max-output-capacity-tokens N`.",
+            profile.id
+        ));
+    }
     profile.validate().context("profil fournisseur invalide ; rien n'a été enregistré")?;
     registry.upsert(profile.clone()).map_err(anyhow::Error::from)?;
-    let make_default = registry.default_for(AiCapability::TextGeneration).is_none()
+    let asked = registry.default_for(AiCapability::TextGeneration).is_some();
+    let make_default = !asked
         || prompt_yes_no(&format!(
             "Utiliser `{}` par défaut pour la génération de texte ?",
             profile.id
         ))?;
     if make_default {
         for capability in profile.capabilities.clone() {
-            registry
-                .set_default_for(capability, &profile.id)
-                .context("impossible de choisir le profil par défaut")?;
+            // Sans question posée, un défaut déjà choisi pour une capacité reste en place.
+            if asked || registry.default_for(capability).is_none() {
+                registry
+                    .set_default_for(capability, &profile.id)
+                    .context("impossible de choisir le profil par défaut")?;
+            }
         }
     }
     save_provider_registry(store, registry)?;
@@ -285,13 +309,13 @@ fn configure_provider(
 fn choose_credential(
     connection: &mut ProviderConnection,
     support: &DiscoverySupport,
+    stored: bool,
 ) -> Result<Option<String>> {
     let kind = connection.kind;
     let variable = connection
         .credential_env
         .clone()
         .or_else(|| default_credential_env(kind).map(str::to_owned));
-    let stored = nemo_ai::inspect_connection_credential(connection).is_available();
     let mut choices: Vec<(String, u8)> = Vec::new();
     if stored {
         choices.push(("Garder la clé déjà enregistrée".to_owned(), 0));
@@ -357,12 +381,24 @@ fn list_models(
     kind: ProviderKind,
     commands: &mut Vec<String>,
 ) -> Result<Option<ModelListing>> {
+    let mut notice = PresentationModel::new();
+    notice.add_paragraph(
+        "Nemo lit la liste des modèles que ton compte voit : gratuit, rien n'est généré.",
+    );
+    emit_presentation(false, &notice)?;
     loop {
         let listed = DiscoveryTarget::from_connection(connection)
             .and_then(ProviderDiscovery::new)
             .and_then(|discovery| discovery.list_models());
         match listed {
             Ok(listing) => {
+                if listing.truncated {
+                    let mut note = PresentationModel::new();
+                    note.add_paragraph(
+                        "La liste du fournisseur a été coupée : si ton modèle n'y figure pas, choisis « Saisir un autre modèle ».",
+                    );
+                    emit_presentation(false, &note)?;
+                }
                 commands.push(format!(
                     "nemo config providers models --connection {} --capability text_generation",
                     connection.id
@@ -390,6 +426,138 @@ fn list_models(
     }
 }
 
+/// Complète la fenêtre et la sortie maximale que la liste n'a pas données ; rend
+/// `true` si une valeur a été choisie ici. Un serveur Ollama réserve la mémoire de
+/// la fenêtre demandée : elle se choisit. Un serveur local génère jusqu'à remplir sa
+/// fenêtre : sa sortie maximale est la fenêtre elle-même. Ailleurs, les valeurs
+/// viennent de la documentation du modèle, et rien n'est supposé.
+fn complete_model_limits(
+    profile: &mut ProviderProfile,
+    listing: Option<&ModelListing>,
+) -> Result<bool> {
+    let missing_context = profile.max_context_tokens.is_none();
+    let missing_output = profile.max_supported_output_tokens.is_none();
+    if !missing_context && !missing_output {
+        return Ok(false);
+    }
+    let maximum = listing
+        .and_then(|listing| listing.get(&profile.model))
+        .and_then(|model| model.context_tokens);
+    match profile.kind {
+        ProviderKind::Ollama | ProviderKind::LlamaCpp => {
+            if missing_context {
+                profile.max_context_tokens = Some(match profile.kind {
+                    ProviderKind::Ollama => choose_ollama_window(&profile.model, maximum)?,
+                    _ => prompt_served_window(maximum)?,
+                });
+            }
+            if profile.max_supported_output_tokens.is_none() {
+                profile.max_supported_output_tokens = profile.max_context_tokens;
+            }
+        }
+        _ => {
+            let mut intro = PresentationModel::new();
+            intro.add_paragraph(format!(
+                "Le fournisseur ne publie pas toutes les limites de {} : relève-les dans la documentation du modèle (Entrée pour passer ; `nemo doctor` te les rappellera).",
+                profile.model
+            ));
+            emit_presentation(false, &intro)?;
+            if missing_context {
+                profile.max_context_tokens =
+                    prompt_optional_tokens("Fenêtre de contexte, en tokens")?;
+            }
+            if missing_output {
+                profile.max_supported_output_tokens =
+                    prompt_optional_tokens("Sortie maximale, en tokens")?;
+            }
+        }
+    }
+    Ok(profile.max_context_tokens.is_some() || profile.max_supported_output_tokens.is_some())
+}
+
+/// Fenêtre d'un modèle Ollama : Nemo la lui demande à chaque appel (`num_ctx`), et
+/// Ollama en réserve toute la mémoire. Les tailles proposées ne dépassent jamais le
+/// maximum publié par le modèle.
+fn choose_ollama_window(model: &str, maximum: Option<u32>) -> Result<u32> {
+    let mut page = PresentationModel::with_title(format!("Fenêtre de contexte de {model}"))
+        .with_badge(PresentationBadge::info("Mémoire"));
+    page.add_paragraph(
+        "Ollama réserve la mémoire de toute la fenêtre demandée, avant même de lire le texte. Une grande fenêtre envoie plus de texte à la fois, mais demande plus de RAM (ou de mémoire vidéo).",
+    );
+    if let Some(maximum) = maximum {
+        page.add_paragraph(format!(
+            "Ce modèle accepte jusqu'à {} tokens.",
+            format_provider_tokens(Some(u64::from(maximum)), "?")
+        ));
+    }
+    emit_presentation(false, &page)?;
+    let mut sizes: Vec<u32> =
+        [8_192, 32_768].into_iter().filter(|size| maximum.is_none_or(|max| *size < max)).collect();
+    sizes.extend(maximum);
+    let mut labels: Vec<String> = sizes
+        .iter()
+        .map(|size| {
+            let tokens = format_provider_tokens(Some(u64::from(*size)), "?");
+            if Some(*size) == maximum {
+                format!("{tokens} tokens : le maximum du modèle, le plus de mémoire")
+            } else if *size == 8_192 {
+                format!("{tokens} tokens : le moins de mémoire")
+            } else {
+                format!("{tokens} tokens : plus de texte, plus de mémoire")
+            }
+        })
+        .collect();
+    labels.push("Saisir une autre taille".to_owned());
+    let choice = prompt_function_key_choice("Fenêtre", &labels)?;
+    match sizes.get(choice) {
+        Some(size) => Ok(*size),
+        None => loop {
+            if let Some(tokens) = prompt_optional_tokens("Fenêtre, en tokens")? {
+                if maximum.is_none_or(|max| tokens <= max) {
+                    return Ok(tokens);
+                }
+                crate::nemo_eprintln!(
+                    "Ce modèle n'accepte pas plus de {} tokens.",
+                    maximum.unwrap_or(tokens)
+                );
+            }
+        },
+    }
+}
+
+/// Fenêtre d'un serveur llama.cpp qui ne la publie pas : celle de son option `-c`.
+fn prompt_served_window(maximum: Option<u32>) -> Result<u32> {
+    let mut page = PresentationModel::new();
+    page.add_paragraph(match maximum {
+        Some(maximum) => format!(
+            "Le serveur ne dit pas quelle fenêtre il sert : c'est la valeur de son option `-c` (le modèle accepte jusqu'à {} tokens).",
+            format_provider_tokens(Some(u64::from(maximum)), "?")
+        ),
+        None => "Le serveur ne dit pas quelle fenêtre il sert : c'est la valeur de son option `-c`.".to_owned(),
+    });
+    emit_presentation(false, &page)?;
+    loop {
+        if let Some(tokens) = prompt_optional_tokens("Fenêtre servie, en tokens")? {
+            return Ok(tokens);
+        }
+    }
+}
+
+/// Nombre de tokens saisi ; une ligne vide rend `None`.
+fn prompt_optional_tokens(prompt: &str) -> Result<Option<u32>> {
+    loop {
+        let line = prompt_line(&format!("{prompt} > "))?;
+        let digits: String = line.chars().filter(|character| !character.is_whitespace()).collect();
+        if digits.is_empty() {
+            return Ok(None);
+        }
+        match digits.parse::<u32>() {
+            Ok(tokens) if tokens > 0 => return Ok(Some(tokens)),
+            _ => crate::nemo_eprintln!("Saisis un nombre entier de tokens, par exemple 32768."),
+        }
+    }
+}
+
 /// Modèles de génération de la liste, classés selon ce que le fournisseur publie :
 /// arrêt annoncé en dernier, puis sortie maximale, contexte et date de publication.
 fn ranked_candidates(listing: &ModelListing) -> Vec<&DiscoveredModel> {
@@ -413,7 +581,12 @@ fn ranked_candidates(listing: &ModelListing) -> Vec<&DiscoveredModel> {
 
 fn candidate_label(model: &DiscoveredModel) -> String {
     let mut label = model.id.clone();
-    if model.context_tokens.is_some() || model.output_tokens.is_some() {
+    if model.context_is_maximum && model.output_tokens.is_none() {
+        label.push_str(&format!(
+            " — contexte jusqu'à {}",
+            format_provider_tokens(model.context_tokens.map(u64::from), "?")
+        ));
+    } else if model.context_tokens.is_some() || model.output_tokens.is_some() {
         label.push_str(&format!(
             " — contexte {}, sortie {}",
             format_provider_tokens(model.context_tokens.map(u64::from), "?"),

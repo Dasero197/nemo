@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::{
     FirstRunOffer, GuideBlock, LaunchContext, OnboardingState, OnboardingStatus, OnboardingStep,
-    Shell, first_run_offer, guide_pages, render_final_command,
+    Shell, first_run_offer, guide_pages, quote_argument, render_final_command,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -135,6 +135,38 @@ fn later_waits_a_day_and_never_stops_for_good() {
 }
 
 #[test]
+fn later_on_an_interrupted_onboarding_keeps_its_step() {
+    let mut state = OnboardingState::default();
+    state.complete_step(OnboardingStep::Guide);
+    state.complete_step(OnboardingStep::Vault);
+    state.downloads.push(vec!["deps".to_owned(), "tools".to_owned()]);
+    state.postpone(now());
+    let tomorrow = LaunchContext { now: now() + Duration::hours(25), ..launch("today") };
+    assert_eq!(state.resume_step(), Some(OnboardingStep::Ai));
+    assert_eq!(first_run_offer(Some(&state), &tomorrow), FirstRunOffer::Resume(OnboardingStep::Ai));
+    // L'accueil interrompu a créé le vault : il reste proposé.
+    let configured = LaunchContext { already_configured: true, ..tomorrow };
+    assert_eq!(
+        first_run_offer(Some(&state), &configured),
+        FirstRunOffer::Resume(OnboardingStep::Ai)
+    );
+    assert_eq!(state.downloads.len(), 1);
+}
+
+#[test]
+fn a_configuration_made_by_hand_after_later_ends_the_offer() {
+    let mut state = OnboardingState::default();
+    state.postpone(now());
+    assert!(state.never_started());
+    let tomorrow = LaunchContext {
+        now: now() + Duration::hours(25),
+        already_configured: true,
+        ..launch("today")
+    };
+    assert_eq!(first_run_offer(Some(&state), &tomorrow), FirstRunOffer::Skip);
+}
+
+#[test]
 fn the_final_command_chains_downloads_then_always_runs_doctor() {
     let downloads = downloads();
     assert_eq!(
@@ -171,4 +203,20 @@ fn the_final_command_quotes_arguments_for_each_shell() {
     );
     assert_eq!(Shell::detect(true), Shell::PowerShell);
     assert_eq!(Shell::detect(false), Shell::Posix);
+}
+
+#[test]
+fn arguments_the_shell_would_interpret_are_quoted() {
+    for shell in Shell::ALL {
+        assert_eq!(quote_argument("gemini-2.5-flash", shell), "gemini-2.5-flash");
+        assert_ne!(quote_argument("cours $X", shell), "cours $X");
+        assert_ne!(quote_argument("`date`", shell), "`date`");
+        assert_ne!(quote_argument("", shell), "");
+    }
+    assert_eq!(quote_argument("a,b", Shell::Posix), "a,b");
+    assert_eq!(quote_argument("a,b", Shell::PowerShell), "'a,b'");
+    assert_eq!(quote_argument("@profil", Shell::PowerShell), "'@profil'");
+    assert_eq!(quote_argument("c++", Shell::PowerShell), "'c++'");
+    assert_eq!(quote_argument("$HOME", Shell::Posix), "'$HOME'");
+    assert_eq!(quote_argument("$HOME", Shell::PowerShell), "'$HOME'");
 }

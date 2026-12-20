@@ -1468,67 +1468,57 @@ fn provider_refresh_fills_empty_values_keeps_manual_ones_and_removes_only_on_req
     let config_home = workspace.path().join("config");
     let providers_file = config_home.join("nemo").join("ai").join("providers.toml");
     let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
-    let tags = serde_json::json!({ "models": [{ "name": "qwen3:8b" }] }).to_string();
-    let show = |context: u32| {
+    // Un service compatible OpenAI qui publie la fenêtre et la sortie de ses modèles.
+    let list = |context: u32| {
         serde_json::json!({
-            "capabilities": ["completion"],
-            "model_info": { "general.architecture": "qwen3", "qwen3.context_length": context }
+            "object": "list",
+            "data": [{
+                "id": "qwen3-8b",
+                "object": "model",
+                "context_length": context,
+                "top_provider": { "max_completion_tokens": 8192 }
+            }]
         })
         .to_string()
     };
-    let (base_url, server) = spawn_fake_ollama(vec![
-        tags.clone(),
-        show(40960),
-        tags.clone(),
-        show(65536),
-        tags.clone(),
-        show(65536),
-        tags,
-        show(65536),
-    ])?;
-    nemo(&[
-        "config",
-        "providers",
-        "add",
-        "qwen",
-        "--kind",
-        "ollama",
-        "--base-url",
-        &base_url,
-        "--model",
-        "qwen3:8b",
-    ])?;
-    nemo(&[
-        "config",
-        "providers",
-        "add",
-        "old",
-        "--kind",
-        "ollama",
-        "--base-url",
-        &base_url,
-        "--model",
-        "old:1b",
-    ])?;
+    let (base_url, server) =
+        spawn_fake_ollama(vec![list(40960), list(65536), list(65536), list(65536)])?;
+    let base_url = format!("{base_url}/v1");
+    for (id, model) in [("qwen", "qwen3-8b"), ("old", "old-1b")] {
+        nemo(&[
+            "config",
+            "providers",
+            "add",
+            id,
+            "--kind",
+            "openai-compatible",
+            "--base-url",
+            &base_url,
+            "--model",
+            model,
+        ])?;
+    }
 
     let filled =
         nemo(&["--yes", "config", "providers", "refresh", "--profile", "qwen", "--no-probe"])?;
     assert_eq!(filled["applied_updates"], serde_json::json!(["qwen"]), "{filled:#}");
     let registry = fs::read_to_string(&providers_file)?;
-    assert!(registry.contains("max_context_tokens = 40960"));
+    assert!(registry.contains("max_context_tokens = 40960"), "{registry}");
+    assert!(registry.contains("max_supported_output_tokens = 8192"), "{registry}");
     assert!(registry.contains("schema_version = 5"), "les valeurs notées exigent la v5");
 
     nemo(&["config", "providers", "set-context-limit", "qwen", "--tokens", "32768"])?;
     let kept =
         nemo(&["--yes", "config", "providers", "refresh", "--profile", "qwen", "--no-probe"])?;
     let profile = &kept["accounts"][0]["profiles"][0];
-    assert_eq!(profile["updates"], serde_json::json!([]));
+    assert_eq!(profile["updates"], serde_json::json!([]), "{kept:#}");
     assert_eq!(profile["manual"][0]["published"], 65536);
     assert!(fs::read_to_string(&providers_file)?.contains("max_context_tokens = 32768"));
 
     let flagged =
         nemo(&["--yes", "config", "providers", "refresh", "--profile", "old", "--no-probe"])?;
     assert_eq!(flagged["accounts"][0]["profiles"][0]["missing"], true);
+    assert_eq!(flagged["accounts"][0]["profiles"][0]["missing_confirmed"], false);
     assert_eq!(flagged["retired"], serde_json::json!([]), "--yes seul ne retire aucun profil");
     let removed = nemo(&[
         "config",
@@ -1540,13 +1530,42 @@ fn provider_refresh_fills_empty_values_keeps_manual_ones_and_removes_only_on_req
         "--remove-missing",
     ])?;
     assert_eq!(removed["retired"][0]["id"], "old");
-    assert!(!fs::read_to_string(&providers_file)?.contains("old:1b"));
+    assert!(!fs::read_to_string(&providers_file)?.contains("old-1b"));
     let requests = server.join().map_err(|_| anyhow::anyhow!("serveur interrompu"))?;
-    assert_eq!(requests.len(), 8);
+    assert_eq!(requests.len(), 4);
     assert!(
-        requests.iter().all(|request| !request.starts_with("POST /api/chat")),
+        requests.iter().all(|request| request.starts_with("GET /v1/models")),
         "--no-probe n'envoie aucun test"
     );
+
+    // Ollama publie la fenêtre d'entraînement, un maximum : la fenêtre d'un serveur
+    // local dépend de sa mémoire, refresh ne l'écrit donc jamais.
+    let (ollama_url, ollama) = spawn_fake_ollama(vec![
+        serde_json::json!({ "models": [{ "name": "llama3.2:3b" }] }).to_string(),
+        serde_json::json!({
+            "capabilities": ["completion"],
+            "model_info": { "general.architecture": "llama", "llama.context_length": 131072 }
+        })
+        .to_string(),
+    ])?;
+    nemo(&[
+        "config",
+        "providers",
+        "add",
+        "local",
+        "--kind",
+        "ollama",
+        "--base-url",
+        &ollama_url,
+        "--model",
+        "llama3.2:3b",
+    ])?;
+    let local =
+        nemo(&["--yes", "config", "providers", "refresh", "--profile", "local", "--no-probe"])?;
+    assert_eq!(local["accounts"][0]["profiles"][0]["updates"], serde_json::json!([]), "{local:#}");
+    assert_eq!(local["applied_updates"], serde_json::json!([]));
+    assert!(!fs::read_to_string(&providers_file)?.contains("131072"));
+    assert_eq!(ollama.join().map_err(|_| anyhow::anyhow!("serveur interrompu"))?.len(), 2);
     Ok(())
 }
 
@@ -1624,6 +1643,9 @@ fn onboarding_and_guided_sections_refuse_to_run_without_a_terminal() -> Result<(
     Ok(())
 }
 
+// Seul Linux isole le trousseau (bus D-Bus introuvable) : ailleurs, doctor lirait
+// le trousseau réel de la machine et une vraie clé `provider:gem` fausserait le test.
+#[cfg(target_os = "linux")]
 #[test]
 fn doctor_reports_provider_gaps_without_contacting_them() -> Result<()> {
     let workspace = tempfile::tempdir()?;

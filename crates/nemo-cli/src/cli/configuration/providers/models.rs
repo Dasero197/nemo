@@ -180,6 +180,16 @@ pub(crate) fn list_provider_models(
     presentation.add_paragraph(
         "oui : annoncé par le fournisseur · non : exclu · ? : non publié, à vérifier par un test.",
     );
+    if models.iter().any(|model| model.context_is_maximum) {
+        presentation.add_paragraph(
+            "≤ : fenêtre maximale du modèle. Le serveur réserve la mémoire de la fenêtre déclarée dans le profil : choisis-la avec `nemo config providers set-model-limits`.",
+        );
+    }
+    if listing.truncated {
+        presentation.add_paragraph(
+            "La liste du fournisseur a été coupée : certains modèles n'y figurent pas.",
+        );
+    }
     let example = models.first().map_or("<modèle>", |model| model.id.as_str());
     let mut next_steps = vec![
         format!("Tester un modèle : `{}`", test_command(&resolved, example)),
@@ -281,7 +291,7 @@ fn models_table(
             .collect();
         table.add_row([
             model.id.clone(),
-            model.context_tokens.map_or_else(|| "?".to_owned(), |tokens| tokens.to_string()),
+            listed_window(model),
             if model.evidence(AiCapability::TextGeneration) == Evidence::Denied {
                 "—".to_owned()
             } else {
@@ -302,6 +312,16 @@ fn evidence_label(evidence: Evidence) -> &'static str {
         Evidence::Stated => "oui",
         Evidence::Denied => "non",
         Evidence::Unknown => "?",
+    }
+}
+
+/// Fenêtre publiée ; « ≤ » marque un maximum que le serveur ne sert pas d'office
+/// (Ollama réserve la fenêtre que le profil demande).
+pub(crate) fn listed_window(model: &DiscoveredModel) -> String {
+    match model.context_tokens {
+        None => "?".to_owned(),
+        Some(tokens) if model.context_is_maximum => format!("≤ {tokens}"),
+        Some(tokens) => tokens.to_string(),
     }
 }
 
@@ -464,8 +484,9 @@ pub(crate) fn cost_sentence(cost: ProbeCost, requests: usize) -> String {
             plural(requests)
         ),
         ProbeCost::Billed => format!(
-            "Ce test envoie {count} facturée{} au tarif du modèle (quelques dizaines de tokens chacune).",
-            plural(requests)
+            "Ce test envoie {count} facturée{} au tarif du modèle : quelques dizaines de tokens chacune, jusqu'à {} tokens de sortie pour un modèle qui raisonne.",
+            plural(requests),
+            nemo_ai::PROBE_MAX_OUTPUT_TOKENS
         ),
         ProbeCost::ServiceDependent => format!(
             "Ce test envoie {count} : gratuite{0}, décomptée{0} d'un quota ou facturée{0} selon le service.",

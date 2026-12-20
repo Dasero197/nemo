@@ -38,8 +38,11 @@ nemo topics suggest <session-ref> --provider claude
 Pour `ollama`, Nemo envoie la fenêtre déclarée (`max_context_tokens`) dans
 `options.num_ctx` : sans elle, Ollama applique le contexte par défaut de son
 serveur, souvent plus petit que celui du modèle, et tronque l'entrée sans
-erreur. Déclare donc une fenêtre que ta machine peut charger ; sans
-`max_context_tokens`, le défaut du serveur reste appliqué.
+erreur. Ollama réserve la mémoire de toute la fenêtre : déclare celle que ta
+machine peut charger, pas forcément le maximum du modèle. `nemo setup` la demande
+et donne la même valeur à la sortie maximale, puisqu'un serveur local génère
+jusqu'à remplir sa fenêtre ; à la main, `set-model-limits` avec la même valeur
+pour `--max-context-tokens` et `--max-output-capacity-tokens`.
 
 Les fournisseurs compatibles OpenAI utilisent par défaut le mode JSON portable
 (schéma dans le prompt) ; le champ de profil `structured_output_mode`
@@ -295,16 +298,16 @@ Ce que chaque fournisseur publie, et ce que coûte un test :
 | `anthropic` | `GET /v1/models` | contexte et sortie | génération ; réflexion, JSON natif, images | en-têtes par minute, lus par un test | requête facturée |
 | `openai` | `GET /models` | aucune | aucune (identifiants seulement) | en-têtes par minute, lus par un test | requête facturée |
 | `openai-compatible` | `GET /models` | selon le service | selon le service | en-têtes sans fenêtre commune, à confirmer | gratuit, quota ou facturé selon le service |
-| `ollama` | `GET /api/tags`, puis `POST /api/show` | contexte du modèle | génération, embeddings, réflexion, images | aucun | aucun |
-| `llama-cpp` | `GET /v1/models`, puis `GET /props` | fenêtre servie (`-c`) | images, audio | aucun | aucun |
+| `ollama` | `GET /api/tags`, puis `POST /api/show` | contexte maximal du modèle (affiché `≤ N`) | génération, embeddings, réflexion, images | aucun | aucun |
+| `llama-cpp` | `GET /v1/models`, puis `GET /props` | fenêtre servie (`-c`), reprise comme sortie | images, audio | aucun | aucun |
 
 Précisions par fournisseur (le mode d'emploi de chacun, côté utilisateur, est dans
 [Fournisseurs IA, un par un](./ai-provider-guides.md)) :
 
 - **Gemini** : la liste ne dit pas quels modèles transcrivent l'audio : la colonne
   reste **?** jusqu'au test. Gemini ne publie pas ses quotas dans ses réponses ;
-  relevez RPM, TPM et RPD sur <https://aistudio.google.com/usage?tab=rate-limit>,
-  puis reportez-les avec `nemo config providers set-runtime`. Un test qui tombe sur
+  relève RPM, TPM et RPD sur <https://aistudio.google.com/usage?tab=rate-limit>,
+  puis reporte-les avec `nemo config providers set-runtime`. Un test qui tombe sur
   un quota épuisé en donne la valeur et précise s'il s'agit de l'offre gratuite.
   Clés : <https://aistudio.google.com/apikey>.
 - **Anthropic** : la liste publie aussi le cycle de vie (arrêt annoncé, retiré). Les
@@ -323,15 +326,23 @@ Précisions par fournisseur (le mode d'emploi de chacun, côté utilisateur, est
   (tarif nul : **gratuit**), `capabilities.completion_chat`, `type`. Les en-têtes
   `x-ratelimit-limit-*` sont affichés sans fenêtre : selon le service, ils comptent
   par minute ou par jour.
-- **Ollama** : la fenêtre affichée est celle du modèle ; Nemo envoie la fenêtre
-  déclarée du profil (`num_ctx`), voir plus haut.
+- **Ollama** : la fenêtre affichée, `≤ N`, est le maximum du modèle (celle de son
+  entraînement) ; elle n'est jamais écrite dans un profil. Nemo envoie la fenêtre
+  déclarée du profil (`num_ctx`), choisie selon la mémoire de la machine, voir
+  plus haut. Un nom sans étiquette désigne `:latest`, comme pour Ollama.
 - **llama.cpp** : quand le serveur sert un seul modèle, la fenêtre affichée est
-  celle de son option `-c`, plus juste que celle de l'entraînement.
+  celle de son option `-c`, plus juste que celle de l'entraînement, et sert aussi
+  de sortie maximale. Sans `/props`, la fenêtre d'entraînement que publie la liste
+  est affichée `≤ N`, comme un maximum.
+- **Listes longues** : Nemo lit au plus 20 pages d'une liste distante et 500
+  modèles locaux. Au-delà, la liste est marquée incomplète : un modèle qui n'y
+  figure pas peut encore se choisir par son nom (« Saisir un autre modèle » dans
+  `nemo setup`), et `refresh` ne le déclare pas disparu.
 
 ### Rafraîchir les profils
 
 Les fournisseurs retirent des modèles, changent leurs limites et en publient de
-nouveaux. `providers refresh` fait le point, uniquement quand vous le lancez :
+nouveaux. `providers refresh` fait le point, uniquement quand tu le lances :
 
 ```bash
 nemo config providers refresh --connection google --no-probe   # liste seule : gratuit
@@ -349,7 +360,8 @@ bilan montre ensuite :
 - l'état de chaque profil : modèle listé, arrêt annoncé, retiré ou absent de la
   liste, et le résultat des tests ;
 - les **mises à jour proposées** : fenêtre de contexte et sortie maximale publiées
-  dans la liste ; requêtes et tokens par minute lus dans les en-têtes d'une réponse
+  dans la liste (jamais une fenêtre maximale, comme celle d'Ollama : la fenêtre
+  d'un serveur local dépend de sa mémoire) ; requêtes et tokens par minute lus dans les en-têtes d'une réponse
   (Anthropic, OpenAI) ; quota par jour ou par minute cité par un refus 429 (Gemini).
   Les limites sans fenêtre documentée (compatibles OpenAI) ne sont jamais reportées ;
 - les **valeurs choisies à la main**, conservées, avec la commande qui adopterait
@@ -362,14 +374,17 @@ bilan montre ensuite :
 
 Un réglage n'est mis à jour que s'il est vide, ou s'il vaut encore ce qu'un
 rafraîchissement précédent y a écrit : Nemo note ces valeurs dans le profil
-(`discovered`). Une valeur que vous avez changée depuis, ou posée avant tout
+(`discovered`). Une valeur que tu as changée depuis, ou posée avant tout
 rafraîchissement (par `providers add`, `set-model-limits`, `set-runtime` ou un
 script), n'est jamais remplacée.
 
 Les mises à jour s'appliquent après confirmation, ou avec `--yes`. Un profil dont le
 modèle a disparu (absent ou retiré de la liste, et aucun test ne prouve le
 contraire) n'est retiré qu'après sa propre question, ou avec `--remove-missing` :
-`--yes` seul ne retire jamais de profil. Le retrait enlève aussi le profil des
+`--yes` seul ne retire jamais de profil. La question distingue les modèles qu'un
+test a déclarés introuvables de ceux qui manquent seulement à la liste (« absent de
+la liste, aucun test ne le confirme ») : `nemo config providers models` permet de
+vérifier avant de répondre. Une liste incomplète ne déclare aucun modèle disparu. Le retrait enlève aussi le profil des
 chaînes de secours et des défauts de capacité qu'il occupait. Sans terminal et sans
 `--yes`, la commande n'affiche que le bilan.
 
@@ -431,7 +446,7 @@ kind = "gemini"
 ```
 
 Après `providers refresh`, un profil note les valeurs que le rafraîchissement y a
-écrites. Ne modifiez pas cette table à la main : changer la valeur du profil
+écrites. Ne modifie pas cette table à la main : changer la valeur du profil
 lui-même suffit à la protéger des rafraîchissements suivants.
 
 ```toml
@@ -461,7 +476,7 @@ Les erreurs HTTP sont classées sans exposer le corps fournisseur : `503/502/504
 
 Chaque route conserve son propre modèle, son endpoint, sa politique de retry et son identifiant de profil. Les prompts sont réutilisés, mais le champ `model` de la requête est remplacé par le modèle de la route appelée. Le profil qui a réellement répondu est enregistré dans chaque checkpoint, dans le rapport d'opération et dans l'usage ; les secrets et corps d'erreur ne sont jamais ajoutés aux journaux de fallback.
 
-Pour que la planification reste sûre, **tous les profils d'une chaîne fallback doivent déclarer `max_context_tokens` et `max_supported_output_tokens`** et calculer des budgets compatibles avec ceux de la route principale pour One-Shot, Map et Reduce. Ces limites sont des déclarations explicites de l'utilisateur, pas une découverte automatique par Nemo.
+Pour que la planification reste sûre, **tous les profils d'une chaîne fallback doivent déclarer `max_context_tokens` et `max_supported_output_tokens`** et calculer des budgets compatibles avec ceux de la route principale pour One-Shot, Map et Reduce. Ces limites se déclarent à la main ou se complètent, à la demande, avec ce que le fournisseur publie (`providers refresh`) ; Nemo ne les devine jamais.
 
 ```bash
 nemo config providers add openai-main --kind openai --model gpt-model

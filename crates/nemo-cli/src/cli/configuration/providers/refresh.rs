@@ -31,6 +31,9 @@ struct AccountReport {
     base_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     listing_error: Option<String>,
+    /// La liste a été coupée : un modèle absent n'est pas conclu disparu.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    listing_truncated: bool,
     profiles: Vec<ProfileRefresh>,
     suggestions: Vec<ModelSuggestion>,
     #[serde(skip)]
@@ -118,6 +121,21 @@ pub(crate) fn refresh_providers(
         .filter(|profile| profile.missing)
         .map(|profile| profile.profile.clone())
         .collect();
+    // Absents de la liste sans qu'un test le confirme : un nom différent suffit parfois.
+    let unconfirmed: Vec<&str> = reports
+        .iter()
+        .flat_map(|report| &report.profiles)
+        .filter(|profile| profile.missing && !profile.missing_confirmed)
+        .map(|profile| profile.profile.as_str())
+        .collect();
+    let unconfirmed_note = if unconfirmed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Aucun test ne confirme la disparition pour {} : vérifie le nom du modèle avec `nemo config providers models`.",
+            unconfirmed.join(", ")
+        )
+    };
     if !json {
         emit_presentation(false, &refresh_presentation(&reports, &unreachable, probes_run))?;
     }
@@ -133,7 +151,7 @@ pub(crate) fn refresh_providers(
         && (options.remove_missing
             || (can_ask(json, no_interactive)
                 && prompt_yes_no(&format!(
-                    "Retirer {} profil{} dont le modèle a disparu ({}) ? Leurs défauts et leurs places dans les chaînes de secours seront retirés.",
+                    "Retirer {} profil{} dont le modèle a disparu ({}) ?{unconfirmed_note} Leurs défauts et leurs places dans les chaînes de secours seront retirés.",
                     missing.len(),
                     plural(missing.len()),
                     missing.join(", ")
@@ -356,6 +374,7 @@ fn account_report(registry: &ProviderRegistry, account: &Account) -> AccountRepo
         kind: account.target.kind(),
         base_url: account.target.base_url().to_owned(),
         listing_error: account.listing_error.clone(),
+        listing_truncated: account.listing.as_ref().is_some_and(|listing| listing.truncated),
         profiles,
         suggestions,
         connection: account.profiles.first().and_then(|profile| profile.connection.clone()),
@@ -448,7 +467,11 @@ fn profiles_table(report: &AccountReport) -> PresentationTable {
             ModelStatus::Listed => "listé",
             ModelStatus::Deprecated => "arrêt annoncé",
             ModelStatus::Retired => "retiré par le fournisseur",
+            ModelStatus::Missing if profile.missing && !profile.missing_confirmed => {
+                "absent de la liste, aucun test ne le confirme"
+            }
             ModelStatus::Missing => "absent de la liste",
+            ModelStatus::Unknown if report.listing_truncated => "liste incomplète",
             ModelStatus::Unknown => "liste indisponible",
         };
         let tests = if profile.probes.is_empty() {

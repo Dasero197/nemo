@@ -37,7 +37,7 @@ const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Plafond de sortie du sondage de génération. Les modèles qui raisonnent
 /// décomptent leur réflexion de ce plafond ; seuls les tokens produits sont facturés.
-const PROBE_MAX_OUTPUT_TOKENS: u32 = 2_048;
+pub const PROBE_MAX_OUTPUT_TOKENS: u32 = 2_048;
 const PROBE_PROMPT_VERSION: &str = "nemo-probe-v1";
 
 /// Fenêtre d'un quota cité par le fournisseur.

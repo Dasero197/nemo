@@ -192,15 +192,10 @@ fn emit_section_done(
     emit_presentation(false, &model)
 }
 
-/// Cite un argument affiché dans une commande quand il contient des espaces.
+/// Cite un argument affiché dans une commande, avec les règles du shell le plus
+/// probable de la machine (celles de la commande finale).
 fn shown_argument(value: &str) -> String {
-    if value.is_empty()
-        || value.chars().any(|character| character.is_whitespace() || "\"'$`\\".contains(character))
-    {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        value.to_owned()
-    }
+    nemo_onboarding::quote_argument(value, nemo_onboarding::Shell::detect(cfg!(windows)))
 }
 
 fn vault_section(session: &mut SetupSession, badge: &str) -> Result<()> {

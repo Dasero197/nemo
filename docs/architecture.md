@@ -13,6 +13,8 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
            ├──────────┼──▶ nemo-ai / nemo-export / nemo-web   │
            └──────────┴──▶ nemo-docs / nemo-quiz              │
                       └──▶ nemo-search, nemo-shutdown, nemo-notify, nemo-package, nemo-redact (aucune dépendance Nemo)
+
+nemo-cli ───────▶ nemo-onboarding (aucune dépendance Nemo)
 ```
 
 Les crates se rangent en quatre niveaux. Une crate ne dépend jamais d'une crate d'un niveau

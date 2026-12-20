@@ -26,7 +26,10 @@ const MAX_PAGES: usize = 20;
 /// Modèles locaux détaillés au plus (une requête `/api/show` par modèle).
 const MAX_LOCAL_MODELS: usize = 500;
 
-pub(super) fn fetch(discovery: &ProviderDiscovery) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
+/// Modèles listés, et `true` quand la liste a été coupée par une limite.
+pub(super) fn fetch(
+    discovery: &ProviderDiscovery,
+) -> Result<(Vec<DiscoveredModel>, bool), DiscoveryError> {
     let target = &discovery.target;
     match target.kind() {
         ProviderKind::Gemini => paginated(|token| {
@@ -47,7 +50,7 @@ pub(super) fn fetch(discovery: &ProviderDiscovery) -> Result<Vec<DiscoveredModel
         }),
         kind @ (ProviderKind::OpenAi | ProviderKind::OpenAiCompatible) => {
             let value = discovery.get_json(&format!("{}/models", target.base_url()))?;
-            parse_openai_list(kind, &value)
+            parse_openai_list(kind, &value).map(|models| (models, false))
         }
         ProviderKind::Ollama => fetch_ollama(discovery),
         ProviderKind::LlamaCpp => fetch_llama_cpp(discovery),
@@ -61,7 +64,7 @@ pub(super) struct Page {
 
 fn paginated(
     mut fetch_page: impl FnMut(Option<&str>) -> Result<Page, DiscoveryError>,
-) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
+) -> Result<(Vec<DiscoveredModel>, bool), DiscoveryError> {
     let mut models = Vec::new();
     let mut next: Option<String> = None;
     for _ in 0..MAX_PAGES {
@@ -69,10 +72,11 @@ fn paginated(
         models.extend(page.models);
         match page.next {
             Some(token) if next.as_deref() != Some(token.as_str()) => next = Some(token),
-            _ => return Ok(models),
+            _ => return Ok((models, false)),
         }
     }
-    Ok(models)
+    // Une page suivante restait annoncée : la liste est incomplète.
+    Ok((models, true))
 }
 
 fn with_params(base: &str, params: &[(&str, &str)]) -> Result<String, DiscoveryError> {
@@ -189,9 +193,13 @@ fn parse_openai_model(kind: ProviderKind, item: &Value) -> Option<DiscoveredMode
             &["max_context_length"],
             &["max_model_len"],
             &["top_provider", "context_length"],
-            &["meta", "n_ctx_train"],
         ],
     );
+    // llama.cpp : la fenêtre d'entraînement n'est qu'un maximum, pas la fenêtre servie.
+    if model.context_tokens.is_none() {
+        model.context_tokens = first_positive(item, &[&["meta", "n_ctx_train"]]);
+        model.context_is_maximum = model.context_tokens.is_some();
+    }
     model.output_tokens = first_positive(
         item,
         &[
@@ -268,11 +276,14 @@ fn free_pricing(pricing: &Value) -> Option<bool> {
     Some(prompt == 0.0 && completion == 0.0)
 }
 
-fn fetch_ollama(discovery: &ProviderDiscovery) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
+fn fetch_ollama(
+    discovery: &ProviderDiscovery,
+) -> Result<(Vec<DiscoveredModel>, bool), DiscoveryError> {
     let base = discovery.target.base_url();
     let tags = discovery.get_json(&format!("{base}/api/tags"))?;
     let names = parse_ollama_tags(&tags)?;
-    let mut models = Vec::with_capacity(names.len());
+    let truncated = names.len() > MAX_LOCAL_MODELS;
+    let mut models = Vec::with_capacity(names.len().min(MAX_LOCAL_MODELS));
     for name in names.into_iter().take(MAX_LOCAL_MODELS) {
         let mut model = DiscoveredModel::new(name.as_str(), ProviderKind::Ollama);
         match discovery
@@ -288,7 +299,7 @@ fn fetch_ollama(discovery: &ProviderDiscovery) -> Result<Vec<DiscoveredModel>, D
         }
         models.push(model);
     }
-    Ok(models)
+    Ok((models, truncated))
 }
 
 pub(super) fn parse_ollama_tags(value: &Value) -> Result<Vec<String>, DiscoveryError> {
@@ -323,11 +334,15 @@ pub(super) fn enrich_from_ollama_show(model: &mut DiscoveredModel, details: &Val
     let architecture =
         info.and_then(|info| info.get("general.architecture")).and_then(Value::as_str);
     if let (Some(info), Some(architecture)) = (info, architecture) {
+        // Fenêtre maximale du modèle : Ollama sert celle que Nemo demande (`num_ctx`).
         model.context_tokens = positive_u32(info.get(format!("{architecture}.context_length")));
+        model.context_is_maximum = model.context_tokens.is_some();
     }
 }
 
-fn fetch_llama_cpp(discovery: &ProviderDiscovery) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
+fn fetch_llama_cpp(
+    discovery: &ProviderDiscovery,
+) -> Result<(Vec<DiscoveredModel>, bool), DiscoveryError> {
     let target = &discovery.target;
     let value = discovery.get_json(&format!("{}/models", target.openai_v1_base()))?;
     let mut models = parse_openai_list(ProviderKind::LlamaCpp, &value)?;
@@ -337,7 +352,7 @@ fn fetch_llama_cpp(discovery: &ProviderDiscovery) -> Result<Vec<DiscoveredModel>
     {
         enrich_from_llama_props(model, &props);
     }
-    Ok(models)
+    Ok((models, false))
 }
 
 pub(super) fn enrich_from_llama_props(model: &mut DiscoveredModel, props: &Value) {
@@ -347,6 +362,9 @@ pub(super) fn enrich_from_llama_props(model: &mut DiscoveredModel, props: &Value
         props.get("default_generation_settings").and_then(|settings| settings.get("n_ctx")),
     ) {
         model.context_tokens = Some(context);
+        model.context_is_maximum = false;
+        // Un serveur local génère jusqu'à remplir sa fenêtre : c'est sa sortie maximale.
+        model.output_tokens = Some(context);
     }
     if let Some(modalities) = props.get("modalities").and_then(Value::as_object) {
         let mut inputs = vec!["text".to_owned()];

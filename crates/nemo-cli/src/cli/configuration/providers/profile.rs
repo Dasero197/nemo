@@ -103,8 +103,15 @@ pub(crate) fn set_capability_default(
     let profile =
         registry.get(id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
     if !profile.supports(capability) {
+        // `set-capabilities` remplace la liste : la commande proposée garde celles du profil.
+        let declared: String = profile
+            .capabilities
+            .iter()
+            .chain(std::iter::once(&capability))
+            .map(|declared| format!(" --capability {declared}"))
+            .collect();
         bail!(
-            "le profil `{id}` ne déclare pas la capacité `{capability}` ; ajoute-la avec `nemo config providers set-capabilities {id} --capability {capability} …`"
+            "le profil `{id}` ne déclare pas la capacité `{capability}` ; ajoute-la avec `nemo config providers set-capabilities {id}{declared}`"
         );
     }
     registry.set_default_for(capability, id)?;

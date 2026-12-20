@@ -163,6 +163,18 @@ pub(crate) fn prompt_line_from<R: BufRead, W: Write>(
     Ok(answer.trim().to_owned())
 }
 
+/// Échap pendant un choix : la question est laissée sans réponse.
+#[derive(Debug)]
+pub(crate) struct SelectionCancelled;
+
+impl std::fmt::Display for SelectionCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("sélection annulée")
+    }
+}
+
+impl std::error::Error for SelectionCancelled {}
+
 /// Présente une sélection paginée et retourne immédiatement l'index de la touche F choisie.
 /// Jusqu'à 12 options sont directement liées à F1–F12. Au-delà, F1–F10 sélectionnent et
 /// F11/F12 naviguent entre les pages. Échap annule la sélection.
@@ -265,7 +277,7 @@ fn prompt_function_key_choice_with_reader(
                 FunctionKeyChoiceAction::Select(index) => return Ok(index),
                 FunctionKeyChoiceAction::PreviousPage => break page - 1,
                 FunctionKeyChoiceAction::NextPage => break page + 1,
-                FunctionKeyChoiceAction::Cancel => bail!("sélection annulée"),
+                FunctionKeyChoiceAction::Cancel => return Err(SelectionCancelled.into()),
                 FunctionKeyChoiceAction::Interrupt => {
                     bail!("sélection annulée par Ctrl+C");
                 }

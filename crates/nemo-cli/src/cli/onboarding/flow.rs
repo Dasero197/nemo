@@ -35,9 +35,10 @@ pub(crate) fn run_onboarding(
     {
         return Ok(());
     }
-    let start = match (state.status, state.step) {
-        (OnboardingStatus::InProgress, Some(step)) => step,
-        _ => {
+    // Un accueil interrompu, même repoussé par « Plus tard », reprend à son étape.
+    let start = match state.resume_step() {
+        Some(step) => step,
+        None => {
             state = OnboardingState::default();
             OnboardingStep::Guide
         }

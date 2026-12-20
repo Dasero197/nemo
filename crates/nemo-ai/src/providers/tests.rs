@@ -606,7 +606,9 @@ fn updating_a_connection_retargets_its_profiles_but_never_changes_its_kind()
     );
 
     let other_kind = ProviderConnection::new("local".to_owned(), ProviderKind::LlamaCpp);
+    let before = toml::to_string(&registry)?;
     assert!(registry.upsert_connection(other_kind).is_err());
+    assert_eq!(toml::to_string(&registry)?, before, "un refus laisse le registre intact");
     Ok(())
 }
 
@@ -619,7 +621,8 @@ fn a_used_connection_cannot_be_removed_and_detaching_keeps_the_target()
     registry.attach_connection("gemini-flash", "google")?;
     assert!(registry.remove_connection("google").is_err());
 
-    assert_eq!(registry.detach_connection("gemini-flash")?.as_deref(), Some("google"));
+    assert_eq!(registry.detach_connection("gemini-flash")?, "google");
+    assert!(registry.detach_connection("gemini-flash").is_err(), "déjà détaché");
     let detached = registry.get("gemini-flash").ok_or("profil absent")?;
     assert!(detached.connection.is_none());
     assert_eq!(detached.credential_env.as_deref(), Some("GEMINI_API_KEY"));

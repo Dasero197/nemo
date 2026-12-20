@@ -31,6 +31,12 @@ pub struct DiscoveredModel {
     /// Fenêtre de contexte (ou entrée maximale) annoncée.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u32>,
+    /// La fenêtre annoncée est le maximum du modèle, pas celle que le serveur sert :
+    /// Ollama réserve la fenêtre que Nemo lui demande (`num_ctx`), et llama.cpp en
+    /// mode routeur ne publie que la fenêtre d'entraînement. Elle n'est alors jamais
+    /// reportée dans un profil : la fenêtre se choisit, car elle fixe la mémoire.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub context_is_maximum: bool,
     /// Sortie maximale annoncée.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u32>,
@@ -66,6 +72,7 @@ impl DiscoveredModel {
             display_name: None,
             created_at: None,
             context_tokens: None,
+            context_is_maximum: false,
             output_tokens: None,
             capabilities,
             thinking: None,
@@ -112,13 +119,42 @@ impl DiscoveredModel {
 pub struct ModelListing {
     pub kind: ProviderKind,
     pub models: Vec<DiscoveredModel>,
+    /// La liste a été coupée (trop de pages ou de modèles locaux) : un modèle
+    /// absent n'en est pas moins disponible.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 impl ModelListing {
     #[must_use]
-    pub fn get(&self, id: &str) -> Option<&DiscoveredModel> {
-        self.models.iter().find(|model| model.id == id)
+    pub fn new(kind: ProviderKind, models: Vec<DiscoveredModel>) -> Self {
+        Self { kind, models, truncated: false }
     }
+
+    /// Modèle désigné par `id`, sous le nom qu'accepte le serveur : Ollama lit un
+    /// nom sans étiquette comme `:latest`, et un serveur llama.cpp qui ne sert
+    /// qu'un modèle l'utilise quel que soit le nom demandé.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<&DiscoveredModel> {
+        if let Some(model) = self.models.iter().find(|model| model.id == id) {
+            return Some(model);
+        }
+        match (self.kind, self.models.as_slice()) {
+            (ProviderKind::LlamaCpp, [served]) => Some(served),
+            (ProviderKind::Ollama, _) => {
+                let tagged = ollama_tagged_name(id);
+                self.models.iter().find(|model| ollama_tagged_name(&model.id) == tagged)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Nom Ollama complet : sans étiquette après le dernier `/`, Ollama lit `:latest`
+/// (un `:` plus tôt appartient à l'hôte d'un registre, `hote:5000/modele`).
+fn ollama_tagged_name(id: &str) -> String {
+    let name = id.rsplit('/').next().unwrap_or(id);
+    if name.contains(':') { id.to_owned() } else { format!("{id}:latest") }
 }
 
 pub(super) const ALL_CAPABILITIES: [AiCapability; 4] = [
