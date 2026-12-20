@@ -3,6 +3,14 @@
 ## [Unreleased]
 ### Ajouté
 
+- `nemo config providers refresh` fait le point sur les profils, à la demande :
+  relit la liste des modèles de chaque compte, teste les modèles configurés (coût
+  annoncé et confirmé ; `--no-probe` pour s'en passer), puis propose de compléter
+  fenêtre, sortie maximale et quotas observés. Une valeur choisie à la main n'est
+  jamais remplacée : le profil note les valeurs écrites par un rafraîchissement
+  (`discovered`, registre v5). Les modèles meilleurs sur un critère publié sont
+  suggérés, jamais ajoutés ; un profil dont le modèle a disparu n'est retiré
+  qu'après confirmation ou avec `--remove-missing`.
 - `nemo config providers models` liste les modèles visibles avec une clé et ce
   que le fournisseur en publie : fenêtre, sortie maximale, capacités (oui, non,
   ou ? quand il ne dit rien), gratuité, arrêt annoncé. Une stratégie par type de

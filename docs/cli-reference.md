@@ -1186,6 +1186,7 @@ Commands:
   remove                  Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés
   models                  Liste les modèles visibles avec une clé et ce que le fournisseur en publie (contexte, sortie, capacités), sans rien générer ni consommer de quota
   test                    Vérifie qu'un modèle répond comme Nemo l'attend, par une requête minimale ; le coût est annoncé avant tout envoi (--yes l'accepte sans question)
+  refresh                 Relit la liste des modèles et teste les modèles configurés, puis propose les mises à jour ; une valeur choisie à la main n'est jamais remplacée
   connections             Connexions partagées : une adresse et une clé communes à plusieurs profils
   defaults                Consulte et choisit le profil par défaut de chaque capacité
   set-capabilities        Remplace les capacités déclarées d'un profil
@@ -1307,6 +1308,21 @@ Options:
       --api-key-env <API_KEY_ENV>  Variable d'environnement contenant la clé API, avec --kind
       --model <MODELS>             Modèle à tester ; option répétable. Obligatoire avec --connection ou --kind
       --capability <CAPABILITIES>  Capacité à tester ; option répétable. Par défaut, celles du profil, sinon text_generation (le même test vaut pour decision)
+```
+
+## `nemo config providers refresh`
+
+```text
+Relit la liste des modèles et teste les modèles configurés, puis propose les mises à jour ; une valeur choisie à la main n'est jamais remplacée
+
+Usage: nemo config providers refresh [OPTIONS]
+
+Options:
+      --connection <CONNECTION>  Rafraîchit les profils de cette connexion
+      --kind <KIND>              Rafraîchit tous les profils de ce type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
+      --profile <PROFILES>       Rafraîchit ce profil ; option répétable. Sans cible, tous les profils
+      --no-probe                 Relit seulement la liste des modèles : aucun test, aucun coût
+      --remove-missing           Retire sans question les profils dont le modèle a disparu (--yes ne le fait pas)
 ```
 
 ## `nemo config providers connections`
