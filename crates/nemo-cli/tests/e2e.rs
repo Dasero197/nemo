@@ -1561,6 +1561,11 @@ fn run_nemo_raw(config_home: &Path, args: &[&str]) -> Result<Output> {
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env("NEMO_NO_NOTIFY", "1")
         .env("NEMO_NO_UPDATE_CHECK", "1")
+        // Trousseau inaccessible : aucun test ne lit ni n'écrit le trousseau réel.
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", config_home.join("no-bus").display()),
+        )
         .env_remove("RUST_LOG")
         .env_remove("NEMO_LOG_DIR")
         .output()
@@ -1616,5 +1621,73 @@ fn onboarding_and_guided_sections_refuse_to_run_without_a_terminal() -> Result<(
     let ordinary = run_nemo_raw(&config_home, &["config", "asr", "show"])?;
     assert!(ordinary.status.success(), "{}", String::from_utf8_lossy(&ordinary.stderr));
     assert!(!config_home.join("nemo").join("onboarding.toml").exists());
+    Ok(())
+}
+
+#[test]
+fn doctor_reports_provider_gaps_without_contacting_them() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let empty = run_nemo_raw(&config_home, &["--json", "doctor"])?;
+    let empty: Value = serde_json::from_slice(&empty.stdout).context("rapport doctor JSON")?;
+    let checks = empty["data"]["checks"].as_array().context("contrôles absents")?;
+    assert!(checks.iter().any(|check| {
+        check["name"] == "ai_providers"
+            && check["status"] == "not_configured"
+            && check["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("nemo setup --section ai"))
+    }));
+
+    for args in [
+        &[
+            "config",
+            "providers",
+            "add",
+            "local",
+            "--kind",
+            "ollama",
+            "--model",
+            "llama3.2:3b",
+            "--max-context-tokens",
+            "8192",
+            "--max-supported-output-tokens",
+            "2048",
+            "--default",
+        ][..],
+        &[
+            "config",
+            "providers",
+            "add",
+            "gem",
+            "--kind",
+            "gemini",
+            "--model",
+            "gemini-model",
+            "--api-key-env",
+            "NEMO_E2E_ABSENT_KEY",
+        ][..],
+    ] {
+        let added = run_nemo_raw(&config_home, args)?;
+        assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    }
+    let report = run_nemo_raw(&config_home, &["--json", "doctor"])?;
+    let report: Value = serde_json::from_slice(&report.stdout).context("rapport doctor JSON")?;
+    let checks = report["data"]["checks"].as_array().context("contrôles absents")?;
+    let find = |name: &str| {
+        checks
+            .iter()
+            .find(|check| check["name"] == name)
+            .with_context(|| format!("contrôle {name} absent : {checks:?}"))
+    };
+    assert_eq!(find("ai_profile_local")?["status"], "ok");
+    let gem = find("ai_profile_gem")?;
+    assert_eq!(gem["status"], "warning");
+    let detail = required_string(gem, "detail")?;
+    assert!(detail.contains("NEMO_E2E_ABSENT_KEY"), "{detail}");
+    assert!(detail.contains("set-credential gem"), "{detail}");
+    assert!(detail.contains("refresh --profile gem --no-probe"), "{detail}");
+    let defaults = required_string(find("ai_defaults")?, "detail")?;
+    assert!(defaults.contains("text_generation → local"), "{defaults}");
     Ok(())
 }

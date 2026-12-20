@@ -177,11 +177,12 @@ fn configure_provider(
         connection.base_url =
             (address != kind.default_base_url().trim_end_matches('/')).then_some(address);
     }
-    let entered_key = if kind.requires_api_credential() {
-        choose_credential(&mut connection, &support)?
-    } else {
-        None
-    };
+    // Un service compatible OpenAI peut exiger une clé ou non : il faut le demander.
+    let needs_key = kind.requires_api_credential()
+        || (kind == ProviderKind::OpenAiCompatible
+            && (nemo_ai::inspect_connection_credential(&connection).is_available()
+                || prompt_yes_no("Ce service demande-t-il une clé d'API ?")?));
+    let entered_key = if needs_key { choose_credential(&mut connection, &support)? } else { None };
     save_connection(registry, store, connection.clone())?;
     commands.push(connection_command(&connection));
     if let Some(key) = entered_key {

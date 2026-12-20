@@ -26,6 +26,8 @@ pub(crate) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
     checks.push(asr_model_doctor_check()?);
     checks.extend(whisper_cpp_vad_doctor_check()?);
     checks.extend(voice_enhancement_doctor_checks()?);
+    // Fournisseurs IA : configuration et clés seulement, aucun appel réseau.
+    checks.extend(super::configuration::provider_doctor_checks());
     Ok(checks)
 }
 
@@ -219,14 +221,19 @@ fn asr_remote_doctor_check(preferences: &AsrPreferences) -> nemo_app::DoctorChec
         Ok(profile) => {
             let inspection = inspect_provider_credential(&profile);
             if !inspection.is_available() && profile.kind.requires_api_credential() {
+                let command = match &profile.connection {
+                    Some(connection) => {
+                        format!("nemo config providers connections set-credential {connection}")
+                    }
+                    None => format!("nemo config providers set-credential {}", profile.id),
+                };
                 (
                     nemo_app::CheckStatus::Warning,
                     format!(
-                        "profil `{}` ({} / {}) sans clé API ; enregistre-la avec `nemo config providers set-credential {}`",
+                        "profil `{}` ({} / {}) sans clé API ; enregistre-la avec `{command}`",
                         profile.id,
                         profile.kind.as_str(),
                         profile.model,
-                        profile.id
                     ),
                 )
             } else {

@@ -298,7 +298,8 @@ Ce que chaque fournisseur publie, et ce que coûte un test :
 | `ollama` | `GET /api/tags`, puis `POST /api/show` | contexte du modèle | génération, embeddings, réflexion, images | aucun | aucun |
 | `llama-cpp` | `GET /v1/models`, puis `GET /props` | fenêtre servie (`-c`) | images, audio | aucun | aucun |
 
-Précisions par fournisseur :
+Précisions par fournisseur (le mode d'emploi de chacun, côté utilisateur, est dans
+[Fournisseurs IA, un par un](./ai-provider-guides.md)) :
 
 - **Gemini** : la liste ne dit pas quels modèles transcrivent l'audio : la colonne
   reste **?** jusqu'au test. Gemini ne publie pas ses quotas dans ses réponses ;
