@@ -136,7 +136,15 @@ Les défauts de décodage avérés sont retirés du transcript et signalés :
   fois dès quatre mots : la première occurrence reste, les suivantes sont
   retirées (`repeated_segment_sequence`) ;
 - une courte séquence de deux à cinq mots répétée au moins cinq fois dans un
-  même segment : le segment est retiré (`repeated_phrase_in_segment`).
+  même segment, ou un mot seul répété au moins six fois d'affilée
+  (« SGBD, SGBD, … ») : le segment est retiré (`repeated_phrase_in_segment`).
+  Un mot seul doit contenir une lettre : une suite de chiffres dictée reste ;
+- un segment écrit pour l'essentiel hors de l'alphabet latin alors que la
+  langue de la transcription s'écrit en alphabet latin (`unexpected_script`) :
+  au moins deux lettres étrangères, et autant que de lettres latines. Le modèle
+  part alors en chinois ou en cyrillique sur un passage qu'il n'entend pas. Les
+  lettres grecques et mathématiques de notation (σ, π, ℝ) ne comptent pas, et
+  un mot étranger isolé dans une phrase française reste.
 
 Chaque segment retiré rejoint la quarantaine avec son objet source et la
 décision `discard` déjà proposée : `nemo transcript reconcile` confirme le

@@ -319,6 +319,14 @@ pub(crate) fn parse_whisper_json_with_diagnostics(
     if let Some(prompt) = prompt {
         remove_prompt_echoes(&mut segments, &mut source_segment_indices, &mut diagnostics, prompt);
     }
+    if let Some(language) = language.as_deref() {
+        remove_unexpected_script(
+            &mut segments,
+            &mut source_segment_indices,
+            &mut diagnostics,
+            language,
+        );
+    }
     remove_repeated_segments(&mut segments, &mut source_segment_indices, &mut diagnostics);
 
     let output = TranscriptionOutput { detected_language: language, segments, diagnostics };
@@ -357,13 +365,17 @@ fn whisper_diagnostic(
 }
 
 /// Codes des diagnostics posés sur un segment retiré du transcript : boucle de
-/// décodage ou écho du prompt.
-pub(crate) const REMOVED_SEGMENT_CODES: [&str; 3] =
-    ["repeated_segment_sequence", "repeated_phrase_in_segment", "prompt_echo"];
+/// décodage, écho du prompt ou écriture étrangère à la langue.
+///
+/// Chaque détecteur analyse la forme du contenu (répétition, alphabet) ou le
+/// compare au contexte de la transcription (prompt, langue) : aucun ne repose
+/// sur une liste de mots ou de phrases, qu'un cours peut prononcer réellement.
+pub(crate) const REMOVED_SEGMENT_CODES: [&str; 4] =
+    ["repeated_segment_sequence", "repeated_phrase_in_segment", "prompt_echo", "unexpected_script"];
 
 /// Vrai si le diagnostic signale un segment retiré du transcript (boucle de
-/// décodage, écho du prompt) : la quarantaine propose alors son rejet
-/// (`discard`) par défaut.
+/// décodage, écho du prompt, écriture étrangère à la langue) : la quarantaine
+/// propose alors son rejet (`discard`) par défaut.
 #[must_use]
 pub fn is_removed_decoding_artifact(code: &str) -> bool {
     REMOVED_SEGMENT_CODES.contains(&code)
@@ -421,6 +433,97 @@ fn remove_prompt_echoes(
             ),
         ));
     }
+    retain_kept(segments, source_segment_indices, &keep);
+}
+
+/// Langues que Whisper écrit en alphabet latin.
+const LATIN_SCRIPT_LANGUAGES: [&str; 56] = [
+    "af", "az", "br", "bs", "ca", "cs", "cy", "da", "de", "en", "es", "et", "eu", "fi", "fo", "fr",
+    "gl", "ha", "haw", "hr", "ht", "hu", "id", "is", "it", "jw", "la", "lb", "ln", "lt", "lv",
+    "mg", "mi", "ms", "mt", "nl", "nn", "no", "oc", "pl", "pt", "ro", "sk", "sl", "sn", "so", "sq",
+    "su", "sv", "sw", "tk", "tl", "tr", "uz", "vi", "yo",
+];
+
+/// Lettre de l'alphabet latin, accents et ligatures compris.
+fn is_latin_letter(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x41..=0x5A
+            | 0x61..=0x7A
+            | 0xAA
+            | 0xBA
+            | 0xC0..=0x2AF
+            | 0x1D00..=0x1DBF
+            | 0x1E00..=0x1EFF
+            | 0x2C60..=0x2C7F
+            | 0xA720..=0xA7FF
+            | 0xAB30..=0xAB6F
+            | 0xFB00..=0xFB06
+            | 0xFF21..=0xFF3A
+            | 0xFF41..=0xFF5A
+    )
+}
+
+/// Lettre qu'un cours en alphabet latin emploie en notation : grec (σ, π, ∆),
+/// symboles de type lettre (ℕ, ℝ) et lettres mathématiques. Ni latine ni
+/// étrangère.
+fn is_notation_letter(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x370..=0x3FF | 0x1F00..=0x1FFF | 0x2100..=0x214F | 0x1D400..=0x1D7FF
+    )
+}
+
+/// Retire les segments écrits pour l'essentiel hors de l'alphabet latin quand
+/// la langue de la transcription s'écrit en alphabet latin : au moins deux
+/// lettres étrangères, et la moitié des lettres du segment. Le modèle part
+/// alors dans une autre langue (chinois, cyrillique) sur un passage qu'il
+/// n'entend pas. Un mot étranger isolé dans une phrase française reste.
+fn remove_unexpected_script(
+    segments: &mut Vec<TranscriptionSegment>,
+    source_segment_indices: &mut Vec<usize>,
+    diagnostics: &mut Vec<TranscriptionDiagnostic>,
+    language: &str,
+) {
+    if !LATIN_SCRIPT_LANGUAGES.contains(&language) {
+        return;
+    }
+    let mut keep = vec![true; segments.len()];
+    for (index, segment) in segments.iter().enumerate() {
+        let (mut latin, mut foreign) = (0_usize, 0_usize);
+        for character in segment.text.chars().filter(|character| character.is_alphabetic()) {
+            if is_latin_letter(character) {
+                latin += 1;
+            } else if !is_notation_letter(character) {
+                foreign += 1;
+            }
+        }
+        if foreign < 2 || foreign < latin {
+            continue;
+        }
+        keep[index] = false;
+        diagnostics.push(whisper_diagnostic(
+            "unexpected_script",
+            source_segment_indices.get(index).copied().unwrap_or(index + 1),
+            Some(segment.start_ms),
+            Some(segment.end_ms),
+            Some(segment.text.clone()),
+            &format!(
+                "{foreign} lettres sur {} hors de l'alphabet latin de la langue « {language} » : \
+                 hallucination dans une autre langue, segment retiré du transcript",
+                latin + foreign
+            ),
+        ));
+    }
+    retain_kept(segments, source_segment_indices, &keep);
+}
+
+/// Ne garde que les segments marqués `true`, avec leur index source.
+fn retain_kept(
+    segments: &mut Vec<TranscriptionSegment>,
+    source_segment_indices: &mut Vec<usize>,
+    keep: &[bool],
+) {
     let mut flags = keep.iter();
     segments.retain(|_| flags.next().copied().unwrap_or(true));
     let mut flags = keep.iter();
@@ -492,7 +595,7 @@ fn remove_repeated_segments(
         if !keep[index] {
             continue;
         }
-        if let Some(phrase) = repeated_phrase(&segment.text) {
+        if let Some((phrase, repeats)) = repeated_phrase(&segment.text) {
             keep[index] = false;
             diagnostics.push(whisper_diagnostic(
                 "repeated_phrase_in_segment",
@@ -501,17 +604,14 @@ fn remove_repeated_segments(
                 Some(segment.end_ms),
                 Some(segment.text.clone()),
                 &format!(
-                    "la séquence « {phrase} » est répétée au moins cinq fois : boucle de \
+                    "la séquence « {phrase} » est répétée {repeats} fois d'affilée : boucle de \
                      décodage, segment retiré du transcript"
                 ),
             ));
         }
     }
 
-    let mut flags = keep.iter();
-    segments.retain(|_| flags.next().copied().unwrap_or(true));
-    let mut flags = keep.iter();
-    source_segment_indices.retain(|_| flags.next().copied().unwrap_or(true));
+    retain_kept(segments, source_segment_indices, &keep);
 }
 
 fn normalize_repeated_text(value: &str) -> String {
@@ -524,35 +624,40 @@ fn normalize_repeated_text(value: &str) -> String {
         .to_owned()
 }
 
-fn repeated_phrase(value: &str) -> Option<String> {
-    let words = value.split_whitespace().collect::<Vec<_>>();
-    for phrase_len in 2..=5.min(words.len() / 5) {
-        for start in 0..=words.len().saturating_sub(phrase_len * 5) {
-            let phrase = words[start..start + phrase_len]
-                .iter()
-                .map(|word| word.trim_matches(|character: char| !character.is_alphanumeric()))
-                .collect::<Vec<_>>();
-            if phrase.iter().any(|word| word.is_empty()) {
+/// Séquence sur laquelle le segment boucle, avec son nombre d'occurrences
+/// consécutives : un mot seul répété au moins six fois (« SGBD, SGBD, … »), ou
+/// deux à cinq mots répétés au moins cinq fois. Un mot seul doit contenir une
+/// lettre : une suite de chiffres dictée (« 0 0 0 0 0 0 ») reste.
+fn repeated_phrase(value: &str) -> Option<(String, usize)> {
+    let words = value
+        .split_whitespace()
+        .map(|word| {
+            word.trim_matches(|character: char| !character.is_alphanumeric()).to_lowercase()
+        })
+        .collect::<Vec<_>>();
+    for phrase_len in 1..=5_usize {
+        let required = if phrase_len == 1 { 6 } else { 5 };
+        if words.len() < phrase_len * required {
+            break;
+        }
+        for start in 0..=words.len() - phrase_len * required {
+            let phrase = &words[start..start + phrase_len];
+            if phrase.iter().any(String::is_empty)
+                || (phrase_len == 1
+                    && !phrase.iter().flat_map(|word| word.chars()).any(char::is_alphabetic))
+            {
                 continue;
             }
             let mut repeats = 1_usize;
             let mut cursor = start + phrase_len;
-            while cursor + phrase_len <= words.len() {
-                let matches = words[cursor..cursor + phrase_len].iter().zip(&phrase).all(
-                    |(actual, expected)| {
-                        actual
-                            .trim_matches(|character: char| !character.is_alphanumeric())
-                            .eq_ignore_ascii_case(expected)
-                    },
-                );
-                if !matches {
-                    break;
-                }
+            while cursor + phrase_len <= words.len()
+                && words[cursor..cursor + phrase_len] == *phrase
+            {
                 repeats += 1;
                 cursor += phrase_len;
             }
-            if repeats >= 5 {
-                return Some(phrase.join(" "));
+            if repeats >= required {
+                return Some((phrase.join(" "), repeats));
             }
         }
     }
