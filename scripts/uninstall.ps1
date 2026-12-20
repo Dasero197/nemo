@@ -1,6 +1,8 @@
 param(
     [switch]$Yes,
-    [switch]$DryRun
+    [switch]$DryRun,
+    # Laisse les clés fournisseurs dans le trousseau système et les liste.
+    [switch]$KeepCredentials
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,6 +39,10 @@ if ($xdgData) {
 }
 if ($xdgCache) { $cacheDirectory = $xdgCache }
 $nemoBinary = Join-Path $installDirectory "nemo.exe"
+# Données IA de Nemo (usage, état d'exécution). Un vault a lui aussi un dossier
+# ai : celui d'un dossier de données qui est lui-même un vault n'est jamais touché.
+$dataAiDirectory = Join-Path $dataDirectory "ai"
+$dataIsVault = Test-Path -LiteralPath (Join-Path $dataDirectory "nemo-vault.toml")
 $whisperBinary = Join-Path $installDirectory "whisper-cli.exe"
 
 # Refuse reparse points in managed roots or their known parents. This prevents
@@ -63,6 +69,42 @@ foreach ($guardPath in $guardPaths) {
     }
 }
 
+# Fichiers qui nomment des clés du trousseau : le registre fournisseurs, son
+# ancien emplacement et les liaisons des clés, qui gardent aussi celles des
+# profils et connexions supprimés.
+$keyRecords = @(
+    (Join-Path $configDirectory "ai\providers.toml"),
+    (Join-Path $configDirectory "ai\credential-bindings.toml"),
+    (Join-Path $configDirectory "providers.toml")
+)
+$hasKeyRecords = $false
+foreach ($record in $keyRecords) {
+    if (Test-Path -LiteralPath $record) {
+        $recordItem = Get-Item -LiteralPath $record -Force
+        if (($recordItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Registre fournisseurs symbolique ou point de jonction refusé : $record"
+        }
+        $hasKeyRecords = $true
+    }
+}
+
+function Test-NemoBinary {
+    if (-not (Test-Path -LiteralPath $nemoBinary -PathType Leaf)) { return $false }
+    $binaryItem = Get-Item -LiteralPath $nemoBinary -Force
+    return (($binaryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)
+}
+
+# Liste les clés de Nemo dans le trousseau, sans rien retirer.
+$keysListed = $false
+function Show-StoredKeys {
+    & $nemoBinary --no-interactive config providers remove-all-credentials --dry-run
+    if ($LASTEXITCODE -eq 0) {
+        $script:keysListed = $true
+    } else {
+        Write-Warning "Les clés du trousseau n'ont pas pu être listées."
+    }
+}
+
 function Write-Plan {
     Write-Output "Désinstallation Nemo (Windows)"
     Write-Output "  SUPPRIMER fichier : $nemoBinary"
@@ -74,12 +116,22 @@ function Write-Plan {
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'resources')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'runtime')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'dependency-scripts')"
+    if (-not $dataIsVault) {
+        Write-Output "  SUPPRIMER dossier : $dataAiDirectory"
+    }
     Write-Output "  SUPPRIMER dossier : $cacheDirectory"
     Write-Output "  RETIRER du PATH utilisateur : $installDirectory"
-    Write-Output "  NETTOYER les identifiants Nemo des profils fournisseurs dans le trousseau système"
+    if ($hasKeyRecords -and $KeepCredentials) {
+        Write-Output "  CONSERVER les clés fournisseurs Nemo du trousseau système (-KeepCredentials)"
+    } elseif ($hasKeyRecords) {
+        Write-Output "  RETIRER les clés fournisseurs Nemo du trousseau système"
+    }
     $vaultDirectory = Join-Path $dataDirectory "vault"
     if (Test-Path -LiteralPath $vaultDirectory) {
         Write-Output "  PRÉSERVER vault : $vaultDirectory"
+    }
+    if ($dataIsVault) {
+        Write-Output "  PRÉSERVER $dataAiDirectory : son dossier parent est un vault"
     }
     Write-Output "  PRÉSERVER tous les autres vaults et les outils système partagés"
 }
@@ -136,6 +188,19 @@ function Remove-EmptyDirectory([string]$Path) {
 }
 
 Write-Plan
+if ($hasKeyRecords) {
+    if (Test-NemoBinary) {
+        Write-Output ""
+        Show-StoredKeys
+    } elseif ($KeepCredentials) {
+        Write-Warning "nemo.exe est absent : les clés que Nemo a pu ranger dans le trousseau (service « nemo ») ne peuvent pas être listées."
+    } elseif ($DryRun) {
+        Write-Warning "Le registre fournisseurs existe mais nemo.exe est absent : la désinstallation s'arrêtera avant de supprimer quoi que ce soit. Réinstalle Nemo, ou passe -KeepCredentials pour laisser les clés dans le trousseau."
+    } else {
+        # Sans le binaire, personne ne pourrait plus retirer ces clés : rien n'est supprimé.
+        throw "Le registre fournisseurs existe mais nemo.exe est absent ou n'est pas un fichier régulier. Réinstalle Nemo puis relance la désinstallation, ou passe -KeepCredentials pour laisser les clés dans le trousseau."
+    }
+}
 if ($DryRun) {
     Write-Output "Prévisualisation uniquement : aucune modification effectuée."
     return
@@ -149,26 +214,13 @@ if (-not $Yes) {
     }
 }
 
-# Purge provider secrets before deleting their registry. Fail closed so a keyring
-# failure never leaves an invisible credential after providers.toml is removed.
-$providerRegistry = Join-Path $configDirectory "providers.toml"
-if (Test-Path -LiteralPath $providerRegistry -PathType Leaf) {
-    $registryItem = Get-Item -LiteralPath $providerRegistry -Force
-    if (($registryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Le registre fournisseurs est un lien ou point de jonction ; nettoyage du trousseau refusé."
-    }
-    if (-not (Test-Path -LiteralPath $nemoBinary -PathType Leaf)) {
-        throw "Le registre fournisseurs existe mais nemo.exe est absent. Réinstalle Nemo puis relance la désinstallation pour nettoyer le trousseau."
-    }
-    $binaryItem = Get-Item -LiteralPath $nemoBinary -Force
-    if (($binaryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Le binaire Nemo est un lien ou point de jonction ; nettoyage du trousseau refusé."
-    }
-    & $nemoBinary config providers remove-all-credentials | Out-Null
+# Retire les clés avant leurs registres. Échec fermé : supprimer les registres
+# puis le binaire laisserait dans le trousseau des clés que plus rien ne nomme.
+if ($hasKeyRecords -and -not $KeepCredentials) {
+    & $nemoBinary --yes --no-interactive config providers remove-all-credentials
     if ($LASTEXITCODE -ne 0) {
-        throw "Impossible de supprimer tous les identifiants du trousseau ; aucune donnée Nemo n'a été supprimée."
+        throw "Des clés n'ont pas pu être retirées du trousseau ; aucune donnée Nemo n'a été supprimée. Relance quand le trousseau répond, ou passe -KeepCredentials pour les y laisser."
     }
-    Write-Output "Identifiants des profils configurés retirés du trousseau système."
 }
 
 Remove-ManagedFile $nemoBinary
@@ -182,6 +234,7 @@ Remove-ManagedTree (Join-Path $localDataDirectory "resources")
 Remove-ManagedTree (Join-Path $dataDirectory "resources")
 Remove-ManagedTree (Join-Path $dataDirectory "runtime")
 Remove-ManagedTree (Join-Path $dataDirectory "dependency-scripts")
+if (-not $dataIsVault) { Remove-ManagedTree $dataAiDirectory }
 Remove-ManagedTree $cacheDirectory
 
 # The default vault is dataDirectory\vault. Never recurse into dataDirectory itself.
@@ -223,3 +276,7 @@ if ($userPath) {
 }
 
 Write-Output "Désinstallation terminée. Les vaults Nemo ont été conservés."
+if ($hasKeyRecords -and $KeepCredentials) {
+    $listedNote = if ($keysListed) { ", listées plus haut" } else { "" }
+    Write-Output "Les clés fournisseurs restent dans le trousseau système (service « nemo »)$listedNote. Nemo désinstallé ne les retire plus : supprime-les avec le Gestionnaire d'informations d'identification, ou réinstalle Nemo et lance ``nemo --yes config providers remove-all-credentials``."
+}

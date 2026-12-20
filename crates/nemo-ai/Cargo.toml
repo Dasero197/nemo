@@ -16,6 +16,7 @@ chrono-tz.workspace = true
 fs2.workspace = true
 hex.workspace = true
 keyring.workspace = true
+keyring-core.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true

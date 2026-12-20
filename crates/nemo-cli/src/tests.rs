@@ -757,6 +757,46 @@ fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
     Ok(())
 }
 
+/// `setup --provider … --base-url` qui change l'adresse d'un profil retire la
+/// clé saisie pour l'ancienne : elle ne part jamais vers la nouvelle.
+#[test]
+fn setup_that_readdresses_a_profile_removes_the_key_of_the_old_address()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = config_tempdir()?;
+    let vault_path = directory.path().join("vault");
+    let config_directory = directory.path().join("config");
+    let setup = |base_url: Option<&str>| {
+        let mut args = empty_setup_args();
+        args.provider = Some("openai-compatible".to_owned());
+        args.model = Some("m".to_owned());
+        args.provider_id = Some("cloud".to_owned());
+        args.base_url = base_url.map(str::to_owned);
+        super::run_setup_with_config_directory(
+            args,
+            true,
+            false,
+            Some(vault_path.clone()),
+            &config_directory,
+            no_system_checks,
+        )
+    };
+    setup(Some("https://a.example/v1"))?;
+    let store = super::provider_config_store_in(&config_directory);
+    let registry = super::load_provider_registry(&store)?;
+    let profile = registry.get("cloud").ok_or("profil créé")?;
+    store.store_profile_credential(&profile.id, "sk-old")?;
+    assert!(store.credential_resolver().has_own_credential(profile)?);
+
+    setup(Some("https://b.example/v1"))?;
+    let registry = super::load_provider_registry(&store)?;
+    let profile = registry.get("cloud").ok_or("profil gardé")?;
+    assert_eq!(profile.effective_base_url(), "https://b.example/v1");
+    // Retirée du coffre, pas seulement refusée à la lecture.
+    let secrets = super::test_secret_store(&config_directory);
+    assert_eq!(nemo_ai::SecretStore::get(secrets.as_ref(), "provider:cloud")?, None);
+    Ok(())
+}
+
 #[test]
 fn setup_vault_creation_is_idempotent_and_preserves_existing_vaults()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -810,7 +850,8 @@ fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_sec
             credential_env: Some("OPENAI_API_KEY".to_owned()),
         },
         false,
-    )?;
+    )?
+    .profile;
     assert_eq!(registry.providers.len(), 2);
     assert_eq!(registry.default_capabilities_of("ollama-local"), [AiCapability::TextGeneration]);
     assert_eq!(profile.credential_env.as_deref(), Some("OPENAI_API_KEY"));
@@ -856,11 +897,19 @@ fn setup_keeps_existing_provider_settings_and_refuses_a_kind_change()
         base_url: None,
         credential_env: None,
     };
-    let profile =
+    let configured =
         super::configure_setup_provider(&mut registry, options(ProviderKind::Gemini), false)?;
+    let profile = &configured.profile;
     assert_eq!(profile.model, "new-model");
     assert_eq!(profile.timeout_seconds, 777);
-    assert_eq!(profile.max_context_tokens, Some(123_456));
+    // La fenêtre de contexte décrivait l'ancien modèle : elle est remise à zéro et nommée.
+    assert_eq!(profile.max_context_tokens, None);
+    assert!(
+        configured
+            .target_change
+            .as_ref()
+            .is_some_and(|change| change.reset.contains(&nemo_ai::ModelBoundValue::ContextWindow))
+    );
     assert_eq!(registry.providers.len(), 1);
 
     let before = registry.clone();
@@ -869,6 +918,110 @@ fn setup_keeps_existing_provider_settings_and_refuses_a_kind_change()
             .is_err()
     );
     assert_eq!(registry, before);
+    Ok(())
+}
+
+/// Omise, la variable de clé d'un profil existant reste tant que son adresse ne
+/// change pas ; la variable usuelle du type ne la remplace jamais.
+#[test]
+fn setup_keeps_the_key_variable_of_an_unchanged_address_only()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut existing =
+        ProviderProfile::new("gemini-main".to_owned(), ProviderKind::Gemini, "old".to_owned());
+    existing.credential_env = Some("MY_GEMINI_KEY".to_owned());
+    registry.upsert(existing)?;
+    let options = |base_url: Option<&str>| super::SetupProviderOptions {
+        id: "gemini-main".to_owned(),
+        kind: ProviderKind::Gemini,
+        model: "old".to_owned(),
+        base_url: base_url.map(str::to_owned),
+        credential_env: None,
+    };
+
+    let same = super::configure_setup_provider(&mut registry, options(None), false)?;
+    assert_eq!(same.profile.credential_env.as_deref(), Some("MY_GEMINI_KEY"));
+    assert!(same.dropped.is_empty());
+    assert!(same.target_change.is_none());
+
+    let moved = super::configure_setup_provider(
+        &mut registry,
+        options(Some("https://gemini-proxy.example/v1beta")),
+        false,
+    )?;
+    assert_eq!(moved.profile.credential_env, None);
+    assert_eq!(moved.dropped.credential_env.as_deref(), Some("MY_GEMINI_KEY"));
+
+    // Un nouveau profil reçoit la variable usuelle de son type.
+    let created = super::configure_setup_provider(
+        &mut registry,
+        super::SetupProviderOptions { id: "gemini-other".to_owned(), ..options(None) },
+        false,
+    )?;
+    assert_eq!(created.profile.credential_env.as_deref(), Some("GEMINI_API_KEY"));
+    Ok(())
+}
+
+/// Un profil rattaché à une connexion garde son adresse : setup refuse de la
+/// changer et renvoie vers la connexion, mais change son modèle.
+#[test]
+fn setup_keeps_an_attached_profile_on_its_connection() -> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut connection =
+        nemo_ai::ProviderConnection::new("shared".to_owned(), ProviderKind::OpenAiCompatible);
+    connection.base_url = Some("https://llm.example/v1".to_owned());
+    registry.upsert_connection(connection)?;
+    let profile =
+        ProviderProfile::new("local".to_owned(), ProviderKind::OpenAiCompatible, "m".to_owned());
+    registry.upsert(profile)?;
+    registry.attach_connection("local", "shared")?;
+    let options = |base_url: Option<&str>| super::SetupProviderOptions {
+        id: "local".to_owned(),
+        kind: ProviderKind::OpenAiCompatible,
+        model: "m2".to_owned(),
+        base_url: base_url.map(str::to_owned),
+        credential_env: None,
+    };
+    let before = registry.clone();
+    let error = super::configure_setup_provider(
+        &mut registry,
+        options(Some("https://other.example/v1")),
+        false,
+    )
+    .err()
+    .ok_or("le changement d'adresse aurait dû être refusé")?;
+    assert!(error.to_string().contains("utilise la connexion `shared`"), "{error}");
+    assert_eq!(registry, before);
+
+    let configured = super::configure_setup_provider(&mut registry, options(None), false)?;
+    assert_eq!(configured.profile.connection.as_deref(), Some("shared"));
+    assert_eq!(configured.profile.model, "m2");
+
+    // Un profil Gemini rattaché change de modèle sans recevoir `GEMINI_API_KEY`,
+    // qui le ferait diverger de sa connexion.
+    registry.upsert_connection(nemo_ai::ProviderConnection::new(
+        "google".to_owned(),
+        ProviderKind::Gemini,
+    ))?;
+    registry.upsert(ProviderProfile::new(
+        "gemini-main".to_owned(),
+        ProviderKind::Gemini,
+        "old".to_owned(),
+    ))?;
+    registry.attach_connection("gemini-main", "google")?;
+    let gemini = super::configure_setup_provider(
+        &mut registry,
+        super::SetupProviderOptions {
+            id: "gemini-main".to_owned(),
+            kind: ProviderKind::Gemini,
+            model: "new".to_owned(),
+            base_url: None,
+            credential_env: None,
+        },
+        false,
+    )?;
+    assert_eq!(gemini.profile.credential_env, None);
+    registry.validate()?;
     Ok(())
 }
 
@@ -1462,6 +1615,31 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         }
     ));
 
+    // Retirer et accorder à la fois n'a pas de sens ; une connexion porte
+    // elle-même sa variable et son transport.
+    let add_with = |extra: &[&str]| {
+        let mut args =
+            vec!["nemo", "config", "providers", "add", "local", "--kind", "openai", "--model", "m"];
+        args.extend_from_slice(extra);
+        Cli::try_parse_from(args)
+    };
+    assert!(add_with(&["--https-only", "--allow-insecure-http"]).is_err());
+    assert!(add_with(&["--no-api-key-env", "--api-key-env", "KEY"]).is_err());
+    assert!(add_with(&["--connection", "shared", "--https-only"]).is_err());
+    assert!(add_with(&["--connection", "shared", "--no-api-key-env"]).is_err());
+    assert!(matches!(
+        add_with(&["--https-only", "--no-api-key-env"])?.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Add {
+                    https_only: true,
+                    no_api_key_env: true,
+                    ..
+                }
+            }
+        }
+    ));
+
     let fallbacks = Cli::try_parse_from([
         "nemo",
         "config",
@@ -1779,7 +1957,7 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         remove_all_credentials.command,
         super::Command::Config {
             command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::RemoveAllCredentials
+                command: super::ProviderConfigCommand::RemoveAllCredentials { dry_run: false }
             }
         }
     ));

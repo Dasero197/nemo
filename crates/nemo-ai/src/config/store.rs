@@ -159,7 +159,11 @@ impl AiConfigStore {
         self.save(&config)?;
 
         let prepared = bindings.clone();
-        let cleanup = bindings.delete_pending(&*self.secrets, &live, &marked);
+        let mut cleanup = bindings.delete_pending(&*self.secrets, &live, &marked);
+        cleanup.left = bindings.vacate(
+            &*self.secrets,
+            &super::bindings::vacated_slots(&before.providers, &config.providers),
+        );
         if bindings != prepared {
             bindings.save(&bindings_path)?;
         }

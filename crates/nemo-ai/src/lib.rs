@@ -35,8 +35,9 @@ pub use cancellation::AiCancellation;
 pub use capability::AiCapability;
 pub use checkpoints::{AiCheckpoint, AiCheckpointStore, fingerprint};
 pub use config::{
-    AiConfig, AiConfigStore, CredentialCleanup, KeptKey, KeySlotOwner, KeyTarget, Rebinding,
-    RemovedKey, StoredCredentialResolver,
+    AiConfig, AiConfigStore, CredentialCleanup, DetachKey, DetachedCredential, FormerOwnKey,
+    KeptKey, KeyInventory, KeySlotOwner, KeyTarget, LedgerReport, LeftKey, Rebinding, RemovedKey,
+    StoredCredentialResolver, StoredKey, StoredKeyOrigin, StoredKeyState,
 };
 pub use engine::{
     AiEngine, AiEngineParts, AiOperationRequest, AiProfileAdjustment, AiProfileSelection,

@@ -2406,6 +2406,7 @@ dependencies = [
  "fs2",
  "hex",
  "keyring",
+ "keyring-core",
  "nemo-config",
  "nemo-fs",
  "nemo-redact",

@@ -17,15 +17,43 @@ pub(crate) fn remove_provider(
     store: &AiConfigStore,
     json: bool,
     id: String,
+    with_credential: bool,
 ) -> Result<()> {
-    let cleared = update_provider_registry(store, registry, |registry| {
+    let (cleared, mut cleanup) = update_provider_registry_reporting(store, registry, |registry| {
         let cleared = registry.default_capabilities_of(&id);
         registry.remove(&id)?;
         Ok(cleared)
     })?;
+    // Le profil est déjà retiré : un trousseau qui refuse est signalé, sans
+    // faire croire que le retrait a échoué.
+    let (credential_removed, keyring_error) = if with_credential {
+        let slot = format!("provider:{id}");
+        cleanup.left.retain(|key| key.slot != slot);
+        match store.delete_profile_credential(&id) {
+            Ok(removed) => (removed, None),
+            Err(error) => (false, Some(error.to_string())),
+        }
+    } else {
+        (false, None)
+    };
+    report_credential_cleanup(&cleanup);
+    if let Some(error) = keyring_error.as_deref() {
+        crate::nemo_eprintln!(
+            "Avertissement : la clé du profil `{id}` n'a pas été retirée du trousseau ({error}) ; `{}` la retire.",
+            hints::profile_remove_credential(&id)
+        );
+    }
     emit(
         json,
-        &serde_json::json!({"status":"removed", "id":id, "cleared_defaults":cleared, "registry":registry}),
+        &serde_json::json!({
+            "status": "removed",
+            "id": id,
+            "cleared_defaults": cleared,
+            "credential_removed": credential_removed,
+            "keyring_error": keyring_error,
+            "credential_cleanup": cleanup,
+            "registry": registry,
+        }),
     )?;
     Ok(())
 }
@@ -213,4 +241,42 @@ pub(crate) fn parse_capability(value: &str) -> Result<AiCapability> {
                 "capacité `{value}` inconnue ; valeurs admises : text_generation, decision, transcription, embeddings"
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sans --with-credential, la clé d'un profil retiré reste ; avec, elle part.
+    #[test]
+    fn removing_a_profile_keeps_its_key_unless_asked() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = provider_config_store_in(directory.path());
+        let secrets = test_secret_store(directory.path());
+        let mut registry = ProviderRegistry::default();
+        update_provider_registry(&store, &mut registry, |registry| {
+            for id in ["kept", "dropped"] {
+                registry.upsert(ProviderProfile::new(
+                    id.to_owned(),
+                    ProviderKind::Gemini,
+                    "m".to_owned(),
+                ))?;
+            }
+            Ok(())
+        })?;
+        store.store_profile_credential("kept", "kept-key")?;
+        store.store_profile_credential("dropped", "dropped-key")?;
+
+        remove_provider(&mut registry, &store, true, "kept".to_owned(), false)?;
+        remove_provider(&mut registry, &store, true, "dropped".to_owned(), true)?;
+        assert!(registry.providers.is_empty());
+        assert_eq!(secrets.secret("provider:kept").as_deref(), Some("kept-key"));
+        assert_eq!(secrets.secret("provider:dropped"), None);
+        let orphans = store.ledger_report()?.orphans;
+        assert_eq!(
+            orphans.iter().map(|key| key.slot.as_str()).collect::<Vec<_>>(),
+            ["provider:kept"]
+        );
+        Ok(())
+    }
 }

@@ -416,22 +416,32 @@ pub(crate) enum ProviderDefaultsCommand {
 pub(crate) enum ProviderConnectionCommand {
     /// Liste les connexions, l'état de leur clé et les profils qui les utilisent.
     List,
-    /// Ajoute ou met à jour une connexion ; ses profils reprennent sa nouvelle adresse.
+    /// Ajoute ou met à jour une connexion ; ses profils reprennent sa nouvelle adresse,
+    /// après confirmation (ou --yes) quand elle change.
     Add {
         /// Identifiant local stable (par exemple google ou ollama-local).
         id: String,
         /// Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp.
         #[arg(long, value_parser = super::values::provider_kind())]
         kind: String,
-        /// URL racine ; obligatoire pour openai-compatible, sinon l'URL du type.
+        /// URL racine ; obligatoire pour openai-compatible, sinon l'URL du type. Omise, celle
+        /// de la connexion existante de même type.
         #[arg(long)]
         base_url: Option<String>,
-        /// Autorise HTTP non chiffré pour cet endpoint distant de confiance.
-        #[arg(long, visible_alias = "force-http")]
+        /// Autorise HTTP non chiffré pour cet endpoint distant de confiance. Omise,
+        /// l'autorisation de la connexion existante reste tant que son adresse ne change pas.
+        #[arg(long, visible_alias = "force-http", conflicts_with = "https_only")]
         allow_insecure_http: bool,
-        /// Nom de variable d'environnement contenant la clé API, jamais la clé elle-même.
+        /// Retire l'autorisation HTTP non chiffré de la connexion : HTTPS redevient obligatoire.
         #[arg(long)]
+        https_only: bool,
+        /// Nom de variable d'environnement contenant la clé API, jamais la clé elle-même. Omise,
+        /// celle de la connexion existante reste tant que son adresse ne change pas.
+        #[arg(long, conflicts_with = "no_api_key_env")]
         api_key_env: Option<String>,
+        /// Retire la variable d'environnement de la connexion : seule la clé du trousseau sert.
+        #[arg(long)]
+        no_api_key_env: bool,
     },
     /// Supprime une connexion qu'aucun profil n'utilise, avec sa clé du trousseau.
     Remove {
@@ -464,12 +474,26 @@ pub(crate) enum ProviderConnectionCommand {
         #[arg(required = true)]
         profiles: Vec<String>,
     },
-    /// Détache des profils de leur connexion ; chacun reprend une clé propre.
+    /// Détache des profils de leur connexion ; chacun garde son adresse et une clé propre
+    /// valable pour elle.
     Detach {
         /// Profils à détacher
         #[arg(required = true)]
         profiles: Vec<String>,
+        /// Clé que garde chaque profil quand la sienne et celle de la connexion valent et
+        /// diffèrent ; sans elle, la question est posée, ou la commande s'arrête hors terminal.
+        #[arg(long, value_enum)]
+        key: Option<DetachKeyChoice>,
     },
+}
+
+/// Clé gardée par un profil détaché.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum DetachKeyChoice {
+    /// Sa clé propre, liée à l'adresse qu'il garde même si elle a été saisie pour une autre
+    Own,
+    /// La clé de la connexion, recopiée dans son entrée propre
+    Connection,
 }
 
 /// Fournisseur à interroger : une connexion, un profil, ou un type et son adresse.
@@ -522,17 +546,35 @@ pub(crate) enum ProviderConfigCommand {
         model: String,
         /// Connexion partagée dont le profil reprend l'adresse et la clé
         /// (voir `nemo config providers connections`).
-        #[arg(long, conflicts_with_all = ["base_url", "allow_insecure_http", "api_key_env"])]
+        #[arg(
+            long,
+            conflicts_with_all = [
+                "base_url",
+                "allow_insecure_http",
+                "https_only",
+                "api_key_env",
+                "no_api_key_env",
+            ]
+        )]
         connection: Option<String>,
         /// URL racine facultative ; utile pour les API compatibles OpenAI et les serveurs locaux.
+        /// Omise, celle du profil existant de même type.
         #[arg(long)]
         base_url: Option<String>,
-        /// Autorise HTTP non chiffré pour cet endpoint distant de confiance.
-        #[arg(long, visible_alias = "force-http")]
+        /// Autorise HTTP non chiffré pour cet endpoint distant de confiance. Omise, l'autorisation
+        /// du profil existant reste tant que son type et son adresse ne changent pas.
+        #[arg(long, visible_alias = "force-http", conflicts_with = "https_only")]
         allow_insecure_http: bool,
-        /// Nom de variable d'environnement contenant la clé API, jamais la clé elle-même.
+        /// Retire l'autorisation HTTP non chiffré du profil existant : HTTPS redevient obligatoire.
         #[arg(long)]
+        https_only: bool,
+        /// Nom de variable d'environnement contenant la clé API, jamais la clé elle-même. Omise,
+        /// celle du profil existant reste tant que son type et son adresse ne changent pas.
+        #[arg(long, conflicts_with = "no_api_key_env")]
         api_key_env: Option<String>,
+        /// Retire la variable d'environnement du profil existant : seule la clé du trousseau sert.
+        #[arg(long)]
+        no_api_key_env: bool,
         /// Délai maximal en secondes (1 à 600) ; sans elle, celui du profil existant,
         /// sinon le défaut de Nemo.
         #[arg(long)]
@@ -555,10 +597,14 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long)]
         default: bool,
     },
-    /// Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés.
+    /// Supprime un profil ; sa clé reste dans le trousseau, et la commande le signale,
+    /// sauf avec --with-credential.
     Remove {
         /// Identifiant du profil fournisseur
         id: String,
+        /// Retire aussi la clé propre du profil du trousseau.
+        #[arg(long)]
+        with_credential: bool,
     },
     /// Liste les modèles visibles avec une clé et ce que le fournisseur en publie
     /// (contexte, sortie, capacités), sans rien générer ni consommer de quota.
@@ -856,6 +902,11 @@ pub(crate) enum ProviderConfigCommand {
         /// Identifiant du profil fournisseur
         id: String,
     },
-    /// Supprime les identifiants de tous les profils configurés du trousseau système.
-    RemoveAllCredentials,
+    /// Supprime du trousseau toutes les clés de Nemo (profils, connexions, clés restées
+    /// sans propriétaire), après un aperçu et une confirmation (--yes hors terminal).
+    RemoveAllCredentials {
+        /// Montre les clés qui seraient retirées, sans rien retirer.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }

@@ -338,6 +338,72 @@
   seules valeurs de l'ancienne cible et les nomme ; les quotas saisis à la main
   restent. Une limite ou un quota saisi à la main n'est plus jamais remplacé
   par un rafraîchissement, même s'il égale la valeur publiée.
+- `providers add` gardait la variable de clé (`--api-key-env`) et
+  l'autorisation HTTP d'un profil même quand la commande changeait son type ou
+  son adresse : une variable nommée pour un service suivait vers un autre, et
+  l'autorisation HTTP ne pouvait plus être retirée. Omises, elles restent
+  maintenant tant que type et adresse ne changent pas ; sinon Nemo les retire
+  et le signale. `--https-only` et `--no-api-key-env` les retirent
+  explicitement.
+- `nemo setup --provider` sur un profil existant gardait capacités et limites
+  d'un ancien modèle et remplaçait la variable de clé du profil par celle du
+  type (`GEMINI_API_KEY`…) ; sur un profil rattaché à une connexion, il
+  échouait alors, même pour changer de modèle, sur « diverge de sa connexion ».
+  Il suit maintenant les règles de `providers add` : valeurs de l'ancienne
+  cible remises à zéro et nommées, variable gardée tant que l'adresse ne change
+  pas, clé de l'ancienne adresse retirée du trousseau ; un profil rattaché
+  change de modèle et renvoie vers sa connexion pour changer d'adresse.
+- `connections add` sur une connexion existante remettait à zéro tout ce que
+  la commande ne nommait pas (adresse, variable de clé, autorisation HTTP),
+  contrairement à la documentation. Une option omise garde maintenant sa
+  valeur, avec la même règle que `providers add` pour la variable et
+  l'autorisation HTTP (`--no-api-key-env`, `--https-only` pour les retirer).
+  Quand la connexion change d'adresse et que des profils la suivent, Nemo les
+  nomme et demande confirmation (`--yes` hors terminal) ; la commande proposée
+  pour réadresser une connexion ne recopie plus l'ancienne variable.
+- `connections detach` gardait une clé propre antérieure au rattachement, même
+  saisie pour une autre adresse ou d'adresse inconnue, qui partait alors vers
+  l'adresse de la connexion ; il écrivait aussi le registre avant de traiter
+  la clé, et gardait sans rien dire la clé propre quand celle de la connexion
+  différait. La clé est maintenant préparée avant le détachement : une clé
+  propre ne reste que si elle a été saisie pour l'adresse gardée, sinon celle
+  de la connexion la remplace ; deux clés valables et différentes se
+  départagent par une question, ou `--key own|connection` hors terminal.
+  `connections set-credential --from-profile` recopie la clé qu'envoie
+  vraiment le profil (celle de sa connexion s'il est rattaché).
+- La clé d'un profil ou d'une connexion supprimé restait dans le trousseau sans
+  que rien ne le dise, et celle d'une connexion supprimée ne pouvait plus être
+  retirée. Toute commande qui retire un profil ou une connexion signale
+  maintenant la clé restée et la commande qui la retire ; `providers remove
+  --with-credential` la retire d'emblée ; `connections remove-credential`
+  accepte une connexion déjà supprimée ; `nemo doctor` liste, sans ouvrir le
+  trousseau, les clés restées sans propriétaire et celles qui attendent d'être
+  retirées.
+- `remove-all-credentials` supprimait sans aperçu ni confirmation, ne voyait
+  que les profils du registre et taisait la cause d'un échec. Il liste
+  maintenant toutes les clés de Nemo avec leur état (y compris celles restées
+  sans propriétaire et, sous Linux et macOS, celles d'anciennes versions
+  trouvées dans le trousseau), demande confirmation (`--yes` hors terminal),
+  accepte `--dry-run`, continue après un échec et nomme chaque clé non
+  retirée avec sa cause. Sans aucun service de secrets, il réussit sans rien
+  retirer. Les scripts de désinstallation passent `--yes --no-interactive`.
+- Les désinstalleurs ne retiraient les clés du trousseau que si l'ancien
+  registre `providers.toml` existait : sur toute installation récente
+  (registre sous `ai/`), les clés restaient dans le trousseau et plus rien ne
+  pouvait les retirer une fois Nemo supprimé. Ils les retirent maintenant dès
+  qu'un registre ou les liaisons des clés existent, les listent avant de
+  continuer, les montrent aussi en `--dry-run`, et s'arrêtent sans rien
+  supprimer si le retrait échoue. `--keep-credentials` (`-KeepCredentials`
+  sous Windows) les laisse dans le trousseau et le dit à la fin. Le binaire
+  appelé ne lit plus l'entrée standard, qui est le script sous `curl … | bash`.
+- Les désinstalleurs laissaient le dossier `ai` des données de Nemo (suivi
+  d'usage, état des exécutions) sur toutes les plateformes et, sous macOS où
+  configuration et données partagent un dossier, le registre `ai/`, les jeux
+  de transcription, l'état de l'accueil, le verrou de migration ASR et les
+  sauvegardes `defaults.toml.*.bak`. Ils les retirent maintenant, sans jamais
+  toucher au dossier `ai` d'un dossier de données qui est lui-même un vault.
+  Le test du désinstalleur Unix vérifie les dispositions Linux et macOS sur
+  tout hôte.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

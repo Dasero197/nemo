@@ -1317,17 +1317,30 @@ fn provider_connections_share_a_target_and_keep_old_registries_readable() -> Res
     assert_eq!(listed["connections"][0]["connection"]["id"], "local");
     assert_eq!(listed["connections"][0]["profiles"], serde_json::json!(["solo", "qwen"]));
 
-    let moved = nemo(&[
-        "config",
-        "providers",
-        "connections",
-        "add",
-        "local",
-        "--kind",
-        "ollama",
-        "--base-url",
-        "http://127.0.0.1:11600",
-    ])?;
+    // Les profils suivent la nouvelle adresse : sans session interactive, il faut --yes.
+    let readdress = |yes: bool| {
+        let mut args = if yes { vec!["--yes"] } else { Vec::new() };
+        args.extend([
+            "config",
+            "providers",
+            "connections",
+            "add",
+            "local",
+            "--kind",
+            "ollama",
+            "--base-url",
+            "http://127.0.0.1:11600",
+        ]);
+        nemo(&args)
+    };
+    let refused = readdress(false).err().context("--yes aurait dû être exigé")?.to_string();
+    assert!(
+        refused.contains("confirmation requise")
+            && refused.contains("les profils `solo`, `qwen` la suivent"),
+        "{refused}"
+    );
+    assert!(fs::read_to_string(&providers_file)?.contains("http://127.0.0.1:11500"));
+    let moved = readdress(true)?;
     assert_eq!(moved["retargeted_profiles"], serde_json::json!(["solo", "qwen"]));
     let providers = nemo(&["config", "providers", "list"])?;
     for profile in providers["providers"].as_array().context("profils absents")? {
@@ -1344,6 +1357,79 @@ fn provider_connections_share_a_target_and_keep_old_registries_readable() -> Res
     let registry = fs::read_to_string(&providers_file)?;
     assert!(registry.contains("schema_version = 4"), "sans connexion, le registre revient en v4");
     assert!(registry.contains("http://127.0.0.1:11600"), "un profil détaché garde son adresse");
+    Ok(())
+}
+
+/// `connections add` sur une connexion existante garde ce qu'il ne nomme pas ;
+/// variable de clé et autorisation HTTP ne suivent pas vers une autre adresse.
+#[test]
+fn connections_add_keeps_omitted_fields_until_the_address_changes() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let add = |extra: &[&str]| {
+        let mut args = vec![
+            "config",
+            "providers",
+            "connections",
+            "add",
+            "relay",
+            "--kind",
+            "openai-compatible",
+        ];
+        args.extend_from_slice(extra);
+        run_nemo(&vault, &config_home, string_args(&args))
+    };
+
+    add(&[
+        "--base-url",
+        "http://relay.home.arpa/v1",
+        "--allow-insecure-http",
+        "--api-key-env",
+        "RELAY_KEY",
+    ])?;
+    let same = add(&[])?;
+    assert_eq!(same["connection"]["base_url"], "http://relay.home.arpa/v1", "{same}");
+    assert_eq!(same["connection"]["credential_env"], "RELAY_KEY", "{same}");
+    assert_eq!(same["connection"]["allow_insecure_http"], true, "{same}");
+    assert_eq!(same["dropped_target_settings"], Value::Null, "{same}");
+
+    // Aucun profil ne la suit : pas de confirmation, mais rien n'est emporté.
+    let moved = add(&["--base-url", "https://relay.example/v1"])?;
+    assert_eq!(moved["connection"]["credential_env"], Value::Null, "{moved}");
+    assert_ne!(moved["connection"]["allow_insecure_http"], true, "{moved}");
+    assert_eq!(moved["dropped_target_settings"]["credential_env"], "RELAY_KEY", "{moved}");
+
+    add(&["--api-key-env", "RELAY_KEY", "--allow-insecure-http"])?;
+    let strict = add(&["--no-api-key-env", "--https-only"])?;
+    assert_eq!(strict["connection"]["base_url"], "https://relay.example/v1", "{strict}");
+    assert_eq!(strict["connection"]["credential_env"], Value::Null, "{strict}");
+    assert_ne!(strict["connection"]["allow_insecure_http"], true, "{strict}");
+    Ok(())
+}
+
+/// Sans aucun service de secrets (bus D-Bus introuvable), `remove-all-credentials`
+/// n'a rien à retirer : il le dit et réussit, ce qui laisse la désinstallation
+/// d'un serveur sans trousseau aller au bout.
+#[cfg(target_os = "linux")]
+#[test]
+fn remove_all_credentials_without_a_keyring_has_nothing_to_remove() -> Result<()> {
+    let config_home = tempfile::tempdir()?;
+    let add = run_nemo_raw(
+        config_home.path(),
+        &["config", "providers", "add", "cloud", "--kind", "openai", "--model", "m"],
+    )?;
+    assert!(add.status.success(), "{}", String::from_utf8_lossy(&add.stderr));
+    for args in [
+        &["--json", "config", "providers", "remove-all-credentials", "--dry-run"][..],
+        &["--json", "--no-interactive", "config", "providers", "remove-all-credentials"][..],
+    ] {
+        let output = run_nemo_raw(config_home.path(), args)?;
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let envelope: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(envelope["data"]["status"], "keyring_unavailable", "{envelope}");
+        assert_eq!(envelope["data"]["removed"], serde_json::json!([]), "{envelope}");
+    }
     Ok(())
 }
 
@@ -1877,6 +1963,79 @@ refreshed_at = "2026-12-01T00:00:00Z"
         "gpt-b",
     ])?;
     assert_eq!(other_kind["registry"]["providers"][0]["timeout_seconds"], 300, "{other_kind}");
+    Ok(())
+}
+
+/// Variable de clé et autorisation HTTP restent tant que l'adresse ne change
+/// pas, ne suivent jamais vers une autre et se retirent par option explicite.
+#[test]
+fn provider_add_keeps_key_variable_and_http_trust_only_for_the_same_address() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let add = |extra: &[&str]| {
+        let mut args = vec![
+            "config",
+            "providers",
+            "add",
+            "local",
+            "--kind",
+            "openai-compatible",
+            "--model",
+            "m",
+        ];
+        args.extend_from_slice(extra);
+        run_nemo(&vault, &config_home, string_args(&args))
+    };
+
+    add(&[
+        "--base-url",
+        "http://llm.home.arpa/v1",
+        "--allow-insecure-http",
+        "--api-key-env",
+        "LLM_KEY",
+    ])?;
+    let same = add(&[])?;
+    let profile = &same["registry"]["providers"][0];
+    assert_eq!(profile["credential_env"], "LLM_KEY", "{profile}");
+    assert_eq!(profile["allow_insecure_http"], true, "{profile}");
+    assert_eq!(same["dropped_target_settings"], Value::Null, "{same}");
+
+    let moved = add(&["--base-url", "https://llm.example/v1"])?;
+    let profile = &moved["registry"]["providers"][0];
+    assert_eq!(profile["credential_env"], Value::Null, "{profile}");
+    assert_ne!(profile["allow_insecure_http"], true, "{profile}");
+    let dropped = &moved["dropped_target_settings"];
+    assert_eq!(dropped["credential_env"], "LLM_KEY", "{moved}");
+    assert_eq!(dropped["allow_insecure_http"], true, "{moved}");
+
+    // Même adresse : les options explicites retirent variable et autorisation.
+    add(&["--api-key-env", "LLM_KEY", "--allow-insecure-http"])?;
+    let strict = add(&["--no-api-key-env", "--https-only"])?;
+    let profile = &strict["registry"]["providers"][0];
+    assert_eq!(profile["credential_env"], Value::Null, "{profile}");
+    assert_ne!(profile["allow_insecure_http"], true, "{profile}");
+    assert_eq!(strict["dropped_target_settings"], Value::Null, "{strict}");
+
+    // Revenir vers HTTP distant redemande une autorisation explicite.
+    let back = run_nemo_raw(
+        &config_home,
+        &[
+            "config",
+            "providers",
+            "add",
+            "local",
+            "--kind",
+            "openai-compatible",
+            "--model",
+            "m",
+            "--base-url",
+            "http://llm.home.arpa/v1",
+        ],
+    )?;
+    assert_eq!(back.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&back.stderr);
+    assert!(stderr.contains("--allow-insecure-http"), "{stderr}");
     Ok(())
 }
 

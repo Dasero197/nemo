@@ -73,6 +73,11 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, account: &str, secret: &str) -> Result<(), SecretStoreError>;
     /// Retire le secret du compte ; `false` s'il n'en avait pas.
     fn delete(&self, account: &str) -> Result<bool, SecretStoreError>;
+    /// Comptes de Nemo présents dans le coffre, s'il sait les énumérer ; `None`
+    /// sinon. Ils peuvent venir d'une version sans registre des liaisons.
+    fn list_accounts(&self) -> Result<Option<Vec<String>>, SecretStoreError> {
+        Ok(None)
+    }
 }
 
 const KEYRING_SERVICE: &str = "nemo";
@@ -108,6 +113,29 @@ impl SecretStore for KeyringSecretStore {
             Err(keyring::Error::NoEntry) => Ok(false),
             Err(error) => Err(keyring_failure(account, &error)),
         }
+    }
+
+    /// Secret Service et trousseau macOS cherchent par service. Le gestionnaire
+    /// d'identifiants Windows ne cherche que par motif de nom, dont le format
+    /// n'est pas vérifié ici : il n'énumère rien.
+    #[cfg(not(target_os = "windows"))]
+    fn list_accounts(&self) -> Result<Option<Vec<String>>, SecretStoreError> {
+        const ALL: &str = "*";
+        if let Err(error) = keyring::Entry::store_status() {
+            return Err(keyring_failure(ALL, error));
+        }
+        let spec = std::collections::HashMap::from([("service", KEYRING_SERVICE)]);
+        let entries =
+            keyring_core::Entry::search(&spec).map_err(|error| keyring_failure(ALL, &error))?;
+        let mut accounts: Vec<String> = entries
+            .iter()
+            .filter_map(keyring_core::Entry::get_specifiers)
+            .filter(|(service, _)| service == KEYRING_SERVICE)
+            .map(|(_, account)| account)
+            .collect();
+        accounts.sort();
+        accounts.dedup();
+        Ok(Some(accounts))
     }
 }
 
@@ -267,6 +295,10 @@ impl SecretStore for MemorySecretStore {
     fn delete(&self, account: &str) -> Result<bool, SecretStoreError> {
         self.check(account)?;
         Ok(lock(&self.secrets).remove(account).is_some())
+    }
+
+    fn list_accounts(&self) -> Result<Option<Vec<String>>, SecretStoreError> {
+        Ok(Some(self.accounts()))
     }
 }
 

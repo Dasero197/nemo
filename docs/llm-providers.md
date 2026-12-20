@@ -71,8 +71,8 @@ configure un fournisseur pas à pas, avec les commandes ci-dessous ; hors mode
 interactif, ou pour la mise à jour ultérieure, utilise-les directement :
 
 ```bash
-nemo config providers add <id> --kind <type> --model <model-id> [--base-url <url>] [--allow-insecure-http] \
-  [--api-key-env <ENV_NAME>] [--timeout-seconds <s>] [--temperature <t>] \
+nemo config providers add <id> --kind <type> --model <model-id> [--base-url <url>] [--allow-insecure-http | --https-only] \
+  [--api-key-env <ENV_NAME> | --no-api-key-env] [--timeout-seconds <s>] [--temperature <t>] \
   [--max-context-tokens <tokens>] [--max-supported-output-tokens <tokens>] [--default]
 nemo config providers list
 nemo config providers inspect <id>
@@ -173,7 +173,9 @@ chaîne écarté faute d'identifiant).
 
 ### Transport HTTP
 
-Par défaut, les endpoints distants doivent utiliser HTTPS ; HTTP reste accepté sans option pour les hôtes loopback (`localhost`, `127.0.0.1`, `::1`). Pour un endpoint HTTP supplémentaire explicitement considéré comme fiable (par exemple un reverse proxy sur un réseau local maîtrisé), ajoute `--allow-insecure-http` à `providers add` (alias `--force-http`). Cette dérogation est enregistrée dans le profil (`ai/providers.toml`) sous `allow_insecure_http` et n'affecte aucun autre fournisseur. Elle ne doit être utilisée que sur un réseau de confiance : **HTTP ne chiffre ni les prompts et réponses, ni les en-têtes d'authentification contenant la clé API**. Un reverse proxy ne chiffre pas le tronçon client→proxy lorsqu'il est appelé en HTTP. Préfère HTTPS avec un certificat reconnu dès que possible. Pour revenir au comportement strict, recrée/met à jour le profil sans `--allow-insecure-http` (son endpoint doit alors être HTTPS ou loopback).
+Par défaut, les endpoints distants doivent utiliser HTTPS ; HTTP reste accepté sans option pour les hôtes loopback (`localhost`, `127.0.0.1`, `::1`). Pour un endpoint HTTP supplémentaire explicitement considéré comme fiable (par exemple un reverse proxy sur un réseau local maîtrisé), ajoute `--allow-insecure-http` à `providers add` (alias `--force-http`). Cette dérogation est enregistrée dans le profil (`ai/providers.toml`) sous `allow_insecure_http` et n'affecte aucun autre fournisseur. Elle ne doit être utilisée que sur un réseau de confiance : **HTTP ne chiffre ni les prompts et réponses, ni les en-têtes d'authentification contenant la clé API**. Un reverse proxy ne chiffre pas le tronçon client→proxy lorsqu'il est appelé en HTTP. Préfère HTTPS avec un certificat reconnu dès que possible. Pour revenir au comportement strict, mets à jour le profil avec `--https-only` (son endpoint doit alors être HTTPS ou loopback).
+
+Une mise à jour qui omet `--allow-insecure-http` ou `--api-key-env` garde l'autorisation HTTP et la variable de clé du profil tant que son type et son adresse effective ne changent pas. Accordées à un service, elles ne suivent jamais vers une autre adresse : si la commande change le type ou l'adresse, Nemo les retire, le signale (champ `dropped_target_settings` en JSON) et il faut les redonner pour la nouvelle cible. `--https-only` et `--no-api-key-env` les retirent explicitement, sans changer d'adresse.
 
 Les redirections HTTP sont désactivées pour empêcher le transfert accidentel d'une clé vers un autre hôte. Les corps de réponse sont bornés ; les corps d'erreur ne sont pas recopiés dans les erreurs Nemo afin de ne pas exposer d'éventuels secrets renvoyés par un gateway.
 
@@ -187,7 +189,7 @@ nemo config providers set-credential <profile-id>
 nemo config providers credential-status <profile-id>
 ```
 
-Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le **nom** d'une variable d'environnement, jamais la valeur du secret. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable en repli. `set-credential` saisit le secret de façon masquée, demande une confirmation, l'enregistre puis vérifie sa relecture ; `credential-status` diagnostique la source disponible sans révéler la valeur. `remove-credential` supprime le secret d'un profil, `remove-all-credentials` ceux de tous les profils ; `rebind-credential` garde une clé pour la nouvelle adresse de son profil (voir plus bas) ; `providers remove` ne supprime pas l'identifiant conservé dans le trousseau. La clé n'est chargée en mémoire que pour les appels.
+Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le **nom** d'une variable d'environnement, jamais la valeur du secret. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable en repli. `set-credential` saisit le secret de façon masquée, demande une confirmation, l'enregistre puis vérifie sa relecture ; `credential-status` diagnostique la source disponible sans révéler la valeur. `remove-credential` supprime le secret d'un profil, `remove-all-credentials` toutes les clés de Nemo, après un aperçu (voir plus bas) ; `rebind-credential` garde une clé pour la nouvelle adresse de son profil (voir plus bas) ; `providers remove` garde la clé du profil dans le trousseau et le signale (`--with-credential` la retire aussi). `remove-credential`, pour un profil comme pour une connexion, retire aussi la clé laissée par un profil ou une connexion déjà supprimé, et `nemo doctor` liste ces clés restées sans propriétaire, sans ouvrir le trousseau. La clé n'est chargée en mémoire que pour les appels.
 
 Sans trousseau joignable (session SSH, WSL, conteneur, serveur sans service de secrets), `credential-status`, `doctor`, `models`, `test`, `refresh` et l'aide affichée après l'échec d'une commande IA en donnent la cause et proposent la variable d'environnement qui le remplace, avec la commande qui la déclare ; `set-credential` le signale avant de demander la clé. Un profil dont la clé est illisible est écarté comme un profil sans clé : ses profils de repli servent encore. En JSON, `keyring_failure` classe la panne : `unavailable` (aucun service ne répond), `locked` (verrouillé ou accès refusé), `ambiguous` (entrées en double), `corrupt`, `invalid` ou `other`.
 
@@ -207,11 +209,11 @@ nemo config providers connections list                         # clé, adresse, 
 
 | Commande | Effet |
 |---|---|
-| `connections add <id> --kind <type> [--base-url] [--api-key-env]` | crée ou met à jour la connexion ; ses profils suivent la nouvelle adresse. Son type ne change plus tant qu'un profil l'utilise. |
-| `connections set-credential <id> [--from-profile <profil>]` | enregistre la clé (saisie masquée), ou reprend celle déjà enregistrée pour un profil qui vise la même adresse, sans la ressaisir |
+| `connections add <id> --kind <type> [--base-url] [--api-key-env \| --no-api-key-env] [--allow-insecure-http \| --https-only]` | crée ou met à jour la connexion ; une option omise garde sa valeur, sauf variable de clé et autorisation HTTP, qui ne suivent pas vers une autre adresse. Ses profils suivent la nouvelle adresse, après confirmation (`--yes` hors terminal) : ils perdent les valeurs de l'ancienne cible. Son type ne change plus tant qu'un profil l'utilise. |
+| `connections set-credential <id> [--from-profile <profil>]` | enregistre la clé (saisie masquée), ou reprend celle qu'envoie un profil qui vise la même adresse (celle de sa connexion s'il est rattaché), sans la ressaisir |
 | `connections attach <id> <profil>…` | rattache des profils existants du même type |
-| `connections detach <profil>…` | détache des profils ; chacun garde l'adresse et reçoit une copie de la clé s'il n'en a pas |
-| `connections remove-credential <id>` | retire la clé du trousseau |
+| `connections detach <profil>… [--key own\|connection]` | détache des profils ; chacun garde l'adresse et reçoit la clé de la connexion. Une clé propre saisie pour cette adresse reste ; une clé propre saisie pour une autre, ou d'adresse inconnue, est remplacée (ou retirée si la connexion n'en a pas). Si sa clé propre et celle de la connexion valent toutes deux et diffèrent, Nemo demande laquelle garder ; hors terminal, `--key` est requis. |
+| `connections remove-credential <id>` | retire la clé du trousseau, y compris celle d'une connexion déjà supprimée |
 | `connections rebind-credential <id>` | garde la clé enregistrée pour l'adresse actuelle de la connexion, après confirmation |
 | `connections remove <id>` | supprime une connexion inutilisée et sa clé |
 
@@ -219,9 +221,16 @@ Une connexion `openai-compatible` exige `--base-url`. Un serveur local (Ollama,
 llama.cpp) n'a souvent qu'une adresse et pas de clé. Pour un profil rattaché,
 `set-credential` et `remove-credential` refusent d'agir et nomment la commande
 de la connexion : modifier la clé par un seul profil la changerait pour tous.
-`remove-all-credentials` retire aussi les clés des connexions. Dans le
-trousseau, la clé d'une connexion vit sous `connection:<id>`, celle d'un profil
-sous `provider:<id>` : les deux ne se confondent jamais.
+`remove-all-credentials` retire toutes les clés de Nemo : celles des profils et
+des connexions, celles restées après un retrait et, sous Linux et macOS, celles
+d'anciennes versions trouvées dans le trousseau (le gestionnaire d'identifiants
+Windows n'est pas parcouru). Il les liste d'abord, avec leur état, et ne retire
+rien sans accord : `--yes` hors terminal, `--dry-run` pour seulement les voir.
+Un échec sur une clé n'arrête pas les autres, mais la commande échoue et nomme
+la clé. Sans aucun service de secrets, il n'y a rien à retirer : la commande le
+dit et réussit. Dans le trousseau, la clé d'une connexion vit sous
+`connection:<id>`, celle d'un profil sous `provider:<id>` : les deux ne se
+confondent jamais.
 
 Rien ne change pour un profil sans connexion. Pour regrouper des profils qui
 ont déjà chacun la même clé :
@@ -286,7 +295,12 @@ chaque étape affiche celle qui fait la même chose à la main.
    et `providers set-runtime --rpm/--tpm/--rpd` les enregistre.
 
 Hors terminal, ou avec `nemo setup --provider …`, `setup` ne contacte aucun
-fournisseur : la disponibilité est constatée au premier appel explicite.
+fournisseur : la disponibilité est constatée au premier appel explicite. Sur un
+profil existant, `setup --provider` suit les règles de `providers add` : il garde
+la variable de clé du profil tant que son adresse ne change pas (la variable
+usuelle du type, `GEMINI_API_KEY` par exemple, ne sert qu'à la création), remet à
+zéro les valeurs propres à l'ancien modèle ou à l'ancienne adresse, et refuse de
+changer l'adresse d'un profil rattaché à une connexion.
 
 ### Découvrir et tester les modèles
 

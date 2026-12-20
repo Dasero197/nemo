@@ -207,19 +207,26 @@ pub(crate) fn credential_cleanup_lines(cleanup: &nemo_ai::CredentialCleanup) -> 
         )
     });
     let kept = cleanup.kept.iter().map(|key| {
-        let remove = match nemo_ai::KeySlotOwner::of_slot(&key.slot) {
-            Some(nemo_ai::KeySlotOwner::Connection(id)) => hints::connection_remove_credential(&id),
-            Some(nemo_ai::KeySlotOwner::Profile(id)) => hints::profile_remove_credential(&id),
-            None => hints::profile_remove_credential(&key.slot),
-        };
         format!(
-            "Avertissement : clé {} non retirée du trousseau ({}) ; saisie pour {}, Nemo ne l'enverra plus ; retire-la avec `{remove}`.",
+            "Avertissement : clé {} non retirée du trousseau ({}) ; saisie pour {}, Nemo ne l'enverra plus ; retire-la avec `{}`.",
             slot_label(&key.slot),
             key.reason,
-            key.base_url
+            key.base_url,
+            super::doctor::remove_command(&key.slot)
         )
     });
-    removed.chain(kept).collect()
+    let left = cleanup.left.iter().map(|key| {
+        let entered = key
+            .base_url
+            .as_deref()
+            .map_or_else(String::new, |url| format!(", saisie pour {url},"));
+        format!(
+            "La clé {}{entered} reste dans le trousseau ; retire-la avec `{}` si elle ne sert plus.",
+            slot_label(&key.slot),
+            super::doctor::remove_command(&key.slot)
+        )
+    });
+    removed.chain(kept).chain(left).collect()
 }
 
 /// « du profil `x` » ou « de la connexion `y` ».
@@ -272,43 +279,174 @@ pub(crate) fn remove_provider_credential(
     Ok(())
 }
 
-/// Retire du trousseau les identifiants de tous les profils et de toutes les connexions.
+/// Retire du trousseau toutes les clés de Nemo : celles du registre, celles que
+/// les liaisons gardent sans propriétaire et, si le trousseau sait les
+/// énumérer, celles d'anciennes versions. Un aperçu les nomme d'abord ; rien
+/// n'est retiré sans accord, `--yes` hors terminal.
 pub(crate) fn remove_all_provider_credentials(
     store: &AiConfigStore,
-    registry: &ProviderRegistry,
-    json: bool,
+    interaction: KeyInteraction,
+    dry_run: bool,
 ) -> Result<()> {
-    let mut removed = 0_usize;
-    let mut removed_connections = Vec::new();
+    let inventory = store.key_inventory()?;
+    let targets: Vec<&nemo_ai::StoredKey> =
+        inventory.keys.iter().filter(|key| key.state != nemo_ai::StoredKeyState::Absent).collect();
+    // Sans aucun service de secrets, Nemo n'a pu y ranger aucune clé : il n'y a
+    // rien à retirer. Un trousseau verrouillé, lui, en garde peut-être.
+    let unavailable = !targets.is_empty()
+        && targets.iter().all(|key| {
+            matches!(
+                key.state,
+                nemo_ai::StoredKeyState::Unreadable {
+                    failure: nemo_ai::SecretStoreFailure::Unavailable,
+                    ..
+                }
+            )
+        });
+    if dry_run || targets.is_empty() || unavailable {
+        let status = if unavailable {
+            "keyring_unavailable"
+        } else if targets.is_empty() {
+            "nothing_to_remove"
+        } else {
+            "preview"
+        };
+        return emit_key_removal(interaction.json, status, &inventory, &[], &[]);
+    }
+    if !interaction.yes {
+        if !crate::cli::interactions::can_ask(interaction.json, interaction.no_interactive) {
+            bail!(
+                "confirmation requise : {} clé(s) seraient retirées du trousseau ; relance avec --yes, ou avec --dry-run pour les voir sans rien retirer",
+                targets.len()
+            );
+        }
+        emit_key_removal(false, "preview", &inventory, &[], &[])?;
+        let question = format!(
+            "Supprimer ces {} clés du trousseau ? Les profils qui les utilisent devront recevoir une nouvelle clé.",
+            targets.len()
+        );
+        if !crate::cli::interactions::prompt_yes_no(&question)? {
+            bail!("aucune clé retirée");
+        }
+    }
+    let mut removed = Vec::new();
     let mut failed = Vec::new();
-    for profile in &registry.providers {
-        match store.delete_profile_credential(&profile.id) {
-            Ok(true) => removed += 1,
-            Ok(false) => {}
-            Err(_) => failed.push(profile.id.clone()),
+    for key in targets {
+        match store.delete_credential_slot(&key.slot) {
+            Ok(_) => removed.push(key.slot.clone()),
+            Err(error) => failed.push((key.slot.clone(), error.to_string())),
         }
     }
-    for connection in &registry.connections {
-        match store.delete_connection_credential(&connection.id) {
-            Ok(true) => removed_connections.push(connection.id.clone()),
-            Ok(false) => {}
-            Err(_) => failed.push(format!("connexion {}", connection.id)),
-        }
-    }
+    emit_key_removal(interaction.json, "credentials_removed", &inventory, &removed, &failed)?;
     if !failed.is_empty() {
-        bail!("impossible de supprimer les identifiants du trousseau pour : {}", failed.join(", "));
+        let failures =
+            failed.iter().map(|(slot, reason)| format!("`{slot}` ({reason})")).collect::<Vec<_>>();
+        bail!("{} clé(s) non retirée(s) du trousseau : {}", failures.len(), failures.join(", "));
     }
-    emit(
-        json,
-        &serde_json::json!({
-            "status": "credentials_removed",
-            "profiles_checked": registry.providers.len(),
-            "credentials_removed": removed,
-            "connections_checked": registry.connections.len(),
-            "connection_credentials_removed": removed_connections,
-        }),
-    )?;
     Ok(())
+}
+
+fn emit_key_removal(
+    json: bool,
+    status: &str,
+    inventory: &nemo_ai::KeyInventory,
+    removed: &[String],
+    failed: &[(String, String)],
+) -> Result<()> {
+    if json {
+        let failed = failed
+            .iter()
+            .map(|(slot, reason)| serde_json::json!({"slot": slot, "reason": reason}))
+            .collect::<Vec<_>>();
+        return emit(
+            true,
+            &serde_json::json!({
+                "status": status,
+                "keys": inventory.keys,
+                "searched": inventory.searched,
+                "search_error": inventory.search_error,
+                "removed": removed,
+                "failed": failed,
+            }),
+        );
+    }
+    let title = match status {
+        "credentials_removed" => format!("{} clé(s) retirée(s) du trousseau", removed.len()),
+        "nothing_to_remove" => "Aucune clé de Nemo dans le trousseau".to_owned(),
+        "keyring_unavailable" => {
+            "Trousseau système indisponible : aucune clé n'a pu y être enregistrée".to_owned()
+        }
+        _ => "Clés de Nemo dans le trousseau".to_owned(),
+    };
+    let mut model = nemo_core::PresentationModel::with_title(title);
+    if status == "keyring_unavailable" {
+        model.add_paragraph(
+            "Aucun service de secrets ne répond : rien n'est retiré. S'il ne répond que par moments, relance la commande quand il répond.",
+        );
+        return emit_presentation(false, &model);
+    }
+    if status != "credentials_removed" {
+        let mut table = nemo_core::PresentationTable::new(["Entrée", "Sert à", "État"])
+            .with_status_columns([2]);
+        for key in &inventory.keys {
+            table.add_row([key.slot.clone(), key_use_label(key), key_state_label(&key.state)]);
+        }
+        if !inventory.keys.is_empty() {
+            model.add_table(table);
+        }
+    }
+    for (slot, reason) in failed {
+        model.add_paragraph(format!("ERREUR `{slot}` non retirée : {reason}"));
+    }
+    if !inventory.searched {
+        model.add_paragraph(match inventory.search_error.as_deref() {
+            Some(error) => format!(
+                "Le trousseau n'a pas pu être parcouru ({error}) : seules les clés connues de Nemo sont listées."
+            ),
+            None => "Ce trousseau ne se parcourt pas : seules les clés connues de Nemo sont listées.".to_owned(),
+        });
+    }
+    if status == "preview" {
+        model.add_paragraph(format!(
+            "`{}` les retire ; les entrées absentes ne sont pas touchées.",
+            hints::remove_all_credentials()
+        ));
+    }
+    emit_presentation(false, &model)
+}
+
+fn key_use_label(key: &nemo_ai::StoredKey) -> String {
+    let owner = nemo_ai::KeySlotOwner::of_slot(&key.slot);
+    match (key.origin, owner) {
+        (nemo_ai::StoredKeyOrigin::InUse, Some(nemo_ai::KeySlotOwner::Connection(id))) => {
+            if key.used_by.is_empty() {
+                format!("connexion `{id}`, sans profil")
+            } else {
+                format!("connexion `{id}` : {}", key.used_by.join(", "))
+            }
+        }
+        (nemo_ai::StoredKeyOrigin::InUse, _) => {
+            format!("profil `{}`", key.used_by.join(", "))
+        }
+        (nemo_ai::StoredKeyOrigin::Unused, Some(nemo_ai::KeySlotOwner::Profile(id))) => {
+            format!("profil `{id}`, rattaché : clé propre inutilisée")
+        }
+        (nemo_ai::StoredKeyOrigin::Orphan, Some(nemo_ai::KeySlotOwner::Connection(_))) => {
+            "connexion supprimée".to_owned()
+        }
+        (nemo_ai::StoredKeyOrigin::Orphan, _) => "profil supprimé".to_owned(),
+        _ => "inconnue du registre (ancienne version)".to_owned(),
+    }
+}
+
+fn key_state_label(state: &nemo_ai::StoredKeyState) -> String {
+    match state {
+        nemo_ai::StoredKeyState::Present => "OK présente".to_owned(),
+        nemo_ai::StoredKeyState::Absent => "absente".to_owned(),
+        nemo_ai::StoredKeyState::Unreadable { reason, .. } => {
+            format!("ERREUR illisible : {reason}")
+        }
+    }
 }
 
 /// Garde la clé propre d'un profil pour son adresse actuelle, après confirmation.
@@ -432,6 +570,10 @@ mod tests {
         profile
     }
 
+    fn cloud_named(id: &str) -> ProviderProfile {
+        ProviderProfile::new(id.to_owned(), ProviderKind::OpenAi, "model".to_owned())
+    }
+
     #[test]
     fn the_cleanup_names_each_key_its_address_and_how_to_remove_it() {
         let cleanup = nemo_ai::CredentialCleanup {
@@ -445,8 +587,25 @@ mod tests {
                 failure: nemo_ai::SecretStoreFailure::Locked,
                 reason: "trousseau verrouillé".to_owned(),
             }],
+            left: vec![
+                nemo_ai::LeftKey {
+                    slot: "provider:old".to_owned(),
+                    base_url: Some(OLD.to_owned()),
+                },
+                nemo_ai::LeftKey { slot: "provider:legacy".to_owned(), base_url: None },
+            ],
         };
         let lines = credential_cleanup_lines(&cleanup);
+        assert_eq!(
+            lines[2],
+            format!(
+                "La clé du profil `old`, saisie pour {OLD}, reste dans le trousseau ; retire-la avec `nemo config providers remove-credential old` si elle ne sert plus."
+            )
+        );
+        assert_eq!(
+            lines[3],
+            "La clé du profil `legacy` reste dans le trousseau ; retire-la avec `nemo config providers remove-credential legacy` si elle ne sert plus."
+        );
         assert_eq!(
             lines[0],
             format!(
@@ -460,6 +619,65 @@ mod tests {
             "{}",
             lines[1]
         );
+    }
+
+    /// Toutes les clés de Nemo, orphelines comprises, partent avec --yes ; sans
+    /// lui et sans terminal, rien n'est retiré ; un échec n'arrête pas les autres.
+    #[test]
+    fn removing_every_key_needs_yes_and_reports_each_failure() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = provider_config_store_in(directory.path());
+        let secrets = test_secret_store(directory.path());
+        let mut registry = ProviderRegistry::default();
+        update_provider_registry(&store, &mut registry, |registry| {
+            for id in ["a", "b", "gone"] {
+                registry.upsert(cloud_named(id))?;
+            }
+            Ok(())
+        })?;
+        for id in ["a", "b", "gone"] {
+            store.store_profile_credential(id, "sk-test")?;
+        }
+        update_provider_registry(&store, &mut registry, |registry| {
+            registry.remove("gone")?;
+            Ok(())
+        })?;
+        nemo_ai::SecretStore::set(secrets.as_ref(), "connection:ancient", "old")?;
+        let scripted = KeyInteraction { json: true, no_interactive: true, yes: false };
+
+        remove_all_provider_credentials(&store, scripted, true)?;
+        let error = remove_all_provider_credentials(&store, scripted, false)
+            .err()
+            .context("--yes aurait dû être exigé")?;
+        assert!(error.to_string().contains("relance avec --yes"), "{error}");
+        assert_eq!(secrets.accounts().len(), 4, "rien n'est retiré sans accord");
+
+        secrets.fail_on_with("provider:b", nemo_ai::SecretStoreFailure::Locked);
+        let confirmed = KeyInteraction { yes: true, ..scripted };
+        let error = remove_all_provider_credentials(&store, confirmed, false)
+            .err()
+            .context("l'échec sur `provider:b` doit faire échouer la commande")?;
+        assert!(error.to_string().contains("`provider:b`"), "{error}");
+        secrets.heal("provider:b");
+        assert_eq!(secrets.accounts(), ["provider:b"], "les autres sont retirées");
+        Ok(())
+    }
+
+    /// Sans aucun service de secrets, il n'y a rien à retirer : ni échec, ni question.
+    #[test]
+    fn without_a_secret_service_there_is_nothing_to_remove() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = provider_config_store_in(directory.path());
+        let secrets = test_secret_store(directory.path());
+        let mut registry = ProviderRegistry::default();
+        update_provider_registry(&store, &mut registry, |registry| {
+            registry.upsert(cloud_named("a"))?;
+            Ok(())
+        })?;
+        secrets.fail_on("provider:a");
+        let scripted = KeyInteraction { json: true, no_interactive: true, yes: false };
+        remove_all_provider_credentials(&store, scripted, false)?;
+        Ok(())
     }
 
     /// Une clé saisie pour l'ancienne adresse ne part vers la nouvelle qu'avec

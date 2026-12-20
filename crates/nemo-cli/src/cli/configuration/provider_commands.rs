@@ -22,7 +22,9 @@ pub(crate) fn run_provider_config(
             connection,
             base_url,
             allow_insecure_http,
+            https_only,
             api_key_env,
+            no_api_key_env,
             timeout_seconds,
             max_context_tokens,
             max_supported_output_tokens,
@@ -38,13 +40,12 @@ pub(crate) fn run_provider_config(
                 .iter()
                 .map(|value| parse_capability(value))
                 .collect::<Result<Vec<_>>>()?;
-            let ((profile_id, target_change), cleanup) = update_provider_registry_reporting(
-                &store,
-                &mut registry,
-                |registry| {
+            let transport =
+                TransportOptions { api_key_env, no_api_key_env, allow_insecure_http, https_only };
+            let ((profile_id, target_change, dropped), cleanup) =
+                update_provider_registry_reporting(&store, &mut registry, |registry| {
                     let existing = registry.get(&id).cloned();
-                    let target_options_given =
-                        base_url.is_some() || api_key_env.is_some() || allow_insecure_http;
+                    let target_options_given = base_url.is_some() || transport.given();
                     let connection = resolve_profile_connection(
                         registry,
                         existing.as_ref(),
@@ -57,14 +58,10 @@ pub(crate) fn run_provider_config(
                         (Some(kind), None) => kind,
                         (None, None) => bail!("--kind est obligatoire sans --connection"),
                     };
-                    // Une option omise garde la valeur du profil existant de même protocole :
+                    // Une adresse omise garde celle du profil existant de même protocole :
                     // mettre à jour le modèle ne doit pas renvoyer la clé vers l'URL par défaut.
                     let same_kind = existing.as_ref().filter(|existing| existing.kind == kind);
                     let base_url = base_url.or_else(|| same_kind.and_then(|e| e.base_url.clone()));
-                    let api_key_env =
-                        api_key_env.or_else(|| same_kind.and_then(|e| e.credential_env.clone()));
-                    let allow_insecure_http =
-                        allow_insecure_http || same_kind.is_some_and(|e| e.allow_insecure_http);
                     if connection.is_none()
                         && kind == ProviderKind::OpenAiCompatible
                         && base_url.is_none()
@@ -77,6 +74,9 @@ pub(crate) fn run_provider_config(
                     // politique d'exécution, tarification et valeurs rafraîchies
                     // restent. Ce qui décrit le modèle n'est remis à zéro que si le
                     // type, l'adresse ou le modèle change.
+                    let previous_transport = existing.as_ref().map(|existing| {
+                        (nemo_ai::KeyTarget::of_profile(existing), Transport::of_profile(existing))
+                    });
                     let (mut profile, previous) = match existing {
                         Some(existing) => {
                             let previous = existing.model_target();
@@ -86,15 +86,26 @@ pub(crate) fn run_provider_config(
                     };
                     profile.kind = kind;
                     profile.model = model;
-                    match &connection {
-                        Some(connection) => connection.apply_to(&mut profile),
+                    let dropped = match &connection {
+                        Some(connection) => {
+                            connection.apply_to(&mut profile);
+                            Transport::default()
+                        }
                         None => {
                             profile.connection = None;
                             profile.base_url = base_url;
-                            profile.allow_insecure_http = allow_insecure_http;
-                            profile.credential_env = api_key_env;
+                            // Variable de clé et autorisation HTTP omises restent tant
+                            // que type et adresse ne changent pas ; nommées pour un
+                            // service, elles ne suivent pas vers une autre adresse.
+                            let (resolved, dropped) = transport.resolve(
+                                previous_transport.as_ref().map(|(target, kept)| (target, kept)),
+                                &nemo_ai::KeyTarget::of_profile(&profile),
+                            );
+                            profile.credential_env = resolved.credential_env;
+                            profile.allow_insecure_http = resolved.allow_insecure_http;
+                            dropped
                         }
-                    }
+                    };
                     let target_change = previous
                         .as_ref()
                         .and_then(|previous| profile.reset_after_target_change(previous));
@@ -134,13 +145,19 @@ pub(crate) fn run_provider_config(
                             registry.set_default_for(capability, &profile_id)?;
                         }
                     }
-                    Ok((profile_id, target_change))
-                },
-            )?;
+                    Ok((profile_id, target_change, dropped))
+                })?;
             // Une clé saisie pour un autre protocole ou une autre adresse ne part
             // jamais vers la nouvelle cible : la transaction l'a retirée.
             report_credential_cleanup(&cleanup);
             report_target_changes(target_change.as_slice());
+            if let Some(profile) = registry.get(&profile_id) {
+                report_dropped_transport(
+                    &format!("Le profil `{profile_id}`"),
+                    profile.effective_base_url(),
+                    &dropped,
+                );
+            }
             let credential_removed = !cleanup.removed.is_empty();
             emit(
                 json,
@@ -150,13 +167,14 @@ pub(crate) fn run_provider_config(
                     "credential_note": credential_removed.then(|| format!("le protocole ou l'adresse a changé : l'identifiant enregistré a été retiré du trousseau ; enregistre celui de la nouvelle cible avec `{}`", crate::cli::hints::profile_set_credential(&profile_id))),
                     "credential_cleanup": cleanup,
                     "target_change": target_change,
+                    "dropped_target_settings": (!dropped.is_empty()).then_some(&dropped),
                     "config": store.path().display().to_string(),
                     "registry": registry,
                 }),
             )?;
         }
-        ProviderConfigCommand::Remove { id } => {
-            remove_provider(&mut registry, &store, json, id)?;
+        ProviderConfigCommand::Remove { id, with_credential } => {
+            remove_provider(&mut registry, &store, json, id, with_credential)?;
         }
         ProviderConfigCommand::Models { target, capability, search } => {
             let resolver = store.credential_resolver();
@@ -653,8 +671,9 @@ pub(crate) fn run_provider_config(
             let interaction = KeyInteraction { json, no_interactive, yes };
             rebind_provider_credential(&store, &registry, interaction, id)?;
         }
-        ProviderConfigCommand::RemoveAllCredentials => {
-            remove_all_provider_credentials(&store, &registry, json)?;
+        ProviderConfigCommand::RemoveAllCredentials { dry_run } => {
+            let interaction = KeyInteraction { json, no_interactive, yes };
+            remove_all_provider_credentials(&store, interaction, dry_run)?;
         }
     }
     Ok(())
@@ -662,7 +681,7 @@ pub(crate) fn run_provider_config(
 
 /// Connexion à appliquer à un profil ajouté ou mis à jour : celle demandée, sinon
 /// celle qu'il utilise déjà, tant qu'aucune option ne la contredit.
-fn resolve_profile_connection(
+pub(crate) fn resolve_profile_connection(
     registry: &ProviderRegistry,
     existing: Option<&ProviderProfile>,
     requested: Option<&str>,
@@ -685,15 +704,15 @@ fn resolve_profile_connection(
     let Some(current) = existing.connection.as_deref() else { return Ok(None) };
     let kind_changes = requested_kind.is_some_and(|kind| kind != existing.kind);
     if target_options_given || kind_changes {
-        // La commande proposée garde les réglages de la connexion : seule l'adresse change.
+        // La commande proposée ne change que l'adresse. Variable de clé et
+        // autorisation HTTP, accordées à l'ancienne, sont à redonner sciemment.
         let connection = registry.connection(current);
         let readdress = crate::cli::hints::connection_add(crate::cli::hints::ConnectionSpec {
             id: current,
             kind: connection.map_or(existing.kind, |connection| connection.kind).as_str(),
             address: crate::cli::hints::ConnectionAddress::Placeholder,
-            allow_insecure_http: connection
-                .is_some_and(|connection| connection.allow_insecure_http),
-            api_key_env: connection.and_then(|connection| connection.credential_env.as_deref()),
+            allow_insecure_http: false,
+            api_key_env: None,
         });
         bail!(
             "le profil `{}` utilise la connexion `{current}` : change son adresse avec `{readdress}`, ou détache-le d'abord avec `{}`",

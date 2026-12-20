@@ -16,9 +16,14 @@ mod keys;
 mod migration;
 mod store;
 
-pub use bindings::{CredentialCleanup, KeptKey, KeySlotOwner, KeyTarget, RemovedKey};
+pub use bindings::{
+    CredentialCleanup, KeptKey, KeySlotOwner, KeyTarget, LedgerReport, LeftKey, RemovedKey,
+};
 pub(crate) use bindings::{connection_slot, provider_slot};
-pub use keys::{Rebinding, StoredCredentialResolver};
+pub use keys::{
+    DetachKey, DetachedCredential, FormerOwnKey, KeyInventory, Rebinding, StoredCredentialResolver,
+    StoredKey, StoredKeyOrigin, StoredKeyState,
+};
 
 const MAX_AI_CONFIG_BYTES: u64 = 1024 * 1024;
 

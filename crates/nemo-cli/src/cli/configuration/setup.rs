@@ -161,14 +161,12 @@ pub(crate) fn run_setup_with_config_directory(
         let parsed = crate::cli::commands::values::parse_provider_kind(kind)?;
         let id = args.provider_id.clone().unwrap_or_else(|| format!("{}-main", parsed.as_str()));
         let model = args.model.clone().context("--model est requis avec --provider")?;
-        let credential_env =
-            args.api_key_env.clone().or_else(|| default_credential_env(parsed).map(str::to_owned));
         Some(SetupProviderOptions {
             id,
             kind: parsed,
             model,
             base_url: args.base_url.clone(),
-            credential_env,
+            credential_env: args.api_key_env.clone(),
         })
     } else if interactive && !args.skip_provider {
         crate::nemo_println!("\nÉtape 2/3 — Fournisseur IA (facultatif)");
@@ -214,10 +212,27 @@ pub(crate) fn run_setup_with_config_directory(
     save_defaults(&defaults_path, &defaults)?;
 
     let mut configured_profile: Option<ProviderProfile> = None;
+    let mut target_change = None;
+    let mut dropped_target_settings = None;
+    let mut credential_cleanup = None;
     if let Some(options) = provider_options {
-        let profile = update_provider_registry(&providers_store, &mut registry, |registry| {
-            configure_setup_provider(registry, options, make_default)
-        })?;
+        let (configured, cleanup) =
+            update_provider_registry_reporting(&providers_store, &mut registry, |registry| {
+                configure_setup_provider(registry, options, make_default)
+            })?;
+        let ConfiguredProvider { profile, target_change: change, dropped } = configured;
+        // Une clé saisie pour l'ancienne adresse ne part jamais vers la nouvelle :
+        // la transaction l'a retirée.
+        report_credential_cleanup(&cleanup);
+        report_target_changes(change.as_slice());
+        report_dropped_transport(
+            &format!("Le profil `{}`", profile.id),
+            profile.effective_base_url(),
+            &dropped,
+        );
+        target_change = change;
+        dropped_target_settings = (!dropped.is_empty()).then_some(dropped);
+        credential_cleanup = (!cleanup.is_empty()).then_some(cleanup);
         if setup_should_offer_credential_prompt(interactive, &profile)
             && prompt_yes_no(&format!(
                 "Saisir et enregistrer le secret du profil `{}` dans le trousseau maintenant ?",
@@ -251,6 +266,9 @@ pub(crate) fn run_setup_with_config_directory(
                 "timezone": app.config().timezone,
                 "database": app.vault().database_path().display().to_string(),
                 "provider": configured_profile,
+                "target_change": target_change,
+                "dropped_target_settings": dropped_target_settings,
+                "credential_cleanup": credential_cleanup,
                 "environment_credential_available": environment_credential_available,
                 "credential_stored_in_keyring": credential_stored_in_keyring,
                 "default_providers": registry.default_providers,
@@ -487,43 +505,84 @@ fn prompt_provider_profile_details(
     Ok(SetupProviderOptions { id, kind, model, base_url, credential_env })
 }
 
+/// Profil écrit par `setup`, et ce que la mise à jour a laissé derrière.
+#[derive(Debug, Clone)]
+pub(crate) struct ConfiguredProvider {
+    pub(crate) profile: ProviderProfile,
+    /// Valeurs de l'ancienne cible remises à zéro, si le modèle ou l'adresse a changé.
+    pub(crate) target_change: Option<nemo_ai::TargetChangeReport>,
+    /// Variable de clé et autorisation HTTP de l'ancienne adresse, non reprises.
+    pub(crate) dropped: Transport,
+}
+
 pub(crate) fn configure_setup_provider(
     registry: &mut ProviderRegistry,
     options: SetupProviderOptions,
     make_default: bool,
-) -> Result<ProviderProfile> {
-    // Un profil existant garde ses réglages (capacités, limites, quotas, contrat) : setup
-    // ne remplace que le modèle et les champs saisis. Changer de type passe par
-    // `nemo config providers add`, qui gère la suppression du secret associé.
-    let profile = match registry.providers.iter().find(|profile| profile.id == options.id) {
-        Some(existing) if existing.kind != options.kind => bail!(
+) -> Result<ConfiguredProvider> {
+    // Un profil existant garde ses réglages : setup ne change que le modèle et les
+    // champs saisis, avec les règles de `providers add`. Changer de type reste
+    // l'affaire de `providers add`.
+    let existing = registry.get(&options.id).cloned();
+    if let Some(existing) = existing.as_ref().filter(|existing| existing.kind != options.kind) {
+        bail!(
             "le profil `{}` existe déjà avec un autre type de fournisseur ; utilise `{}` pour le modifier ou choisis un autre identifiant",
-            options.id,
+            existing.id,
             crate::cli::hints::provider_add(
-                Some(&options.id),
+                Some(&existing.id),
                 crate::cli::hints::ProfileSource::AnyKind,
                 None,
                 false
             )
-        ),
+        );
+    }
+    let transport =
+        TransportOptions { api_key_env: options.credential_env, ..TransportOptions::default() };
+    let connection = resolve_profile_connection(
+        registry,
+        existing.as_ref(),
+        None,
+        Some(options.kind),
+        options.base_url.is_some() || transport.given(),
+    )?;
+    let (mut profile, previous) = match existing {
         Some(existing) => {
-            let mut profile = existing.clone();
-            profile.model = options.model;
+            let previous = (
+                existing.model_target(),
+                nemo_ai::KeyTarget::of_profile(&existing),
+                Transport::of_profile(&existing),
+            );
+            (existing, Some(previous))
+        }
+        None => {
+            // Seul un nouveau profil reçoit la variable usuelle de son type.
+            let mut profile = ProviderProfile::new(options.id, options.kind, options.model.clone());
+            profile.credential_env = default_credential_env(options.kind).map(str::to_owned);
+            (profile, None)
+        }
+    };
+    profile.model = options.model;
+    let mut dropped = Transport::default();
+    match &connection {
+        Some(connection) => connection.apply_to(&mut profile),
+        None => {
             if options.base_url.is_some() {
                 profile.base_url = options.base_url;
             }
-            if options.credential_env.is_some() {
-                profile.credential_env = options.credential_env;
+            if let Some((_, key_target, kept)) = &previous {
+                let (resolved, left_behind) = transport
+                    .resolve(Some((key_target, kept)), &nemo_ai::KeyTarget::of_profile(&profile));
+                profile.credential_env = resolved.credential_env;
+                profile.allow_insecure_http = resolved.allow_insecure_http;
+                dropped = left_behind;
+            } else if transport.api_key_env.is_some() {
+                profile.credential_env = transport.api_key_env;
             }
-            profile
         }
-        None => {
-            let mut profile = ProviderProfile::new(options.id, options.kind, options.model);
-            profile.base_url = options.base_url;
-            profile.credential_env = options.credential_env;
-            profile
-        }
-    };
+    }
+    let target_change = previous
+        .as_ref()
+        .and_then(|(model_target, _, _)| profile.reset_after_target_change(model_target));
     profile
         .validate()
         .context("profil fournisseur invalide ; aucune configuration n'a été écrite")?;
@@ -536,7 +595,7 @@ pub(crate) fn configure_setup_provider(
                 .context("impossible de sélectionner le profil par défaut")?;
         }
     }
-    Ok(profile)
+    Ok(ConfiguredProvider { profile, target_change, dropped })
 }
 
 pub(crate) fn setup_should_offer_credential_prompt(

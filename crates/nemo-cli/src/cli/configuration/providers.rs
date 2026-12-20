@@ -86,6 +86,106 @@ pub(crate) fn target_change_lines(reports: &[nemo_ai::TargetChangeReport]) -> Ve
         .collect()
 }
 
+/// Variable de clé et autorisation HTTP d'une cible (profil ou connexion).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Transport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) credential_env: Option<String>,
+    pub(crate) allow_insecure_http: bool,
+}
+
+impl Transport {
+    pub(crate) fn of_profile(profile: &ProviderProfile) -> Self {
+        Self {
+            credential_env: profile.credential_env.clone(),
+            allow_insecure_http: profile.allow_insecure_http,
+        }
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.credential_env.is_none() && !self.allow_insecure_http
+    }
+}
+
+/// Ce qu'une commande dit de la variable de clé et de l'autorisation HTTP.
+///
+/// Une option omise garde la valeur actuelle tant que le type et l'adresse
+/// effective ne changent pas. Une variable ou une confiance accordée à un
+/// service ne suit jamais vers une autre adresse : il faut la redonner.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TransportOptions {
+    pub(crate) api_key_env: Option<String>,
+    pub(crate) no_api_key_env: bool,
+    pub(crate) allow_insecure_http: bool,
+    pub(crate) https_only: bool,
+}
+
+impl TransportOptions {
+    pub(crate) const fn given(&self) -> bool {
+        self.api_key_env.is_some()
+            || self.no_api_key_env
+            || self.allow_insecure_http
+            || self.https_only
+    }
+
+    /// Réglages de `target`, et ceux de l'ancienne cible laissés derrière
+    /// faute d'avoir été redonnés.
+    pub(crate) fn resolve(
+        &self,
+        previous: Option<(&nemo_ai::KeyTarget, &Transport)>,
+        target: &nemo_ai::KeyTarget,
+    ) -> (Transport, Transport) {
+        let kept = previous.filter(|(previous, _)| *previous == target).map(|(_, kept)| kept);
+        let credential_env = if self.no_api_key_env {
+            None
+        } else {
+            self.api_key_env.clone().or_else(|| kept.and_then(|kept| kept.credential_env.clone()))
+        };
+        let allow_insecure_http = !self.https_only
+            && (self.allow_insecure_http || kept.is_some_and(|kept| kept.allow_insecure_http));
+        let dropped = match previous {
+            Some((previous_target, previous)) if previous_target != target => Transport {
+                credential_env: previous
+                    .credential_env
+                    .clone()
+                    .filter(|_| self.api_key_env.is_none() && !self.no_api_key_env),
+                allow_insecure_http: previous.allow_insecure_http
+                    && !self.allow_insecure_http
+                    && !self.https_only,
+            },
+            _ => Transport::default(),
+        };
+        (Transport { credential_env, allow_insecure_http }, dropped)
+    }
+}
+
+/// Annonce, sur stderr, ce que `subject` (« Le profil `x` », « La connexion
+/// `x` ») n'emporte pas vers `target`.
+pub(crate) fn report_dropped_transport(subject: &str, target: &str, dropped: &Transport) {
+    for line in dropped_transport_lines(subject, target, dropped) {
+        crate::nemo_eprintln!("{line}");
+    }
+}
+
+pub(crate) fn dropped_transport_lines(
+    subject: &str,
+    target: &str,
+    dropped: &Transport,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(variable) = &dropped.credential_env {
+        lines.push(format!(
+            "{subject} vise maintenant {target} : la variable `{variable}`, nommée pour l'ancienne adresse, n'est plus lue ; redonne `--api-key-env {variable}` si elle vaut aussi pour la nouvelle."
+        ));
+    }
+    if dropped.allow_insecure_http {
+        lines.push(format!(
+            "{subject} vise maintenant {target} : l'autorisation HTTP non chiffré accordée à l'ancienne adresse ne la suit pas."
+        ));
+    }
+    lines
+}
+
 /// [`update_provider_registry`] qui rend le sort des clés sans l'annoncer.
 pub(crate) fn update_provider_registry_reporting<T>(
     store: &AiConfigStore,
@@ -152,6 +252,83 @@ mod tests {
             [
                 "`cloud` vise maintenant gpt-b sur https://api.openai.com/v1 : valeurs de l'ancienne cible remises à zéro (fenêtre de contexte, tarification) ; `nemo config providers refresh --profile cloud --no-probe` relit ce que publie le fournisseur."
             ]
+        );
+    }
+
+    fn key_target(base_url: &str) -> nemo_ai::KeyTarget {
+        nemo_ai::KeyTarget { kind: ProviderKind::OpenAiCompatible, base_url: base_url.to_owned() }
+    }
+
+    fn trusted() -> Transport {
+        Transport { credential_env: Some("OLD_KEY".to_owned()), allow_insecure_http: true }
+    }
+
+    #[test]
+    fn omitted_transport_options_keep_the_values_of_an_unchanged_target() {
+        let here = key_target("http://llm.home.arpa/v1");
+        let (resolved, dropped) =
+            TransportOptions::default().resolve(Some((&here, &trusted())), &here);
+        assert_eq!(resolved, trusted());
+        assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn a_new_address_leaves_the_key_variable_and_http_trust_behind() {
+        let before = key_target("http://llm.home.arpa/v1");
+        let after = key_target("https://other.example/v1");
+        let (resolved, dropped) =
+            TransportOptions::default().resolve(Some((&before, &trusted())), &after);
+        assert_eq!(resolved, Transport::default());
+        assert_eq!(dropped, trusted());
+
+        // Redonnées, elles valent pour la nouvelle adresse et rien n'est annoncé.
+        let options = TransportOptions {
+            api_key_env: Some("OLD_KEY".to_owned()),
+            allow_insecure_http: true,
+            ..TransportOptions::default()
+        };
+        let (resolved, dropped) = options.resolve(Some((&before, &trusted())), &after);
+        assert_eq!(resolved, trusted());
+        assert!(dropped.is_empty());
+
+        // Retirées explicitement, elles ne sont pas non plus annoncées.
+        let options = TransportOptions {
+            no_api_key_env: true,
+            https_only: true,
+            ..TransportOptions::default()
+        };
+        let (resolved, dropped) = options.resolve(Some((&before, &trusted())), &after);
+        assert_eq!(resolved, Transport::default());
+        assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn https_only_and_no_api_key_env_clear_an_unchanged_target() {
+        let here = key_target("https://llm.example/v1");
+        let options = TransportOptions {
+            no_api_key_env: true,
+            https_only: true,
+            ..TransportOptions::default()
+        };
+        assert!(options.given());
+        let (resolved, dropped) = options.resolve(Some((&here, &trusted())), &here);
+        assert_eq!(resolved, Transport::default());
+        assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn dropped_transport_names_the_variable_to_give_again() {
+        let lines =
+            dropped_transport_lines("Le profil `cloud`", "https://other.example/v1", &trusted());
+        assert_eq!(
+            lines,
+            [
+                "Le profil `cloud` vise maintenant https://other.example/v1 : la variable `OLD_KEY`, nommée pour l'ancienne adresse, n'est plus lue ; redonne `--api-key-env OLD_KEY` si elle vaut aussi pour la nouvelle.",
+                "Le profil `cloud` vise maintenant https://other.example/v1 : l'autorisation HTTP non chiffré accordée à l'ancienne adresse ne la suit pas.",
+            ]
+        );
+        assert!(
+            dropped_transport_lines("Le profil `cloud`", "x", &Transport::default()).is_empty()
         );
     }
 }

@@ -19,14 +19,26 @@ const CAPABILITIES: [AiCapability; 4] = [
 /// Contrôles des fournisseurs IA déclarés. Rien n'est envoyé : un modèle se vérifie
 /// avec `nemo config providers test`, qui annonce son coût avant tout envoi.
 pub(crate) fn provider_doctor_checks() -> Vec<DoctorCheck> {
-    let loaded = provider_config_store()
-        .and_then(|store| Ok((load_provider_registry(&store)?, store.credential_resolver())));
+    let loaded =
+        provider_config_store().and_then(|store| Ok((load_provider_registry(&store)?, store)));
     match loaded {
-        Ok((registry, resolver)) => diagnose_providers(
-            &registry,
-            |profile| resolver.inspect_profile(profile),
-            |connection| resolver.inspect_connection(connection),
-        ),
+        Ok((registry, store)) => {
+            let resolver = store.credential_resolver();
+            let mut checks = diagnose_providers(
+                &registry,
+                |profile| resolver.inspect_profile(profile),
+                |connection| resolver.inspect_connection(connection),
+            );
+            match store.ledger_report() {
+                Ok(report) => checks.extend(ledger_check(&report)),
+                Err(error) => checks.push(check(
+                    "ai_credential_bindings",
+                    CheckStatus::Warning,
+                    format!("registre des liaisons de clés illisible : {error}"),
+                )),
+            }
+            checks
+        }
         Err(error) => vec![check(
             "ai_providers",
             CheckStatus::Warning,
@@ -67,6 +79,47 @@ pub(super) fn diagnose_providers(
         checks.push(profile_check(registry, profile, credential.as_ref()));
     }
     checks
+}
+
+/// Clés que le registre des liaisons garde sans propriétaire, ou qui attendent
+/// d'être retirées : lu sans interroger le trousseau.
+fn ledger_check(report: &nemo_ai::LedgerReport) -> Option<DoctorCheck> {
+    if report.orphans.is_empty() && report.pending.is_empty() {
+        return None;
+    }
+    let mut details = Vec::new();
+    if !report.orphans.is_empty() {
+        let keys = report
+            .orphans
+            .iter()
+            .map(|key| format!("`{}` (`{}`)", key.slot, remove_command(&key.slot)))
+            .collect::<Vec<_>>();
+        details.push(format!(
+            "clés peut-être restées dans le trousseau sans profil ni connexion : {} ; chacune se retire avec la commande indiquée",
+            keys.join(", ")
+        ));
+    }
+    if !report.pending.is_empty() {
+        let keys = report
+            .pending
+            .iter()
+            .map(|key| format!("`{}` (saisie pour {})", key.slot, key.base_url))
+            .collect::<Vec<_>>();
+        details.push(format!(
+            "clés liées à une ancienne adresse, que le trousseau n'a pas encore laissé retirer : {} ; Nemo ne les envoie plus et réessaie à la prochaine modification",
+            keys.join(", ")
+        ));
+    }
+    Some(check("ai_credential_bindings", CheckStatus::Warning, details.join(" ; ")))
+}
+
+/// Commande qui retire la clé de `slot`, profil ou connexion.
+pub(crate) fn remove_command(slot: &str) -> hints::NemoCommand {
+    match nemo_ai::KeySlotOwner::of_slot(slot) {
+        Some(nemo_ai::KeySlotOwner::Connection(id)) => hints::connection_remove_credential(&id),
+        Some(nemo_ai::KeySlotOwner::Profile(id)) => hints::profile_remove_credential(&id),
+        None => hints::profile_remove_credential(slot),
+    }
 }
 
 /// Profil retenu pour chaque capacité déclarée, tel que les commandes IA le choisiront.
@@ -308,6 +361,32 @@ fn check(name: &str, status: CheckStatus, detail: String) -> DoctorCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ledger_names_leftover_keys_and_pending_removals_with_their_command() -> TestResult {
+        assert!(ledger_check(&nemo_ai::LedgerReport::default()).is_none());
+        let report = nemo_ai::LedgerReport {
+            orphans: vec![nemo_ai::LeftKey {
+                slot: "connection:old".to_owned(),
+                base_url: Some("https://a.example".to_owned()),
+            }],
+            pending: vec![nemo_ai::RemovedKey {
+                slot: "provider:cloud".to_owned(),
+                base_url: "https://b.example".to_owned(),
+            }],
+        };
+        let check = ledger_check(&report).ok_or("contrôle attendu")?;
+        assert_eq!(check.status, CheckStatus::Warning);
+        assert!(
+            check.detail.contains(
+                "`connection:old` (`nemo config providers connections remove-credential old`)"
+            ),
+            "{}",
+            check.detail
+        );
+        assert!(check.detail.contains("`provider:cloud` (saisie pour https://b.example)"));
+        Ok(())
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

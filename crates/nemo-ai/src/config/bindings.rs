@@ -249,6 +249,70 @@ impl CredentialBindings {
     }
 }
 
+impl CredentialBindings {
+    /// Après le retrait de leur propriétaire : une entrée qui garde une clé
+    /// reste liée et est rendue ; une entrée vide quitte ce registre. Un
+    /// trousseau qui ne répond pas laisse la liaison, que `doctor` signale.
+    pub(super) fn vacate(&mut self, secrets: &dyn SecretStore, vacated: &[String]) -> Vec<LeftKey> {
+        let mut left = Vec::new();
+        for slot in vacated {
+            if self.get(slot).is_some_and(|binding| binding.pending_delete) {
+                continue;
+            }
+            match secrets.get(slot) {
+                Ok(Some(value)) if !value.trim().is_empty() => left.push(LeftKey {
+                    slot: slot.clone(),
+                    base_url: self.get(slot).map(|binding| binding.target().base_url),
+                }),
+                Ok(_) => {
+                    self.slots.remove(slot);
+                }
+                Err(_) => {}
+            }
+        }
+        left
+    }
+
+    /// Entrées sans propriétaire et retraits en attente, d'après `registry`.
+    pub(super) fn report(&self, registry: &ProviderRegistry) -> LedgerReport {
+        let mut report = LedgerReport::default();
+        for (slot, binding) in &self.slots {
+            let target = binding.target();
+            if binding.pending_delete {
+                report.pending.push(RemovedKey { slot: slot.clone(), base_url: target.base_url });
+                continue;
+            }
+            let owned = match KeySlotOwner::of_slot(slot) {
+                Some(KeySlotOwner::Profile(id)) => registry.get(&id).is_some(),
+                Some(KeySlotOwner::Connection(id)) => registry.connection(&id).is_some(),
+                None => false,
+            };
+            if !owned {
+                report
+                    .orphans
+                    .push(LeftKey { slot: slot.clone(), base_url: Some(target.base_url) });
+            }
+        }
+        report
+    }
+}
+
+/// Entrées propres des profils et des connexions que `before` connaît et
+/// `after` plus : profil ou connexion retiré, rattaché ou non.
+pub(super) fn vacated_slots(before: &ProviderRegistry, after: &ProviderRegistry) -> Vec<String> {
+    let profiles = before
+        .providers
+        .iter()
+        .filter(|profile| after.get(&profile.id).is_none())
+        .map(|profile| provider_slot(&profile.id));
+    let connections = before
+        .connections
+        .iter()
+        .filter(|connection| after.connection(&connection.id).is_none())
+        .map(|connection| connection_slot(&connection.id));
+    profiles.chain(connections).collect()
+}
+
 /// Entrées du trousseau que lit un registre, avec la cible de chacune. L'entrée
 /// propre d'un profil rattaché n'y figure pas : il lit celle de sa connexion.
 pub(super) fn slots_in_use(registry: &ProviderRegistry) -> BTreeMap<String, KeyTarget> {
@@ -269,13 +333,34 @@ pub struct CredentialCleanup {
     pub removed: Vec<RemovedKey>,
     /// Clés que le trousseau n'a pas laissé retirer ; Nemo ne les enverra plus.
     pub kept: Vec<KeptKey>,
+    /// Clés restées dans le trousseau après le retrait de leur profil ou de
+    /// leur connexion : rien ne les retire sans demande explicite.
+    pub left: Vec<LeftKey>,
 }
 
 impl CredentialCleanup {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.removed.is_empty() && self.kept.is_empty()
+        self.removed.is_empty() && self.kept.is_empty() && self.left.is_empty()
     }
+}
+
+/// Clé dont le propriétaire a quitté le registre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftKey {
+    pub slot: String,
+    /// Adresse pour laquelle la clé avait été saisie, si les liaisons la connaissent.
+    pub base_url: Option<String>,
+}
+
+/// Ce que dit le registre des liaisons, sans interroger le trousseau.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LedgerReport {
+    /// Entrées dont le profil ou la connexion n'existe plus : une clé y est
+    /// peut-être restée.
+    pub orphans: Vec<LeftKey>,
+    /// Clés à retirer que le trousseau n'a pas encore laissé retirer.
+    pub pending: Vec<RemovedKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

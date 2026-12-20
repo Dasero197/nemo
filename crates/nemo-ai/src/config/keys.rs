@@ -9,7 +9,9 @@
 use std::sync::Arc;
 
 use super::{
-    bindings::{BINDINGS_FILE, CredentialBindings, KeyTarget, connection_slot, provider_slot},
+    bindings::{
+        BINDINGS_FILE, CredentialBindings, KeySlotOwner, KeyTarget, connection_slot, provider_slot,
+    },
     fs_guard::config_parent,
     *,
 };
@@ -195,18 +197,21 @@ impl AiConfigStore {
             .get(profile_id)
             .ok_or_else(|| ProviderConfigError::NotFound(profile_id.to_owned()))?;
         let connection = config_connection(&config, connection_id)?;
+        if profile.connection.as_deref() == Some(connection_id) {
+            return Err(ProviderConfigError::Invalid(format!(
+                "le profil `{profile_id}` lit déjà la clé de la connexion `{connection_id}` : rien à recopier"
+            )));
+        }
         let target = KeyTarget::of_connection(connection);
-        let source = provider_account(profile_id)?;
+        // La clé que le profil envoie vraiment : celle de sa connexion s'il est
+        // rattaché, jamais une entrée propre qu'il ne lit plus.
+        let source = profile_keyring_account(profile)?;
         let mut bindings = CredentialBindings::load(&self.bindings_path())?;
-        let source_target = match bindings.get(&source) {
-            Some(binding) => binding.target(),
-            None if profile.connection.is_none() => KeyTarget::of_profile(profile),
-            None => {
-                return Err(ProviderConfigError::Invalid(format!(
-                    "la clé propre de `{profile_id}` date d'avant son rattachement à une connexion : son adresse est inconnue, elle n'est pas recopiée"
-                )));
-            }
-        };
+        // Une entrée en usage sans liaison précède ce registre : elle vaut pour
+        // la cible actuelle de son propriétaire.
+        let source_target = bindings
+            .get(&source)
+            .map_or_else(|| KeyTarget::of_profile(profile), super::bindings::KeyBinding::target);
         if source_target != target {
             return Err(ProviderConfigError::CredentialBoundElsewhere {
                 owner: profile_id.to_owned(),
@@ -221,6 +226,148 @@ impl AiConfigStore {
         };
         self.store_bound(&mut bindings, &connection_slot(connection_id), &target, &value)?;
         Ok(true)
+    }
+
+    /// Ce que [`prepare_detached_credential`](Self::prepare_detached_credential)
+    /// ferait de la clé d'un profil rattaché, sans rien écrire.
+    pub fn detached_credential_preview(
+        &self,
+        profile_id: &str,
+        choice: Option<DetachKey>,
+    ) -> Result<DetachedCredential, ProviderConfigError> {
+        let config = self.load()?;
+        let bindings = CredentialBindings::load(&self.bindings_path())?;
+        Ok(self.detach_plan(&config, &bindings, profile_id, choice)?.0)
+    }
+
+    /// Donne à un profil encore rattaché la clé qu'il lira une fois détaché.
+    ///
+    /// Une clé propre ne reste que si elle a été saisie pour l'adresse que le
+    /// profil garde (celle de sa connexion) ; sinon la clé de la connexion la
+    /// remplace, ou elle est retirée si la connexion n'en a pas. Quand les deux
+    /// valent et diffèrent, `choice` tranche ; sans lui, rien ne change et
+    /// [`DetachedCredential::Ambiguous`] est rendu. `DetachKey::Own` garde aussi
+    /// une clé propre d'adresse inconnue ou autre, et la lie à cette adresse.
+    ///
+    /// Le profil, encore rattaché, ne lit pas son entrée propre : une
+    /// interruption avant l'écriture du registre ne change rien à ce qu'il envoie.
+    pub fn prepare_detached_credential(
+        &self,
+        profile_id: &str,
+        choice: Option<DetachKey>,
+    ) -> Result<DetachedCredential, ProviderConfigError> {
+        let _lock = self.lock()?;
+        let config = self.load()?;
+        let mut bindings = CredentialBindings::load(&self.bindings_path())?;
+        let (outcome, write) = self.detach_plan(&config, &bindings, profile_id, choice)?;
+        let slot = provider_slot(profile_id);
+        match write {
+            DetachWrite::Nothing => {}
+            DetachWrite::Bind(target) => {
+                bindings.bind(&slot, &target);
+                bindings.save(&self.bindings_path())?;
+            }
+            DetachWrite::Copy(target, value) => {
+                self.store_bound(&mut bindings, &slot, &target, &value)?;
+            }
+            DetachWrite::Remove => {
+                self.secrets.delete(&slot).map_err(ProviderConfigError::CredentialStore)?;
+                if bindings.unbind(&slot).is_some() {
+                    bindings.save(&self.bindings_path())?;
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn detach_plan(
+        &self,
+        config: &AiConfig,
+        bindings: &CredentialBindings,
+        profile_id: &str,
+        choice: Option<DetachKey>,
+    ) -> Result<(DetachedCredential, DetachWrite), ProviderConfigError> {
+        let profile = config
+            .providers
+            .get(profile_id)
+            .ok_or_else(|| ProviderConfigError::NotFound(profile_id.to_owned()))?;
+        let Some(connection_id) = profile.connection.as_deref() else {
+            return Err(ProviderConfigError::Invalid(format!(
+                "le profil `{profile_id}` n'est rattaché à aucune connexion"
+            )));
+        };
+        let connection = config_connection(config, connection_id)?;
+        let target = KeyTarget::of_connection(connection);
+        let own_slot = provider_account(profile_id)?;
+        let shared_slot = connection_account(connection_id)?;
+        let own = match read_account(&*self.secrets, &own_slot) {
+            Ok(own) => own,
+            // Aucun service de secrets : aucune clé n'existe à garder ni à recopier.
+            Err(error) if error.failure() == crate::SecretStoreFailure::Unavailable => {
+                return Ok((DetachedCredential::KeyringUnavailable, DetachWrite::Nothing));
+            }
+            Err(error) => return Err(ProviderConfigError::CredentialStore(error)),
+        };
+        let shared = read_account(&*self.secrets, &shared_slot)
+            .map_err(ProviderConfigError::CredentialStore)?
+            .filter(|_| bindings.refusal(&shared_slot, &target).is_none());
+        let former = match bindings.get(&own_slot).map(super::bindings::KeyBinding::target) {
+            Some(bound) if bound == target => None,
+            Some(bound) => Some(FormerOwnKey::BoundTo(bound.base_url)),
+            None => Some(FormerOwnKey::UnknownAddress),
+        };
+        let no_shared_key = || {
+            ProviderConfigError::Invalid(format!(
+                "la connexion `{connection_id}` n'a aucune clé à recopier dans `{profile_id}`"
+            ))
+        };
+        Ok(match (own, former, shared) {
+            (None, _, Some(_)) if choice == Some(DetachKey::Own) => {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "`{profile_id}` n'a aucune clé propre à garder"
+                )));
+            }
+            (None, _, Some(shared)) => (
+                DetachedCredential::CopiedFromConnection { replaced: None },
+                DetachWrite::Copy(target, shared),
+            ),
+            (None, _, None) => match choice {
+                Some(DetachKey::Own) => {
+                    return Err(ProviderConfigError::Invalid(format!(
+                        "`{profile_id}` n'a aucune clé propre à garder"
+                    )));
+                }
+                Some(DetachKey::Connection) => return Err(no_shared_key()),
+                None => (DetachedCredential::None { removed: None }, DetachWrite::Nothing),
+            },
+            // La clé propre vaut pour l'adresse gardée.
+            (Some(own), None, shared) => match (shared, choice) {
+                (Some(shared), Some(DetachKey::Connection)) if shared != own => (
+                    DetachedCredential::CopiedFromConnection { replaced: None },
+                    DetachWrite::Copy(target, shared),
+                ),
+                (Some(shared), None) if shared != own => {
+                    (DetachedCredential::Ambiguous, DetachWrite::Nothing)
+                }
+                (None, Some(DetachKey::Connection)) => return Err(no_shared_key()),
+                _ => (DetachedCredential::OwnKept, DetachWrite::Nothing),
+            },
+            // Saisie pour une autre adresse, ou avant les liaisons : elle ne
+            // reste que sur demande explicite.
+            (Some(_), Some(_), _) if choice == Some(DetachKey::Own) => {
+                (DetachedCredential::OwnKept, DetachWrite::Bind(target))
+            }
+            (Some(_), Some(former), Some(shared)) => (
+                DetachedCredential::CopiedFromConnection { replaced: Some(former) },
+                DetachWrite::Copy(target, shared),
+            ),
+            (Some(_), Some(_), None) if choice == Some(DetachKey::Connection) => {
+                return Err(no_shared_key());
+            }
+            (Some(_), Some(former), None) => {
+                (DetachedCredential::None { removed: Some(former) }, DetachWrite::Remove)
+            }
+        })
     }
 
     /// Recopie la clé d'une connexion dans l'entrée propre d'un profil détaché,
@@ -268,6 +415,84 @@ impl AiConfigStore {
         connection_id: &str,
     ) -> Result<bool, ProviderConfigError> {
         self.delete_slot(&connection_account(connection_id)?)
+    }
+
+    /// Toutes les clés de Nemo que le registre, le registre des liaisons et,
+    /// s'il sait les énumérer, le trousseau connaissent, avec leur état. Aucune
+    /// valeur n'est rendue : elle sert à dire si la clé existe, puis est jetée.
+    pub fn key_inventory(&self) -> Result<KeyInventory, ProviderConfigError> {
+        let config = self.load()?;
+        let registry = &config.providers;
+        let bindings = CredentialBindings::load(&self.bindings_path())?;
+        let mut slots: Vec<(String, StoredKeyOrigin, Vec<String>)> = Vec::new();
+        for connection in &registry.connections {
+            let users =
+                registry.profiles_using(&connection.id).iter().map(|p| p.id.clone()).collect();
+            slots.push((connection_slot(&connection.id), StoredKeyOrigin::InUse, users));
+        }
+        for profile in &registry.providers {
+            let origin = if profile.connection.is_none() {
+                StoredKeyOrigin::InUse
+            } else {
+                StoredKeyOrigin::Unused
+            };
+            let users =
+                if profile.connection.is_none() { vec![profile.id.clone()] } else { Vec::new() };
+            slots.push((provider_slot(&profile.id), origin, users));
+        }
+        for orphan in bindings.report(registry).orphans {
+            slots.push((orphan.slot, StoredKeyOrigin::Orphan, Vec::new()));
+        }
+        let (found, searched, search_error) = match self.secrets.list_accounts() {
+            Ok(Some(accounts)) => (accounts, true, None),
+            Ok(None) => (Vec::new(), false, None),
+            Err(error) => (Vec::new(), false, Some(error.to_string())),
+        };
+        for account in found {
+            // Seules les entrées au format de Nemo : jamais une autre application.
+            if KeySlotOwner::of_slot(&account).is_some()
+                && !slots.iter().any(|(slot, _, _)| *slot == account)
+            {
+                slots.push((account, StoredKeyOrigin::Found, Vec::new()));
+            }
+        }
+        let keys = slots
+            .into_iter()
+            .map(|(slot, origin, used_by)| {
+                let state = match read_account(&*self.secrets, &slot) {
+                    Ok(Some(_)) => StoredKeyState::Present,
+                    Ok(None) => StoredKeyState::Absent,
+                    Err(error) => StoredKeyState::Unreadable {
+                        failure: error.failure(),
+                        reason: error.to_string(),
+                    },
+                };
+                StoredKey { slot, origin, used_by, state }
+            })
+            .collect();
+        Ok(KeyInventory { keys, searched, search_error })
+    }
+
+    /// Retire la clé d'une entrée de Nemo (`provider:<id>`, `connection:<id>`),
+    /// que son propriétaire existe ou non. `false` si elle n'avait pas de clé.
+    pub fn delete_credential_slot(&self, slot: &str) -> Result<bool, ProviderConfigError> {
+        let account = match KeySlotOwner::of_slot(slot) {
+            Some(KeySlotOwner::Profile(id)) => provider_account(&id)?,
+            Some(KeySlotOwner::Connection(id)) => connection_account(&id)?,
+            None => {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "`{slot}` n'est pas une entrée de Nemo"
+                )));
+            }
+        };
+        self.delete_slot(&account)
+    }
+
+    /// Entrées du registre des liaisons sans propriétaire, et retraits en
+    /// attente, sans interroger le trousseau.
+    pub fn ledger_report(&self) -> Result<super::LedgerReport, ProviderConfigError> {
+        let config = self.load()?;
+        Ok(CredentialBindings::load(&self.bindings_path())?.report(&config.providers))
     }
 
     /// Liaison actuelle de la clé propre d'un profil et cible qu'elle prendrait.
@@ -340,6 +565,92 @@ impl AiConfigStore {
         bindings.bind(slot, target);
         bindings.save(&self.bindings_path())
     }
+}
+
+/// Pourquoi une entrée figure dans l'inventaire des clés.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredKeyOrigin {
+    /// Lue par une connexion ou un profil du registre.
+    InUse,
+    /// Entrée propre d'un profil rattaché, qui lit celle de sa connexion.
+    Unused,
+    /// Son profil ou sa connexion a quitté le registre.
+    Orphan,
+    /// Trouvée dans le trousseau, inconnue du registre et des liaisons.
+    Found,
+}
+
+/// État d'une entrée du trousseau ; sa valeur n'est jamais rendue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum StoredKeyState {
+    Present,
+    Absent,
+    Unreadable { failure: crate::SecretStoreFailure, reason: String },
+}
+
+/// Une entrée de l'inventaire des clés.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoredKey {
+    pub slot: String,
+    pub origin: StoredKeyOrigin,
+    /// Profils qui envoient cette clé.
+    pub used_by: Vec<String>,
+    pub state: StoredKeyState,
+}
+
+/// Les clés de Nemo, d'après le registre, les liaisons et le trousseau.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyInventory {
+    pub keys: Vec<StoredKey>,
+    /// Le trousseau a été parcouru à la recherche d'entrées inconnues.
+    pub searched: bool,
+    /// Pourquoi ce parcours a échoué.
+    pub search_error: Option<String>,
+}
+
+/// Clé que garde un profil détaché quand la sienne et celle de sa connexion
+/// valent toutes deux et diffèrent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetachKey {
+    Own,
+    Connection,
+}
+
+/// Ancienne clé propre d'un profil rattaché, qui ne vaut pas pour l'adresse
+/// qu'il garde en se détachant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormerOwnKey {
+    /// Saisie pour cette autre adresse.
+    BoundTo(String),
+    /// Antérieure aux liaisons : son adresse est inconnue.
+    UnknownAddress,
+}
+
+/// Sort de la clé d'un profil qu'on détache de sa connexion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "credential", rename_all = "snake_case")]
+pub enum DetachedCredential {
+    /// Sa clé propre vaut pour l'adresse qu'il garde.
+    OwnKept,
+    /// La clé de la connexion a été recopiée, à la place de `replaced` s'il y en avait une.
+    CopiedFromConnection { replaced: Option<FormerOwnKey> },
+    /// La connexion n'a pas de clé ; `removed` : ancienne clé propre retirée.
+    None { removed: Option<FormerOwnKey> },
+    /// Sa clé propre et celle de la connexion valent et diffèrent : rien n'a changé.
+    Ambiguous,
+    /// Aucun service de secrets ne répond : il n'y a aucune clé à recopier.
+    KeyringUnavailable,
+}
+
+/// Écriture qu'appelle le sort d'une clé au détachement.
+enum DetachWrite {
+    Nothing,
+    Bind(KeyTarget),
+    Copy(KeyTarget, String),
+    Remove,
 }
 
 /// Profil qui lit sa propre entrée : un profil rattaché lit celle de sa connexion.

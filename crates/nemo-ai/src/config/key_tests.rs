@@ -456,3 +456,271 @@ fn the_own_slot_of_an_attached_profile_is_not_bound() -> Result<(), Box<dyn Erro
     assert!(!ledger.contains("provider:attached"), "{ledger}");
     Ok(())
 }
+
+/// Registre de détachement : connexion `google` (adresse du type) avec sa clé,
+/// et trois profils rattachés dont la clé propre vaut pour cette adresse, pour
+/// une autre, ou date d'avant les liaisons.
+fn detach_fixture() -> Result<Fixture, Box<dyn Error>> {
+    let fixture = fixture()?;
+    let Fixture { store, secrets, .. } = &fixture;
+    let mut elsewhere = gemini("elsewhere");
+    elsewhere.base_url = Some("https://proxy.example".to_owned());
+    store.update(|config| {
+        config.providers.upsert_connection(ProviderConnection::new(
+            "google".to_owned(),
+            ProviderKind::Gemini,
+        ))?;
+        config.providers.upsert(gemini("valid"))?;
+        config.providers.upsert(elsewhere)?;
+        // Rattaché dès sa création : son entrée propre n'a jamais servi, donc
+        // jamais été liée.
+        config.providers.upsert(gemini("unknown"))?;
+        config.providers.attach_connection("unknown", "google").map(drop)
+    })?;
+    store.store_profile_credential("valid", "valid-key")?;
+    store.store_profile_credential("elsewhere", "proxy-key")?;
+    store.update(|config| {
+        for id in ["valid", "elsewhere"] {
+            config.providers.attach_connection(id, "google")?;
+        }
+        Ok::<_, ProviderConfigError>(())
+    })?;
+    // Clé propre écrite par une version sans liaisons.
+    SecretStore::set(secrets.as_ref(), "provider:unknown", "legacy-key")?;
+    store.store_connection_credential("google", "shared-key")?;
+    Ok(fixture)
+}
+
+fn detach(store: &AiConfigStore, ids: &[&str]) -> Result<CredentialCleanup, ProviderConfigError> {
+    store
+        .update(|config| {
+            for id in ids {
+                config.providers.detach_connection(id)?;
+            }
+            Ok::<_, ProviderConfigError>(())
+        })
+        .map(|((), cleanup)| cleanup)
+}
+
+/// Au détachement, une clé propre ne reste que si elle vaut pour l'adresse
+/// gardée ; sinon la clé de la connexion la remplace. Deux clés valables et
+/// différentes ne se départagent que sur demande.
+#[test]
+fn a_detached_profile_keeps_its_own_key_only_for_the_address_it_keeps() -> Result<(), Box<dyn Error>>
+{
+    let Fixture { store, secrets, .. } = &detach_fixture()?;
+    let proxy = "https://proxy.example".to_owned();
+    assert_eq!(
+        store.detached_credential_preview("elsewhere", None)?,
+        DetachedCredential::CopiedFromConnection { replaced: Some(FormerOwnKey::BoundTo(proxy)) }
+    );
+    assert_eq!(
+        store.detached_credential_preview("unknown", None)?,
+        DetachedCredential::CopiedFromConnection { replaced: Some(FormerOwnKey::UnknownAddress) }
+    );
+    assert_eq!(store.detached_credential_preview("valid", None)?, DetachedCredential::Ambiguous);
+    assert_eq!(
+        secrets.secret("provider:unknown").as_deref(),
+        Some("legacy-key"),
+        "aperçu sans écriture"
+    );
+
+    for id in ["elsewhere", "unknown"] {
+        store.prepare_detached_credential(id, None)?;
+        assert_eq!(secrets.secret(&format!("provider:{id}")).as_deref(), Some("shared-key"));
+    }
+    assert_eq!(store.prepare_detached_credential("valid", None)?, DetachedCredential::Ambiguous);
+    assert_eq!(secrets.secret("provider:valid").as_deref(), Some("valid-key"));
+    assert_eq!(
+        store.prepare_detached_credential("valid", Some(DetachKey::Own))?,
+        DetachedCredential::OwnKept
+    );
+
+    // Préparées avant le registre : tant qu'ils sont rattachés, rien ne change.
+    assert_eq!(resolve(store, "unknown")?.as_deref(), Some("shared-key"));
+    let cleanup = detach(store, &["valid", "elsewhere", "unknown"])?;
+    assert!(cleanup.is_empty(), "{cleanup:?}");
+    assert_eq!(resolve(store, "valid")?.as_deref(), Some("valid-key"));
+    assert_eq!(resolve(store, "elsewhere")?.as_deref(), Some("shared-key"));
+    assert_eq!(resolve(store, "unknown")?.as_deref(), Some("shared-key"));
+    Ok(())
+}
+
+/// Sans clé de connexion, une clé propre d'adresse inconnue ou autre est
+/// retirée, sauf `DetachKey::Own`, qui la lie à l'adresse gardée.
+#[test]
+fn without_a_connection_key_a_doubtful_own_key_stays_only_on_request() -> Result<(), Box<dyn Error>>
+{
+    let Fixture { store, secrets, .. } = &detach_fixture()?;
+    store.delete_connection_credential("google")?;
+    assert!(matches!(
+        store.prepare_detached_credential("unknown", Some(DetachKey::Connection)),
+        Err(ProviderConfigError::Invalid(_))
+    ));
+    assert_eq!(
+        store.prepare_detached_credential("unknown", None)?,
+        DetachedCredential::None { removed: Some(FormerOwnKey::UnknownAddress) }
+    );
+    assert_eq!(secrets.secret("provider:unknown"), None);
+    assert_eq!(
+        store.prepare_detached_credential("elsewhere", Some(DetachKey::Own))?,
+        DetachedCredential::OwnKept
+    );
+    assert_eq!(
+        store.prepare_detached_credential("valid", None)?,
+        DetachedCredential::OwnKept,
+        "une seule clé valable : rien à départager"
+    );
+    detach(store, &["unknown", "elsewhere", "valid"])?;
+    assert!(matches!(
+        resolve(store, "unknown"),
+        Err(ProviderConfigError::MissingProviderCredential(_))
+    ));
+    assert_eq!(resolve(store, "elsewhere")?.as_deref(), Some("proxy-key"));
+    Ok(())
+}
+
+#[test]
+fn a_keyring_without_service_has_no_key_to_prepare() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, secrets, .. } = &detach_fixture()?;
+    secrets.fail_on("provider:unknown");
+    assert_eq!(
+        store.prepare_detached_credential("unknown", None)?,
+        DetachedCredential::KeyringUnavailable
+    );
+    secrets.fail_on_with("provider:valid", SecretStoreFailure::Locked);
+    assert!(matches!(
+        store.prepare_detached_credential("valid", None),
+        Err(ProviderConfigError::CredentialStore(_))
+    ));
+    Ok(())
+}
+
+/// `--from-profile` recopie la clé que le profil envoie vraiment : celle de sa
+/// connexion s'il est rattaché, jamais une entrée propre qu'il ne lit plus.
+#[test]
+fn a_profile_lends_the_key_it_really_sends() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, secrets, .. } = &detach_fixture()?;
+    store.update(|config| {
+        config.providers.upsert_connection(ProviderConnection::new(
+            "google-bis".to_owned(),
+            ProviderKind::Gemini,
+        ))
+    })?;
+    assert!(store.copy_profile_credential_to_connection("unknown", "google-bis")?);
+    assert_eq!(secrets.secret("connection:google-bis").as_deref(), Some("shared-key"));
+    assert!(matches!(
+        store.copy_profile_credential_to_connection("unknown", "google"),
+        Err(ProviderConfigError::Invalid(_))
+    ));
+    Ok(())
+}
+
+/// Retirer un profil laisse sa clé, mais le dit ; une entrée vide quitte le
+/// registre des liaisons, une entrée qui garde une clé y reste pour `doctor`.
+#[test]
+fn a_removed_owner_reports_the_key_it_leaves_behind() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, secrets, .. } = &fixture()?;
+    store.update(|config| {
+        config.providers.upsert(gemini("keyed"))?;
+        config.providers.upsert(gemini("empty"))?;
+        config
+            .providers
+            .upsert_connection(ProviderConnection::new("google".to_owned(), ProviderKind::Gemini))
+    })?;
+    store.store_profile_credential("keyed", "kept-key")?;
+    store.store_connection_credential("google", "shared-key")?;
+    let ((), cleanup) = store.update(|config| {
+        config.providers.remove("keyed")?;
+        config.providers.remove("empty")?;
+        config.providers.remove_connection("google")
+    })?;
+    let url = gemini("keyed").effective_base_url().to_owned();
+    assert_eq!(
+        cleanup.left,
+        [
+            LeftKey { slot: "provider:keyed".to_owned(), base_url: Some(url.clone()) },
+            LeftKey { slot: "connection:google".to_owned(), base_url: Some(url.clone()) },
+        ]
+    );
+    assert!(cleanup.removed.is_empty(), "rien n'est retiré sans demande : {cleanup:?}");
+    assert_eq!(secrets.secret("provider:keyed").as_deref(), Some("kept-key"));
+    let ledger = fs::read_to_string(store.bindings_path())?;
+    assert!(!ledger.contains("provider:empty"), "{ledger}");
+
+    let report = store.ledger_report()?;
+    assert_eq!(report.orphans.len(), 2, "{report:?}");
+    assert!(report.pending.is_empty());
+
+    // Retirée ensuite, elle quitte aussi le registre des liaisons.
+    assert!(store.delete_profile_credential("keyed")?);
+    assert_eq!(store.ledger_report()?.orphans.len(), 1);
+    Ok(())
+}
+
+/// L'entrée propre d'un profil rattaché peut garder une clé d'avant : son
+/// retrait la signale aussi, sans adresse connue.
+#[test]
+fn removing_an_attached_profile_reports_its_own_leftover_key() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, secrets, .. } = &detach_fixture()?;
+    let ((), cleanup) = store.update(|config| config.providers.remove("unknown"))?;
+    assert_eq!(cleanup.left, [LeftKey { slot: "provider:unknown".to_owned(), base_url: None }]);
+    assert_eq!(secrets.secret("provider:unknown").as_deref(), Some("legacy-key"));
+    Ok(())
+}
+
+/// Sans trousseau, rien n'est annoncé ; la liaison reste et `doctor` la liste.
+#[test]
+fn without_a_keyring_a_removed_owner_stays_in_the_ledger() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, secrets, .. } = &fixture()?;
+    set_profile(store, gemini("keyed"))?;
+    store.update(|_| Ok::<_, ProviderConfigError>(()))?;
+    secrets.fail_on("provider:keyed");
+    let ((), cleanup) = store.update(|config| config.providers.remove("keyed"))?;
+    assert!(cleanup.is_empty(), "{cleanup:?}");
+    assert_eq!(
+        store.ledger_report()?.orphans.iter().map(|key| key.slot.as_str()).collect::<Vec<_>>(),
+        ["provider:keyed"]
+    );
+    Ok(())
+}
+
+/// L'inventaire couvre clés partagées, propres, inutilisées, orphelines et
+/// trouvées dans le trousseau ; il ignore ce qui n'est pas au format de Nemo.
+#[test]
+fn the_key_inventory_reaches_every_nemo_entry_and_only_those() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, secrets, .. } = &detach_fixture()?;
+    set_profile(store, gemini("solo"))?;
+    store.store_profile_credential("solo", "solo-key")?;
+    set_profile(store, gemini("gone"))?;
+    store.store_profile_credential("gone", "gone-key")?;
+    store.update(|config| config.providers.remove("gone"))?;
+    SecretStore::set(secrets.as_ref(), "provider:ancient", "old-key")?;
+    SecretStore::set(secrets.as_ref(), "other-app", "foreign")?;
+    secrets.fail_on_with("provider:elsewhere", SecretStoreFailure::Locked);
+
+    let inventory = store.key_inventory()?;
+    assert!(inventory.searched);
+    let find = |slot: &str| inventory.keys.iter().find(|key| key.slot == slot);
+    let shared = find("connection:google").ok_or("clé partagée")?;
+    assert_eq!(shared.origin, StoredKeyOrigin::InUse);
+    assert_eq!(shared.used_by, ["valid", "elsewhere", "unknown"]);
+    assert_eq!(shared.state, StoredKeyState::Present);
+    assert_eq!(find("provider:solo").map(|key| key.origin), Some(StoredKeyOrigin::InUse));
+    assert_eq!(find("provider:unknown").map(|key| key.origin), Some(StoredKeyOrigin::Unused));
+    assert_eq!(find("provider:gone").map(|key| key.origin), Some(StoredKeyOrigin::Orphan));
+    assert_eq!(find("provider:ancient").map(|key| key.origin), Some(StoredKeyOrigin::Found));
+    assert!(matches!(
+        find("provider:elsewhere").map(|key| &key.state),
+        Some(StoredKeyState::Unreadable { failure: SecretStoreFailure::Locked, .. })
+    ));
+    assert!(find("other-app").is_none(), "jamais l'entrée d'une autre application");
+
+    assert!(store.delete_credential_slot("provider:ancient")?);
+    assert!(matches!(
+        store.delete_credential_slot("other-app"),
+        Err(ProviderConfigError::Invalid(_))
+    ));
+    assert_eq!(secrets.secret("other-app").as_deref(), Some("foreign"));
+    Ok(())
+}

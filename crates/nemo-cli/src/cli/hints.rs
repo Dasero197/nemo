@@ -417,6 +417,11 @@ pub(crate) fn profile_remove_credential(profile: &str) -> NemoCommand {
     NemoCommand::new(&["config", "providers", "remove-credential"]).value("profil", profile)
 }
 
+/// `nemo config providers remove-all-credentials --yes`, après son aperçu.
+pub(crate) fn remove_all_credentials() -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "remove-all-credentials"]).flag("--yes")
+}
+
 /// `nemo config providers rebind-credential` : garde la clé propre d'un profil
 /// pour son adresse actuelle.
 pub(crate) fn profile_rebind_credential(profile: &str) -> NemoCommand {
@@ -826,6 +831,7 @@ mod tests {
             profile_set_credential("gemini-main"),
             profile_remove_credential("gemini-main"),
             profile_rebind_credential("gemini-main"),
+            remove_all_credentials(),
             credential_command("gemini-main", Some("google")),
             connection_add(connection),
             connection_add(ConnectionSpec {
