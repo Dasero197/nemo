@@ -46,6 +46,14 @@ pub enum DiscoveryError {
     Invalid(String),
     #[error("aucune clé disponible pour `{0}`")]
     MissingCredential(String),
+    /// Le coffre des clés n'a pas pu lire la clé.
+    #[error("{0}")]
+    CredentialStore(crate::SecretStoreError),
+    /// La clé enregistrée a été saisie pour une autre adresse : elle n'est pas lue.
+    #[error(
+        "la clé enregistrée pour `{owner}` valait pour {bound_url} ; `{owner}` vise maintenant {live_url} : Nemo ne l'enverra pas à une autre adresse"
+    )]
+    CredentialBoundElsewhere { owner: String, bound_url: String, live_url: String },
     #[error("le fournisseur refuse la clé ou l'accès (HTTP {0})")]
     Unauthorized(u16),
     #[error("le fournisseur a répondu HTTP {status} : {message}")]

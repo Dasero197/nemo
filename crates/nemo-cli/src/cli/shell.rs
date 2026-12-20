@@ -75,6 +75,17 @@ pub(crate) fn quote_or_placeholder<'a>(
     quote(argument, shell).unwrap_or_else(|Unquotable| Cow::Owned(format!("<{name}>")))
 }
 
+/// Ligne qui définit la variable d'environnement `name` dans la session du
+/// shell ; `…` marque la valeur à coller. `name` est un nom de variable valide
+/// (lettres, chiffres, `_`), qui n'a pas besoin d'être cité.
+pub(crate) fn set_variable_line(name: &str, shell: ShellKind) -> String {
+    match shell {
+        ShellKind::Posix => format!("export {name}=\"…\""),
+        ShellKind::PowerShell => format!("$env:{name} = \"…\""),
+        ShellKind::Cmd => format!("set \"{name}=…\""),
+    }
+}
+
 /// Argument d'une commande citée dans le texte ([`ShellKind::for_hints`]).
 pub(crate) fn hint_argument<'a>(argument: &'a str, name: &str) -> Cow<'a, str> {
     quote_or_placeholder(argument, ShellKind::for_hints(), name)
@@ -352,6 +363,36 @@ mod tests {
             }
         }
         assert!(tried >= INPUTS.len(), "sh au moins doit être vérifié");
+        Ok(())
+    }
+
+    /// Le conseil se copie tel quel : une fois `…` remplacé par la clé, la ligne
+    /// définit la variable.
+    #[test]
+    fn the_variable_line_sets_the_key_once_the_placeholder_is_filled() {
+        let lines = ShellKind::ALL.map(|shell| set_variable_line("OPENAI_API_KEY", shell));
+        assert_eq!(
+            lines,
+            [
+                r#"export OPENAI_API_KEY="…""#,
+                r#"$env:OPENAI_API_KEY = "…""#,
+                r#"set "OPENAI_API_KEY=…""#,
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_posix_variable_line_works_in_sh() -> Result<(), Box<dyn std::error::Error>> {
+        let key = "sk-proj-Ab3_x-9Zq";
+        let line = set_variable_line("NEMO_SHELL_TEST_KEY", ShellKind::Posix).replace('…', key);
+        let output = std::process::Command::new("sh")
+            .args(["-c", &format!("{line}; printf '%s' \"$NEMO_SHELL_TEST_KEY\"")])
+            .env_remove("ENV")
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8(output.stdout)?, key);
         Ok(())
     }
 

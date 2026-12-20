@@ -93,6 +93,20 @@ impl RefreshField {
         Ok(())
     }
 
+    /// Une valeur saisie à la main n'appartient plus au rafraîchissement : le
+    /// suivant ne la remplacera pas, même si elle égale ce qu'il avait écrit.
+    pub fn forget(self, profile: &mut ProviderProfile) {
+        let values = &mut profile.discovered;
+        match self {
+            Self::MaxContextTokens => values.max_context_tokens = None,
+            Self::MaxSupportedOutputTokens => values.max_supported_output_tokens = None,
+            Self::MaxRequestsPerMinute => values.max_requests_per_minute = None,
+            Self::MaxTokensPerMinute => values.max_tokens_per_minute = None,
+            Self::MaxRequestsPerDay => values.max_requests_per_day = None,
+        }
+        values.drop_date_when_empty();
+    }
+
     /// Origine de la valeur actuelle du profil.
     #[must_use]
     pub fn origin(self, profile: &ProviderProfile) -> ValueOrigin {

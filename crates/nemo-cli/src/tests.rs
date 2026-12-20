@@ -411,7 +411,7 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
     let mut registry = ProviderRegistry::default();
     registry.default_providers.insert(AiCapability::TextGeneration, profile.id.clone());
     registry.providers = vec![profile];
-    super::save_provider_registry(&providers_store, &registry)?;
+    save_registry(&providers_store, &registry)?;
     let loaded = super::load_provider_registry(&providers_store)?;
     let resolved_tokenizer = loaded.providers[0]
         .model_contract
@@ -425,7 +425,7 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
         .to_string_lossy()
         .into_owned();
     assert_eq!(resolved_tokenizer, expected_tokenizer.as_str());
-    super::save_provider_registry(&providers_store, &loaded)?;
+    save_registry(&providers_store, &loaded)?;
     let persisted = std::fs::read_to_string(&providers_path)?;
     assert!(persisted.contains("tokenizer_file = \"models/tokenizer.json\""));
     assert!(!config_directory.join("providers.toml").exists());
@@ -448,7 +448,7 @@ fn provider_http_opt_in_is_persisted_in_the_profile_registry()
     registry.default_providers.insert(AiCapability::TextGeneration, profile.id.clone());
     registry.providers = vec![profile];
 
-    super::save_provider_registry(&providers_store, &registry)?;
+    save_registry(&providers_store, &registry)?;
     let persisted = std::fs::read_to_string(providers_store.path())?;
     assert!(persisted.contains("allow_insecure_http = true"));
     let loaded = super::load_provider_registry(&providers_store)?;
@@ -3656,7 +3656,7 @@ fn retired_feature_provider_keys_migrate_to_capability_defaults()
         ProviderProfile::new("gemini-audio".to_owned(), ProviderKind::Gemini, "flash".to_owned());
     audio.capabilities = vec![AiCapability::TextGeneration, AiCapability::Transcription];
     registry.upsert(audio)?;
-    super::save_provider_registry(&store, &registry)?;
+    save_registry(&store, &registry)?;
 
     let defaults_path = config_directory.join("defaults.toml");
     let mut defaults = nemo_config::DefaultsRegistry::default();
@@ -3976,4 +3976,12 @@ fn an_interruption_exits_130_without_being_an_error() {
         Some(std::process::ExitCode::from(130))
     );
     assert_eq!(super::interruption_exit_code(&anyhow::anyhow!("échec réel")), None);
+}
+
+/// Remplace tout le registre, par la transaction du registre.
+fn save_registry(store: &AiConfigStore, registry: &ProviderRegistry) -> anyhow::Result<()> {
+    super::update_provider_registry(store, &mut ProviderRegistry::default(), |fresh| {
+        *fresh = registry.clone();
+        Ok(())
+    })
 }

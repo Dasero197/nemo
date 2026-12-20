@@ -3,13 +3,17 @@
 use std::str::FromStr;
 
 use super::credentials::{
-    credential_inspection_from_sources, profile_keyring_account, resolve_credential_sources,
+    KeyringRead, credential_inspection, profile_keyring_account, resolve_credential_sources,
 };
 use super::*;
-use crate::AiCapability;
+use crate::{AiCapability, KeyTarget};
 
 fn profile(id: &str, kind: ProviderKind) -> ProviderProfile {
     ProviderProfile::new(id.to_owned(), kind, "test-model".to_owned())
+}
+
+fn unreachable_store() -> SecretStoreError {
+    SecretStoreError::new(SecretStoreFailure::Unavailable, "keyring inaccessible")
 }
 
 #[test]
@@ -405,19 +409,31 @@ fn credential_resolution_prefers_keyring_then_environment_fallback()
     assert_eq!(
         resolve_credential_sources(
             &profile,
-            Ok(Some("keyring-secret".to_owned())),
+            KeyringRead::Value("keyring-secret".to_owned()),
             Some("environment-secret".to_owned()),
         )?,
         Some("keyring-secret".to_owned()),
     );
     assert_eq!(
-        resolve_credential_sources(&profile, Ok(None), Some("environment-secret".to_owned()))?,
+        resolve_credential_sources(
+            &profile,
+            KeyringRead::Missing,
+            Some("environment-secret".to_owned())
+        )?,
         Some("environment-secret".to_owned()),
     );
     assert_eq!(
         resolve_credential_sources(
             &profile,
-            Err("keyring inaccessible".to_owned()),
+            KeyringRead::Failed(unreachable_store()),
+            Some("environment-secret".to_owned()),
+        )?,
+        Some("environment-secret".to_owned()),
+    );
+    assert_eq!(
+        resolve_credential_sources(
+            &profile,
+            KeyringRead::Refused(elsewhere()),
             Some("environment-secret".to_owned()),
         )?,
         Some("environment-secret".to_owned()),
@@ -425,18 +441,47 @@ fn credential_resolution_prefers_keyring_then_environment_fallback()
     Ok(())
 }
 
+fn elsewhere() -> KeyTarget {
+    KeyTarget { kind: ProviderKind::OpenAi, base_url: "https://ancienne.example/v1".to_owned() }
+}
+
+/// Une clé saisie pour une autre adresse n'est jamais rendue : sans variable,
+/// le profil qui en a besoin le dit ; un serveur local s'en passe.
+#[test]
+fn a_key_bound_elsewhere_is_never_returned() {
+    let openai = profile("openai-main", ProviderKind::OpenAi);
+    assert_eq!(
+        resolve_credential_sources(&openai, KeyringRead::Refused(elsewhere()), None),
+        Err(ProviderConfigError::CredentialBoundElsewhere {
+            owner: "openai-main".to_owned(),
+            bound_url: "https://ancienne.example/v1".to_owned(),
+            live_url: openai.effective_base_url().to_owned(),
+        })
+    );
+    let local = profile("vllm", ProviderKind::OpenAiCompatible);
+    assert_eq!(
+        resolve_credential_sources(&local, KeyringRead::Refused(elsewhere()), None),
+        Ok(None)
+    );
+
+    let inspection = credential_inspection(KeyringRead::Refused(elsewhere()), None, None);
+    assert_eq!(inspection.keyring, CredentialKeyringStatus::BoundElsewhere);
+    assert_eq!(inspection.source, CredentialSource::None);
+    assert_eq!(inspection.bound_url.as_deref(), Some("https://ancienne.example/v1"));
+}
+
 #[test]
 fn missing_native_credentials_are_reported_and_local_credentials_remain_optional() {
     let openai = profile("openai-main", ProviderKind::OpenAi);
     assert_eq!(
-        resolve_credential_sources(&openai, Ok(None), None),
+        resolve_credential_sources(&openai, KeyringRead::Missing, None),
         Err(ProviderConfigError::MissingProviderCredential("openai-main".to_owned()))
     );
 
     let local = profile("ollama-local", ProviderKind::Ollama);
-    assert_eq!(resolve_credential_sources(&local, Ok(None), None), Ok(None));
+    assert_eq!(resolve_credential_sources(&local, KeyringRead::Missing, None), Ok(None));
     assert_eq!(
-        resolve_credential_sources(&local, Err("keyring inaccessible".to_owned()), None),
+        resolve_credential_sources(&local, KeyringRead::Failed(unreachable_store()), None),
         Ok(None)
     );
 }
@@ -444,10 +489,10 @@ fn missing_native_credentials_are_reported_and_local_credentials_remain_optional
 #[test]
 fn credential_inspection_never_serializes_secret_values() -> Result<(), Box<dyn std::error::Error>>
 {
-    let inspection = credential_inspection_from_sources(
-        Ok(Some("private-test-secret".to_owned())),
-        true,
+    let inspection = credential_inspection(
+        KeyringRead::Value("private-test-secret".to_owned()),
         Some("NEMO_TEST_KEY".to_owned()),
+        None,
     );
     assert_eq!(inspection.source, CredentialSource::SystemKeyring);
     assert_eq!(inspection.keyring, CredentialKeyringStatus::Present);
@@ -597,9 +642,20 @@ fn updating_a_connection_retargets_its_profiles_but_never_changes_its_kind()
     registry.upsert(profile("qwen", ProviderKind::Ollama))?;
     registry.attach_connection("qwen", "local")?;
 
+    let mut qwen = registry.get("qwen").ok_or("profil absent")?.clone();
+    qwen.max_context_tokens = Some(8_192);
+    registry.upsert(qwen)?;
+
     local.base_url = Some("http://127.0.0.1:11500".to_owned());
-    let retargeted = registry.upsert_connection(local)?;
-    assert_eq!(retargeted, vec!["qwen".to_owned()]);
+    let change = registry.upsert_connection(local.clone())?;
+    assert_eq!(change.attached, vec!["qwen".to_owned()]);
+    let [report] = change.retargeted.as_slice() else {
+        return Err(format!("un profil recadré attendu : {change:?}").into());
+    };
+    assert_eq!(report.reset, [ModelBoundValue::ContextWindow]);
+    assert_eq!(registry.get("qwen").ok_or("profil absent")?.max_context_tokens, None);
+    // Même adresse : rien n'est remis à zéro.
+    assert!(registry.upsert_connection(local)?.retargeted.is_empty());
     assert_eq!(
         registry.get("qwen").ok_or("profil absent")?.effective_base_url(),
         "http://127.0.0.1:11500"
@@ -681,4 +737,122 @@ fn values_written_by_a_refresh_require_the_connections_schema() {
     profile.discovered.max_context_tokens = Some(8_192);
     registry.providers[0] = profile;
     assert_eq!(registry.required_schema_version(), ProviderRegistry::CURRENT_SCHEMA_VERSION);
+}
+
+/// Un profil qui sert un modèle précis, avec des valeurs propres à ce modèle et
+/// des choix de l'utilisateur.
+fn described(model: &str) -> ProviderProfile {
+    let mut profile = profile("cloud", ProviderKind::OpenAi);
+    profile.model = model.to_owned();
+    profile.capabilities = vec![AiCapability::Transcription];
+    profile.max_context_tokens = Some(128_000);
+    profile.max_input_tokens = Some(100_000);
+    profile.max_supported_output_tokens = Some(16_000);
+    profile.model_contract.context_utilization_percent = 70;
+    profile.structured_output_mode = ProviderStructuredOutputMode::JsonObject;
+    profile.pricing = Some(ProviderPricing {
+        version: "2026-12".to_owned(),
+        currency: "EUR".to_owned(),
+        input_per_million: 1.0,
+        output_per_million: 2.0,
+    });
+    // Quota par minute venu d'un rafraîchissement, quota journalier saisi à la main.
+    profile.runtime.max_requests_per_minute = Some(15);
+    profile.runtime.max_requests_per_day = Some(1_000);
+    profile.discovered.max_requests_per_minute = Some(15);
+    profile.discovered.max_context_tokens = Some(128_000);
+    profile.discovered.refreshed_at = Some("2026-12-01T00:00:00Z".to_owned());
+    profile.retry_policy.max_attempts = 5;
+    profile.fallback_profiles = vec!["local".to_owned()];
+    profile.timeout_seconds = 300;
+    profile.temperature = 0.7;
+    profile.runtime.max_concurrent_requests = 3;
+    profile
+}
+
+#[test]
+fn a_target_change_resets_only_what_described_the_former_target() {
+    let mut profile = described("gpt-a");
+    let previous = profile.model_target();
+    profile.model = "gpt-b".to_owned();
+    let Some(report) = profile.reset_after_target_change(&previous) else {
+        panic!("le modèle a changé : un compte rendu est attendu");
+    };
+    assert_eq!(report.previous.model, "gpt-a");
+    assert_eq!(report.target.model, "gpt-b");
+    assert_eq!(
+        report.reset,
+        [
+            ModelBoundValue::Capabilities,
+            ModelBoundValue::ContextWindow,
+            ModelBoundValue::InputLimit,
+            ModelBoundValue::OutputLimit,
+            ModelBoundValue::ModelContract,
+            ModelBoundValue::RefreshedQuotas,
+            ModelBoundValue::RefreshedValues,
+            ModelBoundValue::Pricing,
+            ModelBoundValue::StructuredOutputMode,
+        ]
+    );
+    let defaults =
+        ProviderProfile::new("cloud".to_owned(), ProviderKind::OpenAi, "gpt-b".to_owned());
+    assert_eq!(profile.capabilities, defaults.capabilities);
+    assert_eq!(profile.model_contract, defaults.model_contract);
+    assert_eq!(profile.runtime.max_requests_per_minute, defaults.runtime.max_requests_per_minute);
+    assert!(profile.discovered.is_empty() && profile.pricing.is_none());
+
+    // Les choix de l'utilisateur restent, quota manuel compris.
+    let kept = described("gpt-a");
+    assert_eq!(profile.runtime.max_requests_per_day, Some(1_000));
+    assert_eq!(profile.retry_policy, kept.retry_policy);
+    assert_eq!(profile.fallback_profiles, kept.fallback_profiles);
+    assert_eq!(profile.timeout_seconds, 300);
+    assert!((profile.temperature - 0.7).abs() < f32::EPSILON);
+    assert_eq!(profile.runtime.max_concurrent_requests, 3);
+    assert_eq!(profile.token_budget_ratios, kept.token_budget_ratios);
+}
+
+#[test]
+fn an_unchanged_target_keeps_everything() {
+    let mut profile = described("gpt-a");
+    let previous = profile.model_target();
+    profile.temperature = 0.2;
+    assert!(profile.reset_after_target_change(&previous).is_none());
+    assert_eq!(profile.pricing, described("gpt-a").pricing);
+    assert!(!profile.discovered.is_empty());
+}
+
+/// Une valeur saisie à la main n'appartient plus au rafraîchissement, même égale
+/// à ce qu'il avait écrit ; les autres gardent leur origine.
+#[test]
+fn an_explicit_value_leaves_the_refresh_alone_for_that_field_only() {
+    use crate::{RefreshField, ValueOrigin};
+    let mut profile = described("gpt-a");
+    assert_eq!(RefreshField::MaxContextTokens.origin(&profile), ValueOrigin::Discovered);
+    RefreshField::MaxContextTokens.forget(&mut profile);
+    assert_eq!(RefreshField::MaxContextTokens.origin(&profile), ValueOrigin::Manual);
+    assert_eq!(RefreshField::MaxRequestsPerMinute.origin(&profile), ValueOrigin::Discovered);
+    assert!(profile.discovered.refreshed_at.is_some());
+    RefreshField::MaxRequestsPerMinute.forget(&mut profile);
+    assert!(profile.discovered.is_empty(), "la date part avec la dernière valeur");
+}
+
+#[test]
+fn attaching_to_another_address_resets_the_profile() -> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut proxy = ProviderConnection::new("proxy".to_owned(), ProviderKind::OpenAi);
+    proxy.base_url = Some("https://proxy.example/v1".to_owned());
+    registry.upsert_connection(proxy)?;
+    registry
+        .upsert_connection(ProviderConnection::new("openai".to_owned(), ProviderKind::OpenAi))?;
+    let mut cloud = described("gpt-a");
+    cloud.capabilities = vec![AiCapability::TextGeneration];
+    cloud.fallback_profiles.clear();
+    registry.upsert(cloud)?;
+    assert!(registry.attach_connection("cloud", "openai")?.is_none(), "même adresse");
+    registry.detach_connection("cloud")?;
+    let report = registry.attach_connection("cloud", "proxy")?.ok_or("adresse changée")?;
+    assert!(report.reset.contains(&ModelBoundValue::Pricing), "{report:?}");
+    assert_eq!(registry.get("cloud").ok_or("profil absent")?.max_context_tokens, None);
+    Ok(())
 }

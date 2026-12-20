@@ -4,9 +4,8 @@ use std::sync::Arc;
 use crate::{
     AiCancellation, AiCapability, AiConfig, AiConfigStore, AiError, AiEventSink, AiExecutionEngine,
     AiExecutionReport, AiExecutionRequest, AiOperationStrategy, AiUsageStore, CredentialResolver,
-    FallbackProvider, KeyringCredentialResolver, LlmProvider, ProviderAdapter,
-    ProviderModelContract, ProviderProfile, ProviderRegistry, ProviderRoute,
-    ProviderRuntimeManager, ProviderTokenBudgetRatios,
+    FallbackProvider, LlmProvider, ProviderAdapter, ProviderModelContract, ProviderProfile,
+    ProviderRegistry, ProviderRoute, ProviderRuntimeManager, ProviderTokenBudgetRatios,
 };
 use nemo_vault::Vault;
 use serde_json::Value;
@@ -21,10 +20,6 @@ pub struct AiEngine {
 }
 
 impl AiEngine {
-    pub fn new(config: AiConfig) -> Result<Self, AiError> {
-        Self::with_credential_resolver(config, Arc::new(KeyringCredentialResolver))
-    }
-
     /// Variante destinée aux intégrateurs qui possèdent leur propre coffre de secrets.
     /// Le registre runtime et l'usage sont ceux, persistants, de l'utilisateur ;
     /// s'ils sont indisponibles, la construction échoue plutôt que de laisser les
@@ -63,9 +58,10 @@ impl AiEngine {
         })
     }
 
+    /// Moteur du registre de `store`, qui lit les clés selon leurs liaisons.
     pub fn load(store: &AiConfigStore) -> Result<Self, AiError> {
         let config = store.load().map_err(|error| AiError::Configuration(error.to_string()))?;
-        Self::new(config)
+        Self::with_credential_resolver(config, Arc::new(store.credential_resolver()))
     }
 
     pub fn load_user_default() -> Result<Self, AiError> {
@@ -172,12 +168,24 @@ impl AiEngine {
         for profile in chain {
             let mut profile = if profile.id == primary.id { primary.clone() } else { profile };
             overrides.apply(&mut profile)?;
+            // Une clé absente ou illisible (trousseau injoignable) n'écarte que ce
+            // profil : les suivants de la chaîne servent encore.
             let credential = match self.credentials.resolve(&profile) {
                 Ok(secret) => secret,
                 Err(
                     crate::ProviderConfigError::MissingCredential(_)
                     | crate::ProviderConfigError::MissingProviderCredential(_),
                 ) => {
+                    routes.push(ProviderRoute::unavailable(profile)?);
+                    continue;
+                }
+                Err(crate::ProviderConfigError::CredentialStore(error)) => {
+                    tracing::warn!(profile_id = %profile.id, cause = %error, "clé du profil illisible");
+                    routes.push(ProviderRoute::unavailable(profile)?);
+                    continue;
+                }
+                Err(error @ crate::ProviderConfigError::CredentialBoundElsewhere { .. }) => {
+                    tracing::warn!(profile_id = %profile.id, cause = %error, "clé du profil liée à une autre adresse");
                     routes.push(ProviderRoute::unavailable(profile)?);
                     continue;
                 }
@@ -270,7 +278,9 @@ impl AiEngine {
             Ok(secret) => secret,
             Err(
                 crate::ProviderConfigError::MissingCredential(_)
-                | crate::ProviderConfigError::MissingProviderCredential(_),
+                | crate::ProviderConfigError::MissingProviderCredential(_)
+                | crate::ProviderConfigError::CredentialStore(_)
+                | crate::ProviderConfigError::CredentialBoundElsewhere { .. },
             ) => {
                 return Err(AiError::Provider(crate::LlmError::MissingCredential {
                     profile_id: profile.id.clone(),
@@ -520,6 +530,9 @@ mod tests {
         }
     }
 
+    /// Variable qui simule un trousseau injoignable pour le profil qui la déclare.
+    const UNREACHABLE_KEYRING: &str = "NEMO_TEST_UNREACHABLE_KEYRING";
+
     /// Aucun secret disponible : un profil qui en exige un est indisponible.
     struct NoSecrets;
 
@@ -528,8 +541,14 @@ mod tests {
             &self,
             profile: &ProviderProfile,
         ) -> Result<Option<String>, ProviderConfigError> {
-            match &profile.credential_env {
-                Some(variable) => Err(ProviderConfigError::MissingCredential(variable.clone())),
+            match profile.credential_env.as_deref() {
+                Some(UNREACHABLE_KEYRING) => {
+                    Err(ProviderConfigError::CredentialStore(crate::SecretStoreError::new(
+                        crate::SecretStoreFailure::Unavailable,
+                        "trousseau de test injoignable",
+                    )))
+                }
+                Some(variable) => Err(ProviderConfigError::MissingCredential(variable.to_owned())),
                 None => Ok(None),
             }
         }
@@ -689,9 +708,16 @@ mod tests {
 
     #[test]
     fn unavailable_credentials_fall_back_to_the_next_configured_route() -> TestResult {
+        for variable in ["NEMO_TEST_ABSENT_KEY", UNREACHABLE_KEYRING] {
+            fall_back_when_the_key_cannot_be_read(variable)?;
+        }
+        Ok(())
+    }
+
+    fn fall_back_when_the_key_cannot_be_read(variable: &str) -> TestResult {
         let server = spawn_ollama(1)?;
         let mut cloud = local_profile("cloud", "https://cloud.example.invalid")?;
-        cloud.credential_env = Some("NEMO_TEST_ABSENT_KEY".to_owned());
+        cloud.credential_env = Some(variable.to_owned());
         cloud.fallback_profiles = vec!["local".to_owned()];
         let (engine, _) = engine(vec![local_profile("local", &server.base_url)?, cloud], "cloud")?;
         let directory = tempfile::tempdir()?;

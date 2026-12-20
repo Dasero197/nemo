@@ -20,10 +20,12 @@ mod budgets;
 mod discovered;
 mod kind;
 mod pricing;
+mod target;
 
 pub use discovered::ProviderDiscoveredValues;
 pub use kind::{ProviderKind, ProviderProtocol, ProviderStructuredOutputMode};
 pub use pricing::ProviderPricing;
+pub use target::{ModelBoundValue, ModelTarget, TargetChangeReport};
 
 pub(super) use base_url::validate_base_url;
 

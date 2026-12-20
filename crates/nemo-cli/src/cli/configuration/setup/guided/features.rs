@@ -1,7 +1,7 @@
 //! Sections transcription, audio, documents et premier cours du setup guidé.
 use super::*;
 
-use nemo_ai::{DiscoverySupport, DiscoveryTarget, KeyringCredentialResolver, ProviderDiscovery};
+use nemo_ai::{DiscoverySupport, DiscoveryTarget, ProviderDiscovery};
 use nemo_app::external_resources::ResourceContext;
 use nemo_core::{AsrEngineId, AsrModelId, VoiceEnhancementMethod, voice_enhancement_name};
 use nemo_deps::ResourceId;
@@ -82,22 +82,30 @@ pub(super) fn transcription_section(session: &mut SetupSession, badge: &str) -> 
             let Some(profile) = choose_remote_profile(&remote_profiles)? else {
                 return Ok(());
             };
-            if !confirm_remote_transcription(&profile)? {
+            if !confirm_remote_transcription(&store, &registry, &profile)? {
                 notes.push("Réglage du moteur inchangé.".to_owned());
             } else {
                 if !profile.capabilities.contains(&AiCapability::Transcription) {
                     let mut registry = load_provider_registry(&store)?;
-                    let mut updated = registry
-                        .get(&profile.id)
-                        .cloned()
-                        .with_context(|| format!("profil `{}` introuvable", profile.id))?;
-                    updated.capabilities.push(AiCapability::Transcription);
-                    let declared: Vec<&str> =
-                        updated.capabilities.iter().map(|capability| capability.as_str()).collect();
+                    let declared = update_provider_registry(&store, &mut registry, |registry| {
+                        let mut updated = registry
+                            .get(&profile.id)
+                            .cloned()
+                            .with_context(|| format!("profil `{}` introuvable", profile.id))?;
+                        if !updated.capabilities.contains(&AiCapability::Transcription) {
+                            updated.capabilities.push(AiCapability::Transcription);
+                        }
+                        let declared: Vec<String> = updated
+                            .capabilities
+                            .iter()
+                            .map(|capability| capability.as_str().to_owned())
+                            .collect();
+                        registry.upsert(updated)?;
+                        Ok(declared)
+                    })?;
+                    let declared: Vec<&str> = declared.iter().map(String::as_str).collect();
                     commands
                         .push(hints::provider_set_capabilities(&profile.id, &declared).to_string());
-                    registry.upsert(updated)?;
-                    save_provider_registry(&store, &registry)?;
                 }
                 apply_remote_provider(&profile.id)?;
                 apply_asr_engine(AsrEngineId::Remote)?;
@@ -203,7 +211,11 @@ fn choose_remote_profile(profiles: &[ProviderProfile]) -> Result<Option<Provider
 }
 
 /// Propose un test de transcription, son coût annoncé ; un échec demande confirmation.
-fn confirm_remote_transcription(profile: &ProviderProfile) -> Result<bool> {
+fn confirm_remote_transcription(
+    store: &AiConfigStore,
+    registry: &ProviderRegistry,
+    profile: &ProviderProfile,
+) -> Result<bool> {
     let support = DiscoverySupport::for_kind(profile.kind);
     let question = format!(
         "Vérifier que {} transcrit, avec une seconde de silence ? {}",
@@ -213,8 +225,8 @@ fn confirm_remote_transcription(profile: &ProviderProfile) -> Result<bool> {
     if !prompt_yes_no(&question)? {
         return Ok(true);
     }
-    let target = DiscoveryTarget::from_profile(profile, &KeyringCredentialResolver)
-        .map_err(|error| discovery_error(error, Some(profile), None))?;
+    let target = DiscoveryTarget::from_profile(profile, &store.credential_resolver())
+        .map_err(|error| discovery_error(error, KeyOwner::Profile(registry, profile)))?;
     let report = ProviderDiscovery::new(target)
         .map_err(anyhow::Error::from)?
         .probe(&profile.model, AiCapability::Transcription);

@@ -442,12 +442,17 @@ pub(crate) enum ProviderConnectionCommand {
     SetCredential {
         /// Identifiant de la connexion
         id: String,
-        /// Reprend la clé déjà enregistrée pour ce profil, sans la ressaisir.
+        /// Reprend la clé déjà enregistrée pour ce profil, s'il vise la même adresse, sans la ressaisir.
         #[arg(long)]
         from_profile: Option<String>,
     },
     /// Supprime la clé de la connexion du trousseau.
     RemoveCredential {
+        /// Identifiant de la connexion
+        id: String,
+    },
+    /// Garde la clé déjà enregistrée pour l'adresse actuelle de la connexion, après confirmation
+    RebindCredential {
         /// Identifiant de la connexion
         id: String,
     },
@@ -843,6 +848,11 @@ pub(crate) enum ProviderConfigCommand {
     },
     /// Supprime l'identifiant d'un profil du trousseau système.
     RemoveCredential {
+        /// Identifiant du profil fournisseur
+        id: String,
+    },
+    /// Garde la clé déjà enregistrée pour l'adresse actuelle du profil, après confirmation
+    RebindCredential {
         /// Identifiant du profil fournisseur
         id: String,
     },

@@ -3,15 +3,22 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ProviderConfigError, ProviderRegistry};
+use crate::{ProviderConfigError, ProviderRegistry, SecretStore};
 
+mod bindings;
 mod fs_guard;
+mod keys;
 mod migration;
 mod store;
+
+pub use bindings::{CredentialCleanup, KeptKey, KeySlotOwner, KeyTarget, RemovedKey};
+pub(crate) use bindings::{connection_slot, provider_slot};
+pub use keys::{Rebinding, StoredCredentialResolver};
 
 const MAX_AI_CONFIG_BYTES: u64 = 1024 * 1024;
 
@@ -46,11 +53,16 @@ impl AiConfig {
     }
 }
 
-/// Store atomique d'un fichier TOML de configuration des providers.
+/// Store atomique d'un fichier TOML de configuration des providers, et des
+/// clés que ses profils et connexions lisent dans le trousseau.
 pub struct AiConfigStore {
     path: PathBuf,
     legacy_path: Option<PathBuf>,
+    lock_wait: std::time::Duration,
+    secrets: Arc<dyn SecretStore>,
 }
 
+#[cfg(test)]
+mod key_tests;
 #[cfg(test)]
 mod tests;

@@ -211,6 +211,9 @@ RUST_LOG=debug cargo test --workspace -- --nocapture
   Un test crée ses dossiers dans un répertoire temporaire, s'en sert, puis le
   détruit ; il injecte ses dépendances (`AiEngine::from_parts`, diagnostic
   système vide pour `setup`…) au lieu d'appeler les constructeurs « utilisateur ».
+  - Les clés d'API passent par le port `SecretStore` de `nemo-ai` : un test donne
+    un `MemorySecretStore` (feature `test-support` hors de `nemo-ai`), qui peut
+    simuler un trousseau en panne, et ne touche jamais le trousseau réel.
   - Dans `nemo-app`, pendant les tests du crate, configuration et cache sont
     redirigés vers un dossier voisin du vault du test (`<vault>.test-user`).
   - Un binaire lancé par un test e2e reçoit `HOME` et les `XDG_*` d'un dossier
@@ -479,6 +482,8 @@ appeler est toujours sûr.
 11. Un argument dont le domaine fixe les valeurs (outil, modèle ou moteur ASR, type de fournisseur, capacité) se déclare avec un parseur de `crates/nemo-cli/src/cli/commands/values.rs`, ou avec un `ValueEnum` pour une liste propre à la CLI. Le parseur reprend la règle du dispatch et son message : une valeur inconnue est refusée avant toute action, et les tests du catalogue et du scan la voient.
 12. Une commande déplacée garde son ancienne variante, cachée (`#[command(hide = true)]`, arguments `MovedArgs`), et ajoute le couple ancien chemin, nouveau chemin à la table `Moved` de `crates/nemo-cli/src/cli/moved.rs`, que `moved::of` route avant toute lecture des réglages. Les tests vérifient que chaque commande cachée figure dans la table, que chaque remplacement existe et que chaque ancienne forme nomme le sien. Le scan refuse l'ancienne forme dans le code et dans la documentation, sauf dans un paragraphe qui la présente comme ancienne.
 13. Une valeur saisie au clavier passe par `ask` (`crates/nemo-cli/src/cli/prompter.rs`) avec sa règle de validation. Une saisie que l'utilisateur peut corriger rend `Refusal::Invalid` : la raison s'affiche et la question revient, sans limite d'essais, et rien n'est enregistré. Seule une erreur indépendante de la saisie (`Refusal::Abort`, fin de l'entrée, Ctrl+C) arrête la commande. La question reçoit un `Prompter` : `Terminal` en production, `Script` dans les tests, qui rejouent une saisie refusée puis acceptée. Un texte libre sans règle (avis, motif) peut rester une simple ligne.
+14. Une commande qui modifie le registre des fournisseurs passe par `update_provider_registry` (`crates/nemo-cli/src/cli/configuration/providers.rs`), qui appelle `AiConfigStore::update` : verrou exclusif `ai/.providers.lock`, registre relu à jour, changement, validation, écriture atomique. La fermeture reçoit le registre frais, jamais la copie lue plus tôt, et ne fait ni saisie ni appel réseau : un flux long recueille d'abord les réponses, puis applique tout en une transaction. Une lecture (`load`) n'écrit jamais ; `save` n'est pas public.
+15. Toute opération sur une clé de fournisseur passe par `AiConfigStore` (`store_profile_credential`, `copy_*`, `delete_*`, `rebind`) ou par son `credential_resolver()` pour la lire : jamais par `SecretStore` directement. Le store tient le registre `ai/credential-bindings.toml`, qui lie chaque clé à l'adresse pour laquelle elle a été saisie ; `update` retire les clés que la modification rend sans objet et rend leur compte (`CredentialCleanup`), qu'`update_provider_registry` annonce. Une commande ne retire donc jamais elle-même la clé d'une cible qu'elle change, et n'appelle aucune méthode de clé dans la fermeture d'`update` : le verrou n'est pas réentrant. Les tests unitaires de la CLI reçoivent un coffre en mémoire par répertoire de configuration (`test_secret_store`) ; ceux de `nemo-ai` aussi, par défaut.
 
 ### Ajouter ou modifier une opération IA
 

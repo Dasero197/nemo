@@ -184,8 +184,8 @@ fn configure_provider(
     }
     // Une clé enregistrée pour une autre adresse ne sert plus : `save_connection` la retire.
     let retargeted = connection_target_changed(registry, &connection);
-    let stored_key =
-        !retargeted && nemo_ai::inspect_connection_credential(&connection).is_available();
+    let resolver = store.credential_resolver();
+    let stored_key = !retargeted && resolver.inspect_connection(&connection).is_available();
     // Un service compatible OpenAI peut exiger une clé ou non : il faut le demander.
     let needs_key = kind.requires_api_credential()
         || (kind == ProviderKind::OpenAiCompatible
@@ -195,7 +195,7 @@ fn configure_provider(
     save_connection(registry, store, connection.clone())?;
     commands.push(connection_command(&connection));
     if let Some(key) = entered_key {
-        nemo_ai::store_connection_credential(&connection.id, &key).with_context(|| {
+        store.store_connection_credential(&connection.id, &key).with_context(|| {
             format!(
                 "le trousseau du système refuse la clé ; définis plutôt une variable d'environnement, puis relance `nemo setup --section ai` (la connexion `{}` est enregistrée)",
                 connection.id
@@ -205,8 +205,9 @@ fn configure_provider(
     }
 
     // 2. Les modèles que le compte voit, puis le choix et le test.
-    let listing = list_models(&connection, kind, &mut commands)?;
-    let (model, probes) = choose_and_test_model(&connection, listing.as_ref(), &support)?;
+    let listing = list_models(&resolver, &connection, kind, &mut commands)?;
+    let (model, probes) =
+        choose_and_test_model(&resolver, &connection, listing.as_ref(), &support)?;
     commands
         .push(hints::provider_test(ProviderTarget::Connection(&connection.id), &model).to_string());
 
@@ -248,24 +249,27 @@ fn configure_provider(
         ));
     }
     profile.validate().context("profil fournisseur invalide ; rien n'a été enregistré")?;
-    registry.upsert(profile.clone()).map_err(anyhow::Error::from)?;
+    // La question est posée avant la transaction, qui ne doit pas attendre l'utilisateur.
     let asked = registry.default_for(AiCapability::TextGeneration).is_some();
     let make_default = !asked
         || prompt_yes_no(&format!(
             "Utiliser `{}` par défaut pour la génération de texte ?",
             profile.id
         ))?;
-    if make_default {
-        for capability in profile.capabilities.clone() {
-            // Sans question posée, un défaut déjà choisi pour une capacité reste en place.
-            if asked || registry.default_for(capability).is_none() {
-                registry
-                    .set_default_for(capability, &profile.id)
-                    .context("impossible de choisir le profil par défaut")?;
+    update_provider_registry(store, registry, |registry| {
+        registry.upsert(profile.clone()).map_err(anyhow::Error::from)?;
+        if make_default {
+            for capability in profile.capabilities.clone() {
+                // Sans question posée, un défaut déjà choisi pour une capacité reste en place.
+                if asked || registry.default_for(capability).is_none() {
+                    registry
+                        .set_default_for(capability, &profile.id)
+                        .context("impossible de choisir le profil par défaut")?;
+                }
             }
         }
-    }
-    save_provider_registry(store, registry)?;
+        Ok(())
+    })?;
     commands.push(
         hints::provider_add(
             Some(&profile.id),
@@ -305,7 +309,7 @@ fn configure_provider(
         ("Par défaut", if make_default { "oui" } else { "non" }.to_owned()),
     ];
     if kind.requires_api_credential() {
-        rows.push(("Clé", credential_summary(&connection)));
+        rows.push(("Clé", credential_summary(&resolver, &connection)));
     }
     session.note("IA", format!("{} · {}", profile.id, profile.model));
     emit_section_done(SetupSectionArg::Ai, &rows, &commands, &notes)
@@ -352,8 +356,11 @@ fn choose_credential(
     }
 }
 
-fn credential_summary(connection: &ProviderConnection) -> String {
-    let inspection = nemo_ai::inspect_connection_credential(connection);
+fn credential_summary(
+    resolver: &nemo_ai::StoredCredentialResolver,
+    connection: &ProviderConnection,
+) -> String {
+    let inspection = resolver.inspect_connection(connection);
     if inspection.is_available() {
         match connection.credential_env.as_deref() {
             Some(variable) if credential_env_available(variable) => {
@@ -385,6 +392,7 @@ fn connection_command(connection: &ProviderConnection) -> String {
 /// Liste les modèles de la connexion ; en cas d'échec, propose de réessayer ou
 /// de saisir le modèle à la main (`None`).
 fn list_models(
+    resolver: &nemo_ai::StoredCredentialResolver,
     connection: &ProviderConnection,
     kind: ProviderKind,
     commands: &mut Vec<String>,
@@ -395,7 +403,7 @@ fn list_models(
     );
     emit_presentation(false, &notice)?;
     loop {
-        let listed = DiscoveryTarget::from_connection(connection)
+        let listed = DiscoveryTarget::from_connection(resolver, connection)
             .and_then(ProviderDiscovery::new)
             .and_then(|discovery| discovery.list_models());
         match listed {
@@ -417,7 +425,7 @@ fn list_models(
                 return Ok(Some(listing));
             }
             Err(error) => {
-                let error = discovery_error(error, None, Some(&connection.id));
+                let error = discovery_error(error, KeyOwner::Connection(connection));
                 let mut failure = PresentationModel::with_title("Liste des modèles indisponible")
                     .with_badge(PresentationBadge::warning("Attention"));
                 failure.add_paragraph(format!("{error:#}"));
@@ -482,6 +490,13 @@ fn complete_model_limits(
                     prompt_optional_tokens("Sortie maximale, en tokens")?;
             }
         }
+    }
+    // Des valeurs choisies ici n'appartiennent pas au rafraîchissement.
+    if missing_context && profile.max_context_tokens.is_some() {
+        nemo_ai::RefreshField::MaxContextTokens.forget(profile);
+    }
+    if missing_output && profile.max_supported_output_tokens.is_some() {
+        nemo_ai::RefreshField::MaxSupportedOutputTokens.forget(profile);
     }
     Ok(profile.max_context_tokens.is_some() || profile.max_supported_output_tokens.is_some())
 }
@@ -612,6 +627,7 @@ fn candidate_label(model: &DiscoveredModel) -> String {
 
 /// Choisit le modèle de génération et propose de le tester ; un échec ramène au choix.
 fn choose_and_test_model(
+    resolver: &nemo_ai::StoredCredentialResolver,
     connection: &ProviderConnection,
     listing: Option<&ModelListing>,
     support: &DiscoverySupport,
@@ -663,9 +679,9 @@ fn choose_and_test_model(
         if !test {
             return Ok((model, Vec::new()));
         }
-        let report = DiscoveryTarget::from_connection(connection)
+        let report = DiscoveryTarget::from_connection(resolver, connection)
             .and_then(ProviderDiscovery::new)
-            .map_err(|error| discovery_error(error, None, Some(&connection.id)))?
+            .map_err(|error| discovery_error(error, KeyOwner::Connection(connection)))?
             .probe(&model, AiCapability::TextGeneration);
         let mut result = PresentationModel::with_title(format!("Test de {model}"))
             .with_badge(PresentationBadge::info(outcome_status(&report.outcome)));

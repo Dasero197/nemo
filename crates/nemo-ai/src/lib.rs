@@ -34,7 +34,10 @@ mod security;
 pub use cancellation::AiCancellation;
 pub use capability::AiCapability;
 pub use checkpoints::{AiCheckpoint, AiCheckpointStore, fingerprint};
-pub use config::{AiConfig, AiConfigStore};
+pub use config::{
+    AiConfig, AiConfigStore, CredentialCleanup, KeptKey, KeySlotOwner, KeyTarget, Rebinding,
+    RemovedKey, StoredCredentialResolver,
+};
 pub use engine::{
     AiEngine, AiEngineParts, AiOperationRequest, AiProfileAdjustment, AiProfileSelection,
     AiRouteOverrides, AiRouteRequest, AiStructuredRoute, AiTranscriptionInput,
@@ -86,20 +89,20 @@ pub use outcome::{
     MODEL_OUTCOME_SCHEMA_VERSION, ModelOutcomeIssue, ModelOutcomeIssueKind, model_outcome_schema,
     unwrap_model_outcome,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use providers::MemorySecretStore;
 pub use providers::{
-    CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource,
-    EnvironmentCredentialResolver, KeyringCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS,
+    ConnectionChange, CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource,
+    EnvironmentCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS, ModelBoundValue, ModelTarget,
     ProviderConfigError, ProviderConnection, ProviderContextAccounting,
     ProviderCredentialInspection, ProviderDiscoveredValues, ProviderKind, ProviderModelContract,
     ProviderOutputEstimation, ProviderPricing, ProviderProfile, ProviderProtocol, ProviderRegistry,
     ProviderRequestAccounting, ProviderRuntimeConfig, ProviderStructuredOutputMode,
     ProviderTokenBudgetRatios, ProviderTokenBudgets, ProviderTokenCountingScope,
     ProviderTokenizerBackend, ProviderTokenizerConfig, ResolvedDefault, ResolvedProvider,
-    RetiredProfile, copy_connection_credential_to_provider, copy_provider_credential_to_connection,
-    delete_connection_credential, delete_provider_credential, inspect_connection_credential,
-    inspect_provider_credential, provider_has_own_credential, resolve_connection_credential,
-    store_connection_credential, store_provider_credential,
+    RetiredProfile, TargetChangeReport,
 };
+pub use providers::{KeyringSecretStore, SecretStore, SecretStoreError, SecretStoreFailure};
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
 pub use runtime::{
     CooldownEntry, CooldownMode, ManagedProvider, PRIMARY_COOLDOWN_WAIT, ProviderRuntimeManager,

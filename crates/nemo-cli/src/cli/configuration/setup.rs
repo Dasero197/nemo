@@ -215,15 +215,16 @@ pub(crate) fn run_setup_with_config_directory(
 
     let mut configured_profile: Option<ProviderProfile> = None;
     if let Some(options) = provider_options {
-        let profile = configure_setup_provider(&mut registry, options, make_default)?;
-        save_provider_registry(&providers_store, &registry)?;
+        let profile = update_provider_registry(&providers_store, &mut registry, |registry| {
+            configure_setup_provider(registry, options, make_default)
+        })?;
         if setup_should_offer_credential_prompt(interactive, &profile)
             && prompt_yes_no(&format!(
                 "Saisir et enregistrer le secret du profil `{}` dans le trousseau maintenant ?",
                 profile.id
             ))?
         {
-            prompt_and_store_provider_credential(&profile.id)?;
+            prompt_and_store_provider_credential(&providers_store, &registry, &profile)?;
             credential_stored_in_keyring = true;
         }
         configured_profile = Some(profile);
@@ -568,12 +569,33 @@ pub(crate) fn prompt_masked_credential(ui: &mut dyn Prompter) -> Result<String> 
     Ok(credential)
 }
 
-pub(crate) fn prompt_and_store_provider_credential(profile_id: &str) -> Result<()> {
+/// Demande la clé d'un profil et la range dans le trousseau. Un trousseau hors
+/// d'atteinte est signalé avant la saisie, qui serait perdue.
+pub(crate) fn prompt_and_store_provider_credential(
+    store: &AiConfigStore,
+    registry: &ProviderRegistry,
+    profile: &ProviderProfile,
+) -> Result<()> {
+    let inspection = store.credential_resolver().inspect_profile(profile);
+    if let (Some(failure), Some(error)) =
+        (inspection.keyring_failure, inspection.keyring_error.as_deref())
+        && failure.is_unreachable()
+    {
+        bail!(
+            "le trousseau ne peut pas recevoir la clé du profil `{}` : {error} ; {}",
+            profile.id,
+            environment_key_advice(registry, profile)
+        );
+    }
     let credential = prompt_masked_credential(&mut Terminal)?;
-    store_provider_credential(profile_id, &credential).with_context(|| {
-        format!(
-            "impossible d'enregistrer l'identifiant dans le trousseau ; le profil `{profile_id}` reste configuré, réessaie avec `{}`",
-            crate::cli::hints::profile_set_credential(profile_id)
+    store.store_profile_credential(&profile.id, &credential).map_err(|error| {
+        let next =
+            after_store_failure(&error, crate::cli::hints::profile_set_credential(&profile.id), || {
+                environment_key_advice(registry, profile)
+            });
+        anyhow::anyhow!(
+            "impossible d'enregistrer la clé du profil `{}` : {error} ; le profil reste configuré, {next}",
+            profile.id
         )
     })
 }

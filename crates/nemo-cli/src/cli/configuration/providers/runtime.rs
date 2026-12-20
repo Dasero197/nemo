@@ -9,14 +9,16 @@ pub(crate) fn set_provider_fallbacks(
     id: String,
     fallback_profiles: Vec<String>,
 ) -> Result<()> {
-    let profile = registry
-        .providers
-        .iter_mut()
-        .find(|profile| profile.id == id)
-        .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-    profile.fallback_profiles = fallback_profiles;
-    registry.validate().context("validation de la chaîne fallback")?;
-    save_provider_registry(store, registry)?;
+    update_provider_registry(store, registry, |registry| {
+        let profile = registry
+            .providers
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        profile.fallback_profiles = fallback_profiles;
+        registry.validate().context("validation de la chaîne fallback")?;
+        Ok(())
+    })?;
     emit(
         json,
         &serde_json::json!({

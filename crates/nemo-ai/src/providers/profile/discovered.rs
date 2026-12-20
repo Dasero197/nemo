@@ -31,6 +31,14 @@ impl ProviderDiscoveredValues {
         *self == Self::default()
     }
 
+    /// Plus aucune valeur notée : la date du rafraîchissement ne dit plus rien.
+    pub(crate) fn drop_date_when_empty(&mut self) {
+        let values = Self { refreshed_at: None, ..self.clone() };
+        if values.is_empty() {
+            self.refreshed_at = None;
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<(), ProviderConfigError> {
         if let Some(date) = &self.refreshed_at
             && chrono::DateTime::parse_from_rfc3339(date).is_err()

@@ -18,9 +18,11 @@ pub(crate) fn remove_provider(
     json: bool,
     id: String,
 ) -> Result<()> {
-    let cleared = registry.default_capabilities_of(&id);
-    registry.remove(&id)?;
-    save_provider_registry(store, registry)?;
+    let cleared = update_provider_registry(store, registry, |registry| {
+        let cleared = registry.default_capabilities_of(&id);
+        registry.remove(&id)?;
+        Ok(cleared)
+    })?;
     emit(
         json,
         &serde_json::json!({"status":"removed", "id":id, "cleared_defaults":cleared, "registry":registry}),
@@ -44,22 +46,24 @@ pub(crate) fn set_provider_capabilities(
             declared.push(capability);
         }
     }
-    let mut profile = registry
-        .get(&id)
-        .cloned()
-        .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-    if let Some(lost) =
-        registry.default_capabilities_of(&id).into_iter().find(|cap| !declared.contains(cap))
-    {
-        bail!(
-            "`{id}` est le profil par défaut de `{lost}` : choisis d'abord un autre défaut avec `{}` ou retire-le avec `{}`",
-            hints::provider_defaults_set(lost.as_str(), None),
-            hints::provider_defaults_clear(lost.as_str())
-        );
-    }
-    profile.capabilities = declared;
-    registry.upsert(profile)?;
-    save_provider_registry(store, registry)?;
+    update_provider_registry(store, registry, |registry| {
+        let mut profile = registry
+            .get(&id)
+            .cloned()
+            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        if let Some(lost) =
+            registry.default_capabilities_of(&id).into_iter().find(|cap| !declared.contains(cap))
+        {
+            bail!(
+                "`{id}` est le profil par défaut de `{lost}` : choisis d'abord un autre défaut avec `{}` ou retire-le avec `{}`",
+                hints::provider_defaults_set(lost.as_str(), None),
+                hints::provider_defaults_clear(lost.as_str())
+            );
+        }
+        profile.capabilities = declared;
+        registry.upsert(profile)?;
+        Ok(())
+    })?;
     let profile = registry.get(&id).context("profil fournisseur disparu")?;
     emit(
         json,
@@ -86,8 +90,9 @@ pub(crate) fn run_provider_defaults(
         }
         ProviderDefaultsCommand::Clear { capability } => {
             let capability = parse_capability(&capability)?;
-            let previous = registry.clear_default_for(capability);
-            save_provider_registry(store, registry)?;
+            let previous = update_provider_registry(store, registry, |registry| {
+                Ok(registry.clear_default_for(capability))
+            })?;
             emit(
                 json,
                 &serde_json::json!({"status":"cleared", "capability":capability, "previous":previous}),
@@ -104,23 +109,25 @@ pub(crate) fn set_capability_default(
     capability: AiCapability,
     id: &str,
 ) -> Result<()> {
-    let profile =
-        registry.get(id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-    if !profile.supports(capability) {
-        // `set-capabilities` remplace la liste : la commande proposée garde celles du profil.
-        let declared: Vec<&str> = profile
-            .capabilities
-            .iter()
-            .chain(std::iter::once(&capability))
-            .map(|declared| declared.as_str())
-            .collect();
-        bail!(
-            "le profil `{id}` ne déclare pas la capacité `{capability}` ; ajoute-la avec `{}`",
-            hints::provider_set_capabilities(id, &declared)
-        );
-    }
-    registry.set_default_for(capability, id)?;
-    save_provider_registry(store, registry)
+    update_provider_registry(store, registry, |registry| {
+        let profile =
+            registry.get(id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        if !profile.supports(capability) {
+            // `set-capabilities` remplace la liste : la commande proposée garde celles du profil.
+            let declared: Vec<&str> = profile
+                .capabilities
+                .iter()
+                .chain(std::iter::once(&capability))
+                .map(|declared| declared.as_str())
+                .collect();
+            bail!(
+                "le profil `{id}` ne déclare pas la capacité `{capability}` ; ajoute-la avec `{}`",
+                hints::provider_set_capabilities(id, &declared)
+            );
+        }
+        registry.set_default_for(capability, id)?;
+        Ok(())
+    })
 }
 
 /// Lignes « capacité → défaut » : défaut choisi, sinon profil compatible unique

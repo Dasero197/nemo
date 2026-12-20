@@ -4,8 +4,8 @@ use std::fmt;
 
 use super::DiscoveryError;
 use crate::{
-    CredentialResolver, ProviderConnection, ProviderKind, ProviderProfile,
-    resolve_connection_credential,
+    CredentialResolver, ProviderConfigError, ProviderConnection, ProviderKind, ProviderProfile,
+    StoredCredentialResolver,
 };
 
 /// Adresse, type et clé d'un fournisseur. La clé n'est conservée qu'en mémoire ;
@@ -32,11 +32,14 @@ impl fmt::Debug for DiscoveryTarget {
 }
 
 impl DiscoveryTarget {
-    /// Cible d'une connexion partagée : sa clé vient du trousseau, puis de sa variable.
-    pub fn from_connection(connection: &ProviderConnection) -> Result<Self, DiscoveryError> {
+    /// Cible d'une connexion partagée : sa clé vient du coffre, si elle a été
+    /// saisie pour cette adresse, puis de sa variable.
+    pub fn from_connection(
+        resolver: &StoredCredentialResolver,
+        connection: &ProviderConnection,
+    ) -> Result<Self, DiscoveryError> {
         connection.validate().map_err(|error| DiscoveryError::Invalid(error.to_string()))?;
-        let credential = resolve_connection_credential(connection)
-            .map_err(|error| DiscoveryError::Invalid(error.to_string()))?;
+        let credential = resolver.resolve_connection(connection).map_err(credential_error)?;
         Self::checked(
             connection.kind,
             connection.effective_base_url().to_owned(),
@@ -51,12 +54,7 @@ impl DiscoveryTarget {
         profile: &ProviderProfile,
         resolver: &dyn CredentialResolver,
     ) -> Result<Self, DiscoveryError> {
-        let credential = resolver.resolve(profile).map_err(|error| match error {
-            crate::ProviderConfigError::MissingProviderCredential(owner) => {
-                DiscoveryError::MissingCredential(owner)
-            }
-            other => DiscoveryError::Invalid(other.to_string()),
-        })?;
+        let credential = resolver.resolve(profile).map_err(credential_error)?;
         Self::checked(
             profile.kind,
             profile.effective_base_url().to_owned(),
@@ -150,5 +148,18 @@ impl DiscoveryTarget {
     /// Base des routes `/v1/...` d'un serveur compatible OpenAI (llama.cpp).
     pub(super) fn openai_v1_base(&self) -> String {
         format!("{}/v1", self.server_root())
+    }
+}
+
+fn credential_error(error: ProviderConfigError) -> DiscoveryError {
+    match error {
+        ProviderConfigError::MissingProviderCredential(owner) => {
+            DiscoveryError::MissingCredential(owner)
+        }
+        ProviderConfigError::CredentialStore(error) => DiscoveryError::CredentialStore(error),
+        ProviderConfigError::CredentialBoundElsewhere { owner, bound_url, live_url } => {
+            DiscoveryError::CredentialBoundElsewhere { owner, bound_url, live_url }
+        }
+        other => DiscoveryError::Invalid(other.to_string()),
     }
 }

@@ -13,16 +13,15 @@ pub(super) const RETIRED_PROFILE_FIELDS: [(&[&str], &str); 4] = [
     (&["token_budget_ratios"], "output_escalation_multiplier"),
 ];
 
-/// Efface des profils les réglages retirés ; renvoie `true` si le fichier en contenait.
-pub(super) fn strip_retired_profile_fields(registry: &mut toml::Value) -> bool {
+/// Efface des profils les réglages retirés.
+pub(super) fn strip_retired_profile_fields(registry: &mut toml::Value) {
     let Some(profiles) = registry
         .as_table_mut()
         .and_then(|table| table.get_mut("providers"))
         .and_then(toml::Value::as_array_mut)
     else {
-        return false;
+        return;
     };
-    let mut removed = false;
     for profile in profiles.iter_mut().filter_map(toml::Value::as_table_mut) {
         for (path, key) in RETIRED_PROFILE_FIELDS {
             let mut table = Some(&mut *profile);
@@ -42,11 +41,10 @@ pub(super) fn strip_retired_profile_fields(registry: &mut toml::Value) -> bool {
                     .and_then(toml::Value::as_table_mut);
             }
             if let Some(table) = table {
-                removed |= table.remove(key).is_some();
+                table.remove(key);
             }
         }
     }
-    removed
 }
 
 pub(super) fn extract_legacy_output_tokens(

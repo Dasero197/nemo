@@ -274,8 +274,34 @@ fn asr_remote_doctor_check(preferences: &AsrPreferences) -> nemo_app::DoctorChec
             ),
         ),
         Ok(profile) => {
-            let inspection = inspect_provider_credential(&profile);
-            if !inspection.is_available() && profile.kind.requires_api_credential() {
+            let inspection = crate::cli::provider_config_store()
+                .map(|store| store.credential_resolver().inspect_profile(&profile));
+            let inspection = match inspection {
+                Ok(inspection) => inspection,
+                Err(error) => {
+                    return nemo_app::DoctorCheck {
+                        name: "asr_remote_profile".to_owned(),
+                        status: nemo_app::CheckStatus::Warning,
+                        detail: format!("configuration IA illisible : {error:#}"),
+                    };
+                }
+            };
+            if inspection.keyring == nemo_ai::CredentialKeyringStatus::BoundElsewhere
+                && !inspection.is_available()
+            {
+                (
+                    nemo_app::CheckStatus::Warning,
+                    format!(
+                        "la clé du profil `{}` a été saisie pour {}, pas pour {} : Nemo ne l'envoie pas ; {}",
+                        profile.id,
+                        inspection.bound_url.as_deref().unwrap_or("une autre adresse"),
+                        profile.effective_base_url(),
+                        crate::cli::bound_elsewhere_advice(crate::cli::profile_key_commands(
+                            &profile
+                        ))
+                    ),
+                )
+            } else if !inspection.is_available() && profile.kind.requires_api_credential() {
                 let command = crate::cli::hints::credential_command(
                     &profile.id,
                     profile.connection.as_deref(),

@@ -297,6 +297,47 @@
   système refuse brièvement d'exécuter un fichier encore ouvert ailleurs. Le
   contrôle des dépendances réessaie alors, comme les lancements de FFmpeg et
   des moteurs ASR.
+- Trousseau du système injoignable (session SSH, WSL, conteneur, serveur sans
+  service de secrets) : Nemo affichait la cause brute en anglais, parfois
+  réduite à « No default store has been set ». `doctor` et `credential-status`
+  donnent maintenant la vraie cause en français et la variable d'environnement
+  qui remplace le trousseau, avec la commande qui la déclare ; le JSON la classe
+  dans `keyring_failure`. `set-credential` le signale avant de demander la clé,
+  qui était sinon saisie pour rien.
+- Avec un trousseau injoignable, une commande IA échouait d'emblée, même quand
+  la chaîne du profil comptait un repli sans clé (Ollama, llama.cpp). Seul le
+  profil dont la clé est illisible est maintenant écarté, et l'aide affichée
+  après l'échec nomme la variable d'environnement à définir. `models`, `test` et
+  `refresh` donnent la même aide au lieu de la seule cause.
+- `doctor`, la liste des profils, l'état d'une clé et toute commande qui ne fait
+  que lire les fournisseurs réécrivaient `ai/providers.toml` quand il venait
+  d'un ancien schéma ou de l'ancien emplacement, en perdant ses commentaires.
+  La lecture n'écrit plus rien : la migration est enregistrée à la première
+  modification.
+- Deux commandes qui modifiaient les fournisseurs en même temps (par exemple
+  `providers add` dans deux terminaux, ou `refresh` pendant `set-model-limits`)
+  repartaient chacune du registre lu à leur lancement : la dernière effaçait
+  le changement de l'autre. Chaque modification relit maintenant le registre à
+  jour sous un verrou ; une commande qui attend plus de 10 secondes le dit et
+  s'arrête sans rien écrire.
+- Une clé enregistrée pouvait partir vers une autre adresse que celle pour
+  laquelle elle avait été saisie : quand le trousseau refusait de la retirer au
+  changement d'adresse, quand un profil supprimé était recréé vers un autre
+  service, quand un profil détaché reprenait une ancienne clé propre, ou quand
+  l'adresse changeait hors de Nemo. Nemo note maintenant l'adresse de chaque clé
+  (`ai/credential-bindings.toml`, privé) et ne lit jamais une clé saisie pour une
+  autre ; toute modification des fournisseurs retire les clés devenues sans
+  objet et l'annonce, ou signale celles que le trousseau garde.
+  `rebind-credential` (et `connections rebind-credential`) garde une clé pour la
+  nouvelle adresse, après confirmation, quand elle y vaut aussi.
+- `providers add` sur un profil existant perdait sa tarification et son mode de
+  sortie structurée, même sans changer de modèle, ainsi que les valeurs notées
+  par `providers refresh`. Il garde maintenant tout ce qu'aucune option ne
+  change. Un changement de type, d'adresse ou de modèle, y compris par une
+  connexion qui change d'adresse ou par `connections attach`, remet à zéro les
+  seules valeurs de l'ancienne cible et les nomme ; les quotas saisis à la main
+  restent. Une limite ou un quota saisi à la main n'est plus jamais remplacé
+  par un rafraîchissement, même s'il égale la valeur publiée.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

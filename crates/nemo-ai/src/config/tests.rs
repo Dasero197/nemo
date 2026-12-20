@@ -7,18 +7,18 @@ use crate::{AiCapability, ProviderKind, ProviderProfile};
 /// Sur macOS, le dossier temporaire est sous `/var`, lien vers `/private/var` :
 /// la garde de répertoires le refuserait, comme tout chemin hors du dossier de
 /// configuration de l'utilisateur qui traverse un lien.
-struct TestDir {
+pub(super) struct TestDir {
     _guard: tempfile::TempDir,
     path: PathBuf,
 }
 
 impl TestDir {
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.path
     }
 }
 
-fn tempdir() -> std::io::Result<TestDir> {
+pub(super) fn tempdir() -> std::io::Result<TestDir> {
     let guard = tempfile::tempdir()?;
     #[cfg(unix)]
     let path = guard.path().canonicalize()?;
@@ -28,8 +28,8 @@ fn tempdir() -> std::io::Result<TestDir> {
 }
 
 #[test]
-fn migrates_legacy_registry_once_and_preserves_the_source() -> Result<(), Box<dyn std::error::Error>>
-{
+fn a_legacy_registry_is_migrated_in_memory_and_written_on_the_first_save()
+-> Result<(), Box<dyn std::error::Error>> {
     let directory = tempdir()?;
     let legacy_path = directory.path().join("providers.toml");
     let target_path = directory.path().join("ai").join("providers.toml");
@@ -63,8 +63,13 @@ fn migrates_legacy_registry_once_and_preserves_the_source() -> Result<(), Box<dy
         Some("legacy-local")
     );
     assert_eq!(fs::read_to_string(&legacy_path)?, legacy_content);
-    assert!(target_path.is_file());
+    // Lire n'écrit rien : la migration devient durable au premier enregistrement.
+    assert!(!target_path.exists());
+    assert_eq!(store.load()?, migrated);
+    assert!(!target_path.exists());
 
+    store.save(&migrated)?;
+    assert_eq!(fs::read_to_string(&legacy_path)?, legacy_content);
     let serialized_target = fs::read_to_string(&target_path)?;
     assert!(!serialized_target.contains("max_output_tokens"));
 
@@ -117,7 +122,9 @@ fn tokenizer_paths_are_relative_to_the_declaring_configuration_file()
             .and_then(|profile| profile.model_contract.tokenizer.tokenizer_file.clone())
     };
     assert_eq!(tokenizer_of(&migrated), Some(expected_legacy.to_string_lossy().into_owned()));
-    // Hors du nouveau répertoire : le chemin migré reste absolu et stable.
+    // Hors du nouveau répertoire : le chemin migré, une fois enregistré, reste
+    // absolu et stable.
+    store.save(&migrated)?;
     assert_eq!(tokenizer_of(&store.load()?), tokenizer_of(&migrated));
 
     // Sous le répertoire de configuration : persisté en relatif, relu en absolu.
@@ -136,7 +143,8 @@ fn tokenizer_paths_are_relative_to_the_declaring_configuration_file()
 }
 
 #[test]
-fn migrates_an_existing_ai_config_schema_durably() -> Result<(), Box<dyn std::error::Error>> {
+fn an_old_schema_is_read_without_rewriting_and_saved_as_v4()
+-> Result<(), Box<dyn std::error::Error>> {
     let directory = tempdir()?;
     let target_path = directory.path().join("ai").join("providers.toml");
     let target_parent =
@@ -147,9 +155,15 @@ fn migrates_an_existing_ai_config_schema_durably() -> Result<(), Box<dyn std::er
         "schema_version = 1\n\n[providers]\nschema_version = 2\nproviders = []\n",
     )?;
 
+    let before = (fs::read(&target_path)?, fs::metadata(&target_path)?.modified()?);
     let store = AiConfigStore::new(&target_path);
     let migrated = store.load()?;
     assert_eq!(migrated.providers.schema_version, ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION);
+    assert_eq!((fs::read(&target_path)?, fs::metadata(&target_path)?.modified()?), before);
+
+    // Sans connexion ni valeur découverte, le fichier enregistré reste en v4 :
+    // un Nemo antérieur aux connexions le relit.
+    store.save(&migrated)?;
     let persisted = fs::read_to_string(&target_path)?;
     assert!(persisted.contains(&format!(
         "schema_version = {}",
@@ -159,7 +173,7 @@ fn migrates_an_existing_ai_config_schema_durably() -> Result<(), Box<dyn std::er
 }
 
 #[test]
-fn retired_profile_settings_are_dropped_and_the_file_rewritten()
+fn retired_profile_settings_are_ignored_on_read_and_dropped_on_save()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempdir()?;
     let target_path = directory.path().join("ai").join("providers.toml");
@@ -192,9 +206,14 @@ reduce_output_group_balance_divisor = 3
         ),
     )?;
 
-    let loaded = AiConfigStore::new(&target_path).load()?;
+    let original = fs::read_to_string(&target_path)?;
+    let store = AiConfigStore::new(&target_path);
+    let loaded = store.load()?;
     let profile = loaded.providers.get("local").ok_or("profil absent")?;
     assert_eq!(profile.token_budget_ratios.reduce_fan_in_multiplier, 3);
+    assert_eq!(fs::read_to_string(&target_path)?, original);
+
+    store.save(&loaded)?;
     let persisted = fs::read_to_string(&target_path)?;
     for retired in [
         "multimodal_accounting",
@@ -350,5 +369,116 @@ fn rejects_symlinked_parent_directories_for_load_and_save() -> Result<(), Box<dy
     let save_path = linked.join("ai").join("providers.toml");
     assert!(AiConfigStore::new(&save_path).save(&AiConfig::default()).is_err());
     assert!(!actual.join("ai").exists());
+    Ok(())
+}
+
+fn profile(id: &str) -> ProviderProfile {
+    ProviderProfile::new(id.to_owned(), ProviderKind::Ollama, "qwen-test".to_owned())
+}
+
+#[test]
+fn update_makes_a_migration_durable_and_an_error_writes_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let path = directory.path().join("ai").join("providers.toml");
+    fs::create_dir_all(directory.path().join("ai"))?;
+    let old = "schema_version = 1\n\n[providers]\nschema_version = 2\nproviders = []\n";
+    fs::write(&path, old)?;
+    let store = AiConfigStore::new(&path);
+
+    let refused = store.update(|config| {
+        config.providers.upsert(profile("refused"))?;
+        Err::<(), _>(ProviderConfigError::Invalid("refusé".to_owned()))
+    });
+    assert!(refused.is_err());
+    assert_eq!(fs::read_to_string(&path)?, old);
+
+    store.update(|_| Ok::<_, ProviderConfigError>(()))?;
+    let persisted = fs::read_to_string(&path)?;
+    assert!(persisted.contains(&format!(
+        "schema_version = {}",
+        ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION
+    )));
+
+    // Une transaction qui ne change rien ne réécrit pas le fichier.
+    let modified = fs::metadata(&path)?.modified()?;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    store.update(|_| Ok::<_, ProviderConfigError>(()))?;
+    assert_eq!(fs::metadata(&path)?.modified()?, modified);
+    Ok(())
+}
+
+/// Deux commandes qui ajoutent chacune un profil au même moment : aucune ne
+/// perd l'ajout de l'autre.
+#[test]
+fn concurrent_updates_keep_every_change() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let path = directory.path().join("ai").join("providers.toml");
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let workers: Vec<_> = (0..8)
+        .map(|index| {
+            let path = path.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                AiConfigStore::new(&path).update(|config| {
+                    let fresh = config.providers.providers.len();
+                    // Laisse aux autres le temps de lire : sans verrou, ils
+                    // repartiraient tous du même registre.
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    config.providers.upsert(profile(&format!("p{index}")))?;
+                    Ok::<_, ProviderConfigError>(fresh)
+                })
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().map_err(|_| "thread paniqué")??;
+    }
+    assert_eq!(AiConfigStore::new(&path).load()?.providers.providers.len(), 8);
+    Ok(())
+}
+
+#[test]
+fn a_held_lock_gives_up_with_a_french_message() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let path = directory.path().join("ai").join("providers.toml");
+    let store = AiConfigStore::new(&path).with_lock_wait(std::time::Duration::from_millis(200));
+    store.update(|_| Ok::<_, ProviderConfigError>(()))?;
+    let _held = nemo_fs::lock::try_exclusive(&directory.path().join("ai").join(".providers.lock"))?
+        .ok_or("verrou déjà pris")?;
+    let Err(error) = store.update(|_| Ok::<_, ProviderConfigError>(())) else {
+        return Err("la mise à jour aurait dû attendre puis abandonner".into());
+    };
+    assert_eq!(error, ProviderConfigError::Busy);
+    assert!(error.to_string().starts_with("une autre commande Nemo modifie"), "{error}");
+    Ok(())
+}
+
+/// Filet de sécurité : une modification qui change la cible d'un profil sans
+/// passer par `reset_after_target_change` efface quand même ses valeurs
+/// rafraîchies, qui décrivaient l'ancienne cible.
+#[test]
+fn update_forgets_refreshed_values_of_a_former_target() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let store = AiConfigStore::new(directory.path().join("ai").join("providers.toml"));
+    let mut refreshed = profile("local");
+    refreshed.max_context_tokens = Some(8_192);
+    refreshed.discovered.max_context_tokens = Some(8_192);
+    store.update(|config| config.providers.upsert(refreshed.clone()))?;
+
+    // Même cible : les valeurs rafraîchies restent.
+    let mut same = refreshed.clone();
+    same.temperature = 0.1;
+    store.update(|config| config.providers.upsert(same))?;
+    assert!(!store.load()?.providers.get("local").ok_or("profil absent")?.discovered.is_empty());
+
+    let mut moved = refreshed;
+    moved.model = "autre-modele".to_owned();
+    store.update(|config| config.providers.upsert(moved))?;
+    let saved = store.load()?;
+    let saved = saved.providers.get("local").ok_or("profil absent")?;
+    assert!(saved.discovered.is_empty());
+    assert_eq!(saved.max_context_tokens, Some(8_192), "le filet ne touche que l'origine");
     Ok(())
 }

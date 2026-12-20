@@ -30,6 +30,11 @@ sentencepiece-rs.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
+[features]
+# Coffre de secrets en mémoire (`MemorySecretStore`) pour les tests des crates
+# qui dépendent de nemo-ai. Jamais activé dans le binaire livré.
+test-support = []
+
 [dev-dependencies]
 tempfile.workspace = true
 

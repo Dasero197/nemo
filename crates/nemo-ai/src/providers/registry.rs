@@ -3,8 +3,17 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{ProviderConfigError, ProviderConnection, ProviderProfile};
+use super::{ProviderConfigError, ProviderConnection, ProviderProfile, TargetChangeReport};
 use crate::AiCapability;
+
+/// Ce qu'a changé l'enregistrement d'une connexion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConnectionChange {
+    /// Profils rattachés : ils ont repris la cible de la connexion.
+    pub attached: Vec<String>,
+    /// Profils dont l'adresse a changé, avec les valeurs remises à zéro.
+    pub retargeted: Vec<TargetChangeReport>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefaultSource {
@@ -334,11 +343,12 @@ impl ProviderRegistry {
     /// Ajoute ou met à jour une connexion, puis recopie sa cible dans ses profils.
     ///
     /// Le type d'une connexion utilisée ne change pas : ses profils désignent des
-    /// modèles de ce type. Retourne les profils dont la cible a été mise à jour.
+    /// modèles de ce type. Un profil dont l'adresse change perd les valeurs
+    /// propres à l'ancienne cible, comme après `providers add`.
     pub fn upsert_connection(
         &mut self,
         connection: ProviderConnection,
-    ) -> Result<Vec<String>, ProviderConfigError> {
+    ) -> Result<ConnectionChange, ProviderConfigError> {
         connection.validate()?;
         let attached: Vec<String> =
             self.profiles_using(&connection.id).iter().map(|profile| profile.id.clone()).collect();
@@ -354,9 +364,12 @@ impl ProviderRegistry {
         }
         // Modifié sur une copie : un registre invalide reste inchangé.
         let mut next = self.clone();
+        let mut retargeted = Vec::new();
         for profile in &mut next.providers {
             if profile.connection.as_deref() == Some(connection.id.as_str()) {
+                let previous = profile.model_target();
                 connection.apply_to(profile);
+                retargeted.extend(profile.reset_after_target_change(&previous));
             }
         }
         if let Some(existing) =
@@ -369,7 +382,7 @@ impl ProviderRegistry {
         next.schema_version = Self::CURRENT_SCHEMA_VERSION;
         next.validate()?;
         *self = next;
-        Ok(attached)
+        Ok(ConnectionChange { attached, retargeted })
     }
 
     /// Supprime une connexion qu'aucun profil n'utilise plus.
@@ -390,11 +403,12 @@ impl ProviderRegistry {
     }
 
     /// Rattache un profil à une connexion de même type et lui en recopie la cible.
+    /// Si l'adresse change, le profil perd les valeurs propres à l'ancienne cible.
     pub fn attach_connection(
         &mut self,
         profile_id: &str,
         connection_id: &str,
-    ) -> Result<(), ProviderConfigError> {
+    ) -> Result<Option<TargetChangeReport>, ProviderConfigError> {
         let connection = self
             .connection(connection_id)
             .cloned()
@@ -412,11 +426,13 @@ impl ProviderRegistry {
                 connection.kind.as_str()
             )));
         }
+        let previous = profile.model_target();
         connection.apply_to(profile);
+        let report = profile.reset_after_target_change(&previous);
         next.schema_version = Self::CURRENT_SCHEMA_VERSION;
         next.validate()?;
         *self = next;
-        Ok(())
+        Ok(report)
     }
 
     /// Détache un profil de sa connexion ; il garde l'adresse recopiée et reprend

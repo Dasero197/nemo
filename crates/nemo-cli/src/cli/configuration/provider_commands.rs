@@ -13,7 +13,7 @@ pub(crate) fn run_provider_config(
             inspect_provider(&registry, json, &provider)?;
         }
         ProviderConfigCommand::List => {
-            list_providers(&registry, json)?;
+            list_providers(&store, &registry, json)?;
         }
         ProviderConfigCommand::Add {
             id,
@@ -38,117 +38,118 @@ pub(crate) fn run_provider_config(
                 .iter()
                 .map(|value| parse_capability(value))
                 .collect::<Result<Vec<_>>>()?;
-            let existing = registry.get(&id).cloned();
-            let target_options_given =
-                base_url.is_some() || api_key_env.is_some() || allow_insecure_http;
-            let connection = resolve_profile_connection(
-                &registry,
-                existing.as_ref(),
-                connection.as_deref(),
-                requested_kind,
-                target_options_given,
-            )?;
-            let kind = match (requested_kind, &connection) {
-                (_, Some(connection)) => connection.kind,
-                (Some(kind), None) => kind,
-                (None, None) => bail!("--kind est obligatoire sans --connection"),
-            };
-            // Une option omise garde la valeur du profil existant de même protocole :
-            // mettre à jour le modèle ne doit pas renvoyer la clé vers l'URL par défaut.
-            let same_kind = existing.as_ref().filter(|existing| existing.kind == kind);
-            let base_url = base_url.or_else(|| same_kind.and_then(|e| e.base_url.clone()));
-            let api_key_env =
-                api_key_env.or_else(|| same_kind.and_then(|e| e.credential_env.clone()));
-            let allow_insecure_http =
-                allow_insecure_http || same_kind.is_some_and(|e| e.allow_insecure_http);
-            let timeout_seconds = timeout_seconds
-                .or_else(|| same_kind.map(|e| e.timeout_seconds))
-                .unwrap_or(nemo_config::defaults().llm.generation.timeout_seconds);
-            let temperature = temperature
-                .or_else(|| same_kind.map(|e| e.temperature))
-                .unwrap_or(nemo_config::defaults().llm.generation.temperature);
-            if connection.is_none() && kind == ProviderKind::OpenAiCompatible && base_url.is_none()
-            {
-                bail!(
-                    "--base-url est obligatoire pour un service compatible OpenAI ; sans elle la clé partirait vers api.openai.com"
-                );
-            }
-            // Une clé enregistrée pour un autre protocole ou un autre endpoint ne
-            // doit jamais partir vers la nouvelle cible.
-            let configured_endpoint = connection.as_ref().map_or_else(
-                || base_url.as_deref().unwrap_or_else(|| kind.default_base_url()),
-                ProviderConnection::effective_base_url,
-            );
-            let configured_endpoint = configured_endpoint.trim_end_matches('/').to_owned();
-            let target_changed = existing.as_ref().is_some_and(|existing| {
-                existing.kind != kind || existing.effective_base_url() != configured_endpoint
-            });
-            let mut profile = ProviderProfile::new(id, kind, model);
-            if let Some(existing) = existing {
-                // Une mise à jour des champs exposés par `add` ne doit pas effacer
-                // les réglages de fallback/retry, qui ont leurs propres commandes.
-                // En revanche, les capacités sont invalidées dès que le modèle,
-                // le protocole ou l'endpoint change : elles ne sont pas transférables.
-                let same_model_target = existing.kind == kind
-                    && existing.model == profile.model
-                    && existing.effective_base_url() == configured_endpoint.as_str();
-                profile.retry_policy = existing.retry_policy;
-                profile.fallback_profiles = existing.fallback_profiles;
-                if same_model_target {
-                    profile.capabilities = existing.capabilities;
-                    profile.max_context_tokens = existing.max_context_tokens;
-                    profile.max_input_tokens = existing.max_input_tokens;
-                    profile.max_supported_output_tokens = existing.max_supported_output_tokens;
-                    profile.model_contract = existing.model_contract;
-                }
-                profile.token_budget_ratios = existing.token_budget_ratios;
-                profile.runtime = existing.runtime;
-            }
-            match &connection {
-                Some(connection) => connection.apply_to(&mut profile),
-                None => {
-                    profile.base_url = base_url;
-                    profile.allow_insecure_http = allow_insecure_http;
-                    profile.credential_env = api_key_env;
-                }
-            }
-            profile.timeout_seconds = timeout_seconds;
-            // Les anciennes limites absolues sont ignorées : le Digest calcule
-            // ses budgets depuis les capacités et ratios du profil.
-            profile.legacy_max_output_tokens = None;
-            profile.max_context_tokens = max_context_tokens.or(profile.max_context_tokens);
-            profile.max_supported_output_tokens =
-                max_supported_output_tokens.or(profile.max_supported_output_tokens);
-            profile.temperature = temperature;
-            if !capabilities.is_empty() {
-                let mut unique = Vec::with_capacity(capabilities.len());
-                for capability in capabilities {
-                    if !unique.contains(&capability) {
-                        unique.push(capability);
+            let ((profile_id, target_change), cleanup) = update_provider_registry_reporting(
+                &store,
+                &mut registry,
+                |registry| {
+                    let existing = registry.get(&id).cloned();
+                    let target_options_given =
+                        base_url.is_some() || api_key_env.is_some() || allow_insecure_http;
+                    let connection = resolve_profile_connection(
+                        registry,
+                        existing.as_ref(),
+                        connection.as_deref(),
+                        requested_kind,
+                        target_options_given,
+                    )?;
+                    let kind = match (requested_kind, &connection) {
+                        (_, Some(connection)) => connection.kind,
+                        (Some(kind), None) => kind,
+                        (None, None) => bail!("--kind est obligatoire sans --connection"),
+                    };
+                    // Une option omise garde la valeur du profil existant de même protocole :
+                    // mettre à jour le modèle ne doit pas renvoyer la clé vers l'URL par défaut.
+                    let same_kind = existing.as_ref().filter(|existing| existing.kind == kind);
+                    let base_url = base_url.or_else(|| same_kind.and_then(|e| e.base_url.clone()));
+                    let api_key_env =
+                        api_key_env.or_else(|| same_kind.and_then(|e| e.credential_env.clone()));
+                    let allow_insecure_http =
+                        allow_insecure_http || same_kind.is_some_and(|e| e.allow_insecure_http);
+                    if connection.is_none()
+                        && kind == ProviderKind::OpenAiCompatible
+                        && base_url.is_none()
+                    {
+                        bail!(
+                            "--base-url est obligatoire pour un service compatible OpenAI ; sans elle la clé partirait vers api.openai.com"
+                        );
                     }
-                }
-                profile.capabilities = unique;
-            }
-            let profile_id = profile.id.clone();
-            let declared = profile.capabilities.clone();
-            registry.upsert(profile)?;
-            // Seule la clé propre d'un profil suit sa cible ; celle d'une connexion
-            // appartient à la connexion et ne bouge jamais ici.
-            let credential_removed = target_changed
-                && connection.is_none()
-                && nemo_ai::delete_provider_credential(&profile_id).unwrap_or(false);
-            if default {
-                for capability in declared {
-                    registry.set_default_for(capability, &profile_id)?;
-                }
-            }
-            save_provider_registry(&store, &registry)?;
+                    // La mise à jour part du profil existant : retry, secours, ratios,
+                    // politique d'exécution, tarification et valeurs rafraîchies
+                    // restent. Ce qui décrit le modèle n'est remis à zéro que si le
+                    // type, l'adresse ou le modèle change.
+                    let (mut profile, previous) = match existing {
+                        Some(existing) => {
+                            let previous = existing.model_target();
+                            (existing, Some(previous))
+                        }
+                        None => (ProviderProfile::new(id, kind, model.clone()), None),
+                    };
+                    profile.kind = kind;
+                    profile.model = model;
+                    match &connection {
+                        Some(connection) => connection.apply_to(&mut profile),
+                        None => {
+                            profile.connection = None;
+                            profile.base_url = base_url;
+                            profile.allow_insecure_http = allow_insecure_http;
+                            profile.credential_env = api_key_env;
+                        }
+                    }
+                    let target_change = previous
+                        .as_ref()
+                        .and_then(|previous| profile.reset_after_target_change(previous));
+                    // Délai et température sont des choix de l'utilisateur : omis, ils
+                    // restent ceux du profil, ou les valeurs par défaut d'un nouveau.
+                    if let Some(seconds) = timeout_seconds {
+                        profile.timeout_seconds = seconds;
+                    }
+                    // Les anciennes limites absolues sont ignorées : le Digest calcule
+                    // ses budgets depuis les capacités et ratios du profil.
+                    profile.legacy_max_output_tokens = None;
+                    if let Some(tokens) = max_context_tokens {
+                        profile.max_context_tokens = Some(tokens);
+                        nemo_ai::RefreshField::MaxContextTokens.forget(&mut profile);
+                    }
+                    if let Some(tokens) = max_supported_output_tokens {
+                        profile.max_supported_output_tokens = Some(tokens);
+                        nemo_ai::RefreshField::MaxSupportedOutputTokens.forget(&mut profile);
+                    }
+                    if let Some(temperature) = temperature {
+                        profile.temperature = temperature;
+                    }
+                    if !capabilities.is_empty() {
+                        let mut unique = Vec::with_capacity(capabilities.len());
+                        for capability in capabilities {
+                            if !unique.contains(&capability) {
+                                unique.push(capability);
+                            }
+                        }
+                        profile.capabilities = unique;
+                    }
+                    let profile_id = profile.id.clone();
+                    let declared = profile.capabilities.clone();
+                    registry.upsert(profile)?;
+                    if default {
+                        for capability in declared {
+                            registry.set_default_for(capability, &profile_id)?;
+                        }
+                    }
+                    Ok((profile_id, target_change))
+                },
+            )?;
+            // Une clé saisie pour un autre protocole ou une autre adresse ne part
+            // jamais vers la nouvelle cible : la transaction l'a retirée.
+            report_credential_cleanup(&cleanup);
+            report_target_changes(target_change.as_slice());
+            let credential_removed = !cleanup.removed.is_empty();
             emit(
                 json,
                 &serde_json::json!({
                     "status": "saved",
                     "credential_removed": credential_removed,
-                    "credential_note": credential_removed.then_some("le protocole ou l'endpoint a changé : l'identifiant enregistré a été retiré du trousseau ; enregistre celui de la nouvelle cible avec `nemo config providers set-credential`"),
+                    "credential_note": credential_removed.then(|| format!("le protocole ou l'adresse a changé : l'identifiant enregistré a été retiré du trousseau ; enregistre celui de la nouvelle cible avec `{}`", crate::cli::hints::profile_set_credential(&profile_id))),
+                    "credential_cleanup": cleanup,
+                    "target_change": target_change,
                     "config": store.path().display().to_string(),
                     "registry": registry,
                 }),
@@ -158,10 +159,20 @@ pub(crate) fn run_provider_config(
             remove_provider(&mut registry, &store, json, id)?;
         }
         ProviderConfigCommand::Models { target, capability, search } => {
-            list_provider_models(&registry, json, no_interactive, &target, capability, search)?;
+            let resolver = store.credential_resolver();
+            list_provider_models(
+                &resolver,
+                &registry,
+                json,
+                no_interactive,
+                &target,
+                capability,
+                search,
+            )?;
         }
         ProviderConfigCommand::Test { id, target, models, capabilities } => {
             test_provider_models(
+                &store.credential_resolver(),
                 &registry,
                 json,
                 no_interactive,
@@ -183,7 +194,8 @@ pub(crate) fn run_provider_config(
             )?;
         }
         ProviderConfigCommand::Connections { command } => {
-            run_provider_connections(&mut registry, &store, json, no_interactive, command)?;
+            let interaction = KeyInteraction { json, no_interactive, yes };
+            run_provider_connections(&mut registry, &store, interaction, command)?;
         }
         ProviderConfigCommand::Defaults { command } => {
             run_provider_defaults(&mut registry, &store, json, command)?;
@@ -221,45 +233,49 @@ pub(crate) fn run_provider_config(
             {
                 bail!("indique au moins une capacité ou politique à modifier");
             }
-            let profile = registry
-                .providers
-                .iter_mut()
-                .find(|profile| profile.id == id)
-                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            if let Some(context) = max_context_tokens {
-                profile.max_context_tokens = Some(context);
-            }
-            if let Some(input) = max_input_tokens {
-                profile.max_input_tokens = Some(input);
-            }
-            if let Some(output) = max_output_capacity_tokens {
-                profile.max_supported_output_tokens = Some(output);
-            }
-            if let Some(accounting) = context_accounting {
-                profile.model_contract.context_accounting =
-                    ProviderContextAccounting::from_str(&accounting)
-                        .context("mode de comptabilisation du contexte invalide")?;
-            }
-            if let Some(percent) = context_utilization_percent {
-                profile.model_contract.context_utilization_percent = percent;
-            }
-            if let Some(percent) = output_utilization_percent {
-                profile.model_contract.output_utilization_percent = percent;
-            }
-            if let Some(percent) = max_estimation_error_percent {
-                profile.model_contract.max_estimation_error_percent = percent;
-            }
-            if let Some(tokens) = context_safety_reserve_tokens {
-                profile.model_contract.context_safety_reserve_tokens = tokens;
-            }
-            if let Some(tokens) = output_safety_reserve_tokens {
-                profile.model_contract.output_safety_reserve_tokens = tokens;
-            }
-            // Supprime le plafond absolu historique lors de la migration du profil.
-            profile.legacy_max_output_tokens = None;
-            profile.validate().context("validation des capacités et du contrat du modèle")?;
-            registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&store, &registry)?;
+            update_provider_registry(&store, &mut registry, |registry| {
+                let profile = registry
+                    .providers
+                    .iter_mut()
+                    .find(|profile| profile.id == id)
+                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                if let Some(context) = max_context_tokens {
+                    profile.max_context_tokens = Some(context);
+                    nemo_ai::RefreshField::MaxContextTokens.forget(profile);
+                }
+                if let Some(input) = max_input_tokens {
+                    profile.max_input_tokens = Some(input);
+                }
+                if let Some(output) = max_output_capacity_tokens {
+                    profile.max_supported_output_tokens = Some(output);
+                    nemo_ai::RefreshField::MaxSupportedOutputTokens.forget(profile);
+                }
+                if let Some(accounting) = context_accounting {
+                    profile.model_contract.context_accounting =
+                        ProviderContextAccounting::from_str(&accounting)
+                            .context("mode de comptabilisation du contexte invalide")?;
+                }
+                if let Some(percent) = context_utilization_percent {
+                    profile.model_contract.context_utilization_percent = percent;
+                }
+                if let Some(percent) = output_utilization_percent {
+                    profile.model_contract.output_utilization_percent = percent;
+                }
+                if let Some(percent) = max_estimation_error_percent {
+                    profile.model_contract.max_estimation_error_percent = percent;
+                }
+                if let Some(tokens) = context_safety_reserve_tokens {
+                    profile.model_contract.context_safety_reserve_tokens = tokens;
+                }
+                if let Some(tokens) = output_safety_reserve_tokens {
+                    profile.model_contract.output_safety_reserve_tokens = tokens;
+                }
+                // Supprime le plafond absolu historique lors de la migration du profil.
+                profile.legacy_max_output_tokens = None;
+                profile.validate().context("validation des capacités et du contrat du modèle")?;
+                registry.validate().context("validation du registre fournisseurs")?;
+                Ok(())
+            })?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
             emit(
                 json,
@@ -297,41 +313,43 @@ pub(crate) fn run_provider_config(
             {
                 bail!("indique au moins un paramètre de tokenizer à modifier");
             }
-            let profile = registry
-                .providers
-                .iter_mut()
-                .find(|profile| profile.id == id)
-                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            let tokenizer = &mut profile.model_contract.tokenizer;
-            if let Some(value) = backend {
-                tokenizer.backend = ProviderTokenizerBackend::from_str(&value)
-                    .context("backend tokenizer invalide")?;
-            }
-            if let Some(value) = encoding {
-                tokenizer.encoding = Some(value);
-            }
-            if let Some(value) = tokenizer_file {
-                tokenizer.tokenizer_file = Some(value);
-            }
-            if let Some(value) = revision {
-                tokenizer.revision = Some(value);
-            }
-            if let Some(value) = sha256 {
-                tokenizer.sha256 = Some(value);
-            }
-            if let Some(value) = counting_scope {
-                tokenizer.counting_scope = ProviderTokenCountingScope::from_str(&value)
-                    .context("portée de comptage invalide")?;
-            }
-            if let Some(value) = allow_estimator_fallback {
-                tokenizer.allow_estimator_fallback = value;
-            }
-            if let Some(value) = uncertainty_percent {
-                tokenizer.uncertainty_percent = value;
-            }
-            profile.validate().context("validation de la configuration tokenizer")?;
-            registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&store, &registry)?;
+            update_provider_registry(&store, &mut registry, |registry| {
+                let profile = registry
+                    .providers
+                    .iter_mut()
+                    .find(|profile| profile.id == id)
+                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                let tokenizer = &mut profile.model_contract.tokenizer;
+                if let Some(value) = backend {
+                    tokenizer.backend = ProviderTokenizerBackend::from_str(&value)
+                        .context("backend tokenizer invalide")?;
+                }
+                if let Some(value) = encoding {
+                    tokenizer.encoding = Some(value);
+                }
+                if let Some(value) = tokenizer_file {
+                    tokenizer.tokenizer_file = Some(value);
+                }
+                if let Some(value) = revision {
+                    tokenizer.revision = Some(value);
+                }
+                if let Some(value) = sha256 {
+                    tokenizer.sha256 = Some(value);
+                }
+                if let Some(value) = counting_scope {
+                    tokenizer.counting_scope = ProviderTokenCountingScope::from_str(&value)
+                        .context("portée de comptage invalide")?;
+                }
+                if let Some(value) = allow_estimator_fallback {
+                    tokenizer.allow_estimator_fallback = value;
+                }
+                if let Some(value) = uncertainty_percent {
+                    tokenizer.uncertainty_percent = value;
+                }
+                profile.validate().context("validation de la configuration tokenizer")?;
+                registry.validate().context("validation du registre fournisseurs")?;
+                Ok(())
+            })?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
             emit(
                 json,
@@ -393,55 +411,57 @@ pub(crate) fn run_provider_config(
             if changes.into_iter().all(|value| value.is_none()) {
                 bail!("indique au moins un ratio de budget à modifier");
             }
-            let profile = registry
-                .providers
-                .iter_mut()
-                .find(|profile| profile.id == id)
-                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            let ratios = &mut profile.token_budget_ratios;
-            if let Some(value) = context_overhead_divisor {
-                ratios.context_overhead_divisor = value;
-            }
-            if let Some(value) = single_shot_input_context_divisor {
-                ratios.single_shot_input_context_divisor = value;
-            }
-            if let Some(value) = single_shot_output_capacity_divisor {
-                ratios.single_shot_output_capacity_divisor = value;
-            }
-            if let Some(value) = single_shot_output_compression_divisor {
-                ratios.single_shot_output_compression_divisor = value;
-            }
-            if let Some(value) = map_input_context_divisor {
-                ratios.map_input_context_divisor = value;
-            }
-            if let Some(value) = map_output_capacity_divisor {
-                ratios.map_output_capacity_divisor = value;
-            }
-            if let Some(value) = reduce_input_context_divisor {
-                ratios.reduce_input_context_divisor = value;
-            }
-            if let Some(value) = reduce_output_capacity_divisor {
-                ratios.reduce_output_capacity_divisor = value;
-            }
-            if let Some(value) = reduce_fan_in_multiplier {
-                ratios.reduce_fan_in_multiplier = value;
-            }
-            if let Some(value) = reduce_fan_in_divisor {
-                ratios.reduce_fan_in_divisor = value;
-            }
-            if let Some(value) = tokens_per_byte_numerator {
-                ratios.tokens_per_byte_numerator = value;
-            }
-            if let Some(value) = tokens_per_byte_denominator {
-                ratios.tokens_per_byte_denominator = value;
-            }
-            ratios.validate().context("validation des ratios de budget")?;
-            if let Some(value) = output_escalation_multiplier {
-                profile.model_contract.output_estimation.output_escalation_multiplier = value;
-            }
-            profile.validate().context("validation du contrat du modèle")?;
-            registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&store, &registry)?;
+            update_provider_registry(&store, &mut registry, |registry| {
+                let profile = registry
+                    .providers
+                    .iter_mut()
+                    .find(|profile| profile.id == id)
+                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                let ratios = &mut profile.token_budget_ratios;
+                if let Some(value) = context_overhead_divisor {
+                    ratios.context_overhead_divisor = value;
+                }
+                if let Some(value) = single_shot_input_context_divisor {
+                    ratios.single_shot_input_context_divisor = value;
+                }
+                if let Some(value) = single_shot_output_capacity_divisor {
+                    ratios.single_shot_output_capacity_divisor = value;
+                }
+                if let Some(value) = single_shot_output_compression_divisor {
+                    ratios.single_shot_output_compression_divisor = value;
+                }
+                if let Some(value) = map_input_context_divisor {
+                    ratios.map_input_context_divisor = value;
+                }
+                if let Some(value) = map_output_capacity_divisor {
+                    ratios.map_output_capacity_divisor = value;
+                }
+                if let Some(value) = reduce_input_context_divisor {
+                    ratios.reduce_input_context_divisor = value;
+                }
+                if let Some(value) = reduce_output_capacity_divisor {
+                    ratios.reduce_output_capacity_divisor = value;
+                }
+                if let Some(value) = reduce_fan_in_multiplier {
+                    ratios.reduce_fan_in_multiplier = value;
+                }
+                if let Some(value) = reduce_fan_in_divisor {
+                    ratios.reduce_fan_in_divisor = value;
+                }
+                if let Some(value) = tokens_per_byte_numerator {
+                    ratios.tokens_per_byte_numerator = value;
+                }
+                if let Some(value) = tokens_per_byte_denominator {
+                    ratios.tokens_per_byte_denominator = value;
+                }
+                ratios.validate().context("validation des ratios de budget")?;
+                if let Some(value) = output_escalation_multiplier {
+                    profile.model_contract.output_estimation.output_escalation_multiplier = value;
+                }
+                profile.validate().context("validation du contrat du modèle")?;
+                registry.validate().context("validation du registre fournisseurs")?;
+                Ok(())
+            })?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
             emit(
                 json,
@@ -492,53 +512,65 @@ pub(crate) fn run_provider_config(
             {
                 bail!("une limite ne peut pas être définie et effacée dans la même commande");
             }
-            let profile = registry
-                .providers
-                .iter_mut()
-                .find(|profile| profile.id == id)
-                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            let mut runtime = profile.runtime.clone();
-            if clear_rpm {
-                runtime.max_requests_per_minute = None;
-            }
-            if clear_tpm {
-                runtime.max_tokens_per_minute = None;
-            }
-            if let Some(value) = rpm {
-                runtime.max_requests_per_minute = Some(value);
-            }
-            if let Some(value) = tpm {
-                runtime.max_tokens_per_minute = Some(value);
-            }
-            if clear_rpd {
-                runtime.max_requests_per_day = None;
-            }
-            if let Some(value) = rpd {
-                runtime.max_requests_per_day = Some(value);
-            }
-            if clear_daily_reset {
-                runtime.daily_reset_timezone = None;
-                runtime.daily_reset_time = None;
-            }
-            if let Some(value) = daily_reset_timezone {
-                runtime.daily_reset_timezone = Some(value.trim().to_owned());
-            }
-            if let Some(value) = daily_reset_time {
-                runtime.daily_reset_time = Some(value.trim().to_owned());
-            }
-            if let Some(value) = concurrency {
-                runtime.max_concurrent_requests = value;
-            }
-            if let Some(value) = cooldown_base_seconds {
-                runtime.cooldown_base_seconds = value;
-            }
-            if let Some(value) = cooldown_max_seconds {
-                runtime.cooldown_max_seconds = value;
-            }
-            runtime.validate().context("validation des limites runtime")?;
-            profile.runtime = runtime.clone();
-            registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&store, &registry)?;
+            let runtime = update_provider_registry(&store, &mut registry, |registry| {
+                let profile = registry
+                    .providers
+                    .iter_mut()
+                    .find(|profile| profile.id == id)
+                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                let mut runtime = profile.runtime.clone();
+                if clear_rpm {
+                    runtime.max_requests_per_minute = None;
+                }
+                if clear_tpm {
+                    runtime.max_tokens_per_minute = None;
+                }
+                if let Some(value) = rpm {
+                    runtime.max_requests_per_minute = Some(value);
+                }
+                if let Some(value) = tpm {
+                    runtime.max_tokens_per_minute = Some(value);
+                }
+                if clear_rpd {
+                    runtime.max_requests_per_day = None;
+                }
+                if let Some(value) = rpd {
+                    runtime.max_requests_per_day = Some(value);
+                }
+                if clear_daily_reset {
+                    runtime.daily_reset_timezone = None;
+                    runtime.daily_reset_time = None;
+                }
+                if let Some(value) = daily_reset_timezone {
+                    runtime.daily_reset_timezone = Some(value.trim().to_owned());
+                }
+                if let Some(value) = daily_reset_time {
+                    runtime.daily_reset_time = Some(value.trim().to_owned());
+                }
+                if let Some(value) = concurrency {
+                    runtime.max_concurrent_requests = value;
+                }
+                if let Some(value) = cooldown_base_seconds {
+                    runtime.cooldown_base_seconds = value;
+                }
+                if let Some(value) = cooldown_max_seconds {
+                    runtime.cooldown_max_seconds = value;
+                }
+                runtime.validate().context("validation des limites runtime")?;
+                profile.runtime = runtime.clone();
+                // Un quota saisi ou effacé à la main n'appartient plus au rafraîchissement.
+                for (explicit, field) in [
+                    (rpm.is_some() || clear_rpm, nemo_ai::RefreshField::MaxRequestsPerMinute),
+                    (tpm.is_some() || clear_tpm, nemo_ai::RefreshField::MaxTokensPerMinute),
+                    (rpd.is_some() || clear_rpd, nemo_ai::RefreshField::MaxRequestsPerDay),
+                ] {
+                    if explicit {
+                        field.forget(profile);
+                    }
+                }
+                registry.validate().context("validation du registre fournisseurs")?;
+                Ok(runtime)
+            })?;
             emit(
                 json,
                 &serde_json::json!({
@@ -567,35 +599,37 @@ pub(crate) fn run_provider_config(
             {
                 bail!("indique au moins un paramètre de nouvelle tentative à modifier");
             }
-            let profile = registry
-                .providers
-                .iter_mut()
-                .find(|profile| profile.id == id)
-                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            let mut policy =
-                if reset { nemo_ai::RetryPolicy::default() } else { profile.retry_policy };
-            if let Some(value) = max_attempts {
-                policy.max_attempts = value;
-            }
-            if let Some(value) = base_delay_ms {
-                policy.base_delay_ms = value;
-            }
-            if let Some(value) = max_delay_ms {
-                policy.max_delay_ms = value;
-            }
-            if let Some(value) = max_retry_after_seconds {
-                policy.max_retry_after_seconds = value;
-            }
-            if let Some(value) = jitter_percent {
-                policy.jitter_percent = value;
-            }
-            policy
-                .validate()
-                .map_err(anyhow::Error::msg)
-                .context("validation de la politique de nouvelle tentative")?;
-            profile.retry_policy = policy;
-            registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&store, &registry)?;
+            let policy = update_provider_registry(&store, &mut registry, |registry| {
+                let profile = registry
+                    .providers
+                    .iter_mut()
+                    .find(|profile| profile.id == id)
+                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                let mut policy =
+                    if reset { nemo_ai::RetryPolicy::default() } else { profile.retry_policy };
+                if let Some(value) = max_attempts {
+                    policy.max_attempts = value;
+                }
+                if let Some(value) = base_delay_ms {
+                    policy.base_delay_ms = value;
+                }
+                if let Some(value) = max_delay_ms {
+                    policy.max_delay_ms = value;
+                }
+                if let Some(value) = max_retry_after_seconds {
+                    policy.max_retry_after_seconds = value;
+                }
+                if let Some(value) = jitter_percent {
+                    policy.jitter_percent = value;
+                }
+                policy
+                    .validate()
+                    .map_err(anyhow::Error::msg)
+                    .context("validation de la politique de nouvelle tentative")?;
+                profile.retry_policy = policy;
+                registry.validate().context("validation du registre fournisseurs")?;
+                Ok(policy)
+            })?;
             emit(
                 json,
                 &serde_json::json!({
@@ -607,16 +641,20 @@ pub(crate) fn run_provider_config(
             )?;
         }
         ProviderConfigCommand::SetCredential { id } => {
-            set_provider_credential(&registry, json, no_interactive, id)?;
+            set_provider_credential(&store, &registry, json, no_interactive, id)?;
         }
         ProviderConfigCommand::CredentialStatus { id } => {
-            show_provider_credential_status(&registry, json, id)?;
+            show_provider_credential_status(&store, &registry, json, id)?;
         }
         ProviderConfigCommand::RemoveCredential { id } => {
-            remove_provider_credential(&registry, json, id)?;
+            remove_provider_credential(&store, &registry, json, id)?;
+        }
+        ProviderConfigCommand::RebindCredential { id } => {
+            let interaction = KeyInteraction { json, no_interactive, yes };
+            rebind_provider_credential(&store, &registry, interaction, id)?;
         }
         ProviderConfigCommand::RemoveAllCredentials => {
-            remove_all_provider_credentials(&registry, json)?;
+            remove_all_provider_credentials(&store, &registry, json)?;
         }
     }
     Ok(())

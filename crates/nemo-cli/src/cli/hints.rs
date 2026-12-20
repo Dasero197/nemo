@@ -412,6 +412,17 @@ pub(crate) fn profile_set_credential(profile: &str) -> NemoCommand {
     NemoCommand::new(&["config", "providers", "set-credential"]).value("profil", profile)
 }
 
+/// `nemo config providers remove-credential` : retire la clé propre d'un profil.
+pub(crate) fn profile_remove_credential(profile: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "remove-credential"]).value("profil", profile)
+}
+
+/// `nemo config providers rebind-credential` : garde la clé propre d'un profil
+/// pour son adresse actuelle.
+pub(crate) fn profile_rebind_credential(profile: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "rebind-credential"]).value("profil", profile)
+}
+
 /// Clé à enregistrer pour un profil : celle de sa connexion s'il en a une.
 pub(crate) fn credential_command(profile: &str, connection: Option<&str>) -> NemoCommand {
     match connection {
@@ -468,6 +479,12 @@ pub(crate) fn connection_set_credential(connection: &str) -> NemoCommand {
 /// `nemo config providers connections remove-credential`.
 pub(crate) fn connection_remove_credential(connection: &str) -> NemoCommand {
     NemoCommand::new(&["config", "providers", "connections", "remove-credential"])
+        .value("connexion", connection)
+}
+
+/// `nemo config providers connections rebind-credential`.
+pub(crate) fn connection_rebind_credential(connection: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "connections", "rebind-credential"])
         .value("connexion", connection)
 }
 
@@ -807,6 +824,8 @@ mod tests {
             provider_defaults_set("transcription", Some("gemini-main")),
             provider_defaults_clear("transcription"),
             profile_set_credential("gemini-main"),
+            profile_remove_credential("gemini-main"),
+            profile_rebind_credential("gemini-main"),
             credential_command("gemini-main", Some("google")),
             connection_add(connection),
             connection_add(ConnectionSpec {
@@ -822,6 +841,7 @@ mod tests {
             }),
             connection_set_credential("google"),
             connection_remove_credential("google"),
+            connection_rebind_credential("google"),
             connection_detach("gemini-main"),
             asr_engine_set("whisper.cpp"),
             asr_local_set_model("small"),

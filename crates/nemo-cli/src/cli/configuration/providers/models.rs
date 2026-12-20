@@ -4,10 +4,11 @@
 //! à chaque type de fournisseur ; elles n'enregistrent rien.
 use super::*;
 
+use crate::cli::hints::NemoCommand;
 use nemo_ai::{
-    DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence,
-    KeyringCredentialResolver, ModelListing, ObservedRateLimits, ProbeCost, ProbeOutcome,
-    ProbeReport, ProviderDiscovery, QuotaWindow, RateLimitReporting, Support,
+    DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence, ModelListing,
+    ObservedRateLimits, ProbeCost, ProbeOutcome, ProbeReport, ProviderDiscovery, QuotaWindow,
+    RateLimitReporting, StoredCredentialResolver, Support,
 };
 
 use crate::cli::hints::{self, KindTarget, ProfileSource, ProviderTarget, Quota};
@@ -38,6 +39,7 @@ impl ResolvedTarget {
 
 /// Résout la cible : une connexion, un profil, ou un type sans rien enregistrer.
 pub(crate) fn resolve_discovery_target(
+    resolver: &StoredCredentialResolver,
     registry: &ProviderRegistry,
     args: &ProviderTargetArgs,
     profile_id: Option<&str>,
@@ -49,8 +51,8 @@ pub(crate) fn resolve_discovery_target(
             .get(id)
             .with_context(|| format!("profil fournisseur `{id}` introuvable"))?
             .clone();
-        let target = DiscoveryTarget::from_profile(&profile, &KeyringCredentialResolver)
-            .map_err(|error| discovery_error(error, Some(&profile), None))?;
+        let target = DiscoveryTarget::from_profile(&profile, resolver)
+            .map_err(|error| discovery_error(error, KeyOwner::Profile(registry, &profile)))?;
         return Ok(ResolvedTarget {
             target,
             label: format!("profil {} ({})", profile.id, profile.kind.as_str()),
@@ -60,8 +62,8 @@ pub(crate) fn resolve_discovery_target(
     }
     if let Some(id) = args.connection.as_deref() {
         let connection = registry.connection(id).with_context(|| connection_not_found(id))?;
-        let target = DiscoveryTarget::from_connection(connection)
-            .map_err(|error| discovery_error(error, None, Some(id)))?;
+        let target = DiscoveryTarget::from_connection(resolver, connection)
+            .map_err(|error| discovery_error(error, KeyOwner::Connection(connection)))?;
         return Ok(ResolvedTarget {
             target,
             label: format!("connexion {} ({})", connection.id, connection.kind.as_str()),
@@ -94,34 +96,72 @@ pub(crate) fn resolve_discovery_target(
         args.allow_insecure_http,
         credential,
     )
-    .map_err(|error| discovery_error(error, None, None))?;
+    .map_err(|error| discovery_error(error, KeyOwner::Given))?;
     Ok(ResolvedTarget { target, label: kind.as_str().to_owned(), profile: None, connection: None })
 }
 
+/// D'où vient la clé d'une découverte : l'aide d'une erreur en dépend.
+#[derive(Clone, Copy)]
+pub(crate) enum KeyOwner<'a> {
+    /// Clé passée par --api-key-env ou saisie, ou service sans clé.
+    Given,
+    Profile(&'a ProviderRegistry, &'a ProviderProfile),
+    Connection(&'a ProviderConnection),
+}
+
+impl KeyOwner<'_> {
+    /// Commande qui enregistre la clé ; un profil rattaché lit celle de sa connexion.
+    fn set_credential(self) -> Option<NemoCommand> {
+        match self {
+            Self::Given => None,
+            Self::Profile(_, profile) => Some(match profile.connection.as_deref() {
+                Some(connection) => hints::connection_set_credential(connection),
+                None => hints::profile_set_credential(&profile.id),
+            }),
+            Self::Connection(connection) => Some(hints::connection_set_credential(&connection.id)),
+        }
+    }
+
+    /// Commandes de la clé : l'enregistrer, ou garder l'ancienne pour l'adresse actuelle.
+    fn key_commands(self) -> Option<(NemoCommand, NemoCommand)> {
+        match self {
+            Self::Given => None,
+            Self::Profile(_, profile) => Some(profile_key_commands(profile)),
+            Self::Connection(connection) => Some(connection_key_commands(&connection.id)),
+        }
+    }
+
+    /// Variable d'environnement qui remplace un trousseau injoignable.
+    fn environment_advice(self) -> Option<String> {
+        match self {
+            Self::Given => None,
+            Self::Profile(registry, profile) => Some(environment_key_advice(registry, profile)),
+            Self::Connection(connection) => Some(connection_environment_key_advice(connection)),
+        }
+    }
+}
+
 /// Message d'erreur avec la commande qui corrige le problème, sans jamais citer la clé.
-pub(crate) fn discovery_error(
-    error: DiscoveryError,
-    profile: Option<&ProviderProfile>,
-    connection: Option<&str>,
-) -> anyhow::Error {
-    let hint = match (&error, profile.and_then(|profile| profile.connection.as_deref()), profile, connection) {
-        (DiscoveryError::MissingCredential(_), Some(connection), _, _)
-        | (DiscoveryError::MissingCredential(_), None, None, Some(connection)) => {
-            format!(" ; enregistre la clé avec `{}`", hints::connection_set_credential(connection))
+pub(crate) fn discovery_error(error: DiscoveryError, owner: KeyOwner<'_>) -> anyhow::Error {
+    let hint = match &error {
+        DiscoveryError::MissingCredential(_) => match owner.set_credential() {
+            Some(command) => format!(" ; enregistre la clé avec `{command}`"),
+            None => " ; passe --api-key-env <VARIABLE>, ou lance la commande dans un terminal pour saisir la clé".to_owned(),
+        },
+        DiscoveryError::CredentialStore(store) if store.failure().is_unreachable() => {
+            owner.environment_advice().map(|advice| format!(" ; {advice}")).unwrap_or_default()
         }
-        (DiscoveryError::MissingCredential(_), None, Some(profile), _) => {
-            format!(" ; enregistre la clé avec `{}`", hints::profile_set_credential(&profile.id))
-        }
-        (DiscoveryError::MissingCredential(_), None, None, None) => {
-            " ; passe --api-key-env <VARIABLE>, ou lance la commande dans un terminal pour saisir la clé".to_owned()
-        }
-        (DiscoveryError::Unauthorized(_), _, _, _) => {
+        DiscoveryError::CredentialBoundElsewhere { .. } => owner
+            .key_commands()
+            .map(|commands| format!(" ; {}", bound_elsewhere_advice(commands)))
+            .unwrap_or_default(),
+        DiscoveryError::Unauthorized(_) => {
             " ; vérifie que la clé est valide et active sur la page du fournisseur".to_owned()
         }
-        (DiscoveryError::Http { status: 404, .. }, _, _, _) => {
+        DiscoveryError::Http { status: 404, .. } => {
             " ; vérifie l'adresse du fournisseur : elle ne sert pas la liste des modèles".to_owned()
         }
-        (DiscoveryError::Transport(_), _, _, _) => {
+        DiscoveryError::Transport(_) => {
             " ; vérifie l'adresse et que le service est lancé et joignable".to_owned()
         }
         _ => String::new(),
@@ -130,6 +170,7 @@ pub(crate) fn discovery_error(
 }
 
 pub(crate) fn list_provider_models(
+    resolver: &StoredCredentialResolver,
     registry: &ProviderRegistry,
     json: bool,
     no_interactive: bool,
@@ -138,9 +179,11 @@ pub(crate) fn list_provider_models(
     search: Option<String>,
 ) -> Result<()> {
     let capability = capability.as_deref().map(parse_capability).transpose()?;
-    let resolved = resolve_discovery_target(registry, target, None, json, no_interactive)?;
+    let resolved =
+        resolve_discovery_target(resolver, registry, target, None, json, no_interactive)?;
     let discovery = ProviderDiscovery::new(resolved.target.clone()).map_err(anyhow::Error::from)?;
-    let listing = discovery.list_models().map_err(|error| discovery_error(error, None, None))?;
+    let listing =
+        discovery.list_models().map_err(|error| discovery_error(error, KeyOwner::Given))?;
     let total = listing.models.len();
     let needle = search.as_deref().map(str::to_lowercase);
     let models: Vec<&DiscoveredModel> = listing
@@ -389,6 +432,7 @@ struct PlannedProbe {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn test_provider_models(
+    resolver: &StoredCredentialResolver,
     registry: &ProviderRegistry,
     json: bool,
     no_interactive: bool,
@@ -398,7 +442,8 @@ pub(crate) fn test_provider_models(
     capabilities: Vec<String>,
     yes: bool,
 ) -> Result<()> {
-    let resolved = resolve_discovery_target(registry, target, id.as_deref(), json, no_interactive)?;
+    let resolved =
+        resolve_discovery_target(resolver, registry, target, id.as_deref(), json, no_interactive)?;
     let models = if models.is_empty() {
         match &resolved.profile {
             Some(profile) => vec![profile.model.clone()],

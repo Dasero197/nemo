@@ -63,10 +63,10 @@ sans modification du domaine.
 ## Configuration CLI
 
 Les profils sont sauvegardés par `nemo-ai` dans le répertoire de configuration
-utilisateur, sous `ai/providers.toml`, pas dans `nemo-vault.toml`. Au premier
-chargement, un ancien `providers.toml` situé à la racine de ce répertoire est
-migré vers `ai/providers.toml` ; le fichier historique n'est jamais modifié ni
-supprimé. Dans un terminal, `nemo setup` (ou seulement `nemo setup --section ai`)
+utilisateur, sous `ai/providers.toml`, pas dans `nemo-vault.toml`. Tant que
+`ai/providers.toml` n'existe pas, un ancien `providers.toml` situé à la racine de
+ce répertoire est lu à sa place, puis recopié sous le nouveau nom à la première
+modification ; le fichier historique n'est jamais modifié ni supprimé. Dans un terminal, `nemo setup` (ou seulement `nemo setup --section ai`)
 configure un fournisseur pas à pas, avec les commandes ci-dessous ; hors mode
 interactif, ou pour la mise à jour ultérieure, utilise-les directement :
 
@@ -138,8 +138,8 @@ transcription <id>`. Les profils de secours restent propres à chaque profil
 capacité demandée.
 
 Avant cette organisation, un profil sans capacité déclarée ne faisait que de la
-génération de texte, et un défaut unique valait pour tout. À l'ouverture, Nemo
-migre une seule fois l'ancienne configuration : chaque profil sans capacité
+génération de texte, et un défaut unique valait pour tout. Nemo lit l'ancienne
+configuration en la migrant : chaque profil sans capacité
 reçoit `text_generation`, l'ancien défaut unique devient le défaut de
 `text_generation`, et les anciens choix par fonctionnalité de `defaults.toml`
 (`digest.provider`, `asr.remote.provider`, `compaction.*.provider`) sont retirés
@@ -150,8 +150,15 @@ Un message indique chaque changement.
 `--model` n'est accepté que s'il est identique au modèle du profil sélectionné :
 un modèle, son endpoint, ses capacités et ses ratios forment une seule
 configuration. Pour cibler un autre modèle, crée un profil dédié et
-sélectionne-le avec `--provider`. Modifier le modèle ou l'endpoint via
-`providers add` invalide les anciennes capacités du profil. Le default
+sélectionne-le avec `--provider`. `providers add` sur un profil existant garde
+ses réglages : une option omise ne change rien. Quand le type, l'adresse ou le
+modèle change (par `providers add`, une connexion qui change d'adresse, ou
+`connections attach` vers une autre adresse), les valeurs qui décrivaient
+l'ancienne cible sont remises à zéro, et la commande les nomme : capacités,
+fenêtre de contexte, entrée et sortie maximales, contrat du modèle,
+tarification, mode de sortie structurée, valeurs et quotas rafraîchis. Restent
+les nouvelles tentatives, les secours, le délai, la température, les ratios, la
+politique d'exécution et les quotas saisis à la main. Le default
 historique `digest.model` est obsolète et bloque le Digest s'il diffère du
 modèle du profil ; supprime-le avec
 `nemo config defaults reset digest.model`.
@@ -180,7 +187,9 @@ nemo config providers set-credential <profile-id>
 nemo config providers credential-status <profile-id>
 ```
 
-Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le **nom** d'une variable d'environnement, jamais la valeur du secret. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable en repli. `set-credential` saisit le secret de façon masquée, demande une confirmation, l'enregistre puis vérifie sa relecture ; `credential-status` diagnostique la source disponible sans révéler la valeur. `remove-credential` supprime le secret d'un profil, `remove-all-credentials` ceux de tous les profils ; `providers remove` ne supprime pas l'identifiant conservé dans le trousseau. La clé n'est chargée en mémoire que pour les appels.
+Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le **nom** d'une variable d'environnement, jamais la valeur du secret. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable en repli. `set-credential` saisit le secret de façon masquée, demande une confirmation, l'enregistre puis vérifie sa relecture ; `credential-status` diagnostique la source disponible sans révéler la valeur. `remove-credential` supprime le secret d'un profil, `remove-all-credentials` ceux de tous les profils ; `rebind-credential` garde une clé pour la nouvelle adresse de son profil (voir plus bas) ; `providers remove` ne supprime pas l'identifiant conservé dans le trousseau. La clé n'est chargée en mémoire que pour les appels.
+
+Sans trousseau joignable (session SSH, WSL, conteneur, serveur sans service de secrets), `credential-status`, `doctor`, `models`, `test`, `refresh` et l'aide affichée après l'échec d'une commande IA en donnent la cause et proposent la variable d'environnement qui le remplace, avec la commande qui la déclare ; `set-credential` le signale avant de demander la clé. Un profil dont la clé est illisible est écarté comme un profil sans clé : ses profils de repli servent encore. En JSON, `keyring_failure` classe la panne : `unavailable` (aucun service ne répond), `locked` (verrouillé ou accès refusé), `ambiguous` (entrées en double), `corrupt`, `invalid` ou `other`.
 
 ### Connexions partagées : une clé pour plusieurs profils
 
@@ -199,10 +208,11 @@ nemo config providers connections list                         # clé, adresse, 
 | Commande | Effet |
 |---|---|
 | `connections add <id> --kind <type> [--base-url] [--api-key-env]` | crée ou met à jour la connexion ; ses profils suivent la nouvelle adresse. Son type ne change plus tant qu'un profil l'utilise. |
-| `connections set-credential <id> [--from-profile <profil>]` | enregistre la clé (saisie masquée), ou reprend celle déjà enregistrée pour un profil, sans la ressaisir |
+| `connections set-credential <id> [--from-profile <profil>]` | enregistre la clé (saisie masquée), ou reprend celle déjà enregistrée pour un profil qui vise la même adresse, sans la ressaisir |
 | `connections attach <id> <profil>…` | rattache des profils existants du même type |
 | `connections detach <profil>…` | détache des profils ; chacun garde l'adresse et reçoit une copie de la clé s'il n'en a pas |
 | `connections remove-credential <id>` | retire la clé du trousseau |
+| `connections rebind-credential <id>` | garde la clé enregistrée pour l'adresse actuelle de la connexion, après confirmation |
 | `connections remove <id>` | supprime une connexion inutilisée et sa clé |
 
 Une connexion `openai-compatible` exige `--base-url`. Un serveur local (Ollama,
@@ -221,6 +231,33 @@ nemo config providers connections add google --kind gemini
 nemo config providers connections set-credential google --from-profile gemini-flash
 nemo config providers connections attach google gemini-flash gemini-pro gemini-lite
 ```
+
+### Chaque clé reste liée à son adresse
+
+Nemo note, dans `ai/credential-bindings.toml` (fichier privé, à côté de
+`providers.toml`), l'adresse pour laquelle chaque clé du trousseau a été
+saisie. Une clé n'est jamais envoyée à une autre adresse :
+
+- quand le type ou l'adresse d'un profil ou d'une connexion change
+  (`providers add`, `connections add`, `refresh`, `connections detach`…), la clé
+  saisie pour l'ancienne est retirée du trousseau, et la commande l'annonce. Un
+  profil supprimé puis recréé vers une autre adresse ne reprend pas l'ancienne
+  clé ; un profil détaché ne reprend sa clé propre que si elle vaut pour
+  l'adresse qu'il garde ;
+- si le trousseau refuse ce retrait (verrouillé), la clé reste mais n'est plus
+  lue : la commande le signale, et la modification suivante réessaie. Sans
+  aucun service de secrets, rien n'est signalé : rien ne dit qu'une clé y
+  existe, et elle est retirée dès que le trousseau répond ;
+- si l'adresse a changé hors de Nemo (fichier modifié à la main), la clé n'est
+  pas retirée mais refusée : `credential-status`, `doctor`, `models` et l'aide
+  des commandes IA le disent. `set-credential` enregistre la clé de la nouvelle
+  adresse ; si l'ancienne y vaut aussi (même compte sous un autre nom),
+  `rebind-credential <profil>` (ou `connections rebind-credential <connexion>`)
+  la garde, après confirmation ou avec `--yes`.
+
+La variable d'environnement d'un profil reste toujours un recours. Une clé
+enregistrée par une version antérieure est acceptée telle quelle, puis liée à
+l'adresse de son profil à la première modification des fournisseurs.
 
 Sous Linux, Nemo parle directement au service de secrets par D-Bus, sans bibliothèque système : ni le binaire ni sa compilation ne demandent de paquet D-Bus. L'accès aux clés requiert seulement une session D-Bus et un service de secrets actif et déverrouillé (GNOME Keyring, KWallet). Sans lui (SSH, WSL, conteneur, serveur), garde la clé dans une variable d'environnement (`--api-key-env`).
 
@@ -376,7 +413,9 @@ Un réglage n'est mis à jour que s'il est vide, ou s'il vaut encore ce qu'un
 rafraîchissement précédent y a écrit : Nemo note ces valeurs dans le profil
 (`discovered`). Une valeur que tu as changée depuis, ou posée avant tout
 rafraîchissement (par `providers add`, `set-model-limits`, `set-runtime` ou un
-script), n'est jamais remplacée.
+script), n'est jamais remplacée. Une valeur saisie par `providers add --max-*`,
+`set-model-limits`, `set-context-limit` (y compris `--clear`) ou `set-runtime`
+appartient à l'utilisateur même si elle égale celle du rafraîchissement.
 
 Les mises à jour s'appliquent après confirmation, ou avec `--yes`. Un profil dont le
 modèle a disparu (absent ou retiré de la liste, et aucun test ne prouve le
@@ -396,7 +435,9 @@ minimale qui décrit son contenu : v4 sans connexion ni valeur rafraîchie, v5 d
 qu'une connexion existe ou qu'un profil note des valeurs écrites par
 `providers refresh` (table `discovered`). Un Nemo antérieur continue donc de lire
 un registre v4, et refuse un registre v5 au lieu d'ignorer la clé partagée de ses
-profils. Les registres v1 à v3 sont migrés durablement à l'ouverture. Les
+profils. Les registres v1 à v3 sont migrés en mémoire à la lecture et réécrits à
+la première modification : un diagnostic, une liste ou une aide ne touchent pas
+le fichier. Les
 commandes `nemo config providers …` écrivent ce fichier ; une édition manuelle
 doit respecter cette structure :
 

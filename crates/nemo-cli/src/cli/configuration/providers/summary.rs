@@ -391,7 +391,11 @@ pub(crate) fn inspect_provider(
 }
 
 /// Liste les profils sans tester leur connectivité.
-pub(crate) fn list_providers(registry: &ProviderRegistry, json: bool) -> Result<()> {
+pub(crate) fn list_providers(
+    store: &AiConfigStore,
+    registry: &ProviderRegistry,
+    json: bool,
+) -> Result<()> {
     if json {
         emit(true, &registry)?;
     } else if registry.providers.is_empty() {
@@ -401,7 +405,7 @@ pub(crate) fn list_providers(registry: &ProviderRegistry, json: bool) -> Result<
     } else {
         let mut model =
             provider_summary_presentation(&registry.providers, &registry.default_providers);
-        if let Some(table) = connections_table(registry) {
+        if let Some(table) = connections_table(registry, &store.credential_resolver()) {
             model.add_heading("Connexions partagées");
             model.add_table(table);
         }

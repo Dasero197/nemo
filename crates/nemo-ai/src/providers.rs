@@ -4,19 +4,16 @@
 //! OpenAI et les runtimes locaux Ollama/llama.cpp. Aucun secret n'est stocké ici.
 
 mod connection;
-mod credentials;
+pub(crate) mod credentials;
 mod model;
 mod profile;
 mod registry;
+mod secret_store;
 
 pub use connection::ProviderConnection;
 pub use credentials::{
     CredentialKeyringStatus, CredentialResolver, CredentialSource, EnvironmentCredentialResolver,
-    KeyringCredentialResolver, ProviderCredentialInspection,
-    copy_connection_credential_to_provider, copy_provider_credential_to_connection,
-    delete_connection_credential, delete_provider_credential, inspect_connection_credential,
-    inspect_provider_credential, provider_has_own_credential, resolve_connection_credential,
-    store_connection_credential, store_provider_credential,
+    ProviderCredentialInspection,
 };
 pub(super) use model::percent_of;
 pub use model::{
@@ -26,12 +23,17 @@ pub use model::{
     ProviderTokenizerConfig,
 };
 pub use profile::{
-    MAX_PROVIDER_TIMEOUT_SECONDS, ProviderDiscoveredValues, ProviderKind, ProviderPricing,
-    ProviderProfile, ProviderProtocol, ProviderStructuredOutputMode,
+    MAX_PROVIDER_TIMEOUT_SECONDS, ModelBoundValue, ModelTarget, ProviderDiscoveredValues,
+    ProviderKind, ProviderPricing, ProviderProfile, ProviderProtocol, ProviderStructuredOutputMode,
+    TargetChangeReport,
 };
 pub use registry::{
-    DefaultSource, ProviderRegistry, ResolvedDefault, ResolvedProvider, RetiredProfile,
+    ConnectionChange, DefaultSource, ProviderRegistry, ResolvedDefault, ResolvedProvider,
+    RetiredProfile,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use secret_store::MemorySecretStore;
+pub use secret_store::{KeyringSecretStore, SecretStore, SecretStoreError, SecretStoreFailure};
 
 use thiserror::Error;
 
@@ -42,14 +44,35 @@ pub enum ProviderConfigError {
     Invalid(String),
     #[error("fournisseur `{0}` introuvable")]
     NotFound(String),
+    /// Une autre commande tient le verrou du registre au-delà de l'attente permise.
+    #[error("une autre commande Nemo modifie la configuration IA ; réessaie dans un instant")]
+    Busy,
     #[error("identifiant absent ; définir la variable d'environnement `{0}`")]
     MissingCredential(String),
     /// Aucun identifiant pour ce profil (ni trousseau, ni variable d'environnement).
     /// L'interface appelante indique comment l'enregistrer.
     #[error("identifiant absent pour le profil fournisseur `{0}`")]
     MissingProviderCredential(String),
-    #[error("coffre système indisponible : {0}")]
-    CredentialStore(String),
+    /// Le coffre des clés a échoué ; le message dit pourquoi, en français.
+    #[error("{0}")]
+    CredentialStore(SecretStoreError),
+    /// La clé enregistrée a été saisie pour une autre adresse que celle que
+    /// vise aujourd'hui son propriétaire : elle n'est ni lue ni envoyée.
+    #[error(
+        "la clé enregistrée pour `{owner}` valait pour {bound_url} ; `{owner}` vise maintenant {live_url} : Nemo ne l'enverra pas à une autre adresse"
+    )]
+    CredentialBoundElsewhere { owner: String, bound_url: String, live_url: String },
+}
+
+impl ProviderConfigError {
+    /// Nature de l'échec du coffre, quand l'erreur en vient.
+    #[must_use]
+    pub const fn credential_store_failure(&self) -> Option<SecretStoreFailure> {
+        match self {
+            Self::CredentialStore(error) => Some(error.failure()),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

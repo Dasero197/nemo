@@ -12,6 +12,18 @@ fn string_args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }
 
+/// Bus de session introuvable : sous Linux, le binaire testé ne joint jamais le
+/// trousseau de la machine, ni pour lire ni pour supprimer une vraie clé
+/// `nemo`/`provider:<id>` quand un test change l'adresse d'un profil.
+const NO_SESSION_BUS: &str = "unix:path=/dev/null/nemo-tests-have-no-session-bus";
+
+/// Binaire Nemo coupé du trousseau de la session.
+fn nemo_binary() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nemo"));
+    command.env("DBUS_SESSION_BUS_ADDRESS", NO_SESSION_BUS);
+    command
+}
+
 fn run_nemo(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<Value> {
     run_nemo_with_input(vault, config_home, args, None)
 }
@@ -27,7 +39,7 @@ fn run_nemo_with_input(
     let mut command_args =
         vec![OsString::from("--vault"), vault.as_os_str().to_owned(), OsString::from("--json")];
     command_args.extend(args);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let mut child = nemo_binary()
         .args(&command_args)
         .env("XDG_CONFIG_HOME", config_home)
         // Isolé du HOME réel : cache, état et notifications restent dans le test.
@@ -91,7 +103,7 @@ fn run_nemo_human_streams(
 ) -> Result<(String, String)> {
     let mut command_args = vec![OsString::from("--vault"), vault.as_os_str().to_owned()];
     command_args.extend(args);
-    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let output = nemo_binary()
         .args(&command_args)
         .env("XDG_CONFIG_HOME", config_home)
         // Isolé du HOME réel : cache, état et notifications restent dans le test.
@@ -132,7 +144,7 @@ fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 #[test]
 fn clap_help_and_argument_errors_use_the_shared_output_path() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let help = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let help = nemo_binary()
         .arg("--help")
         .env("HOME", home.path())
         .env("XDG_CACHE_HOME", home.path().join("cache"))
@@ -148,7 +160,7 @@ fn clap_help_and_argument_errors_use_the_shared_output_path() -> Result<()> {
     assert!(help_text.starts_with("Nemo"));
     assert!(help_text.contains("Usage:"));
 
-    let invalid = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let invalid = nemo_binary()
         .arg("--option-inconnue")
         .env("HOME", home.path())
         .env("XDG_CACHE_HOME", home.path().join("cache"))
@@ -548,7 +560,7 @@ fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result
     let vault = workspace.path().join("vault");
     let config_home = workspace.path().join("config");
 
-    let initialized = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let initialized = nemo_binary()
         .args(["--vault"])
         .arg(&vault)
         .args(["--json", "init", "--timezone", "UTC"])
@@ -565,7 +577,7 @@ fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result
     assert!(initialized.status.success(), "{}", String::from_utf8_lossy(&initialized.stderr));
     let _: Value = serde_json::from_slice(&initialized.stdout)?;
 
-    let default_logs = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let default_logs = nemo_binary()
         .args(["--vault"])
         .arg(&vault)
         .args(["--json", "backup", "--verify"])
@@ -602,7 +614,7 @@ fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result
     assert!(!default_log_contents.contains(" INFO operation"));
     assert!(!default_log_contents.contains(" DEBUG operation"));
 
-    let json_info = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let json_info = nemo_binary()
         .args(["--vault"])
         .arg(&vault)
         .args(["--json", "--info", "backup", "--verify"])
@@ -622,7 +634,7 @@ fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result
     let json_info_log_contents = fs::read_to_string(&log_file)?;
     assert!(json_info_log_contents.contains("démarrage de l'opération"));
 
-    let explicit_info = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let explicit_info = nemo_binary()
         .args(["--vault"])
         .arg(&vault)
         .args(["--info", "backup", "--verify"])
@@ -652,7 +664,7 @@ fn doctor_reports_system_dependencies_before_vault_initialization() -> Result<()
 
     // Le chemin par défaut n'existe pas : c'est le parcours réel d'une première
     // exécution après installation, avant `nemo setup` ou `nemo init`.
-    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let output = nemo_binary()
         .args(["--json", "doctor", "--full"])
         .env("XDG_CONFIG_HOME", &config_home)
         // Isolé du HOME réel : cache, état et notifications restent dans le test.
@@ -708,7 +720,7 @@ fn doctor_reports_system_dependencies_before_vault_initialization() -> Result<()
     // pas un vault invalide : il n'a simplement pas encore été initialisé.
     let empty_vault = workspace.path().join("empty-vault-directory");
     fs::create_dir_all(&empty_vault)?;
-    let empty_output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let empty_output = nemo_binary()
         .args(["--vault"])
         .arg(&empty_vault)
         .args(["--json", "doctor"])
@@ -745,7 +757,7 @@ fn doctor_reports_incomplete_vault_directories_as_errors() -> Result<()> {
     let config_home = workspace.path().join("config");
     fs::create_dir_all(vault.join(".nemo"))?;
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let output = nemo_binary()
         .args(["--vault"])
         .arg(&vault)
         .args(["--json", "doctor"])
@@ -788,7 +800,7 @@ fn doctor_keeps_system_checks_when_vault_path_is_not_a_directory() -> Result<()>
     let config_home = workspace.path().join("config");
     fs::write(&vault_file, "not a directory")?;
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let output = nemo_binary()
         .args(["--vault"])
         .arg(&vault_file)
         .args(["--json", "doctor"])
@@ -834,7 +846,7 @@ fn doctor_keeps_system_checks_when_an_existing_vault_is_invalid() -> Result<()> 
     fs::create_dir_all(&vault)?;
     fs::write(vault.join("nemo-vault.toml"), "schema_version = [invalid")?;
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let output = nemo_binary()
         .args(["--vault"])
         .arg(&vault)
         .args(["--json", "doctor"])
@@ -1571,7 +1583,13 @@ fn provider_refresh_fills_empty_values_keeps_manual_ones_and_removes_only_on_req
 
 /// Lance Nemo sans terminal et rend sa sortie brute, succès ou échec.
 fn run_nemo_raw(config_home: &Path, args: &[&str]) -> Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_nemo"))
+    nemo_command(config_home, args).output().context("lancement du binaire Nemo")
+}
+
+/// Commande Nemo isolée : configuration, caches et trousseau propres au test.
+fn nemo_command(config_home: &Path, args: &[&str]) -> Command {
+    let mut command = nemo_binary();
+    command
         .args(args)
         .env("XDG_CONFIG_HOME", config_home)
         .env("HOME", config_home)
@@ -1580,16 +1598,10 @@ fn run_nemo_raw(config_home: &Path, args: &[&str]) -> Result<Output> {
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env("NEMO_NO_NOTIFY", "1")
         .env("NEMO_NO_UPDATE_CHECK", "1")
-        // Trousseau inaccessible : aucun test ne lit ni n'écrit le trousseau réel.
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            format!("unix:path={}", config_home.join("no-bus").display()),
-        )
         .env_remove("NEMO_VAULT")
         .env_remove("RUST_LOG")
-        .env_remove("NEMO_LOG_DIR")
-        .output()
-        .context("lancement du binaire Nemo")
+        .env_remove("NEMO_LOG_DIR");
+    command
 }
 
 #[test]
@@ -1690,6 +1702,8 @@ fn doctor_reports_provider_gaps_without_contacting_them() -> Result<()> {
             "--api-key-env",
             "NEMO_E2E_ABSENT_KEY",
         ][..],
+        &["config", "providers", "add", "claude", "--kind", "anthropic", "--model", "claude-model"]
+            [..],
     ] {
         let added = run_nemo_raw(&config_home, args)?;
         assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
@@ -1707,11 +1721,257 @@ fn doctor_reports_provider_gaps_without_contacting_them() -> Result<()> {
     let gem = find("ai_profile_gem")?;
     assert_eq!(gem["status"], "warning");
     let detail = required_string(gem, "detail")?;
-    assert!(detail.contains("NEMO_E2E_ABSENT_KEY"), "{detail}");
-    assert!(detail.contains("set-credential gem"), "{detail}");
+    // Le trousseau est injoignable (bus D-Bus introuvable) : la cause est dite en
+    // français et la clé passe par la variable déclarée, pas par le trousseau.
+    assert!(detail.contains("trousseau système inaccessible"), "{detail}");
+    assert!(!detail.contains("No default store"), "{detail}");
+    assert!(detail.contains(r#"export NEMO_E2E_ABSENT_KEY="…""#), "{detail}");
+    assert!(!detail.contains("set-credential gem"), "{detail}");
     assert!(detail.contains("refresh --profile gem --no-probe"), "{detail}");
+    let claude = required_string(find("ai_profile_claude")?, "detail")?;
+    assert!(claude.contains("--api-key-env ANTHROPIC_API_KEY"), "{claude}");
+
+    let status = run_nemo_raw(
+        &config_home,
+        &["--json", "config", "providers", "credential-status", "claude"],
+    )?;
+    let status: Value = serde_json::from_slice(&status.stdout).context("état de la clé JSON")?;
+    assert_eq!(status["data"]["keyring_failure"], "unavailable", "{status}");
+    let error = status["data"]["keyring_error"].as_str().unwrap_or_default();
+    assert!(error.contains("trousseau système inaccessible"), "{status}");
+    let human =
+        run_nemo_raw(&config_home, &["config", "providers", "credential-status", "claude"])?;
+    let human = String::from_utf8_lossy(&human.stdout);
+    assert!(human.contains("--api-key-env ANTHROPIC_API_KEY"), "{human}");
+
+    // Le trousseau est vérifié avant la saisie : la clé n'est pas demandée pour
+    // rien, et l'erreur nomme la variable qui la remplace.
+    let refused = run_nemo_raw(&config_home, &["config", "providers", "set-credential", "claude"])?;
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("trousseau système inaccessible"), "{stderr}");
+    assert!(stderr.contains("--api-key-env ANTHROPIC_API_KEY"), "{stderr}");
+    // Le masquage des secrets laisse le conseil lisible.
+    assert!(stderr.contains(r#"(`export ANTHROPIC_API_KEY="…"`)"#), "{stderr}");
+    assert!(!stderr.contains("saisie masquée"), "{stderr}");
+    assert!(!stderr.contains("réessaie"), "{stderr}");
+
+    // La découverte des modèles échoue avant tout appel réseau, avec la même aide.
+    let models =
+        run_nemo_raw(&config_home, &["config", "providers", "models", "--profile", "claude"])?;
+    assert!(!models.status.success());
+    let stderr = String::from_utf8_lossy(&models.stderr);
+    assert!(stderr.contains("trousseau système inaccessible"), "{stderr}");
+    assert!(stderr.contains(r#"(`export ANTHROPIC_API_KEY="…"`)"#), "{stderr}");
     let defaults = required_string(find("ai_defaults")?, "detail")?;
     assert!(defaults.contains("text_generation → local"), "{defaults}");
+    Ok(())
+}
+
+/// Des commandes lancées en même temps qui modifient chacune le registre ne
+/// perdent aucun changement : chacune repart de ce que les autres ont écrit.
+#[test]
+fn concurrent_provider_commands_keep_every_profile() -> Result<()> {
+    let config_home = tempfile::tempdir()?;
+    let ids: Vec<String> = (0..6).map(|index| format!("local-{index}")).collect();
+    let children = ids
+        .iter()
+        .map(|id| {
+            nemo_command(
+                config_home.path(),
+                &["config", "providers", "add", id, "--kind", "ollama", "--model", "qwen-test"],
+            )
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .context("lancement d'un ajout concurrent")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for child in children {
+        let output = child.wait_with_output()?;
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let listed = run_nemo_raw(config_home.path(), &["--json", "config", "providers", "list"])?;
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    for id in &ids {
+        assert!(listed.contains(&format!("\"{id}\"")), "{id} perdu : {listed}");
+    }
+    Ok(())
+}
+
+/// `providers add` sur la même cible garde tarification, mode de sortie et
+/// valeurs rafraîchies ; un autre modèle les remet à zéro et le dit.
+#[test]
+fn provider_add_keeps_model_values_until_the_target_changes() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let providers_file = config_home.join("nemo").join("ai").join("providers.toml");
+    fs::create_dir_all(providers_file.parent().context("dossier du registre")?)?;
+    fs::write(
+        &providers_file,
+        r#"schema_version = 1
+
+[providers]
+schema_version = 5
+
+[[providers.providers]]
+id = "cloud"
+kind = "openai"
+model = "gpt-a"
+timeout_seconds = 300
+structured_output_mode = "json_object"
+max_context_tokens = 128000
+max_supported_output_tokens = 16000
+
+[providers.providers.pricing]
+version = "2026-12"
+currency = "EUR"
+input_per_million = 1.0
+output_per_million = 2.0
+
+[providers.providers.discovered]
+max_context_tokens = 128000
+refreshed_at = "2026-12-01T00:00:00Z"
+"#,
+    )?;
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    let add = |model: &str| {
+        nemo(&["config", "providers", "add", "cloud", "--kind", "openai", "--model", model])
+    };
+
+    let same = add("gpt-a")?;
+    assert_eq!(same["target_change"], Value::Null, "{same}");
+    let profile = &same["registry"]["providers"][0];
+    assert_eq!(profile["structured_output_mode"], "json_object", "{profile}");
+    assert_eq!(profile["pricing"]["currency"], "EUR", "{profile}");
+    assert_eq!(profile["discovered"]["max_context_tokens"], 128000, "{profile}");
+    assert_eq!(profile["max_context_tokens"], 128000, "{profile}");
+
+    let moved = add("gpt-b")?;
+    let reset = &moved["target_change"]["reset"];
+    for value in
+        ["context_window", "output_limit", "refreshed_values", "pricing", "structured_output_mode"]
+    {
+        assert!(
+            reset.as_array().is_some_and(|reset| reset.contains(&Value::from(value))),
+            "{value} : {moved}"
+        );
+    }
+    let profile = &moved["registry"]["providers"][0];
+    assert_eq!(profile["pricing"], Value::Null, "{profile}");
+    assert_eq!(profile["max_context_tokens"], Value::Null, "{profile}");
+    assert_eq!(profile["timeout_seconds"], 300, "le délai est un choix de l'utilisateur");
+
+    // Un autre type garde aussi le délai, sans option pour le changer.
+    let other_kind = nemo(&[
+        "config",
+        "providers",
+        "add",
+        "cloud",
+        "--kind",
+        "openai-compatible",
+        "--base-url",
+        "https://compatible.example/v1",
+        "--model",
+        "gpt-b",
+    ])?;
+    assert_eq!(other_kind["registry"]["providers"][0]["timeout_seconds"], 300, "{other_kind}");
+    Ok(())
+}
+
+/// Sans trousseau, changer l'adresse d'un profil n'invente pas de clé : aucun
+/// avertissement, l'état dit « trousseau indisponible », et le registre des
+/// liaisons, privé, note l'adresse pour laquelle une clé aurait été saisie.
+// Seul Linux coupe le trousseau (bus D-Bus introuvable) : ailleurs, celui de la
+// machine répondrait et l'état ne serait pas « indisponible ».
+#[cfg(target_os = "linux")]
+#[test]
+fn retargeting_without_a_keyring_stays_quiet_and_keeps_the_ledger_private() -> Result<()> {
+    let config_home = tempfile::tempdir()?;
+    for url in ["https://a.example/v1", "https://b.example/v1"] {
+        let args = [
+            "config",
+            "providers",
+            "add",
+            "cloud",
+            "--kind",
+            "openai-compatible",
+            "--base-url",
+            url,
+            "--model",
+            "m",
+        ];
+        let output = run_nemo_raw(config_home.path(), &args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(!stderr.contains("Avertissement"), "{stderr}");
+    }
+    let ledger = config_home.path().join("nemo").join("ai").join("credential-bindings.toml");
+    let content = fs::read_to_string(&ledger)?;
+    assert!(
+        content.contains("provider:cloud") && content.contains("https://a.example/v1"),
+        "{content}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&ledger)?.permissions().mode() & 0o777, 0o600);
+    }
+
+    let status = run_nemo_raw(
+        config_home.path(),
+        &["--json", "config", "providers", "credential-status", "cloud"],
+    )?;
+    assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+    let envelope: Value = serde_json::from_slice(&status.stdout)?;
+    assert_eq!(envelope["data"]["keyring"], "unavailable", "{envelope}");
+
+    let rebind = run_nemo_raw(
+        config_home.path(),
+        &["--yes", "config", "providers", "rebind-credential", "cloud"],
+    )?;
+    assert_eq!(rebind.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&rebind.stderr);
+    assert!(
+        stderr
+            .contains("la clé du profil `cloud` n'a pas été liée : trousseau système inaccessible"),
+        "{stderr}"
+    );
+    Ok(())
+}
+
+/// Lire le registre (doctor, liste, état d'une clé) ne le réécrit pas : un
+/// ancien registre reste tel quel, et lisible par la version qui l'a écrit.
+#[test]
+fn reading_commands_leave_an_old_provider_registry_untouched() -> Result<()> {
+    let legacy = "schema_version = 1\ndefault_provider = \"old\"\n\n[[providers]]\nid = \"old\"\nkind = \"ollama\"\nmodel = \"qwen-test\"\nmax_output_tokens = 4096\n";
+    let current = "schema_version = 1\n\n[providers]\nschema_version = 3\n\n[[providers.providers]]\nid = \"old\"\nkind = \"ollama\"\nmodel = \"qwen-test\"\ncapabilities = [\"text_generation\"]\n\n[providers.default_providers]\ntext_generation = \"old\"\n";
+    for (relative, content) in [("providers.toml", legacy), ("ai/providers.toml", current)] {
+        let config_home = tempfile::tempdir()?;
+        let nemo = config_home.path().join("nemo");
+        let path = nemo.join(relative);
+        fs::create_dir_all(path.parent().context("dossier du registre")?)?;
+        fs::write(&path, content)?;
+        let modified = fs::metadata(&path)?.modified()?;
+        for args in [
+            &["--json", "doctor"][..],
+            &["config", "providers", "list"][..],
+            &["config", "providers", "credential-status", "old"][..],
+        ] {
+            let output = run_nemo_raw(config_home.path(), args)?;
+            assert!(
+                output.status.success(),
+                "{args:?} : {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        assert_eq!(fs::read_to_string(&path)?, content, "{relative}");
+        assert_eq!(fs::metadata(&path)?.modified()?, modified, "{relative}");
+        if relative == "providers.toml" {
+            assert!(!nemo.join("ai").join("providers.toml").exists());
+        }
+    }
     Ok(())
 }
 

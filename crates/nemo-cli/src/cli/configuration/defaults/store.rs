@@ -180,14 +180,14 @@ pub(crate) fn migrate_retired_provider_defaults(config_directory: &Path) -> Resu
     }
     let store = provider_config_store_in(config_directory);
     let mut registry = load_provider_registry(&store)?;
-    let mut notes = Vec::new();
-    let mut registry_changed = false;
-    for (key, capability) in [
-        ("digest.provider", AiCapability::TextGeneration),
-        ("asr.remote.provider", AiCapability::Transcription),
-    ] {
-        let Some(id) = retired.get(key) else { continue };
-        match registry.default_for(capability) {
+    let notes = update_provider_registry(&store, &mut registry, |registry| {
+        let mut notes = Vec::new();
+        for (key, capability) in [
+            ("digest.provider", AiCapability::TextGeneration),
+            ("asr.remote.provider", AiCapability::Transcription),
+        ] {
+            let Some(id) = retired.get(key) else { continue };
+            match registry.default_for(capability) {
             Some(current) if current.id == *id => {}
             Some(current) => notes.push(format!(
                 "`{key}` = `{id}` retiré : la capacité {capability} garde son défaut `{}` (changer : `{}`).",
@@ -196,7 +196,6 @@ pub(crate) fn migrate_retired_provider_defaults(config_directory: &Path) -> Resu
             )),
             None if registry.get(id).is_some_and(|profile| profile.supports(capability)) => {
                 registry.set_default_for(capability, id)?;
-                registry_changed = true;
                 notes.push(format!(
                     "`{key}` migré : `{id}` est désormais le profil par défaut de la capacité {capability}."
                 ));
@@ -205,15 +204,14 @@ pub(crate) fn migrate_retired_provider_defaults(config_directory: &Path) -> Resu
                 "`{key}` = `{id}` retiré : ce profil n'existe plus ou ne déclare pas la capacité {capability}."
             )),
         }
-    }
-    for key in retired.keys().filter(|key| key.starts_with("compaction.")) {
-        notes.push(format!(
+        }
+        for key in retired.keys().filter(|key| key.starts_with("compaction.")) {
+            notes.push(format!(
             "`{key}` retiré : la compaction utilise le profil par défaut de text_generation, ou `--provider`."
         ));
-    }
-    if registry_changed {
-        save_provider_registry(&store, &registry)?;
-    }
+        }
+        Ok(notes)
+    })?;
     save_defaults(&defaults_path, &defaults)?;
     Ok(notes)
 }

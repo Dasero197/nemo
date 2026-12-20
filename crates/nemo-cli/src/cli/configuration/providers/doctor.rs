@@ -3,7 +3,6 @@ use super::*;
 
 use nemo_ai::{
     CredentialKeyringStatus, CredentialSource, DiscoverySupport, ProviderCredentialInspection,
-    inspect_connection_credential,
 };
 use nemo_app::{CheckStatus, DoctorCheck};
 
@@ -20,11 +19,13 @@ const CAPABILITIES: [AiCapability; 4] = [
 /// Contrôles des fournisseurs IA déclarés. Rien n'est envoyé : un modèle se vérifie
 /// avec `nemo config providers test`, qui annonce son coût avant tout envoi.
 pub(crate) fn provider_doctor_checks() -> Vec<DoctorCheck> {
-    match provider_config_store().and_then(|store| load_provider_registry(&store)) {
-        Ok(registry) => diagnose_providers(
+    let loaded = provider_config_store()
+        .and_then(|store| Ok((load_provider_registry(&store)?, store.credential_resolver())));
+    match loaded {
+        Ok((registry, resolver)) => diagnose_providers(
             &registry,
-            inspect_provider_credential,
-            inspect_connection_credential,
+            |profile| resolver.inspect_profile(profile),
+            |connection| resolver.inspect_connection(connection),
         ),
         Err(error) => vec![check(
             "ai_providers",
@@ -116,14 +117,22 @@ fn connection_check(
     let name = format!("ai_connection_{}", connection.id);
     let summary = format!("{} ; profils : {}", connection.kind.as_str(), users.join(", "));
     if expects_credential(connection.kind, inspection) && !inspection.is_available() {
+        let remedy = if inspection.keyring == CredentialKeyringStatus::BoundElsewhere {
+            super::credentials::bound_elsewhere_advice(super::credentials::connection_key_commands(
+                &connection.id,
+            ))
+        } else if keyring_unreachable(inspection) {
+            super::credentials::connection_environment_key_advice(connection)
+        } else {
+            format!(
+                "`{}` l'enregistre dans le trousseau",
+                hints::connection_set_credential(&connection.id)
+            )
+        };
         return check(
             &name,
             CheckStatus::Warning,
-            format!(
-                "{summary} ; {} ; `{}` l'enregistre dans le trousseau",
-                missing_credential(inspection),
-                hints::connection_set_credential(&connection.id)
-            ),
+            format!("{summary} ; {} ; {remedy}", missing_credential(inspection)),
         );
     }
     check(
@@ -145,10 +154,28 @@ fn profile_check(
         && expects_credential(profile.kind, inspection)
         && !inspection.is_available()
     {
+        let remedy = if inspection.keyring == CredentialKeyringStatus::BoundElsewhere {
+            super::credentials::bound_elsewhere_advice(super::credentials::profile_key_commands(
+                profile,
+            ))
+        } else if keyring_unreachable(inspection) {
+            super::credentials::environment_key_advice(registry, profile)
+        } else {
+            format!("`{}` l'enregistre dans le trousseau", hints::profile_set_credential(id))
+        };
+        problems.push(format!("{} ; {remedy}", missing_credential(inspection)));
+    }
+    if let Some(inspection) = credential
+        && inspection.keyring == CredentialKeyringStatus::BoundElsewhere
+        && inspection.is_available()
+    {
+        // La variable sert, mais la clé du trousseau attend une décision.
         problems.push(format!(
-            "{} ; `{}` l'enregistre dans le trousseau",
+            "{} ; {}",
             missing_credential(inspection),
-            hints::profile_set_credential(id)
+            super::credentials::bound_elsewhere_advice(super::credentials::profile_key_commands(
+                profile
+            ))
         ));
     }
     if profile.capabilities.iter().any(|capability| capability.uses_generation_budgets()) {
@@ -239,16 +266,26 @@ fn expects_credential(kind: ProviderKind, inspection: &ProviderCredentialInspect
     kind.requires_api_credential() || inspection.environment_variable.is_some()
 }
 
+/// Le trousseau ne sert pas du tout : y enregistrer la clé échouerait aussi.
+fn keyring_unreachable(inspection: &ProviderCredentialInspection) -> bool {
+    inspection.keyring_failure.is_some_and(nemo_ai::SecretStoreFailure::is_unreachable)
+}
+
 /// Pourquoi aucune clé n'est lisible, sans jamais lire ni afficher sa valeur.
 fn missing_credential(inspection: &ProviderCredentialInspection) -> String {
-    let keyring = if inspection.keyring == CredentialKeyringStatus::Unavailable {
-        "trousseau système indisponible"
-    } else {
-        "aucune clé dans le trousseau"
+    let keyring = match (inspection.keyring, inspection.keyring_error.as_deref()) {
+        (CredentialKeyringStatus::Unavailable, Some(error)) => error.to_owned(),
+        (CredentialKeyringStatus::Unavailable, None) => "trousseau système indisponible".to_owned(),
+        (CredentialKeyringStatus::BoundElsewhere, _) => format!(
+            "la clé du trousseau a été saisie pour {}, une autre adresse : Nemo ne l'envoie pas",
+            inspection.bound_url.as_deref().unwrap_or("une autre adresse")
+        ),
+        _ => "aucune clé dans le trousseau".to_owned(),
     };
     match inspection.environment_variable.as_deref() {
+        Some(_) if inspection.is_available() => keyring,
         Some(variable) => format!("{keyring}, et la variable {variable} est absente ou vide"),
-        None => keyring.to_owned(),
+        None => keyring,
     }
 }
 
@@ -285,6 +322,8 @@ mod tests {
             },
             environment_variable: None,
             keyring_error: None,
+            keyring_failure: None,
+            bound_url: None,
         }
     }
 

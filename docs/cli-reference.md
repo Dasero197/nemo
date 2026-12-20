@@ -1266,6 +1266,7 @@ Commands:
   set-credential          Enregistre un identifiant dans le trousseau système via une saisie masquée
   credential-status       Vérifie la disponibilité de l'identifiant sans afficher sa valeur
   remove-credential       Supprime l'identifiant d'un profil du trousseau système
+  rebind-credential       Garde la clé déjà enregistrée pour l'adresse actuelle du profil, après confirmation
   remove-all-credentials  Supprime les identifiants de tous les profils configurés du trousseau système
 ```
 
@@ -1403,6 +1404,7 @@ Commands:
   remove             Supprime une connexion qu'aucun profil n'utilise, avec sa clé du trousseau
   set-credential     Enregistre la clé de la connexion dans le trousseau, par saisie masquée
   remove-credential  Supprime la clé de la connexion du trousseau
+  rebind-credential  Garde la clé déjà enregistrée pour l'adresse actuelle de la connexion, après confirmation
   attach             Rattache des profils à la connexion : ils utilisent son adresse et sa clé
   detach             Détache des profils de leur connexion ; chacun reprend une clé propre
 ```
@@ -1454,7 +1456,7 @@ Arguments:
   <ID>  Identifiant de la connexion
 
 Options:
-      --from-profile <FROM_PROFILE>  Reprend la clé déjà enregistrée pour ce profil, sans la ressaisir
+      --from-profile <FROM_PROFILE>  Reprend la clé déjà enregistrée pour ce profil, s'il vise la même adresse, sans la ressaisir
 ```
 
 ## `nemo config providers connections remove-credential`
@@ -1467,6 +1469,21 @@ Usage: nemo config providers connections remove-credential [OPTIONS] <ID>
 Arguments:
   <ID>  Identifiant de la connexion
 ```
+
+## `nemo config providers connections rebind-credential`
+
+```text
+Garde la clé déjà enregistrée pour l'adresse actuelle de la connexion, après confirmation
+
+Usage: nemo config providers connections rebind-credential [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant de la connexion
+```
+
+Une clé saisie pour une autre adresse ne part vers l'adresse actuelle qu'avec
+un accord explicite (question, ou `--yes`). Voir
+[Chaque clé reste liée à son adresse](./llm-providers.md#chaque-clé-reste-liée-à-son-adresse).
 
 ## `nemo config providers connections attach`
 
@@ -1790,6 +1807,21 @@ Usage: nemo config providers remove-credential [OPTIONS] <ID>
 Arguments:
   <ID>  Identifiant du profil fournisseur
 ```
+
+## `nemo config providers rebind-credential`
+
+```text
+Garde la clé déjà enregistrée pour l'adresse actuelle du profil, après confirmation
+
+Usage: nemo config providers rebind-credential [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+```
+
+Une clé saisie pour une autre adresse ne part vers l'adresse actuelle qu'avec
+un accord explicite (question, ou `--yes`). Voir
+[Chaque clé reste liée à son adresse](./llm-providers.md#chaque-clé-reste-liée-à-son-adresse).
 
 ## `nemo config providers remove-all-credentials`
 

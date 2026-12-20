@@ -7,10 +7,9 @@ use super::models::{
 use super::*;
 
 use nemo_ai::{
-    DiscoverySupport, DiscoveryTarget, FieldUpdate, KeyringCredentialResolver, ModelListing,
-    ModelStatus, ModelSuggestion, ProbeCost, ProbeReport, ProfileRefresh, ProviderDiscovery,
-    RefreshField, RetiredProfile, SuggestionReason, ValueSource, apply_refresh,
-    plan_profile_refresh, suggest_models,
+    DiscoverySupport, DiscoveryTarget, FieldUpdate, ModelListing, ModelStatus, ModelSuggestion,
+    ProbeCost, ProbeReport, ProfileRefresh, ProviderDiscovery, RefreshField, RetiredProfile,
+    SuggestionReason, ValueSource, apply_refresh, plan_profile_refresh, suggest_models,
 };
 
 use crate::cli::hints::{self, KindTarget, ModelLimit, ProfileSource, ProviderTarget, Quota};
@@ -70,13 +69,14 @@ pub(crate) fn refresh_providers(
     }
     let mut unreachable: Vec<(String, String)> = Vec::new();
     let mut accounts: Vec<Account> = Vec::new();
+    let resolver = store.credential_resolver();
     for profile in selected {
-        let target = match DiscoveryTarget::from_profile(&profile, &KeyringCredentialResolver) {
+        let target = match DiscoveryTarget::from_profile(&profile, &resolver) {
             Ok(target) => target,
             Err(error) => {
                 unreachable.push((
                     profile.id.clone(),
-                    discovery_error(error, Some(&profile), None).to_string(),
+                    discovery_error(error, KeyOwner::Profile(registry, &profile)).to_string(),
                 ));
                 continue;
             }
@@ -101,7 +101,7 @@ pub(crate) fn refresh_providers(
         let listed = ProviderDiscovery::new(account.target.clone())
             .map_err(anyhow::Error::from)
             .and_then(|discovery| {
-                discovery.list_models().map_err(|error| discovery_error(error, None, None))
+                discovery.list_models().map_err(|error| discovery_error(error, KeyOwner::Given))
             });
         match listed {
             Ok(listing) => account.listing = Some(listing),
@@ -178,32 +178,44 @@ pub(crate) fn refresh_providers(
     }
 
     let refreshed_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let mut applied: Vec<String> = Vec::new();
-    let mut failures: Vec<(String, String)> = Vec::new();
-    if apply_updates {
-        for refresh in reports.iter().flat_map(|report| &report.profiles) {
-            if refresh.updates.is_empty() || (remove && refresh.missing) {
-                continue;
+    // Les réponses du réseau et de l'utilisateur sont acquises : les changements
+    // s'appliquent en une transaction, sur le registre relu à jour.
+    let (applied, failures, retired) = if apply_updates || remove {
+        update_provider_registry(store, registry, |registry| {
+            let mut applied: Vec<String> = Vec::new();
+            let mut failures: Vec<(String, String)> = Vec::new();
+            if apply_updates {
+                for refresh in reports.iter().flat_map(|report| &report.profiles) {
+                    if refresh.updates.is_empty() || (remove && refresh.missing) {
+                        continue;
+                    }
+                    match apply_profile_updates(
+                        registry,
+                        &refresh.profile,
+                        &refresh.updates,
+                        &refreshed_at,
+                    ) {
+                        Ok(()) => applied.push(refresh.profile.clone()),
+                        Err(error) => {
+                            failures.push((refresh.profile.clone(), format!("{error:#}")));
+                        }
+                    }
+                }
             }
-            match apply_profile_updates(registry, &refresh.profile, &refresh.updates, &refreshed_at)
-            {
-                Ok(()) => applied.push(refresh.profile.clone()),
-                Err(error) => failures.push((refresh.profile.clone(), format!("{error:#}"))),
+            let mut retired: Vec<RetiredProfile> = Vec::new();
+            if remove {
+                for id in &missing {
+                    match registry.retire_profile(id) {
+                        Ok(profile) => retired.push(profile),
+                        Err(error) => failures.push((id.clone(), error.to_string())),
+                    }
+                }
             }
-        }
-    }
-    let mut retired: Vec<RetiredProfile> = Vec::new();
-    if remove {
-        for id in &missing {
-            match registry.retire_profile(id) {
-                Ok(profile) => retired.push(profile),
-                Err(error) => failures.push((id.clone(), error.to_string())),
-            }
-        }
-    }
-    if !applied.is_empty() || !retired.is_empty() {
-        save_provider_registry(store, registry)?;
-    }
+            Ok((applied, failures, retired))
+        })?
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
 
     if json {
         return emit(

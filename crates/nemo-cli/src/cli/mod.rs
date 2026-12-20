@@ -15,13 +15,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use nemo_ai::{
-    AiCapability, AiConfig, AiConfigStore, AiEngine, AiProfileAdjustment, AiProfileSelection,
+    AiCapability, AiConfigStore, AiEngine, AiProfileAdjustment, AiProfileSelection,
     AiRouteOverrides, AiRouteRequest, AiStructuredRoute,
 };
 use nemo_ai::{
     BudgetEngine, ProviderConnection, ProviderContextAccounting, ProviderKind, ProviderProfile,
     ProviderRegistry, ProviderTokenCountingScope, ProviderTokenizerBackend,
-    delete_provider_credential, inspect_provider_credential, store_provider_credential,
 };
 use nemo_app::{
     AbandonQuizInput, AccumulateQuestionsInput, AccumulateTopicsInput, AdoptDigestNotesInput,

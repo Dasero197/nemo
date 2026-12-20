@@ -11,14 +11,19 @@ pub(crate) fn set_provider_context_limit(
     clear: bool,
 ) -> Result<()> {
     let tokens = if clear { None } else { tokens };
-    let profile = registry
-        .providers
-        .iter_mut()
-        .find(|profile| profile.id == id)
-        .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-    profile.max_context_tokens = tokens;
-    registry.validate().context("validation de la limite de contexte et des chaînes fallback")?;
-    save_provider_registry(store, registry)?;
+    update_provider_registry(store, registry, |registry| {
+        let profile = registry
+            .providers
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        profile.max_context_tokens = tokens;
+        nemo_ai::RefreshField::MaxContextTokens.forget(profile);
+        registry
+            .validate()
+            .context("validation de la limite de contexte et des chaînes fallback")?;
+        Ok(())
+    })?;
     emit(
         json,
         &serde_json::json!({
@@ -47,24 +52,26 @@ pub(crate) fn set_provider_request_accounting(
     {
         bail!("indique au moins un paramètre de comptabilisation à modifier");
     }
-    let profile = registry
-        .providers
-        .iter_mut()
-        .find(|profile| profile.id == id)
-        .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-    let accounting = &mut profile.model_contract.request_accounting;
-    if let Some(value) = fixed_overhead_tokens {
-        accounting.fixed_overhead_tokens = value;
-    }
-    if let Some(value) = per_message_overhead_tokens {
-        accounting.per_message_overhead_tokens = value;
-    }
-    if let Some(value) = per_tool_overhead_tokens {
-        accounting.per_tool_overhead_tokens = value;
-    }
-    profile.validate().context("validation de la comptabilisation des requêtes")?;
-    registry.validate().context("validation du registre fournisseurs")?;
-    save_provider_registry(store, registry)?;
+    update_provider_registry(store, registry, |registry| {
+        let profile = registry
+            .providers
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        let accounting = &mut profile.model_contract.request_accounting;
+        if let Some(value) = fixed_overhead_tokens {
+            accounting.fixed_overhead_tokens = value;
+        }
+        if let Some(value) = per_message_overhead_tokens {
+            accounting.per_message_overhead_tokens = value;
+        }
+        if let Some(value) = per_tool_overhead_tokens {
+            accounting.per_tool_overhead_tokens = value;
+        }
+        profile.validate().context("validation de la comptabilisation des requêtes")?;
+        registry.validate().context("validation du registre fournisseurs")?;
+        Ok(())
+    })?;
     let updated = registry.get(&id).context("profil mis à jour introuvable")?;
     emit(
         json,
