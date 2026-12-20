@@ -1,0 +1,646 @@
+//! Découverte des modèles : `nemo config providers models` et `nemo config providers test`.
+//!
+//! Les deux commandes s'appuient sur la stratégie de découverte de `nemo-ai` propre
+//! à chaque type de fournisseur ; elles n'enregistrent rien.
+use super::*;
+
+use nemo_ai::{
+    DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence,
+    KeyringCredentialResolver, ModelListing, ObservedRateLimits, ProbeCost, ProbeOutcome,
+    ProbeReport, ProviderDiscovery, QuotaWindow, RateLimitReporting, Support,
+};
+
+/// Fournisseur résolu : cible de découverte et origine affichée.
+pub(crate) struct ResolvedTarget {
+    pub(crate) target: DiscoveryTarget,
+    /// « connexion google », « profil gemini-flash » ou le type seul.
+    pub(crate) label: String,
+    /// Profil d'origine, pour proposer de reporter ce qui a été observé.
+    pub(crate) profile: Option<ProviderProfile>,
+    /// Connexion d'origine, quand la cible en vient.
+    pub(crate) connection: Option<String>,
+}
+
+impl ResolvedTarget {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": self.target.kind(),
+            "base_url": self.target.base_url(),
+            "owner": self.target.owner(),
+            "label": self.label,
+            "profile": self.profile.as_ref().map(|profile| profile.id.clone()),
+            "connection": self.connection,
+        })
+    }
+}
+
+/// Résout la cible : une connexion, un profil, ou un type sans rien enregistrer.
+pub(crate) fn resolve_discovery_target(
+    registry: &ProviderRegistry,
+    args: &ProviderTargetArgs,
+    profile_id: Option<&str>,
+    json: bool,
+    no_interactive: bool,
+) -> Result<ResolvedTarget> {
+    if let Some(id) = profile_id.or(args.profile.as_deref()) {
+        let profile = registry
+            .get(id)
+            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?
+            .clone();
+        let target = DiscoveryTarget::from_profile(&profile, &KeyringCredentialResolver)
+            .map_err(|error| discovery_error(error, Some(&profile), None))?;
+        return Ok(ResolvedTarget {
+            target,
+            label: format!("profil {} ({})", profile.id, profile.kind.as_str()),
+            connection: profile.connection.clone(),
+            profile: Some(profile),
+        });
+    }
+    if let Some(id) = args.connection.as_deref() {
+        let connection = registry.connection(id).with_context(|| connection_not_found(id))?;
+        let target = DiscoveryTarget::from_connection(connection)
+            .map_err(|error| discovery_error(error, None, Some(id)))?;
+        return Ok(ResolvedTarget {
+            target,
+            label: format!("connexion {} ({})", connection.id, connection.kind.as_str()),
+            profile: None,
+            connection: Some(connection.id.clone()),
+        });
+    }
+    let Some(kind) = args.kind.as_deref() else {
+        bail!(
+            "précise le fournisseur : un profil, --connection <id> ou --kind <type> \
+             (voir `nemo config providers connections list`)"
+        );
+    };
+    let kind = ProviderKind::from_str(kind).context("type de fournisseur invalide")?;
+    let credential = match args.api_key_env.as_deref() {
+        Some(variable) => Some(
+            std::env::var(variable)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .with_context(|| format!("la variable `{variable}` est absente ou vide"))?,
+        ),
+        None if kind.requires_api_credential() && can_ask(json, no_interactive) => {
+            Some(prompt_masked_credential()?)
+        }
+        None => None,
+    };
+    let target = DiscoveryTarget::with_credential(
+        kind,
+        args.base_url.clone(),
+        args.allow_insecure_http,
+        credential,
+    )
+    .map_err(|error| discovery_error(error, None, None))?;
+    Ok(ResolvedTarget { target, label: kind.as_str().to_owned(), profile: None, connection: None })
+}
+
+/// Message d'erreur avec la commande qui corrige le problème, sans jamais citer la clé.
+fn discovery_error(
+    error: DiscoveryError,
+    profile: Option<&ProviderProfile>,
+    connection: Option<&str>,
+) -> anyhow::Error {
+    let hint = match (&error, profile.and_then(|profile| profile.connection.as_deref()), profile, connection) {
+        (DiscoveryError::MissingCredential(_), Some(connection), _, _)
+        | (DiscoveryError::MissingCredential(_), None, None, Some(connection)) => {
+            format!(" ; enregistre la clé avec `nemo config providers connections set-credential {connection}`")
+        }
+        (DiscoveryError::MissingCredential(_), None, Some(profile), _) => {
+            format!(" ; enregistre la clé avec `nemo config providers set-credential {}`", profile.id)
+        }
+        (DiscoveryError::MissingCredential(_), None, None, None) => {
+            " ; passe --api-key-env <VARIABLE>, ou lance la commande dans un terminal pour saisir la clé".to_owned()
+        }
+        (DiscoveryError::Unauthorized(_), _, _, _) => {
+            " ; vérifie que la clé est valide et active sur la page du fournisseur".to_owned()
+        }
+        (DiscoveryError::Http { status: 404, .. }, _, _, _) => {
+            " ; vérifie l'adresse du fournisseur : elle ne sert pas la liste des modèles".to_owned()
+        }
+        (DiscoveryError::Transport(_), _, _, _) => {
+            " ; vérifie l'adresse et que le service est lancé et joignable".to_owned()
+        }
+        _ => String::new(),
+    };
+    anyhow::anyhow!("{error}{hint}")
+}
+
+pub(crate) fn list_provider_models(
+    registry: &ProviderRegistry,
+    json: bool,
+    no_interactive: bool,
+    target: &ProviderTargetArgs,
+    capability: Option<String>,
+    search: Option<String>,
+) -> Result<()> {
+    let capability = capability.as_deref().map(parse_capability).transpose()?;
+    let resolved = resolve_discovery_target(registry, target, None, json, no_interactive)?;
+    let discovery = ProviderDiscovery::new(resolved.target.clone()).map_err(anyhow::Error::from)?;
+    let listing = discovery.list_models().map_err(|error| discovery_error(error, None, None))?;
+    let total = listing.models.len();
+    let needle = search.as_deref().map(str::to_lowercase);
+    let models: Vec<&DiscoveredModel> = listing
+        .models
+        .iter()
+        .filter(|model| {
+            capability.is_none_or(|capability| model.evidence(capability) != Evidence::Denied)
+        })
+        .filter(|model| {
+            needle.as_deref().is_none_or(|needle| model.id.to_lowercase().contains(needle))
+        })
+        .collect();
+    let support = discovery.support();
+    if json {
+        return emit(
+            true,
+            &serde_json::json!({
+                "status": "ok",
+                "target": resolved.json(),
+                "support": support,
+                "total": total,
+                "models": models,
+            }),
+        );
+    }
+    let badge = format!("{} modèle{}", models.len(), plural(models.len()));
+    let mut presentation = PresentationModel::with_title(format!("Modèles — {}", resolved.label))
+        .with_badge(PresentationBadge::info(badge));
+    presentation.add_key_values(support_key_values(&resolved, &support, total, models.len()));
+    if models.is_empty() {
+        presentation.add_paragraph(if total == 0 {
+            empty_listing_hint(resolved.target.kind())
+        } else {
+            "Aucun modèle ne correspond aux filtres demandés.".to_owned()
+        });
+        return emit_presentation(false, &presentation);
+    }
+    presentation.add_table(models_table(registry, &resolved, &listing, &models));
+    presentation.add_paragraph(
+        "oui : annoncé par le fournisseur · non : exclu · ? : non publié, à vérifier par un test.",
+    );
+    let example = models.first().map_or("<modèle>", |model| model.id.as_str());
+    let mut next_steps = vec![
+        format!("Tester un modèle : `{}`", test_command(&resolved, example)),
+        format!(
+            "Créer un profil : `nemo config providers add <id> {} --model <modèle>`",
+            resolved.connection.as_deref().map_or_else(
+                || format!("--kind {}", resolved.target.kind().as_str()),
+                |connection| format!("--connection {connection}")
+            )
+        ),
+    ];
+    if models.len() > 30 {
+        next_steps
+            .push("Réduire la liste : `--capability <capacité>` ou `--search <texte>`".to_owned());
+    }
+    presentation.add_list(PresentationList::bullet(next_steps));
+    emit_presentation(false, &presentation)
+}
+
+fn support_key_values(
+    resolved: &ResolvedTarget,
+    support: &DiscoverySupport,
+    total: usize,
+    shown: usize,
+) -> KeyValueGroup {
+    let mut group = KeyValueGroup::new();
+    group.add("Type", resolved.target.kind().as_str());
+    group.add("Adresse", resolved.target.base_url());
+    group.add(
+        "Modèles",
+        if shown == total { total.to_string() } else { format!("{shown} affichés sur {total}") },
+    );
+    group.add("Limites publiées", support_label(support.states_limits));
+    group.add("Capacités publiées", support_label(support.states_capabilities));
+    group.add("Quotas", rate_limit_reporting_label(support.rate_limits));
+    if let Some(page) = &support.rate_limits_page {
+        group.add("Page des quotas", page.clone());
+    }
+    group
+}
+
+fn support_label(support: Support) -> &'static str {
+    match support {
+        Support::Always => "oui",
+        Support::Sometimes => "selon le service ou la version",
+        Support::Never => "non (identifiants seulement)",
+    }
+}
+
+fn rate_limit_reporting_label(reporting: RateLimitReporting) -> &'static str {
+    match reporting {
+        RateLimitReporting::HeadersPerMinute => "annoncés à chaque réponse : un test les lit",
+        RateLimitReporting::HeadersUnqualified => {
+            "parfois annoncés, fenêtre propre au service : à confirmer sur sa page"
+        }
+        RateLimitReporting::QuotaErrors => "non publiés : consultez la page des quotas du compte",
+        RateLimitReporting::NotApplicable => "aucun (serveur local)",
+    }
+}
+
+fn empty_listing_hint(kind: ProviderKind) -> String {
+    match kind {
+        ProviderKind::Ollama => {
+            "Aucun modèle installé : télécharge-en un avec `ollama pull <modèle>`.".to_owned()
+        }
+        ProviderKind::LlamaCpp => {
+            "Aucun modèle servi : lance llama-server avec un modèle GGUF.".to_owned()
+        }
+        _ => "Le fournisseur ne liste aucun modèle pour cette clé.".to_owned(),
+    }
+}
+
+fn models_table(
+    registry: &ProviderRegistry,
+    resolved: &ResolvedTarget,
+    listing: &ModelListing,
+    models: &[&DiscoveredModel],
+) -> PresentationTable {
+    let mut table = PresentationTable::new([
+        "Modèle",
+        "Contexte",
+        "Sortie max",
+        "Texte JSON",
+        "Embeddings",
+        "Transcription",
+        "Notes",
+        "Profils",
+    ]);
+    for model in models {
+        let profiles: Vec<&str> = registry
+            .providers
+            .iter()
+            .filter(|profile| {
+                profile.kind == listing.kind
+                    && profile.model == model.id
+                    && profile.effective_base_url() == resolved.target.base_url()
+            })
+            .map(|profile| profile.id.as_str())
+            .collect();
+        table.add_row([
+            model.id.clone(),
+            model.context_tokens.map_or_else(|| "?".to_owned(), |tokens| tokens.to_string()),
+            if model.evidence(AiCapability::TextGeneration) == Evidence::Denied {
+                "—".to_owned()
+            } else {
+                model.output_tokens.map_or_else(|| "?".to_owned(), |tokens| tokens.to_string())
+            },
+            evidence_label(model.evidence(AiCapability::TextGeneration)).to_owned(),
+            evidence_label(model.evidence(AiCapability::Embeddings)).to_owned(),
+            evidence_label(model.evidence(AiCapability::Transcription)).to_owned(),
+            model_notes(model),
+            if profiles.is_empty() { "—".to_owned() } else { profiles.join(", ") },
+        ]);
+    }
+    table
+}
+
+fn evidence_label(evidence: Evidence) -> &'static str {
+    match evidence {
+        Evidence::Stated => "oui",
+        Evidence::Denied => "non",
+        Evidence::Unknown => "?",
+    }
+}
+
+fn model_notes(model: &DiscoveredModel) -> String {
+    let mut notes = Vec::new();
+    if model.is_retired() {
+        notes.push("retiré".to_owned());
+    } else if model.is_deprecated() {
+        notes.push("arrêt annoncé".to_owned());
+    }
+    if model.free == Some(true) {
+        notes.push("gratuit".to_owned());
+    }
+    if model.thinking == Some(true) {
+        notes.push("réflexion".to_owned());
+    }
+    if model.input_modalities.iter().any(|modality| modality == "image") {
+        notes.push("images".to_owned());
+    }
+    if model.input_modalities.iter().any(|modality| modality == "audio") {
+        notes.push("audio".to_owned());
+    }
+    if model.structured_output == Some(true) {
+        notes.push("JSON natif".to_owned());
+    }
+    if notes.is_empty() { "—".to_owned() } else { notes.join(", ") }
+}
+
+fn test_command(resolved: &ResolvedTarget, model: &str) -> String {
+    let target = match (&resolved.profile, &resolved.connection) {
+        (Some(profile), _) => format!("--profile {}", profile.id),
+        (None, Some(connection)) => format!("--connection {connection}"),
+        (None, None) => {
+            let kind = resolved.target.kind();
+            if resolved.target.base_url() == kind.default_base_url() {
+                format!("--kind {}", kind.as_str())
+            } else {
+                format!("--kind {} --base-url {}", kind.as_str(), resolved.target.base_url())
+            }
+        }
+    };
+    format!("nemo config providers test {target} --model {model}")
+}
+
+/// Un test prévu : un modèle et les capacités couvertes par une seule requête.
+struct PlannedProbe {
+    model: String,
+    /// Capacité envoyée au fournisseur.
+    probe: AiCapability,
+    /// Capacités rapportées par ce test (`decision` partage le test de génération).
+    reported: Vec<AiCapability>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn test_provider_models(
+    registry: &ProviderRegistry,
+    json: bool,
+    no_interactive: bool,
+    id: Option<String>,
+    target: &ProviderTargetArgs,
+    models: Vec<String>,
+    capabilities: Vec<String>,
+    yes: bool,
+) -> Result<()> {
+    let resolved = resolve_discovery_target(registry, target, id.as_deref(), json, no_interactive)?;
+    let models = if models.is_empty() {
+        match &resolved.profile {
+            Some(profile) => vec![profile.model.clone()],
+            None => bail!(
+                "précise le modèle à tester avec --model (voir `nemo config providers models`)"
+            ),
+        }
+    } else {
+        models
+    };
+    let mut requested: Vec<AiCapability> = capabilities
+        .iter()
+        .map(|capability| parse_capability(capability))
+        .collect::<Result<_>>()?;
+    if requested.is_empty() {
+        requested = resolved.profile.as_ref().map_or_else(
+            || vec![AiCapability::TextGeneration],
+            |profile| profile.capabilities.clone(),
+        );
+    }
+    let plan = plan_probes(&models, &requested);
+    let discovery = ProviderDiscovery::new(resolved.target.clone()).map_err(anyhow::Error::from)?;
+    let support = discovery.support();
+    let requests = plan.iter().filter(|probe| support.can_probe(probe.probe)).count();
+    let cost = cost_sentence(support.probe_cost, requests);
+    if requests > 0 && support.probe_cost != ProbeCost::LocalCompute && !yes {
+        if !can_ask(json, no_interactive) {
+            bail!("{cost} Confirmation requise : relance avec --yes pour accepter ce coût.");
+        }
+        let mut announcement = PresentationModel::with_title(format!("Test — {}", resolved.label));
+        announcement.add_paragraph(cost.clone());
+        emit_presentation(false, &announcement)?;
+        if !prompt_yes_no("Lancer le test ?")? {
+            crate::nemo_println!("Test annulé : aucune requête envoyée.");
+            return Ok(());
+        }
+    } else if !json && requests > 0 {
+        crate::nemo_eprintln!("{cost}");
+    }
+    let mut reports = Vec::new();
+    for probe in &plan {
+        if !json && support.can_probe(probe.probe) {
+            crate::nemo_eprintln!("Test de {} ({})…", probe.model, capability_label(probe.probe));
+        }
+        let report = discovery.probe(&probe.model, probe.probe);
+        for capability in &probe.reported {
+            reports.push(ProbeReport { capability: *capability, ..report.clone() });
+        }
+    }
+    if json {
+        return emit(
+            true,
+            &serde_json::json!({
+                "status": "ok",
+                "target": resolved.json(),
+                "cost": { "kind": support.probe_cost, "requests": requests },
+                "reports": reports,
+            }),
+        );
+    }
+    emit_presentation(false, &probe_presentation(&resolved, &support, &reports))
+}
+
+fn plan_probes(models: &[String], capabilities: &[AiCapability]) -> Vec<PlannedProbe> {
+    let mut plan: Vec<PlannedProbe> = Vec::new();
+    for model in models {
+        for capability in capabilities {
+            let probe = if *capability == AiCapability::Decision {
+                AiCapability::TextGeneration
+            } else {
+                *capability
+            };
+            match plan.iter_mut().find(|planned| planned.model == *model && planned.probe == probe)
+            {
+                Some(planned) if !planned.reported.contains(capability) => {
+                    planned.reported.push(*capability);
+                }
+                Some(_) => {}
+                None => plan.push(PlannedProbe {
+                    model: model.clone(),
+                    probe,
+                    reported: vec![*capability],
+                }),
+            }
+        }
+    }
+    plan
+}
+
+fn cost_sentence(cost: ProbeCost, requests: usize) -> String {
+    let count = format!("{requests} requête{}", plural(requests));
+    match cost {
+        ProbeCost::DailyQuota => format!(
+            "Ce test envoie {count}, décomptée{} du quota journalier de chaque modèle testé.",
+            plural(requests)
+        ),
+        ProbeCost::Billed => format!(
+            "Ce test envoie {count} facturée{} au tarif du modèle (quelques dizaines de tokens chacune).",
+            plural(requests)
+        ),
+        ProbeCost::ServiceDependent => format!(
+            "Ce test envoie {count} : gratuite{0}, décomptée{0} d'un quota ou facturée{0} selon le service.",
+            plural(requests)
+        ),
+        ProbeCost::LocalCompute => format!(
+            "Ce test envoie {count} au serveur local, sans coût ; le premier appel charge le modèle en mémoire."
+        ),
+    }
+}
+
+fn probe_presentation(
+    resolved: &ResolvedTarget,
+    support: &DiscoverySupport,
+    reports: &[ProbeReport],
+) -> PresentationModel {
+    let available = reports.iter().filter(|report| report.outcome.is_available()).count();
+    let badge = if available == reports.len() {
+        PresentationBadge::success(format!("{available}/{} OK", reports.len()))
+    } else if available == 0 {
+        PresentationBadge::error(format!("{available}/{} OK", reports.len()))
+    } else {
+        PresentationBadge::warning(format!("{available}/{} OK", reports.len()))
+    };
+    let mut presentation =
+        PresentationModel::with_title(format!("Test — {}", resolved.label)).with_badge(badge);
+    let mut table = PresentationTable::new(["Modèle", "Capacité", "Statut", "Résultat", "Durée"])
+        .with_status_columns([2]);
+    for report in reports {
+        table.add_row([
+            report.model.clone(),
+            capability_label(report.capability).to_owned(),
+            outcome_status(&report.outcome).to_owned(),
+            outcome_label(resolved.target.kind(), &report.outcome),
+            format!("{:.1} s", report.elapsed_ms as f64 / 1_000.0),
+        ]);
+    }
+    presentation.add_table(table);
+
+    let mut observed: Vec<(&str, &ObservedRateLimits)> = Vec::new();
+    for report in reports {
+        if !report.rate_limits.is_empty()
+            && !observed.iter().any(|(model, _)| *model == report.model)
+        {
+            observed.push((&report.model, &report.rate_limits));
+        }
+    }
+    if !observed.is_empty() {
+        presentation.add_heading("Quotas annoncés par le fournisseur");
+        let mut limits = PresentationTable::new(["Modèle", "Limite", "Valeur"]);
+        for (model, rate_limits) in &observed {
+            for (label, value) in rate_limit_rows(rate_limits) {
+                limits.add_row([(*model).to_owned(), label.to_owned(), value]);
+            }
+        }
+        presentation.add_table(limits);
+        if let Some(profile) = &resolved.profile {
+            presentation.add_paragraph(format!(
+                "Pour que Nemo respecte ces limites : `nemo config providers set-runtime {} --rpm … --tpm … --rpd …`.",
+                profile.id
+            ));
+        }
+    }
+    match support.rate_limits {
+        RateLimitReporting::QuotaErrors | RateLimitReporting::HeadersUnqualified => {
+            let page = support.rate_limits_page.as_deref().map_or_else(
+                || "la page des quotas du service".to_owned(),
+                |page| format!("<{page}>"),
+            );
+            presentation.add_paragraph(format!(
+                "Ce fournisseur ne publie pas tous ses quotas dans ses réponses : relève-les sur {page}, \
+                 puis reporte-les avec `nemo config providers set-runtime`."
+            ));
+        }
+        RateLimitReporting::HeadersPerMinute | RateLimitReporting::NotApplicable => {}
+    }
+    presentation
+}
+
+fn rate_limit_rows(limits: &ObservedRateLimits) -> Vec<(&'static str, String)> {
+    let free = if limits.free_tier == Some(true) { " (offre gratuite)" } else { "" };
+    [
+        ("Requêtes par minute", limits.requests_per_minute),
+        ("Tokens par minute", limits.tokens_per_minute),
+        ("Tokens d'entrée par minute", limits.input_tokens_per_minute),
+        ("Tokens de sortie par minute", limits.output_tokens_per_minute),
+        ("Requêtes par jour", limits.requests_per_day),
+        ("Tokens par jour", limits.tokens_per_day),
+        ("Requêtes (fenêtre du service)", limits.unqualified_requests_limit),
+        ("Tokens (fenêtre du service)", limits.unqualified_tokens_limit),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| value.map(|value| (label, format!("{value}{free}"))))
+    .collect()
+}
+
+fn outcome_status(outcome: &ProbeOutcome) -> &'static str {
+    match outcome {
+        ProbeOutcome::Available { .. } => "OK",
+        ProbeOutcome::QuotaExhausted { .. } | ProbeOutcome::Unavailable { .. } => "Attention",
+        ProbeOutcome::Unsupported => "—",
+        ProbeOutcome::InvalidOutput
+        | ProbeOutcome::NotInPlan
+        | ProbeOutcome::Unauthorized { .. }
+        | ProbeOutcome::NotFound
+        | ProbeOutcome::Rejected { .. } => "Échec",
+    }
+}
+
+fn outcome_label(kind: ProviderKind, outcome: &ProbeOutcome) -> String {
+    match outcome {
+        ProbeOutcome::Available { embedding_dimensions: Some(dimensions) } => {
+            format!("disponible (vecteurs de {dimensions} dimensions)")
+        }
+        ProbeOutcome::Available { embedding_dimensions: None } => "disponible".to_owned(),
+        ProbeOutcome::InvalidOutput => {
+            "répond, mais pas dans le format attendu par Nemo".to_owned()
+        }
+        ProbeOutcome::QuotaExhausted { limit, window, retry_after_seconds } => {
+            let mut label = "accessible, quota épuisé pour le moment".to_owned();
+            if let Some(limit) = limit {
+                let window = match window {
+                    Some(QuotaWindow::Day) => " par jour",
+                    Some(QuotaWindow::Minute) => " par minute",
+                    None => "",
+                };
+                label.push_str(&format!(" (limite {limit}{window})"));
+            }
+            if let Some(seconds) = retry_after_seconds {
+                label.push_str(&format!(" ; réessayer dans {seconds} s"));
+            }
+            label
+        }
+        ProbeOutcome::NotInPlan => {
+            "hors de l'offre du compte (quota nul ou crédit épuisé)".to_owned()
+        }
+        ProbeOutcome::Unauthorized { http_status: 0 } => "clé absente".to_owned(),
+        ProbeOutcome::Unauthorized { http_status } => {
+            format!("clé refusée (HTTP {http_status})")
+        }
+        ProbeOutcome::NotFound => match kind {
+            ProviderKind::Ollama => {
+                "modèle absent de ce serveur (installe-le avec `ollama pull <modèle>`)".to_owned()
+            }
+            ProviderKind::LlamaCpp => "modèle absent de ce serveur".to_owned(),
+            ProviderKind::Anthropic
+            | ProviderKind::Gemini
+            | ProviderKind::OpenAi
+            | ProviderKind::OpenAiCompatible => "modèle introuvable avec cette clé".to_owned(),
+        },
+        ProbeOutcome::Rejected { http_status, code } => {
+            let mut label = if *http_status == 0 {
+                "requête refusée par Nemo".to_owned()
+            } else {
+                format!("requête refusée (HTTP {http_status})")
+            };
+            if let Some(code) = code {
+                label.push_str(&format!(", code {code}"));
+            }
+            label
+        }
+        ProbeOutcome::Unavailable { detail, .. } => format!("indisponible : {detail}"),
+        ProbeOutcome::Unsupported => "non testable avec ce protocole".to_owned(),
+    }
+}
+
+fn capability_label(capability: AiCapability) -> &'static str {
+    match capability {
+        AiCapability::TextGeneration => "texte (JSON)",
+        AiCapability::Decision => "décision (JSON)",
+        AiCapability::Transcription => "transcription",
+        AiCapability::Embeddings => "embeddings",
+    }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count > 1 { "s" } else { "" }
+}

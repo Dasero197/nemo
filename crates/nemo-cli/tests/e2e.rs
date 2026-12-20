@@ -1334,3 +1334,128 @@ fn provider_connections_share_a_target_and_keep_old_registries_readable() -> Res
     assert!(registry.contains("http://127.0.0.1:11600"), "un profil détaché garde son adresse");
     Ok(())
 }
+
+/// Faux serveur Ollama : répond aux requêtes dans l'ordre donné, une par connexion.
+fn spawn_fake_ollama(
+    responses: Vec<String>,
+) -> Result<(String, std::thread::JoinHandle<Vec<String>>)> {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let handle = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for body in responses {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut bytes = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        bytes.extend_from_slice(&buffer[..read]);
+                        let text = String::from_utf8_lossy(&bytes);
+                        let Some((head, rest)) = text.split_once("\r\n\r\n") else { continue };
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or_default();
+                        if rest.len() >= length {
+                            break;
+                        }
+                    }
+                }
+            }
+            requests.push(String::from_utf8_lossy(&bytes).into_owned());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+        requests
+    });
+    Ok((format!("http://{address}"), handle))
+}
+
+#[test]
+fn provider_models_lists_and_tests_a_local_server_without_saving_anything() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+
+    let (base_url, server) = spawn_fake_ollama(vec![
+        serde_json::json!({ "models": [{ "name": "qwen3:8b" }] }).to_string(),
+        serde_json::json!({
+            "capabilities": ["completion", "thinking"],
+            "model_info": { "general.architecture": "qwen3", "qwen3.context_length": 40960 }
+        })
+        .to_string(),
+        serde_json::json!({
+            "model": "qwen3:8b",
+            "message": { "role": "assistant", "content": "{\"ok\": true}" },
+            "done": true,
+            "done_reason": "stop",
+            "prompt_eval_count": 30,
+            "eval_count": 6
+        })
+        .to_string(),
+    ])?;
+    let listed =
+        nemo(&["config", "providers", "models", "--kind", "ollama", "--base-url", &base_url])?;
+    assert_eq!(listed["models"][0]["id"], "qwen3:8b");
+    assert_eq!(listed["models"][0]["context_tokens"], 40960);
+    assert_eq!(listed["models"][0]["capabilities"]["text_generation"], "stated");
+    assert_eq!(listed["support"]["probe_cost"], "local_compute");
+
+    // Serveur local : sans coût, le test n'exige pas --yes.
+    let tested = nemo(&[
+        "config",
+        "providers",
+        "test",
+        "--kind",
+        "ollama",
+        "--base-url",
+        &base_url,
+        "--model",
+        "qwen3:8b",
+        "--capability",
+        "text_generation",
+        "--capability",
+        "decision",
+    ])?;
+    let reports = tested["reports"].as_array().context("rapports absents")?;
+    assert_eq!(reports.len(), 2, "decision partage le test de génération");
+    assert!(reports.iter().all(|report| report["outcome"]["status"] == "available"));
+    assert_eq!(tested["cost"]["requests"], 1);
+    let requests = server.join().map_err(|_| anyhow::anyhow!("serveur interrompu"))?;
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2].starts_with("POST /api/chat"));
+    assert!(
+        !config_home.join("nemo").join("ai").join("providers.toml").exists(),
+        "lister et tester n'enregistrent rien"
+    );
+
+    // Un fournisseur payant exige --yes hors session interactive, sans rien envoyer.
+    let refused = nemo(&[
+        "config",
+        "providers",
+        "test",
+        "--kind",
+        "openai-compatible",
+        "--base-url",
+        "http://127.0.0.1:9",
+        "--allow-insecure-http",
+        "--model",
+        "m",
+    ]);
+    let message = format!("{:#}", refused.err().context("le coût doit être confirmé")?);
+    assert!(message.contains("--yes"), "{message}");
+    Ok(())
+}

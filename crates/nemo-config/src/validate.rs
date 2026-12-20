@@ -323,6 +323,19 @@ impl DefaultsFile {
                 return Err(DefaultsError::Invalid(format!("ai.base_urls.{name} est invalide")));
             }
         }
+        let pages = &ai.provider_pages;
+        for (name, page) in
+            [("gemini", &pages.gemini), ("anthropic", &pages.anthropic), ("openai", &pages.openai)]
+        {
+            for (field, value) in [("api_keys", &page.api_keys), ("rate_limits", &page.rate_limits)]
+            {
+                if !value.starts_with("https://") || value.chars().any(char::is_control) {
+                    return Err(DefaultsError::Invalid(format!(
+                        "ai.provider_pages.{name}.{field} doit être une URL HTTPS"
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 

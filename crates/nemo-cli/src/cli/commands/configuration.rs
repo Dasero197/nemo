@@ -458,6 +458,30 @@ pub(crate) enum ProviderConnectionCommand {
     },
 }
 
+/// Fournisseur à interroger : une connexion, un profil, ou un type et son adresse.
+#[derive(Debug, Args)]
+pub(crate) struct ProviderTargetArgs {
+    /// Connexion partagée dont l'adresse et la clé sont utilisées
+    #[arg(long, group = "target")]
+    pub(crate) connection: Option<String>,
+    /// Profil dont l'adresse et la clé sont utilisées
+    #[arg(long, group = "target")]
+    pub(crate) profile: Option<String>,
+    /// Type de fournisseur, sans rien enregistrer : anthropic, gemini, openai,
+    /// openai-compatible, ollama ou llama-cpp
+    #[arg(long, group = "target")]
+    pub(crate) kind: Option<String>,
+    /// URL racine, avec --kind ; sinon l'URL du type
+    #[arg(long, requires = "kind")]
+    pub(crate) base_url: Option<String>,
+    /// Autorise HTTP non chiffré pour cet endpoint distant de confiance, avec --kind
+    #[arg(long, visible_alias = "force-http", requires = "kind")]
+    pub(crate) allow_insecure_http: bool,
+    /// Variable d'environnement contenant la clé API, avec --kind
+    #[arg(long, requires = "kind")]
+    pub(crate) api_key_env: Option<String>,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum ProviderConfigCommand {
     /// Liste les profils sans tester leur connectivité.
@@ -517,6 +541,35 @@ pub(crate) enum ProviderConfigCommand {
     Remove {
         /// Identifiant du profil fournisseur
         id: String,
+    },
+    /// Liste les modèles visibles avec une clé et ce que le fournisseur en publie
+    /// (contexte, sortie, capacités), sans rien générer ni consommer de quota.
+    Models {
+        #[command(flatten)]
+        target: ProviderTargetArgs,
+        /// Ne garde que les modèles qui peuvent remplir cette capacité (annoncée ou à vérifier) :
+        /// text_generation, decision, transcription ou embeddings
+        #[arg(long)]
+        capability: Option<String>,
+        /// Ne garde que les modèles dont l'identifiant contient ce texte (casse ignorée)
+        #[arg(long)]
+        search: Option<String>,
+    },
+    /// Vérifie qu'un modèle répond comme Nemo l'attend, par une requête minimale ;
+    /// le coût est annoncé avant tout envoi (--yes l'accepte sans question).
+    Test {
+        /// Profil à tester : son modèle, son adresse, sa clé et ses capacités
+        #[arg(conflicts_with_all = ["connection", "profile", "kind"])]
+        id: Option<String>,
+        #[command(flatten)]
+        target: ProviderTargetArgs,
+        /// Modèle à tester ; option répétable. Obligatoire avec --connection ou --kind.
+        #[arg(long = "model", action = clap::ArgAction::Append)]
+        models: Vec<String>,
+        /// Capacité à tester ; option répétable. Par défaut, celles du profil, sinon
+        /// text_generation (le même test vaut pour decision).
+        #[arg(long = "capability", action = clap::ArgAction::Append)]
+        capabilities: Vec<String>,
     },
     /// Connexions partagées : une adresse et une clé communes à plusieurs profils.
     Connections {

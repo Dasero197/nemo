@@ -3656,6 +3656,96 @@ fn config_tempdir() -> std::io::Result<ConfigTempDir> {
 }
 
 #[test]
+fn provider_models_and_test_take_one_target_and_its_options()
+-> Result<(), Box<dyn std::error::Error>> {
+    let local = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "models",
+        "--kind",
+        "ollama",
+        "--base-url",
+        "http://127.0.0.1:11434",
+        "--capability",
+        "embeddings",
+    ])?;
+    assert!(matches!(
+        local.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Models { capability: Some(_), .. }
+            }
+        }
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "models",
+            "--kind",
+            "gemini",
+            "--connection",
+            "google",
+        ])
+        .is_err(),
+        "une seule cible à la fois"
+    );
+    assert!(
+        Cli::try_parse_from(["nemo", "config", "providers", "models", "--base-url", "http://x"])
+            .is_err(),
+        "--base-url n'a de sens qu'avec --kind"
+    );
+    let profile = Cli::try_parse_from(["nemo", "config", "providers", "test", "gemini-flash"])?;
+    assert!(matches!(
+        profile.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Test { id: Some(_), .. }
+            }
+        }
+    ));
+    let connection = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "test",
+        "--connection",
+        "google",
+        "--model",
+        "a",
+        "--model",
+        "b",
+        "--capability",
+        "decision",
+        "--yes",
+    ])?;
+    assert!(matches!(
+        connection.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Test { id: None, ref models, .. }
+            }
+        } if models.len() == 2
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "test",
+            "gemini-flash",
+            "--connection",
+            "google",
+        ])
+        .is_err(),
+        "un profil fixe déjà la cible"
+    );
+    Ok(())
+}
+
+#[test]
 fn provider_add_takes_its_kind_and_target_from_a_connection()
 -> Result<(), Box<dyn std::error::Error>> {
     let attached = Cli::try_parse_from([

@@ -4,6 +4,7 @@ pub(crate) fn run_provider_config(
     command: ProviderConfigCommand,
     json: bool,
     no_interactive: bool,
+    yes: bool,
 ) -> Result<()> {
     let store = provider_config_store()?;
     let mut registry = load_provider_registry(&store)?;
@@ -156,6 +157,21 @@ pub(crate) fn run_provider_config(
         }
         ProviderConfigCommand::Remove { id } => {
             remove_provider(&mut registry, &store, json, id)?;
+        }
+        ProviderConfigCommand::Models { target, capability, search } => {
+            list_provider_models(&registry, json, no_interactive, &target, capability, search)?;
+        }
+        ProviderConfigCommand::Test { id, target, models, capabilities } => {
+            test_provider_models(
+                &registry,
+                json,
+                no_interactive,
+                id,
+                &target,
+                models,
+                capabilities,
+                yes,
+            )?;
         }
         ProviderConfigCommand::Connections { command } => {
             run_provider_connections(&mut registry, &store, json, no_interactive, command)?;

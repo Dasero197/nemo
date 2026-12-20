@@ -237,7 +237,7 @@ pub(super) fn run() -> Result<ExitCode> {
             run_pdf_theme_command(command, cli.json)?;
         }
         Command::Config { command: ConfigCommand::Providers { command } } => {
-            run_provider_config(command, cli.json, cli.no_interactive)?;
+            run_provider_config(command, cli.json, cli.no_interactive, cli.yes)?;
         }
         Command::Config { command: ConfigCommand::Defaults { command } } => {
             run_defaults_config(command, cli.json)?;

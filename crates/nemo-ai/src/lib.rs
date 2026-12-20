@@ -21,6 +21,7 @@ mod usage;
 
 pub mod adapters;
 pub mod adaptive;
+pub mod discovery;
 pub mod providers;
 pub mod retry;
 pub mod runtime;
@@ -72,6 +73,11 @@ pub use contracts::{
     AiCallObserver, AttemptReport, FallbackNotice, LlmError, LlmProvider, NoopCallObserver,
     ProviderCapabilities, QuotaKind, QuotaWaitNotice, RetryNotice, StructuredRequest,
     StructuredResponse, TokenUsage,
+};
+pub use discovery::{
+    DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence, ModelListing,
+    ObservedRateLimits, ProbeCost, ProbeOutcome, ProbeReport, ProviderDiscovery, QuotaWindow,
+    RateLimitReporting, Support,
 };
 pub use fallback::{FallbackProvider, ProviderRoute};
 pub use outcome::{

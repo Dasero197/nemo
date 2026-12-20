@@ -6,7 +6,7 @@ pub(super) fn base64_encoded_len(length: usize) -> Option<usize> {
 }
 
 /// Encodage base64 standard (RFC 4648, section 4) avec remplissage.
-pub(super) fn base64_encode(bytes: &[u8]) -> String {
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let symbol = |index: u32| char::from(ALPHABET[usize::try_from(index & 0x3f).unwrap_or(0)]);
     let mut output = String::with_capacity(base64_encoded_len(bytes.len()).unwrap_or(0));

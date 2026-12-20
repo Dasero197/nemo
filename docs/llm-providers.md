@@ -223,6 +223,85 @@ Sous Linux, le backend D-Bus Secret Service de `keyring` entraîne une dépendan
 
 `setup` ne contacte pas les fournisseurs et ne vérifie pas la disponibilité d'un service distant ; celle-ci est constatée au premier appel explicite. Vérifie toujours les conditions d'âge, les règles de confidentialité et les limites du fournisseur avant d'utiliser un adaptateur distant.
 
+### Découvrir et tester les modèles
+
+Deux commandes interrogent un fournisseur sans rien enregistrer. Elles visent une
+connexion (`--connection <id>`), un profil (`--profile <id>`), ou un type seul
+(`--kind <type>`, avec `--base-url`, `--allow-insecure-http` et `--api-key-env` au
+besoin ; sans variable, la clé est demandée par saisie masquée).
+
+```bash
+# Modèles visibles avec la clé, et ce que le fournisseur en publie : gratuit
+nemo config providers models --connection google
+nemo config providers models --connection google --capability embeddings --search flash
+nemo config providers models --kind ollama
+
+# Une requête minimale, celle que Nemo enverrait ; le coût est annoncé avant tout envoi
+nemo config providers test gemini-flash                      # modèle et capacités du profil
+nemo config providers test --connection google --model <modèle> --capability transcription
+```
+
+`providers models` affiche pour chaque modèle la fenêtre de contexte, la sortie
+maximale et trois colonnes de capacités : **oui** quand le fournisseur l'annonce,
+**non** quand il l'exclut (ou que Nemo ne sait pas l'utiliser avec ce protocole),
+**?** quand il ne dit rien. Nemo n'a aucun catalogue de modèles : ce qui n'est pas
+publié reste inconnu, et seul un test le confirme. La colonne Profils nomme les
+profils déjà configurés sur ce modèle, à la même adresse.
+
+`providers test` envoie une requête par modèle et par capacité ; `decision` partage
+le test de `text_generation`. Le test de génération impose une réponse JSON par
+schéma, comme un vrai appel : un modèle qui répond sans respecter le format est
+signalé. Le test d'embeddings rapporte la taille des vecteurs ; celui de
+transcription envoie une seconde de silence (Gemini seulement). Résultats possibles :
+disponible, quota épuisé pour le moment (le modèle est bien accessible), hors de
+l'offre du compte (quota nul, crédit épuisé), clé refusée, modèle introuvable,
+requête refusée (avec le code structuré du fournisseur, jamais le texte de sa
+réponse), fournisseur indisponible.
+
+Hors session interactive, ou avec `--json`, un test qui coûte exige `--yes`. Un test
+sur un serveur local ne coûte rien et ne demande pas de confirmation ; le premier
+appel charge le modèle en mémoire et peut prendre du temps.
+
+Ce que chaque fournisseur publie, et ce que coûte un test :
+
+| Type | Liste | Limites publiées | Capacités publiées | Quotas | Coût d'un test |
+|---|---|---|---|---|---|
+| `gemini` | `GET /models` | contexte et sortie | génération, embeddings ; transcription à tester | absents des réponses ; un refus 429 cite le quota épuisé | une requête du quota journalier du modèle |
+| `anthropic` | `GET /v1/models` | contexte et sortie | génération ; réflexion, JSON natif, images | en-têtes par minute, lus par un test | requête facturée |
+| `openai` | `GET /models` | aucune | aucune (identifiants seulement) | en-têtes par minute, lus par un test | requête facturée |
+| `openai-compatible` | `GET /models` | selon le service | selon le service | en-têtes sans fenêtre commune, à confirmer | gratuit, quota ou facturé selon le service |
+| `ollama` | `GET /api/tags`, puis `POST /api/show` | contexte du modèle | génération, embeddings, réflexion, images | aucun | aucun |
+| `llama-cpp` | `GET /v1/models`, puis `GET /props` | fenêtre servie (`-c`) | images, audio | aucun | aucun |
+
+Précisions par fournisseur :
+
+- **Gemini** : la liste ne dit pas quels modèles transcrivent l'audio : la colonne
+  reste **?** jusqu'au test. Gemini ne publie pas ses quotas dans ses réponses ;
+  relevez RPM, TPM et RPD sur <https://aistudio.google.com/usage?tab=rate-limit>,
+  puis reportez-les avec `nemo config providers set-runtime`. Un test qui tombe sur
+  un quota épuisé en donne la valeur et précise s'il s'agit de l'offre gratuite.
+  Clés : <https://aistudio.google.com/apikey>.
+- **Anthropic** : la liste publie aussi le cycle de vie (arrêt annoncé, retiré). Les
+  limites RPM et tokens par minute arrivent dans les en-têtes de chaque réponse : un
+  test les affiche. Pas d'embeddings ni de transcription par cette API. Clés :
+  <https://platform.claude.com/settings/keys> ; quotas :
+  <https://platform.claude.com/usage/limits>.
+- **OpenAI** : la liste ne donne que les identifiants. Fenêtre et sortie maximale se
+  déclarent à la main (`set-model-limits`) d'après la documentation du modèle. Un
+  test lit les limites par minute dans les en-têtes. Clés :
+  <https://platform.openai.com/api-keys> ; quotas :
+  <https://platform.openai.com/settings/organization/limits>.
+- **Compatibles OpenAI** : Nemo lit quelques champs répandus quand le service les
+  ajoute à sa liste : `context_length`, `context_window`, `max_context_length`,
+  `max_model_len`, `top_provider`, `architecture`, `supported_parameters`, `pricing`
+  (tarif nul : **gratuit**), `capabilities.completion_chat`, `type`. Les en-têtes
+  `x-ratelimit-limit-*` sont affichés sans fenêtre : selon le service, ils comptent
+  par minute ou par jour.
+- **Ollama** : la fenêtre affichée est celle du modèle ; Nemo envoie la fenêtre
+  déclarée du profil (`num_ctx`), voir plus haut.
+- **llama.cpp** : quand le serveur sert un seul modèle, la fenêtre affichée est
+  celle de son option `-c`, plus juste que celle de l'entraînement.
+
 ### Format de `ai/providers.toml`
 
 Le fichier porte sa propre version (`schema_version = 1`) et contient le

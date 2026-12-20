@@ -82,6 +82,20 @@
       "ollama": "http://127.0.0.1:11434",
       "llama_cpp": "http://127.0.0.1:8080"
     },
+    "provider_pages": {
+      "gemini": {
+        "api_keys": "https://aistudio.google.com/apikey",
+        "rate_limits": "https://aistudio.google.com/usage?tab=rate-limit"
+      },
+      "anthropic": {
+        "api_keys": "https://platform.claude.com/settings/keys",
+        "rate_limits": "https://platform.claude.com/usage/limits"
+      },
+      "openai": {
+        "api_keys": "https://platform.openai.com/api-keys",
+        "rate_limits": "https://platform.openai.com/settings/organization/limits"
+      }
+    },
     "runtime": {
       "max_requests_per_minute": null,
       "max_tokens_per_minute": null,
