@@ -97,8 +97,21 @@ impl NemoApp {
         progress(ExecutionProgress::activity(
             "Récupération des segments exploitables depuis le JSON brut",
         ));
+        // Le prompt que le modèle a reçu lors du run source : ses échos sont retirés.
+        let source_engine = source_run
+            .options
+            .get("engine_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<nemo_core::AsrEngineId>().ok());
+        let source_prompt = source_engine.and_then(|engine| {
+            nemo_asr::prompt_submitted_to_model(
+                engine,
+                source_run.options.get("engine_options").unwrap_or(&serde_json::Value::Null),
+                source_run.options.get("effective_prompt").and_then(serde_json::Value::as_str),
+            )
+        });
         let (mut transcription, source_json_truncated, discarded_terminal_segment_index) =
-            parse_asr_output_for_recovery(&raw_bytes)?;
+            parse_asr_output_for_recovery(&raw_bytes, source_prompt)?;
 
         let normalization_run_reference = source_run
             .options

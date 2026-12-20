@@ -202,7 +202,8 @@ impl RemoteAsrEngine {
         drop(lock);
         // Le verrou n'a plus d'objet ; un échec de suppression est sans effet.
         let _removed = fs::remove_file(&lock_path);
-        crate::parse_whisper_json_for_recovery(&bytes)
+        // Le moteur distant ne reçoit pas de prompt Whisper : aucun écho à retirer.
+        crate::parse_whisper_json_for_recovery(&bytes, None)
     }
 }
 

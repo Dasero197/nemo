@@ -416,8 +416,17 @@ pub(super) fn build_transcription_quarantine_artifact(
             entry.get("source_segment_index").and_then(serde_json::Value::as_u64)
                 == u64::try_from(source_index).ok()
         });
+        // Une boucle de décodage ou un écho du prompt est déjà retiré du
+        // transcript : son rejet est proposé par défaut, et `reconcile` ne le réintègre que si l'utilisateur
+        // retire cette décision.
+        let decision = nemo_asr::is_removed_decoding_artifact(&diagnostic.code)
+            .then(|| serde_json::Value::String("discard".to_owned()));
         if let Some(existing_index) = existing_index {
-            entries.get_mut(existing_index)?.get_mut("issues")?.as_array_mut()?.push(issue);
+            let entry = entries.get_mut(existing_index)?;
+            entry.get_mut("issues")?.as_array_mut()?.push(issue);
+            if let Some(decision) = decision {
+                entry.as_object_mut()?.insert("decision".to_owned(), decision);
+            }
         } else {
             entries.push(serde_json::json!({
                 "quarantine_id": format!("source-segment-{source_index}"),
@@ -426,7 +435,7 @@ pub(super) fn build_transcription_quarantine_artifact(
                 "issues": [issue],
                 "status": "pending",
                 "correction": correction,
-                "decision": null,
+                "decision": decision,
             }));
         }
     }
@@ -448,10 +457,13 @@ pub(super) fn build_transcription_quarantine_artifact(
 /// La politique de récupération appartient à `nemo-app` : les adaptateurs ASR ne font
 /// qu'écrire leur sortie. Pour un JSON tronqué, le dernier objet de segment incomplet
 /// est abandonné ; seules les fermetures `]}` requises par le schéma sont ajoutées.
+///
+/// `prompt` est le prompt que le modèle a réellement reçu : ses échos sont retirés.
 pub(super) fn parse_asr_output_for_recovery(
     bytes: &[u8],
+    prompt: Option<&str>,
 ) -> nemo_core::CoreResult<(TranscriptionOutput, bool, Option<usize>)> {
-    match nemo_asr::parse_whisper_json_for_recovery(bytes) {
+    match nemo_asr::parse_whisper_json_for_recovery(bytes, prompt) {
         Ok(output) => Ok((output, false, None)),
         Err(original_error) => {
             let Some((recovered_bytes, discarded_segment_index)) =
@@ -459,7 +471,7 @@ pub(super) fn parse_asr_output_for_recovery(
             else {
                 return Err(original_error);
             };
-            let mut output = nemo_asr::parse_whisper_json_for_recovery(&recovered_bytes)?;
+            let mut output = nemo_asr::parse_whisper_json_for_recovery(&recovered_bytes, prompt)?;
             output.diagnostics.push(TranscriptionDiagnostic {
                 code: if discarded_segment_index.is_some() {
                     "truncated_final_segment_discarded".to_owned()
@@ -747,7 +759,7 @@ mod asr_output_recovery_tests {
     fn drops_only_an_incomplete_final_segment_and_closes_schema_containers()
     -> Result<(), Box<dyn std::error::Error>> {
         let input = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"},{"offsets":{"from":1000,"to":2000},"text":"fin incom""#;
-        let (output, was_truncated, discarded_index) = parse_asr_output_for_recovery(input)?;
+        let (output, was_truncated, discarded_index) = parse_asr_output_for_recovery(input, None)?;
 
         assert_eq!(output.segments.len(), 1);
         assert_eq!(output.segments[0].text, "Bonjour");
@@ -766,7 +778,7 @@ mod asr_output_recovery_tests {
     fn closes_only_the_root_object_when_the_transcription_array_is_complete()
     -> Result<(), Box<dyn std::error::Error>> {
         let input = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"}]"#;
-        let (output, was_truncated, discarded_index) = parse_asr_output_for_recovery(input)?;
+        let (output, was_truncated, discarded_index) = parse_asr_output_for_recovery(input, None)?;
 
         assert_eq!(output.segments.len(), 1);
         assert!(was_truncated);
@@ -781,7 +793,7 @@ mod asr_output_recovery_tests {
     #[test]
     fn refuses_to_recover_when_no_complete_segment_exists() {
         let input = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"incomplet""#;
-        assert!(parse_asr_output_for_recovery(input).is_err());
+        assert!(parse_asr_output_for_recovery(input, None).is_err());
     }
 
     #[test]
@@ -826,7 +838,7 @@ mod asr_output_recovery_tests {
     #[test]
     fn refuses_to_drop_a_structurally_malformed_but_not_truncated_segment() {
         let input = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"},{"offsets":{"from":1000,"to":2000],"text":"corrompu"}]"#;
-        assert!(parse_asr_output_for_recovery(input).is_err());
+        assert!(parse_asr_output_for_recovery(input, None).is_err());
     }
 
     #[test]
@@ -954,8 +966,56 @@ mod asr_output_recovery_tests {
     }
 
     #[test]
+    fn a_removed_decoding_loop_arrives_in_quarantine_already_discarded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::build_transcription_quarantine_artifact;
+        use nemo_core::{TranscriptionDiagnostic, TranscriptionOutput};
+
+        let raw = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"},{"offsets":{"from":1000,"to":2000},"text":"pour nous pour nous"},{"offsets":{"from":2000,"to":3000},"text":"Merci"}]}"#;
+        let diagnostic = |code: &str, source_segment_index| TranscriptionDiagnostic {
+            code: code.to_owned(),
+            source_segment_index,
+            message: "diagnostic".to_owned(),
+            ..TranscriptionDiagnostic::default()
+        };
+        let transcription = TranscriptionOutput {
+            detected_language: Some("fr".to_owned()),
+            segments: Vec::new(),
+            diagnostics: vec![
+                diagnostic("invalid_segment_duration", 2),
+                diagnostic("repeated_phrase_in_segment", 2),
+                diagnostic("repeated_segment_sequence", 3),
+                diagnostic("invalid_segment_offsets", 1),
+            ],
+        };
+
+        let quarantine = build_transcription_quarantine_artifact(
+            raw,
+            &transcription,
+            "runs/raw.json",
+            "sha256",
+            3_000,
+        )
+        .ok_or_else(|| std::io::Error::other("quarantine artifact should exist"))?;
+
+        let decision = |index: u64| {
+            quarantine["entries"]
+                .as_array()
+                .and_then(|entries| {
+                    entries.iter().find(|entry| entry["source_segment_index"] == index)
+                })
+                .map(|entry| entry["decision"].clone())
+        };
+        // Un segment déjà signalé reste rejeté dès qu'il est retiré comme boucle.
+        assert_eq!(decision(2), Some(serde_json::json!("discard")));
+        assert_eq!(decision(3), Some(serde_json::json!("discard")));
+        assert_eq!(decision(1), Some(serde_json::Value::Null));
+        Ok(())
+    }
+
+    #[test]
     fn refuses_to_repair_an_unexpected_suffix() {
         let input = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"}],"unexpected"#;
-        assert!(parse_asr_output_for_recovery(input).is_err());
+        assert!(parse_asr_output_for_recovery(input, None).is_err());
     }
 }

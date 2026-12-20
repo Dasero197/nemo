@@ -108,6 +108,30 @@ pub(super) fn run_asr_model_command(
             }
             let report = download_result
                 .with_context(|| format!("téléchargement et vérification de {engine} / {model}"))?;
+            // whisper.cpp lit Silero VAD dans un fichier à part, installé avec ses
+            // modèles ; faster-whisper l'embarque dans son runtime.
+            let vad_model = if engine == AsrEngineId::WhisperCpp {
+                let vad_result = nemo_asr::download_whisper_cpp_vad_model_with_progress(
+                    &cache_root,
+                    &mut |event| {
+                        super::super::support::render_progress_event(
+                            event,
+                            &mut progress_tick,
+                            json,
+                            stderr_is_terminal,
+                        );
+                    },
+                );
+                if vad_result.is_err() {
+                    super::super::support::finish_progress_line(stderr_is_terminal, json);
+                }
+                Some(
+                    vad_result
+                        .context("téléchargement et vérification du modèle VAD de whisper.cpp")?,
+                )
+            } else {
+                None
+            };
             emit(
                 json,
                 &serde_json::json!({
@@ -121,6 +145,7 @@ pub(super) fn run_asr_model_command(
                     "manifest_sha256":report.manifest_sha256,
                     "files":report.files,
                     "integrity_verified":report.integrity_verified,
+                    "vad_model":vad_model,
                 }),
             )
         }

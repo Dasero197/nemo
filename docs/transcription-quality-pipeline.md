@@ -73,9 +73,26 @@ Les profils disponibles sont :
 
 - `minimal` : conversion au format WAV PCM 16 kHz mono sans amélioration
   acoustique ;
-- `speech` : amélioration équilibrée et profil par défaut ;
-- `lecture-room` : réduction du bruit et contrôle dynamique plus poussés pour
-  une salle difficile.
+- `speech` : profil par défaut, réduction de bruit modérée ;
+- `lecture-room` : réduction de bruit plus forte pour une salle difficile.
+
+Les deux profils améliorés suivent la même chaîne FFmpeg :
+
+1. conversion en 16 kHz mono **en premier**, pour que les filtres travaillent
+   sur le signal final plutôt que sur l'original (souvent 48 kHz stéréo) ;
+2. passe-haut à 100 Hz (grondements, chaises, manipulations du micro) et
+   passe-bas à 7,6 kHz (au-delà, rien n'est utile à l'ASR à 16 kHz) ;
+3. réduction de bruit `afftdn` (10 dB pour `speech`, 14 dB pour
+   `lecture-room`), apprise sur le préambule de bruit s'il est indiqué ;
+4. limiteur contre l'écrêtage.
+
+Les profils ne normalisent pas le volume. Whisper normalise lui-même son
+spectrogramme, et une normalisation dynamique (`loudnorm`, `dynaudnorm`) remonte
+le bruit et les voix lointaines pendant les pauses, ce qui favorise les
+hallucinations ; `loudnorm` représentait aussi l'essentiel du temps de
+normalisation. Une normalisation produite par une version précédente de ces
+chaînes n'est jamais réutilisée : la transcription suivante repart de
+l'original.
 
 Les alias historiques `passthrough` et `broadcast` restent acceptés. Aucun
 traitement neuronal ni filtre spécialisé de dé-réverbération n'est requis.
@@ -104,8 +121,28 @@ cohérents. Les segments localement invalides (timestamp absent/invalide, durée
 nulle ou négative, ordre chronologique invalide, texte absent/non textuel ou
 caractère de contrôle interdit) sont placés dans les diagnostics avec leur texte
 d'origine lorsqu'il est disponible, sans bloquer les segments voisins. Les
-segments au-delà de 250 000 sont signalés et ne sont pas adoptés. Les séquences
-de phrases répétées sont signalées mais ne sont pas supprimées automatiquement.
+segments au-delà de 250 000 sont signalés et ne sont pas adoptés.
+
+Les défauts de décodage avérés sont retirés du transcript et signalés :
+
+- un segment qui recopie le prompt du cours au lieu de transcrire l'audio
+  (`prompt_echo`) : au moins trois mots, et la moitié de ses mots, appartiennent
+  à une suite d'au moins trois mots consécutifs du prompt. Une phrase qui cite
+  seulement un terme ou un groupe court du prompt reste. Seul le prompt que le
+  modèle a réellement reçu compte : faster-whisper le reçoit pour la première
+  fenêtre, whisper.cpp seulement avec `condition_on_previous_text = true`, le
+  moteur distant jamais ;
+- une même phrase dans des segments consécutifs, au moins cinq fois, ou trois
+  fois dès quatre mots : la première occurrence reste, les suivantes sont
+  retirées (`repeated_segment_sequence`) ;
+- une courte séquence de deux à cinq mots répétée au moins cinq fois dans un
+  même segment : le segment est retiré (`repeated_phrase_in_segment`).
+
+Chaque segment retiré rejoint la quarantaine avec son objet source et la
+décision `discard` déjà proposée : `nemo transcript reconcile` confirme le
+retrait, sauf si l'utilisateur retire cette décision pour réintégrer le
+segment, éventuellement corrigé. Le texte d'un segment conservé n'est jamais
+réécrit.
 Nemo vérifie aussi les bornes temporelles par rapport à la durée du WAV
 normalisé : un dépassement de fin d'au plus 1 ms est ramené à la durée exacte
 comme correction d'arrondi déterministe et consigné dans `automatic_repairs` ;

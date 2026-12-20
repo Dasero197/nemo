@@ -3,23 +3,47 @@ id = "standard"
 name = "Standard"
 description = "Profil polyvalent livré avec Nemo"
 
+# Réglages mesurés sur des cours enregistrés en salle (docs/asr-benchmarks.md).
+# 4 threads : au-delà du nombre de cœurs physiques, l'ASR ralentit.
 [common.execution]
 threads = 4
 
 [common.decoding]
 beam_size = 5
 
+# Silero VAD ne transcrit que la parole détectée : les pauses et le bruit de
+# salle ne passent plus par Whisper, qui n'y hallucine plus. Un passage
+# difficile est repris au plus deux fois avec deux tirages, au lieu de trois
+# fois avec cinq tirages.
 [engines.faster_whisper]
 compute_type = "int8"
 condition_on_previous_text = false
-temperature = [0.0, 0.2, 0.4, 0.6]
+temperature = [0.0, 0.4, 0.8]
+best_of = 2
 compression_ratio_threshold = 2.4
 log_prob_threshold = -1.0
 no_speech_threshold = 0.6
-vad_filter = false
+vad_filter = true
 
+[engines.faster_whisper.vad_parameters]
+threshold = 0.5
+min_speech_duration_ms = 250
+min_silence_duration_ms = 1000
+speech_pad_ms = 400
+
+# Mêmes choix pour whisper.cpp, dont le VAD exige le modèle Silero GGML du
+# catalogue, installé avec les modèles whisper.cpp.
 [engines.whisper_cpp]
 condition_on_previous_text = false
 temperature = 0.0
-temperature_increment = 0.2
+temperature_increment = 0.4
 no_speech_threshold = 0.6
+best_of = 2
+suppress_non_speech_tokens = true
+vad_filter = true
+
+[engines.whisper_cpp.vad_parameters]
+threshold = 0.5
+min_speech_duration_ms = 250
+min_silence_duration_ms = 1000
+speech_pad_ms = 400

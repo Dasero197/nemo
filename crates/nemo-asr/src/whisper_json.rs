@@ -1,6 +1,10 @@
 //! Analyse et réparation du JSON produit par `whisper-cli --output-json`.
 
-use nemo_core::{CoreResult, TranscriptionDiagnostic, TranscriptionOutput, TranscriptionSegment};
+use std::collections::HashSet;
+
+use nemo_core::{
+    AsrEngineId, CoreResult, TranscriptionDiagnostic, TranscriptionOutput, TranscriptionSegment,
+};
 use serde_json::Value;
 
 use crate::process::external_error;
@@ -10,13 +14,41 @@ use crate::process::external_error;
 /// Cette entrée publique sert également à récupérer une sortie brute conservée après un échec
 /// de validation. Les segments localement incohérents sont mis en quarantaine dans les
 /// diagnostics ; les segments valides restent disponibles sans relancer Whisper.
-pub fn parse_whisper_json_for_recovery(bytes: &[u8]) -> CoreResult<TranscriptionOutput> {
-    parse_whisper_json_with_diagnostics(bytes).map(|(output, _)| output)
+///
+/// `prompt` est le prompt effectivement soumis au modèle (voir
+/// [`prompt_submitted_to_model`]) : les segments qui le recopient sont retirés.
+pub fn parse_whisper_json_for_recovery(
+    bytes: &[u8],
+    prompt: Option<&str>,
+) -> CoreResult<TranscriptionOutput> {
+    parse_whisper_json_with_diagnostics(bytes, prompt).map(|(output, _)| output)
 }
 
 #[cfg(test)]
 pub(crate) fn parse_whisper_json(bytes: &[u8]) -> CoreResult<TranscriptionOutput> {
-    parse_whisper_json_for_recovery(bytes)
+    parse_whisper_json_for_recovery(bytes, None)
+}
+
+/// Prompt que le modèle a réellement reçu, d'après le moteur et ses options.
+/// Sans contexte textuel (`condition_on_previous_text = false`), whisper-cli
+/// n'applique pas le prompt initial ; le moteur distant ne reçoit pas de prompt
+/// Whisper. Seul ce prompt peut être recopié par le modèle.
+#[must_use]
+pub fn prompt_submitted_to_model<'a>(
+    engine: AsrEngineId,
+    engine_options: &Value,
+    effective_prompt: Option<&'a str>,
+) -> Option<&'a str> {
+    match engine {
+        AsrEngineId::FasterWhisper => effective_prompt,
+        AsrEngineId::WhisperCpp => effective_prompt.filter(|_| {
+            engine_options
+                .get("condition_on_previous_text")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        }),
+        AsrEngineId::Remote => None,
+    }
 }
 
 /// Répare uniquement les séquences Unicode qui ne peuvent pas représenter un scalaire valide.
@@ -110,6 +142,7 @@ fn parse_json_hex_unit(input: &[u8], start: usize) -> Option<u16> {
 
 pub(crate) fn parse_whisper_json_with_diagnostics(
     bytes: &[u8],
+    prompt: Option<&str>,
 ) -> CoreResult<(TranscriptionOutput, bool)> {
     let (sanitized_bytes, repaired_unicode) = sanitize_whisper_json(bytes);
     let document: Value = serde_json::from_slice(&sanitized_bytes).map_err(|error| {
@@ -283,7 +316,10 @@ pub(crate) fn parse_whisper_json_with_diagnostics(
             "des séquences Unicode invalides ont été remplacées par U+FFFD ; le JSON brut est conservé",
         ));
     }
-    detect_repeated_segment_sequences(&segments, &source_segment_indices, &mut diagnostics);
+    if let Some(prompt) = prompt {
+        remove_prompt_echoes(&mut segments, &mut source_segment_indices, &mut diagnostics, prompt);
+    }
+    remove_repeated_segments(&mut segments, &mut source_segment_indices, &mut diagnostics);
 
     let output = TranscriptionOutput { detected_language: language, segments, diagnostics };
     // Les anomalies locales sont mises en quarantaine ; les blocs valides restent exploitables.
@@ -320,11 +356,95 @@ fn whisper_diagnostic(
     }
 }
 
-fn detect_repeated_segment_sequences(
-    segments: &[TranscriptionSegment],
-    source_segment_indices: &[usize],
+/// Codes des diagnostics posés sur un segment retiré du transcript : boucle de
+/// décodage ou écho du prompt.
+pub(crate) const REMOVED_SEGMENT_CODES: [&str; 3] =
+    ["repeated_segment_sequence", "repeated_phrase_in_segment", "prompt_echo"];
+
+/// Vrai si le diagnostic signale un segment retiré du transcript (boucle de
+/// décodage, écho du prompt) : la quarantaine propose alors son rejet
+/// (`discard`) par défaut.
+#[must_use]
+pub fn is_removed_decoding_artifact(code: &str) -> bool {
+    REMOVED_SEGMENT_CODES.contains(&code)
+}
+
+/// Mots en minuscules, sans ponctuation, pour comparer un segment au prompt.
+fn echo_words(text: &str) -> Vec<String> {
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Retire les segments qui recopient le prompt au lieu de transcrire l'audio.
+///
+/// Un mot est « repris » s'il appartient à une suite d'au moins trois mots
+/// consécutifs du prompt. Le segment est un écho quand au moins trois mots et
+/// la moitié de ses mots sont repris. Une phrase qui cite seulement un terme
+/// ou un groupe court du prompt (« les bases de données du type NoSQL ») reste.
+fn remove_prompt_echoes(
+    segments: &mut Vec<TranscriptionSegment>,
+    source_segment_indices: &mut Vec<usize>,
+    diagnostics: &mut Vec<TranscriptionDiagnostic>,
+    prompt: &str,
+) {
+    let prompt_words = echo_words(prompt);
+    let trigrams = prompt_words.windows(3).map(|window| window.join(" ")).collect::<HashSet<_>>();
+    if trigrams.is_empty() {
+        return;
+    }
+    let mut keep = vec![true; segments.len()];
+    for (index, segment) in segments.iter().enumerate() {
+        let words = echo_words(&segment.text);
+        let mut covered = vec![false; words.len()];
+        for (start, window) in words.windows(3).enumerate() {
+            if trigrams.contains(&window.join(" ")) {
+                covered[start..start + 3].fill(true);
+            }
+        }
+        let echoed = covered.iter().filter(|word| **word).count();
+        if echoed < 3 || echoed * 2 < words.len() {
+            continue;
+        }
+        keep[index] = false;
+        diagnostics.push(whisper_diagnostic(
+            "prompt_echo",
+            source_segment_indices.get(index).copied().unwrap_or(index + 1),
+            Some(segment.start_ms),
+            Some(segment.end_ms),
+            Some(segment.text.clone()),
+            &format!(
+                "{echoed} mots sur {} recopient le prompt du cours : écho du prompt, \
+                 segment retiré du transcript",
+                words.len()
+            ),
+        ));
+    }
+    let mut flags = keep.iter();
+    segments.retain(|_| flags.next().copied().unwrap_or(true));
+    let mut flags = keep.iter();
+    source_segment_indices.retain(|_| flags.next().copied().unwrap_or(true));
+}
+
+/// Retire les boucles de décodage avérées et les signale.
+///
+/// - Même phrase dans des segments consécutifs, au moins cinq fois, ou trois
+///   fois dès quatre mots : le premier segment reste, les suivants sont retirés.
+/// - Courte séquence répétée au moins cinq fois dans un segment : le segment
+///   est retiré.
+///
+/// Chaque segment retiré reçoit son diagnostic : la quarantaine conserve son
+/// objet source, et `transcript reconcile` peut le réintégrer. Le texte d'un
+/// segment conservé n'est jamais réécrit.
+fn remove_repeated_segments(
+    segments: &mut Vec<TranscriptionSegment>,
+    source_segment_indices: &mut Vec<usize>,
     diagnostics: &mut Vec<TranscriptionDiagnostic>,
 ) {
+    let source_index =
+        |indices: &[usize], index: usize| indices.get(index).copied().unwrap_or(index + 1);
+    let mut keep = vec![true; segments.len()];
     let mut index = 0_usize;
     while index < segments.len() {
         let normalized = normalize_repeated_text(&segments[index].text);
@@ -343,42 +463,55 @@ fn detect_repeated_segment_sequences(
         {
             end += 1;
         }
-        if end - index >= 5 {
-            let mut diagnostic = whisper_diagnostic(
-                "repeated_segment_sequence",
-                source_segment_indices.get(index).copied().unwrap_or(index + 1),
-                Some(segments[index].start_ms),
-                Some(segments[end - 1].end_ms),
-                Some(segments[index].text.clone()),
-                concat!(
-                    "la même phrase apparaît dans au moins cinq segments consécutifs ; ",
-                    "vérifier une éventuelle boucle de décodage"
-                ),
-            );
-            diagnostic.source_segment_end_index =
-                source_segment_indices.get(end - 1).copied().or(Some(end));
-            diagnostics.push(diagnostic);
+        let required = if normalized.split_whitespace().count() >= 4 { 3 } else { 5 };
+        if end - index >= required {
+            let first = source_index(source_segment_indices, index);
+            for repeated in index + 1..end {
+                keep[repeated] = false;
+                let mut diagnostic = whisper_diagnostic(
+                    "repeated_segment_sequence",
+                    source_index(source_segment_indices, repeated),
+                    Some(segments[repeated].start_ms),
+                    Some(segments[repeated].end_ms),
+                    Some(segments[repeated].text.clone()),
+                    &format!(
+                        "répétition du segment source {first} ({} occurrences consécutives) : \
+                         boucle de décodage, segment retiré du transcript",
+                        end - index
+                    ),
+                );
+                diagnostic.source_segment_end_index =
+                    Some(source_index(source_segment_indices, end - 1));
+                diagnostics.push(diagnostic);
+            }
         }
         index = end;
     }
 
-    // Détecte aussi les répétitions internes très visibles dans un même segment,
-    // sans supprimer ni réécrire le texte source.
     for (index, segment) in segments.iter().enumerate() {
+        if !keep[index] {
+            continue;
+        }
         if let Some(phrase) = repeated_phrase(&segment.text) {
+            keep[index] = false;
             diagnostics.push(whisper_diagnostic(
                 "repeated_phrase_in_segment",
-                source_segment_indices.get(index).copied().unwrap_or(index + 1),
+                source_index(source_segment_indices, index),
                 Some(segment.start_ms),
                 Some(segment.end_ms),
-                Some(phrase),
-                concat!(
-                    "une courte séquence de mots est répétée de nombreuses fois dans le même ",
-                    "segment ; vérifier le décodage"
+                Some(segment.text.clone()),
+                &format!(
+                    "la séquence « {phrase} » est répétée au moins cinq fois : boucle de \
+                     décodage, segment retiré du transcript"
                 ),
             ));
         }
     }
+
+    let mut flags = keep.iter();
+    segments.retain(|_| flags.next().copied().unwrap_or(true));
+    let mut flags = keep.iter();
+    source_segment_indices.retain(|_| flags.next().copied().unwrap_or(true));
 }
 
 fn normalize_repeated_text(value: &str) -> String {

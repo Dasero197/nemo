@@ -278,6 +278,59 @@ ni la langue, le prompt ou le lexique pédagogique du cours.
 - `validate` vérifie le schéma et les capacités du moteur ; `set-default` refuse
   un set incompatible avec le moteur sélectionné.
 
+Le set intégré `standard` suit les versions de Nemo : qui l'utilise reçoit ses
+nouveaux réglages à la mise à jour. Les sets `legacy-threads-N`, créés par la
+migration de l'ancienne préférence `transcription.threads`, sont des copies de
+`standard` : tant que l'utilisateur ne les a pas modifiés, Nemo les aligne sur
+le `standard` courant au démarrage, en conservant leurs threads, et garde
+l'ancienne version dans `legacy-threads-N.toml.pre-standard-update.bak`. Un set
+modifié, cloné ou importé n'est jamais touché.
+
+### Options de décodage, VAD et anti-hallucination
+
+Les options marquées « facultative » peuvent être omises : le moteur garde
+alors sa propre valeur par défaut, et un set écrit avant leur ajout transmet
+exactement les mêmes options qu'avant.
+
+| Option | faster-whisper | whisper.cpp | Rôle |
+| --- | --- | --- | --- |
+| `vad_filter` | obligatoire | facultative (`--vad`) | Silero VAD : seule la parole détectée est décodée ; les horodatages restent ceux de l'audio complet |
+| `[…vad_parameters]` | facultative | facultative | `threshold`, `min_speech_duration_ms`, `min_silence_duration_ms`, `speech_pad_ms`, `max_speech_duration_s` (facultatif) |
+| `temperature` | liste de replis | `temperature` + `temperature_increment` | Températures essayées quand un décodage échoue |
+| `best_of` | facultative | facultative (`--best-of`) | Tirages par température de repli supérieure à 0 |
+| `compression_ratio_threshold`, `log_prob_threshold` | obligatoires | `entropy_threshold`, `log_prob_threshold` facultatives | Critères d'échec qui déclenchent un repli |
+| `repetition_penalty`, `no_repeat_ngram_size` | facultatives | — | Freinent les répétitions pendant le décodage |
+| `hallucination_silence_threshold` | facultative | — | Saute les silences suspects (secondes) ; active les horodatages par mot |
+| `suppress_non_speech_tokens` | — | facultative (`--suppress-nst`) | Écarte les tokens non vocaux |
+
+faster-whisper embarque Silero VAD. whisper.cpp lit un modèle VAD GGML à part
+(`ggml-org/whisper-vad`, `ggml-silero-v6.2.0.bin`, révision et SHA-256
+épinglés) : `nemo config asr local model download <modèle> --engine whisper.cpp`
+l'installe avec le modèle Whisper, sous `whisper.cpp/silero-vad/` du magasin des
+modèles. Quand le set active le VAD de whisper.cpp, le préflight vérifie ce
+fichier avant toute normalisation, et `nemo doctor` le diagnostique.
+
+Le VAD retire du décodage les silences, les bruits sans voix et les pauses : ce
+sont les passages où Whisper perd le plus de temps et invente le plus de texte.
+Il ne retire pas les voix secondaires, qui restent de la parole. Un seuil trop
+haut ou une marge trop courte peut couper une parole faible ; les valeurs du
+set `standard` gardent une marge de 400 ms autour de chaque passage. Le VAD
+juge l'audio normalisé : la réduction de bruit du profil audio l'aide à
+reconnaître une voix lointaine dans le bruit de salle.
+
+Le set `standard` active Silero VAD sur les deux moteurs (seuil 0,5, parole
+d'au moins 250 ms, coupure après 1 s de silence, marge de 400 ms), garde
+`beam_size = 5` et 4 threads, et limite les replis à `[0.0, 0.4, 0.8]` avec
+deux tirages (`best_of = 2`) ; whisper.cpp ajoute `suppress_non_speech_tokens`.
+`hallucination_silence_threshold`, `repetition_penalty` et
+`no_repeat_ngram_size` restent désactivées : mesurées ou risquées, elles ne
+sont pas des réglages par défaut. Mesures : `docs/asr-benchmarks.md`.
+
+Avec whisper.cpp, `condition_on_previous_text = false` devient
+`--max-context 0`. `whisper-cli` fait passer le prompt initial par ce même
+contexte : le prompt du cours n'est alors pas appliqué. Avec faster-whisper, il
+ne s'applique qu'à la première fenêtre de 30 s.
+
 ## Résolution et workflow
 
 La langue effective suit cette priorité : option explicite d'exécution, profil

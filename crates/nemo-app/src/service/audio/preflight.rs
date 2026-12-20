@@ -290,6 +290,9 @@ impl NemoApp {
             .map_err(|error| CoreError::Conflict(error.to_string()))?;
         let engine = self.engine_for(self.asr()?.preferences.default_engine)?;
         let engine_version = engine.version_with_progress(progress)?;
+        // Exigences propres aux options du moteur (modèle VAD de whisper.cpp) :
+        // vérifiées avant toute normalisation audio.
+        engine.preflight_engine_options(&engine_options, progress)?;
         Ok((transcribe_set, engine_options, engine_version))
     }
 }
