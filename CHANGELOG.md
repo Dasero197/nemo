@@ -8,8 +8,10 @@
   pour tous les téléchargements, terminée par `nemo doctor` (variantes bash/zsh/fish,
   PowerShell et cmd), que Nemo peut aussi lancer. Proposé à la première commande
   lancée dans un terminal (Oui, Plus tard, Ne plus demander), jamais avec `--json`,
-  `--no-interactive`, `CI` ou `NEMO_NO_ONBOARDING=1`, ni sur une installation
-  déjà configurée. Interrompu ou remis à plus tard, il reprend à l'étape quittée ;
+  `--no-interactive`, `CI` ou `NEMO_NO_ONBOARDING=1`. Une installation configurée
+  avant cette version le voit aussi, une fois, comme une nouvelle : seul compte
+  le fait que l'accueil ait déjà été lancé, et chaque étape propose de garder les
+  réglages existants. Interrompu ou remis à plus tard, il reprend à l'étape quittée ;
   `--restart` le recommence. Échap à la proposition lance la commande demandée
   sans rien retenir. L'état est gardé dans `onboarding.toml`, dans la configuration
   utilisateur.

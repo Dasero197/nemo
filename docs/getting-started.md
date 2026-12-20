@@ -102,8 +102,9 @@ Si tu interromps l'accueil (Ctrl+C, Échap), il reprend à l'étape quittée au
 prochain `nemo onboarding` ou à la prochaine commande. `nemo onboarding
 --restart` le recommence. L'accueil n'est jamais proposé hors terminal, avec
 `--json`, `--no-interactive`, dans un environnement `CI`, ni quand
-`NEMO_NO_ONBOARDING=1` est défini ; une installation déjà configurée ne le
-voit pas non plus.
+`NEMO_NO_ONBOARDING=1` est défini. Si tu utilisais Nemo avant l'arrivée de
+l'accueil, il t'est proposé une fois, comme à un nouvel utilisateur : chaque
+étape montre tes réglages actuels et propose de les garder.
 
 À la main, sans assistant :
 

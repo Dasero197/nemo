@@ -1,4 +1,4 @@
-//! Proposition de l'accueil avant la première commande d'un nouvel utilisateur.
+//! Proposition de l'accueil avant une commande, tant qu'il n'a jamais été lancé.
 use super::*;
 
 use nemo_onboarding::{
@@ -29,19 +29,23 @@ pub(crate) fn offer_onboarding(
             return Ok(false);
         }
     };
-    let context = LaunchContext {
-        terminal,
-        automated,
-        command,
-        // Seul un accueil jamais commencé cède la place à une configuration existante :
-        // celui qui a été interrompu a lui-même créé le vault.
-        already_configured: state.as_ref().is_none_or(OnboardingState::never_started)
-            && already_configured(vault_path),
-        now: Utc::now(),
-    };
+    let context = LaunchContext { terminal, automated, command, now: Utc::now() };
     let offer = first_run_offer(state.as_ref(), &context);
     let mut model = match offer {
         FirstRunOffer::Skip => return Ok(false),
+        // Nemo déjà configuré avant l'arrivée de l'accueil : même proposition, présentée
+        // comme une nouveauté qui garde les réglages existants.
+        FirstRunOffer::Offer if existing_installation(vault_path) => {
+            let mut model = PresentationModel::with_title("Nemo a maintenant un accueil")
+                .with_badge(PresentationBadge::info("Nouveau"));
+            model.add_paragraph(
+                "L'accueil présente Nemo en quelques pages courtes, puis revoit avec toi chaque fonction : vault, IA, transcription, audio, documents et premier cours.",
+            );
+            model.add_paragraph(
+                "Ta configuration actuelle est gardée : chaque étape montre ce qui est déjà réglé et propose de le garder.",
+            );
+            model
+        }
         FirstRunOffer::Offer => {
             let mut model = PresentationModel::with_title("Bienvenue dans Nemo")
                 .with_badge(PresentationBadge::info("Premier lancement"));
@@ -124,8 +128,9 @@ fn automated_environment() -> bool {
     set("CI") || set(NO_ONBOARDING_ENV)
 }
 
-/// Un vault ou un fournisseur existe déjà : l'utilisateur connaît Nemo.
-fn already_configured(vault_path: Option<&Path>) -> bool {
+/// Un vault ou un fournisseur existe déjà : Nemo servait avant l'accueil. Ne change
+/// que le texte de la proposition, jamais la décision de la faire.
+fn existing_installation(vault_path: Option<&Path>) -> bool {
     if vault_path.is_some_and(|path| vault_config_file_exists(path).unwrap_or(false)) {
         return true;
     }
