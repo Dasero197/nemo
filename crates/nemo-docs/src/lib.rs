@@ -44,8 +44,11 @@ pub enum DocumentError {
     ExtractedImagesTooLarge,
     #[error("outil {tool} introuvable ou impossible à lancer: {source}")]
     ToolLaunch { tool: &'static str, source: std::io::Error },
-    #[error("outil {tool} a échoué (code {code:?}): {stderr}")]
-    ToolFailed { tool: &'static str, code: Option<i32>, stderr: String },
+    /// L'outil a échoué ; le message cite le début et la fin de son stderr.
+    #[error("{message}")]
+    ToolFailed { tool: &'static str, message: String },
+    #[error("la sortie de l'outil {tool} dépasse {max} octets")]
+    ToolOutputTooLarge { tool: &'static str, max: usize },
     #[error("la sortie de pdftotext ou tesseract n'est pas UTF-8")]
     InvalidUtf8,
     #[error("le PDF ne contient aucune page exploitable")]
@@ -64,8 +67,10 @@ pub enum DocumentError {
 const DOCUMENT_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// Délai maximal d'un outil appliqué à une page ou une image (`pdftoppm`, `tesseract`).
 const PAGE_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-/// Part de la sortie d'erreur d'un outil conservée dans le message d'échec.
-const MAX_TOOL_STDERR_CHARS: usize = 4_096;
+/// Sortie standard d'un outil (texte de `pdftotext` ou de `tesseract`, listes de
+/// `pdfinfo` et `pdfimages`) gardée au plus : au-delà, l'extraction est refusée
+/// plutôt que lue à moitié.
+const MAX_TOOL_STDOUT_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractedBlock {

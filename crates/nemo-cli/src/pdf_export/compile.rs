@@ -14,6 +14,7 @@ use nemo_export::{
     ApprovedDigestDocument, PdfTheme, TypstTemplateModules, render_typst_source,
     render_typst_template_modules, typst_template_entry_point,
 };
+use nemo_shutdown::process::{CapturePolicy, HeadTailCapture, failure_message};
 use tempfile::Builder as TempFileBuilder;
 
 use super::{
@@ -25,7 +26,6 @@ use super::{
     themes::{ThemeBundle, copy_optional_theme_assets, reject_package_imports},
 };
 
-const MAX_DIAGNOSTIC_BYTES: usize = 32 * 1024;
 pub(super) const COMPILE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_EXEC_BUSY_RETRIES: usize = 10;
 const EXEC_BUSY_RETRY_DELAY: Duration = Duration::from_millis(10);
@@ -196,22 +196,65 @@ fn write_bundled_fonts(directory: &Path) -> Result<()> {
 
 /// Refuse un PDF composé avec une police de remplacement : Typst ne fait
 /// qu'avertir quand une police demandée est introuvable.
-pub(super) fn reject_unknown_fonts(diagnostics: &str) -> Result<()> {
-    let unknown = diagnostics
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("warning: unknown font family:"))
-        .map(str::trim)
-        .collect::<std::collections::BTreeSet<_>>();
-    if unknown.is_empty() {
-        return Ok(());
+/// Diagnostics de Typst (stderr). Le début et la fin servent à expliquer un
+/// échec ; les polices inconnues sont relevées ligne à ligne sur le flux entier,
+/// pour qu'aucun avertissement ne se perde dans la partie omise.
+pub(super) struct TypstDiagnostics {
+    capture: HeadTailCapture,
+    unknown_fonts: std::collections::BTreeSet<String>,
+    line: Vec<u8>,
+}
+
+impl TypstDiagnostics {
+    /// Ligne la plus longue examinée ; au-delà, elle est tronquée.
+    const MAX_LINE_BYTES: usize = 4 * 1024;
+
+    pub(super) fn new() -> Self {
+        Self {
+            capture: HeadTailCapture::new(CapturePolicy::Diagnostic),
+            unknown_fonts: std::collections::BTreeSet::new(),
+            line: Vec::new(),
+        }
     }
-    bail!(
-        "police introuvable : {}. Les PDF n'utilisent que les polices fournies par Nemo ({}) et \
-         celles placées dans le dossier assets/ du thème : ajoute le fichier de police au thème \
-         ou choisis l'une de ces polices",
-        unknown.into_iter().collect::<Vec<_>>().join(", "),
-        nemo_export::BUNDLED_FONT_FAMILIES.join(", ")
-    )
+
+    pub(super) fn push(&mut self, bytes: &[u8]) {
+        self.capture.push(bytes);
+        for byte in bytes {
+            if *byte == b'\n' {
+                self.scan_line();
+            } else if self.line.len() < Self::MAX_LINE_BYTES {
+                self.line.push(*byte);
+            }
+        }
+    }
+
+    /// Examine la dernière ligne, si le flux ne finit pas par un saut de ligne.
+    pub(super) fn finish(mut self) -> Self {
+        self.scan_line();
+        self
+    }
+
+    fn scan_line(&mut self) {
+        let line = String::from_utf8_lossy(&self.line);
+        if let Some(family) = line.trim().strip_prefix("warning: unknown font family:") {
+            self.unknown_fonts.insert(family.trim().to_owned());
+        }
+        self.line.clear();
+    }
+
+    /// Une police inconnue est une erreur, pas une substitution silencieuse.
+    pub(super) fn reject_unknown_fonts(&self) -> Result<()> {
+        if self.unknown_fonts.is_empty() {
+            return Ok(());
+        }
+        bail!(
+            "police introuvable : {}. Les PDF n'utilisent que les polices fournies par Nemo ({}) et \
+             celles placées dans le dossier assets/ du thème : ajoute le fichier de police au thème \
+             ou choisis l'une de ces polices",
+            self.unknown_fonts.iter().map(String::as_str).collect::<Vec<_>>().join(", "),
+            nemo_export::BUNDLED_FONT_FAMILIES.join(", ")
+        )
+    }
 }
 
 fn compile_typst(
@@ -298,13 +341,12 @@ fn compile_typst(
             None => thread::sleep(Duration::from_millis(25)),
         }
     };
-    let diagnostic_bytes = diagnostics
+    let diagnostics = diagnostics
         .join()
         .map_err(|_| anyhow::anyhow!("la lecture des diagnostics Typst a échoué"))?
         .context("lecture des diagnostics Typst")?;
-    let diagnostics = String::from_utf8_lossy(&diagnostic_bytes);
     if !status.success() {
-        bail!("la compilation Typst a échoué ({}): {}", status, diagnostics.trim());
+        bail!("{}", failure_message("Typst", status, &diagnostics.capture));
     }
     // Dernier barrage : un package arrivé dans le cache, quelle qu'en soit la voie, rend le
     // document dépendant du réseau ; il est refusé.
@@ -317,24 +359,24 @@ fn compile_typst(
             "le thème importe un package Typst externe ; seuls les fichiers du thème et de Nemo sont autorisés"
         );
     }
-    reject_unknown_fonts(&diagnostics)
+    diagnostics.reject_unknown_fonts()
 }
 
 /// Adresse locale sans service (port discard) : toute connexion de Typst échoue aussitôt.
 const UNREACHABLE_PROXY: &str = "http://127.0.0.1:9";
 
-fn read_diagnostics(mut stderr: impl Read) -> std::io::Result<Vec<u8>> {
-    let mut diagnostics = Vec::new();
+/// Draine stderr jusqu'au bout : Typst ne reste jamais bloqué sur un tube plein.
+fn read_diagnostics(mut stderr: impl Read) -> std::io::Result<TypstDiagnostics> {
+    let mut diagnostics = TypstDiagnostics::new();
     let mut buffer = [0_u8; 4096];
     loop {
-        let count = stderr.read(&mut buffer)?;
-        if count == 0 {
-            break;
+        match stderr.read(&mut buffer) {
+            Ok(0) => return Ok(diagnostics.finish()),
+            Ok(count) => diagnostics.push(&buffer[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
-        let remaining = MAX_DIAGNOSTIC_BYTES.saturating_sub(diagnostics.len());
-        diagnostics.extend_from_slice(&buffer[..count.min(remaining)]);
     }
-    Ok(diagnostics)
 }
 
 fn validate_pdf(path: &Path) -> Result<()> {

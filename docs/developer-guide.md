@@ -396,6 +396,20 @@ let _subscription = nemo_shutdown::token().on_request(move || cancellation.cance
   si Nemo quitte avant lui : pas d'orphelin. Un enfant isolé ne doit pas lire le
   terminal. Les programmes interactifs (installateurs, `sudo`, éditeur, Git) ne sont
   donc pas isolés.
+- Un **processus enfant au premier plan** (installateur, éditeur, sous-commande
+  `nemo`) garde le terminal : `process::foreground_child(libellé, &mut commande)`.
+  Tant qu'il tourne, Ctrl+C lui appartient : Nemo ne pose aucune question et ne
+  quitte pas. SIGTERM et la fermeture du terminal lui sont transmis. L'issue vaut
+  `Success`, `Failed(code)` ou `Interrupted` ; sur `Interrupted`, l'appelant ne lance
+  pas la suite et renvoie `nemo_shutdown::Interrupted`, que le binaire traduit en
+  code 130 sans message d'erreur.
+- Ses flux se lisent avec `process::spawn_capture(flux, politique)`, qui les draine
+  en entier. Chaque flux choisit sa politique : `CapturePolicy::Complete { max }`
+  pour une sortie analysée (refusée au-delà), `Diagnostic` (début et fin) pour
+  stderr, `Discard { keep_tail }` pour une sortie bavarde qui ne doit jamais faire
+  échouer l'outil. Un échec se formule avec `process::failure_message(programme,
+  statut, &stderr)` : la dernière ligne de l'outil, souvent la vraie erreur, y
+  figure toujours.
 - Un traitement suivi par un job (transcription, normalisation, extraction) qui échoue
   après une demande d'arrêt est marqué **interrompu** (`interrupt_after_shutdown`),
   pas échoué.

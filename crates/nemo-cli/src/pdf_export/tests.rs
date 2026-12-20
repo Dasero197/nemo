@@ -15,9 +15,7 @@ use std::{
 use nemo_export::{ApprovedDigestDocument, ElementCategory, PdfTheme};
 
 use super::{
-    compile::{
-        COMPILE_TIMEOUT, compile_pdf_document_with_binary, reject_unknown_fonts, typst_version,
-    },
+    compile::{COMPILE_TIMEOUT, TypstDiagnostics, compile_pdf_document_with_binary, typst_version},
     demo::validation_fixture,
     manifest::sha256_hex,
     publish::{pdf_manifest_path, resolve_pdf_output},
@@ -131,16 +129,43 @@ fn typst_only_sees_the_fonts_shipped_with_nemo() {
     .expect("compilation isolée des polices système");
 }
 
+fn diagnostics(chunks: &[&[u8]]) -> TypstDiagnostics {
+    let mut diagnostics = TypstDiagnostics::new();
+    for chunk in chunks {
+        diagnostics.push(chunk);
+    }
+    diagnostics.finish()
+}
+
 #[test]
 fn an_unknown_font_is_an_error_not_a_silent_substitution() {
-    assert!(reject_unknown_fonts("warning: something else\n").is_ok());
-    let error = reject_unknown_fonts(
-        "warning: unknown font family: arial\n  ┌─ main.typ:1:16\nwarning: unknown font family: arial\n",
-    )
+    assert!(diagnostics(&[b"warning: something else\n"]).reject_unknown_fonts().is_ok());
+    let error = diagnostics(&[
+        "warning: unknown font family: arial\n  ┌─ main.typ:1:16\nwarning: unknown font family: arial"
+            .as_bytes(),
+    ])
+    .reject_unknown_fonts()
     .expect_err("police inconnue refusée")
     .to_string();
     assert!(error.contains("police introuvable : arial."));
     assert!(error.contains("Inter"));
+}
+
+/// Un avertissement de police au milieu d'une longue sortie, coupé entre deux
+/// lectures, est relevé même si cette partie n'est pas gardée.
+#[test]
+fn an_unknown_font_amid_a_long_output_is_still_found() {
+    let noise = "warning: unused variable\n".repeat(4_000);
+    let error = diagnostics(&[
+        noise.as_bytes(),
+        b"warning: unknown font fam",
+        b"ily: comic\n",
+        noise.as_bytes(),
+    ])
+    .reject_unknown_fonts()
+    .expect_err("police inconnue refusée")
+    .to_string();
+    assert!(error.contains("police introuvable : comic."), "{error}");
 }
 
 #[test]

@@ -109,6 +109,7 @@ pub(crate) use commands::{
 pub(crate) use configuration::*;
 pub(crate) use handlers::*;
 pub(crate) use interactions::*;
+pub(crate) use shutdown::interruption_exit_code;
 pub(crate) use support::missing_credential_hint;
 use support::*;
 

@@ -112,34 +112,103 @@ pub(crate) fn offer_downloads(downloads: &[Vec<String>]) -> Result<bool> {
     Ok(true)
 }
 
-/// Lance chaque téléchargement, s'arrête au premier échec, puis lance toujours `nemo doctor`.
+/// Lance chaque téléchargement au premier plan, s'arrête au premier échec, puis
+/// lance `nemo doctor`. Ctrl+C appartient à la commande en cours : interrompue,
+/// elle arrête la chaîne sans diagnostic, et l'étape reste à refaire.
 fn run_downloads(downloads: &[Vec<String>]) -> Result<()> {
     let program = std::env::current_exe().context("chemin de l'exécutable nemo introuvable")?;
-    let run = |arguments: &[String]| -> Result<bool> {
+    run_downloads_with(&program, downloads)
+}
+
+/// [`run_downloads`] avec l'exécutable `nemo` donné (un faux dans les tests).
+fn run_downloads_with(program: &Path, downloads: &[Vec<String>]) -> Result<()> {
+    use nemo_shutdown::process::ChildOutcome;
+    let run = |arguments: &[String]| -> Result<ChildOutcome> {
+        let line = format!("nemo {}", arguments.join(" "));
         let mut step = PresentationModel::new();
-        step.add_heading(format!("nemo {}", arguments.join(" ")));
+        step.add_heading(line.clone());
         emit_presentation(false, &step)?;
-        let status = ProcessCommand::new(&program)
-            .args(arguments)
-            .env(crate::cli::onboarding::NO_ONBOARDING_ENV, "1")
-            .status()
-            .with_context(|| format!("lancement de `nemo {}`", arguments.join(" ")))?;
-        Ok(status.success())
+        let mut command = ProcessCommand::new(program);
+        command.args(arguments).env(crate::cli::onboarding::NO_ONBOARDING_ENV, "1");
+        nemo_shutdown::process::foreground_child(line.clone(), &mut command)
+            .with_context(|| format!("lancement de `{line}`"))
+    };
+    let interrupted = || -> Result<()> {
+        let mut stopped = PresentationModel::with_title("Téléchargements interrompus")
+            .with_badge(PresentationBadge::warning("Interrompu"));
+        stopped.add_paragraph("Relance la commande ci-dessus quand tu veux.");
+        emit_presentation(false, &stopped)?;
+        Err(nemo_shutdown::Interrupted.into())
     };
     for arguments in downloads {
-        if !run(arguments)? {
-            let mut stopped = PresentationModel::with_title("Téléchargements interrompus")
-                .with_badge(PresentationBadge::warning("Attention"));
-            stopped.add_paragraph(format!(
-                "`nemo {}` a échoué : les commandes suivantes n'ont pas été lancées. Corrige le problème indiqué, puis relance la commande finale.",
-                arguments.join(" ")
-            ));
-            emit_presentation(false, &stopped)?;
-            break;
+        match run(arguments)? {
+            ChildOutcome::Success => {}
+            ChildOutcome::Interrupted => return interrupted(),
+            ChildOutcome::Failed(_) => {
+                let mut stopped = PresentationModel::with_title("Téléchargements interrompus")
+                    .with_badge(PresentationBadge::warning("Attention"));
+                stopped.add_paragraph(format!(
+                    "`nemo {}` a échoué : les commandes suivantes n'ont pas été lancées. Corrige le problème indiqué, puis relance la commande finale.",
+                    arguments.join(" ")
+                ));
+                emit_presentation(false, &stopped)?;
+                break;
+            }
         }
     }
     // Le diagnostic signale lui-même ses erreurs : son code de sortie ne fait pas
     // échouer la configuration.
-    run(&["doctor".to_owned()])?;
+    if run(&["doctor".to_owned()])? == ChildOutcome::Interrupted {
+        return interrupted();
+    }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Faux `nemo` : note chaque appel, se tue par SIGINT sur `stop`, échoue sur `fail`.
+    fn fake_nemo(dir: &Path, log: &Path) -> std::io::Result<PathBuf> {
+        let path = dir.join("nemo");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" = stop ] && kill -INT $$\n[ \"$1\" = fail ] && exit 1\nexit 0\n",
+                log.display()
+            ),
+        )?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(path)
+    }
+
+    fn command(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_interrupted_download_stops_the_chain_without_doctor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let log = dir.path().join("calls.log");
+        let nemo = fake_nemo(dir.path(), &log)?;
+        let downloads = [command(&["deps", "a"]), command(&["stop"]), command(&["deps", "b"])];
+        let error = run_downloads_with(&nemo, &downloads).err().ok_or("interruption attendue")?;
+        assert!(error.is::<nemo_shutdown::Interrupted>(), "{error:#}");
+        assert_eq!(std::fs::read_to_string(&log)?, "deps a\nstop\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_download_stops_the_chain_and_still_runs_doctor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let log = dir.path().join("calls.log");
+        let nemo = fake_nemo(dir.path(), &log)?;
+        let downloads = [command(&["fail"]), command(&["deps", "b"])];
+        run_downloads_with(&nemo, &downloads)?;
+        assert_eq!(std::fs::read_to_string(&log)?, "fail\ndoctor\n");
+        Ok(())
+    }
 }

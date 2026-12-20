@@ -298,17 +298,30 @@ fn fetch_release_installer(api: &GithubApi, http: &HttpClient) -> Result<Release
 fn run_installer(installer: ReleaseInstaller) -> Result<()> {
     #[cfg(unix)]
     {
-        let status = ProcessCommand::new("bash")
+        use nemo_shutdown::process::ChildOutcome;
+        let mut command = ProcessCommand::new("bash");
+        command
             .arg(&installer.path)
             .arg("--version")
             .arg(&installer.tag)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()
-            .context("lancement de l'installateur Nemo avec bash")?;
-        if !status.success() {
-            bail!("l'installateur Nemo a échoué avec le statut {status}");
+            .stderr(Stdio::inherit());
+        // Au premier plan : Ctrl+C appartient à l'installateur, qui sait se
+        // nettoyer ; Nemo attend sa fin.
+        match nemo_shutdown::process::foreground_child("installateur Nemo", &mut command)
+            .context("lancement de l'installateur Nemo avec bash")?
+        {
+            ChildOutcome::Success => {}
+            ChildOutcome::Interrupted => {
+                crate::nemo_eprintln!(
+                    "Mise à jour interrompue : relance `nemo upgrade` quand tu veux."
+                );
+                return Err(nemo_shutdown::Interrupted.into());
+            }
+            ChildOutcome::Failed(code) => {
+                bail!("l'installateur Nemo a échoué avec le code {code}");
+            }
         }
         drop(installer.directory);
     }

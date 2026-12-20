@@ -21,6 +21,7 @@ use nemo_core::{
     CoreError, CoreResult, ExecutionProgress, ProgressCallback, TranscriptionEngine,
     TranscriptionOptions, TranscriptionOutput,
 };
+use nemo_shutdown::process::{CapturePolicy, HeadTailCapture, failure_message};
 use serde_json::Value;
 
 use crate::progress_supervisor::{HEARTBEAT_INTERVAL, ProgressHeartbeat};
@@ -29,7 +30,6 @@ use crate::worker_protocol::{
     WorkerProtocolEvent, WorkerRequestV1, validate_result_protocol,
 };
 
-const MAX_WORKER_STDERR_BYTES: usize = 32 * 1024;
 const MAX_WORKER_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_TRANSCRIPTION_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -249,13 +249,13 @@ impl FasterWhisperEngine {
         command.args(arguments);
         let output =
             crate::run_command(command, self.timeout.min(Duration::from_secs(15)), operation)?;
-        if output.stdout.truncated {
+        if !output.stdout.is_complete() {
             return Err(external_error(
                 operation,
                 "la réponse JSON du worker dépasse la limite de sortie",
             ));
         }
-        serde_json::from_slice(&output.stdout.bytes).map_err(|error| {
+        serde_json::from_slice(&output.stdout.bytes()).map_err(|error| {
             external_error(operation, format!("réponse JSON du worker invalide : {error}"))
         })
     }
@@ -267,13 +267,13 @@ impl TranscriptionEngine for FasterWhisperEngine {
         command.arg("--version");
         let output =
             crate::run_command(command, self.timeout.min(Duration::from_secs(15)), "version")?;
-        if output.stdout.truncated {
+        if !output.stdout.is_complete() {
             return Err(external_error(
                 "version",
                 "la réponse --version du worker est trop volumineuse",
             ));
         }
-        let version = String::from_utf8_lossy(&output.stdout.bytes)
+        let version = String::from_utf8_lossy(&output.stdout.bytes())
             .lines()
             .next()
             .unwrap_or_default()
@@ -488,7 +488,7 @@ enum ReaderMessage {
     RequestDone(Option<String>),
     StdoutLine(Vec<u8>),
     StdoutDone,
-    StderrDone(Vec<u8>, bool),
+    StderrDone(HeadTailCapture),
     ReaderError(String),
 }
 
@@ -565,8 +565,7 @@ fn run_worker_process(
     let mut request_write_error = None;
     let mut stdout_done = false;
     let mut stderr_done = false;
-    let mut stderr_bytes = Vec::new();
-    let mut stderr_truncated = false;
+    let mut stderr_capture = HeadTailCapture::new(CapturePolicy::Diagnostic);
     let mut protocol = WorkerEventValidator::new(request_id);
     let mut completed_payload = None;
     let mut protocol_error = None;
@@ -610,9 +609,8 @@ fn run_worker_process(
                 }
             }
             Ok(ReaderMessage::StdoutDone) => stdout_done = true,
-            Ok(ReaderMessage::StderrDone(bytes, truncated)) => {
-                stderr_bytes = bytes;
-                stderr_truncated = truncated;
+            Ok(ReaderMessage::StderrDone(capture)) => {
+                stderr_capture = capture;
                 stderr_done = true;
             }
             Ok(ReaderMessage::ReaderError(message)) => {
@@ -723,7 +721,8 @@ fn run_worker_process(
     let status = status.ok_or_else(|| external_error("wait", "statut final du worker absent"))?;
     if !status.success() {
         let exit_code = status.code().unwrap_or(-1);
-        let unsupported_protocol = is_unsupported_worker_protocol(exit_code, &stderr_bytes);
+        let unsupported_protocol =
+            is_unsupported_worker_protocol(exit_code, &stderr_capture.bytes());
         if unsupported_protocol {
             return Err(external_error(
                 "worker_protocol_unsupported",
@@ -732,13 +731,9 @@ fn run_worker_process(
                 ),
             ));
         }
-        let suffix = if stderr_truncated { " (stderr tronqué)" } else { "" };
         return Err(external_error(
             "transcribe",
-            format!(
-                "worker terminé avec le code {exit_code} : {}{suffix}",
-                bounded_stderr(&stderr_bytes)
-            ),
+            failure_message("le worker", status, &stderr_capture),
         ));
     }
     if let Some(error) = request_write_error {
@@ -831,18 +826,13 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(
     sender: SyncSender<ReaderMessage>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let mut captured = Vec::with_capacity(MAX_WORKER_STDERR_BYTES);
-        let mut truncated = false;
+        // Début et fin : le worker Python écrit sa trace d'erreur en dernier.
+        let mut captured = HeadTailCapture::new(CapturePolicy::Diagnostic);
         let mut buffer = [0_u8; 4096];
         loop {
             match stderr.read(&mut buffer) {
                 Ok(0) => break,
-                Ok(count) => {
-                    let remaining = MAX_WORKER_STDERR_BYTES.saturating_sub(captured.len());
-                    let keep = remaining.min(count);
-                    captured.extend_from_slice(&buffer[..keep]);
-                    truncated |= keep < count;
-                }
+                Ok(count) => captured.push(&buffer[..count]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => {
                     let _ = sender.send(ReaderMessage::ReaderError(format!(
@@ -852,7 +842,7 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(
                 }
             }
         }
-        let _ = sender.send(ReaderMessage::StderrDone(captured, truncated));
+        let _ = sender.send(ReaderMessage::StderrDone(captured));
     })
 }
 
@@ -955,10 +945,6 @@ fn is_unsupported_worker_protocol(exit_code: i32, stderr: &[u8]) -> bool {
         || (exit_code == 2
             && String::from_utf8_lossy(stderr).contains("unrecognized arguments")
             && String::from_utf8_lossy(stderr).contains("--protocol-version"))
-}
-
-fn bounded_stderr(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr).trim().to_owned()
 }
 
 fn external_error(operation: &'static str, message: impl Into<String>) -> CoreError {

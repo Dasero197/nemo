@@ -30,11 +30,21 @@
 //! Un enfant supervisé compte comme une [`Activity`]. S'il tourne
 //! encore quand le processus se termine (délai dépassé, arrêt forcé), le
 //! superviseur termine son groupe avant de quitter : aucun orphelin.
+//!
+//! Ses flux se lisent avec [`spawn_capture`], qui garde le début et la fin
+//! ([`HeadTailCapture`]) : la ligne d'erreur finale n'est jamais perdue.
 
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use crate::{Activity, Controller};
+
+mod capture;
+
+pub use capture::{
+    CapturePolicy, DIAGNOSTIC_HEAD_BYTES, DIAGNOSTIC_TAIL_BYTES, HeadTailCapture, exit_phrase,
+    failure_message, spawn_capture,
+};
 
 /// Place l'enfant dans son propre groupe de processus : Ctrl+C dans le terminal
 /// ne l'atteint plus. Réservé aux processus non interactifs ; l'appelant ne doit
@@ -94,34 +104,172 @@ impl Controller {
     }
 }
 
+/// Issue d'un enfant lancé au premier plan avec [`foreground_child`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildOutcome {
+    /// Terminé avec succès.
+    Success,
+    /// Échoué avec ce code (128 + numéro du signal s'il a été tué par un signal).
+    Failed(i32),
+    /// Interrompu par Ctrl+C, ou arrêt de Nemo demandé (SIGTERM, fermeture du
+    /// terminal) : l'appelant s'arrête là, sans lancer la suite.
+    Interrupted,
+}
+
+/// Lance un enfant **au premier plan** et attend sa fin : un programme
+/// interactif ou qui affiche sa propre progression (installateur, éditeur,
+/// sous-commande `nemo`), qui garde le terminal de Nemo.
+///
+/// Tant qu'il tourne, Ctrl+C lui appartient : il le reçoit du terminal et en
+/// décide, Nemo ne pose aucune question et ne quitte pas. SIGTERM et la
+/// fermeture du terminal lui sont transmis ; Nemo attend sa fin
+/// ([`crate::ShutdownPolicy::activity_grace`] au plus), puis quitte. Si Nemo
+/// quitte avant lui, il est terminé : aucun orphelin.
+///
+/// Ne lance rien si l'arrêt est déjà demandé.
+///
+/// # Errors
+///
+/// Lancement ou attente impossibles.
+pub fn foreground_child(
+    label: impl Into<String>,
+    command: &mut Command,
+) -> std::io::Result<ChildOutcome> {
+    crate::global().foreground_child(label, command)
+}
+
+impl Controller {
+    /// [`foreground_child`] sur ce contrôleur.
+    ///
+    /// # Errors
+    ///
+    /// Lancement ou attente impossibles.
+    pub fn foreground_child(
+        self: &Arc<Self>,
+        label: impl Into<String>,
+        command: &mut Command,
+    ) -> std::io::Result<ChildOutcome> {
+        if self.is_requested() {
+            return Ok(ChildOutcome::Interrupted);
+        }
+        let interrupts_before = self.foreground_interrupts();
+        let mut child = command.spawn()?;
+        let pid = child.id();
+        let id = self.register_foreground(pid);
+        // Une activité gracieuse : elle n'appelle aucune confirmation, et l'arrêt
+        // attend la fin de l'enfant après lui avoir transmis la demande.
+        let _activity = self.graceful_activity(label);
+        let _forward =
+            self.token().on_request(move || signal_process(pid, ProcessSignal::Terminate));
+        let status = child.wait();
+        self.release_foreground(id);
+        let status = status?;
+        let interrupted = self.is_requested() || self.foreground_interrupts() != interrupts_before;
+        Ok(outcome(status, interrupted))
+    }
+}
+
+/// Classe un statut de sortie. `interrupted` : un Ctrl+C ou une demande d'arrêt
+/// est arrivé pendant que l'enfant tournait.
+fn outcome(status: std::process::ExitStatus, interrupted: bool) -> ChildOutcome {
+    if status.success() {
+        return ChildOutcome::Success;
+    }
+    /// `STATUS_CONTROL_C_EXIT` : fin d'un programme Windows par Ctrl+C.
+    const WINDOWS_CONTROL_C_EXIT: i32 = 0xC000_013A_u32 as i32;
+    let code = exit_code(status);
+    if interrupted || code == crate::Signal::Interrupt.exit_code() || code == WINDOWS_CONTROL_C_EXIT
+    {
+        ChildOutcome::Interrupted
+    } else {
+        ChildOutcome::Failed(code)
+    }
+}
+
+/// Code de sortie, ou 128 + numéro du signal qui a tué le processus.
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    -1
+}
+
+/// Signal envoyé à un processus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessSignal {
+    /// Demande de fin (SIGTERM). Sous Windows, fin immédiate.
+    Terminate,
+    /// Fin immédiate (SIGKILL).
+    Kill,
+}
+
+/// Envoie `signal` au seul processus `pid`.
+pub(crate) fn signal_process(pid: u32, signal: ProcessSignal) {
+    #[cfg(unix)]
+    {
+        let name = match signal {
+            ProcessSignal::Terminate => "TERM",
+            ProcessSignal::Kill => "KILL",
+        };
+        run_kill(name, &pid.to_string());
+    }
+    #[cfg(windows)]
+    {
+        let _ = signal;
+        run_taskkill(pid);
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (pid, signal);
+    }
+}
+
 /// Termine le groupe de processus mené par `pid` (créé par [`isolate`]).
 pub(crate) fn terminate_group(pid: u32) {
     #[cfg(unix)]
     {
-        let group = format!("-{pid}");
-        for program in ["/bin/kill", "/usr/bin/kill", "kill"] {
-            let status = Command::new(program)
-                .args(["-s", "KILL", "--", group.as_str()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            if status.is_ok() {
-                break;
-            }
-        }
+        run_kill("KILL", &format!("-{pid}"));
     }
     #[cfg(windows)]
     {
-        let _status = Command::new("taskkill")
-            .args(["/PID", pid.to_string().as_str(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        run_taskkill(pid);
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
     }
+}
+
+/// `kill -s SIGNAL -- TARGET`, sans `unsafe` : le premier `kill` trouvé.
+#[cfg(unix)]
+fn run_kill(signal: &str, target: &str) {
+    for program in ["/bin/kill", "/usr/bin/kill", "kill"] {
+        let status = Command::new(program)
+            .args(["-s", signal, "--", target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if status.is_ok() {
+            break;
+        }
+    }
+}
+
+/// Termine `pid` et ses descendants.
+#[cfg(windows)]
+fn run_taskkill(pid: u32) {
+    let _status = Command::new("taskkill")
+        .args(["/PID", pid.to_string().as_str(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }

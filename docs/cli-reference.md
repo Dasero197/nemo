@@ -50,7 +50,11 @@
   directement.
 
 Les programmes interactifs lancés par Nemo partagent le terminal et gèrent Ctrl+C
-eux-mêmes : installateurs (`deps tools install`, `upgrade`), `sudo`, éditeur de texte, Git.
+eux-mêmes : installateurs (`deps tools install`, `upgrade`), `sudo`, éditeur de texte, Git
+(`nemo history -- …`), téléchargements lancés par `nemo onboarding` ou `nemo setup`.
+Nemo attend leur fin sans poser de question. Interrompus, ils arrêtent la commande avec
+le code 130 et la suite n'est pas lancée : une chaîne de téléchargements s'arrête sans
+diagnostic, et l'accueil reprend à cette étape.
 
 ## Notifications
 

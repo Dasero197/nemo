@@ -74,14 +74,20 @@ pub(crate) fn run_git_history_with_binary(
     if let Some(parent) = fs::canonicalize(vault_root).ok().as_deref().and_then(Path::parent) {
         command.env("GIT_CEILING_DIRECTORIES", parent);
     }
-    let status = command
+    command
         .args(git_args)
         .current_dir(vault_root)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
+        .stderr(Stdio::inherit());
+    // Au premier plan : Git, son éditeur et son pager gardent le terminal et son
+    // Ctrl+C ; Nemo attend leur fin et rend leur code.
+    let outcome = nemo_shutdown::process::foreground_child("Git", &mut command)
         .with_context(|| format!("impossible de lancer Git depuis {}", vault_root.display()))?;
-    let code = status.code().unwrap_or(1);
+    let code = match outcome {
+        nemo_shutdown::process::ChildOutcome::Success => 0,
+        nemo_shutdown::process::ChildOutcome::Failed(code) => code,
+        nemo_shutdown::process::ChildOutcome::Interrupted => nemo_shutdown::Interrupted::EXIT_CODE,
+    };
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }

@@ -9,6 +9,16 @@ use nemo_shutdown::{ExitRequest, ShutdownNotice, ShutdownPolicy, ShutdownUi};
 
 use super::output::{PresentationEventClass, emit_notice_to_stderr, finish_transient_stderr};
 
+/// Code de sortie d'une commande interrompue par l'utilisateur (Ctrl+C à une
+/// question, téléchargements interrompus…) ; `None` pour un vrai échec.
+pub(crate) fn interruption_exit_code(error: &anyhow::Error) -> Option<std::process::ExitCode> {
+    error.chain().any(|cause| cause.is::<nemo_shutdown::Interrupted>()).then(|| {
+        std::process::ExitCode::from(
+            u8::try_from(nemo_shutdown::Interrupted::EXIT_CODE).unwrap_or(130),
+        )
+    })
+}
+
 /// Installe la gestion de l'arrêt pour la commande en cours. Un échec n'empêche pas
 /// la commande de s'exécuter : il est seulement journalisé.
 pub(super) fn install(json: bool, no_interactive: bool) {

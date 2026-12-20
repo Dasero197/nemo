@@ -9,20 +9,18 @@ use std::{
 };
 
 use nemo_core::{CoreError, CoreResult, ExecutionProgress, ProgressCallback};
+use nemo_shutdown::process::{CapturePolicy, HeadTailCapture, failure_message, spawn_capture};
 
 use crate::progress_supervisor::{HEARTBEAT_INTERVAL, ProgressHeartbeat};
 
+/// stdout d'un outil ASR : une version ou un petit JSON que l'appelant analyse,
+/// ou la transcription texte de whisper-cli, qui n'est pas lue. Gardé jusqu'à
+/// cette taille ; l'appelant qui l'analyse vérifie qu'il est complet.
 const MAX_STDOUT_BYTES: usize = 128 * 1024;
-const MAX_STDERR_BYTES: usize = 32 * 1024;
-
-pub(crate) struct CapturedBytes {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) truncated: bool,
-}
 
 pub(crate) struct CommandOutput {
-    pub(crate) stdout: CapturedBytes,
-    pub(crate) stderr: CapturedBytes,
+    pub(crate) stdout: HeadTailCapture,
+    pub(crate) stderr: HeadTailCapture,
 }
 
 // `ETXTBSY` peut être transitoire lorsqu'un exécutable est encore ouvert
@@ -81,9 +79,9 @@ pub(crate) fn run_command_with_progress(
         let _kill_result = child.kill();
         external_error(operation, "flux stderr indisponible")
     })?;
-    let stdout_reader = spawn_reader(stdout, MAX_STDOUT_BYTES);
+    let stdout_reader = spawn_capture(stdout, CapturePolicy::Complete { max: MAX_STDOUT_BYTES });
     let (progress_sender, progress_receiver) = mpsc::sync_channel(64);
-    let stderr_reader = spawn_line_reader(stderr, MAX_STDERR_BYTES, progress_sender);
+    let stderr_reader = spawn_line_reader(stderr, progress_sender);
     let started_at = Instant::now();
     let mut heartbeat = ProgressHeartbeat::new(started_at);
     let deadline = started_at + timeout;
@@ -159,18 +157,10 @@ pub(crate) fn run_command_with_progress(
         ));
     }
     // La sortie standard peut contenir la transcription texte complète : elle est
-    // drainée mais volontairement bornée en mémoire. Seul stderr sert au diagnostic.
+    // drainée mais volontairement bornée en mémoire. Seul stderr sert au diagnostic,
+    // début et fin : whisper-cli écrit sa vraie erreur en dernier.
     if !status.success() {
-        let stderr_text = String::from_utf8_lossy(&stderr.bytes).trim().to_owned();
-        let detail = if stderr_text.is_empty() { "aucun détail stderr" } else { &stderr_text };
-        let truncation_note = if stderr.truncated { " [stderr tronqué]" } else { "" };
-        return Err(external_error(
-            operation,
-            format!(
-                "{program} a terminé avec le code {:?} : {detail}{truncation_note}",
-                status.code()
-            ),
-        ));
+        return Err(external_error(operation, failure_message(&program, status, &stderr)));
     }
     Ok(CommandOutput { stdout, stderr })
 }
@@ -187,29 +177,27 @@ fn format_elapsed(duration: Duration) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// Lit stderr : capture de diagnostic (début et fin) et lignes de progression.
 fn spawn_line_reader<R>(
     mut reader: R,
-    maximum_bytes: usize,
     sender: SyncSender<String>,
-) -> JoinHandle<io::Result<CapturedBytes>>
+) -> JoinHandle<io::Result<HeadTailCapture>>
 where
     R: Read + Send + 'static,
 {
     const MAX_LINE_BYTES: usize = 4 * 1024;
     thread::spawn(move || {
-        let mut bytes = Vec::new();
+        let mut capture = HeadTailCapture::new(CapturePolicy::Diagnostic);
         let mut line = Vec::new();
         let mut buffer = [0_u8; 8 * 1024];
-        let mut truncated = false;
         loop {
-            let count = reader.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            let remaining = maximum_bytes.saturating_sub(bytes.len());
-            let retained = count.min(remaining);
-            bytes.extend_from_slice(&buffer[..retained]);
-            truncated |= retained < count;
+            let count = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            capture.push(&buffer[..count]);
 
             for byte in &buffer[..count] {
                 if *byte == b'\n' || *byte == b'\r' {
@@ -231,36 +219,14 @@ where
                 let _send_result = sender.try_send(message);
             }
         }
-        Ok(CapturedBytes { bytes, truncated })
-    })
-}
-
-fn spawn_reader<R>(mut reader: R, maximum_bytes: usize) -> JoinHandle<io::Result<CapturedBytes>>
-where
-    R: Read + Send + 'static,
-{
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let mut buffer = [0_u8; 8 * 1024];
-        let mut truncated = false;
-        loop {
-            let count = reader.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            let remaining = maximum_bytes.saturating_sub(bytes.len());
-            let retained = count.min(remaining);
-            bytes.extend_from_slice(&buffer[..retained]);
-            truncated |= retained < count;
-        }
-        Ok(CapturedBytes { bytes, truncated })
+        Ok(capture)
     })
 }
 
 fn join_reader(
-    reader: JoinHandle<io::Result<CapturedBytes>>,
+    reader: JoinHandle<io::Result<HeadTailCapture>>,
     operation: &'static str,
-) -> CoreResult<CapturedBytes> {
+) -> CoreResult<HeadTailCapture> {
     reader
         .join()
         .map_err(|_| external_error(operation, "thread de lecture interrompu"))?

@@ -481,10 +481,17 @@ fn append_vad_parameters(command: &mut Command, parameters: &Value) -> CoreResul
 }
 
 fn parse_version_output(output: &CommandOutput) -> CoreResult<String> {
-    let version_bytes =
-        if output.stdout.bytes.is_empty() { &output.stderr.bytes } else { &output.stdout.bytes };
-    let version =
-        String::from_utf8_lossy(version_bytes).lines().next().unwrap_or_default().trim().to_owned();
+    let version_bytes = if output.stdout.total_bytes() == 0 {
+        output.stderr.bytes()
+    } else {
+        output.stdout.bytes()
+    };
+    let version = String::from_utf8_lossy(&version_bytes)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
     if version.is_empty() {
         return Err(external_error("version", "whisper-cli n'a retourné aucune version"));
     }

@@ -28,6 +28,9 @@
 //! - Un **processus enfant** non interactif (Whisper, FFmpeg, Typst) est isolé des
 //!   signaux du terminal avec [`process::isolate`] et supervisé avec
 //!   [`process::supervise`] : Nemo décide seul de l'arrêter, groupe compris.
+//! - Un **processus enfant au premier plan** (installateur, éditeur, sous-commande
+//!   `nemo`) se lance avec [`process::foreground_child`] : il garde le terminal et
+//!   son Ctrl+C, que Nemo lui laisse ; SIGTERM lui est transmis.
 //!
 //! Le binaire appelle [`install`] une fois. Sans installation, les gardes fonctionnent
 //! mais aucun signal n'est intercepté (bibliothèques, tests).
@@ -155,6 +158,24 @@ pub trait ShutdownUi: Send + Sync {
     fn confirm_exit(&self, in_progress: &ExitRequest) -> bool;
     /// Signale une étape de l'arrêt.
     fn report(&self, notice: &ShutdownNotice);
+}
+
+/// Action interrompue par l'utilisateur (Ctrl+C), ou par une demande d'arrêt.
+/// Le binaire la traduit en code de sortie [`Interrupted::EXIT_CODE`], sans
+/// message d'erreur : ce n'est pas un échec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("interrompu")]
+pub struct Interrupted;
+
+impl Interrupted {
+    /// Code de sortie conventionnel d'une interruption par Ctrl+C.
+    pub const EXIT_CODE: i32 = Signal::Interrupt.exit_code();
+
+    /// `true` si `error` est, ou a pour cause, une interruption.
+    #[must_use]
+    pub fn is_cause_of(error: &(dyn std::error::Error + 'static)) -> bool {
+        std::iter::successors(Some(error), |error| error.source()).any(|error| error.is::<Self>())
+    }
 }
 
 /// Erreur d'installation.

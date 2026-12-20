@@ -227,6 +227,29 @@
   devient un contrôle en erreur et les autres contrôles continuent ; avec un
   `defaults.toml` illisible, ils portent sur les valeurs livrées, ce que le
   rapport précise, et l'erreur n'est affichée qu'une fois.
+- Quand FFmpeg, deep-filter, whisper-cli, le worker faster-whisper, un outil
+  d'extraction PDF (Poppler, Tesseract) ou Typst échouait après une longue
+  sortie, le message ne gardait que le début (bannière, progression) et perdait
+  la vraie erreur, écrite en dernier. Il garde désormais le début et la fin de stderr et compte
+  ce qui est omis ; l'échec enregistré dans le job aussi. Le code de sortie
+  s'affiche en clair (« a terminé avec le code 1 », et non `Some(1)`). Un
+  deep-filter bavard sur stdout ne fait plus échouer le débruitage. Une police
+  inconnue signalée par Typst après ses 32 premiers Kio de diagnostics passait
+  inaperçue (substitution silencieuse) : toute la sortie est désormais examinée.
+- Ctrl+C à une question au clavier (touches F1–F12) quittait avec le code 2 et
+  le message « sélection annulée par Ctrl+C ». Il quitte désormais avec le code
+  130, comme partout ailleurs. Un SIGTERM ou la fermeture du terminal pendant une
+  telle question laissait le terminal sans écho : son mode est rendu avant de
+  quitter.
+- Ctrl+C pendant les téléchargements lancés par l'accueil ou `nemo setup`
+  (« Lancer maintenant ») arrêtait Nemo aussitôt : la commande en cours
+  continuait après le retour de l'invite, rien n'annonçait l'interruption et
+  l'étape passait pour faite. Ctrl+C appartient désormais à la commande lancée :
+  la chaîne s'arrête sans diagnostic, « Téléchargements interrompus » s'affiche,
+  le code de sortie vaut 130 et l'accueil reprend à cette étape. Même règle pour
+  l'installateur de `nemo upgrade`, l'éditeur de `nemo transcript edit` et
+  `nemo history -- …` (Git et son pager), qui ne restent plus seuls dans le
+  terminal quand Nemo quitte.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

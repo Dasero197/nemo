@@ -4006,3 +4006,13 @@ fn commands_shown_by_the_setup_and_the_onboarding_exist() -> Result<(), Box<dyn 
     assert!(Cli::try_parse_from(["nemo", "deps", "tools", "install", "typst", "--all"]).is_err());
     Ok(())
 }
+
+#[test]
+fn an_interruption_exits_130_without_being_an_error() {
+    let interrupted = anyhow::Error::from(nemo_shutdown::Interrupted).context("téléchargements");
+    assert_eq!(
+        super::interruption_exit_code(&interrupted),
+        Some(std::process::ExitCode::from(130))
+    );
+    assert_eq!(super::interruption_exit_code(&anyhow::anyhow!("échec réel")), None);
+}

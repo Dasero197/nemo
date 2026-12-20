@@ -224,11 +224,39 @@ pub(super) fn slugify(value: &str) -> String {
     if slug.is_empty() { "cours".to_owned() } else { slug }
 }
 
+/// Borne un message d'échec avant de l'enregistrer dans un job ou un manifeste.
+/// Le milieu est omis, le début et la fin restent : un outil externe écrit sa
+/// vraie erreur en dernier.
 pub(super) fn truncate_failure_message(message: &str) -> String {
-    const MAX_CHARS: usize = 1_800;
-    if message.chars().count() <= MAX_CHARS {
+    const HEAD_CHARS: usize = 600;
+    const TAIL_CHARS: usize = 1_200;
+    let total = message.chars().count();
+    if total <= HEAD_CHARS + TAIL_CHARS {
         return message.to_owned();
     }
-    let truncated = message.chars().take(MAX_CHARS).collect::<String>();
-    format!("{truncated}… [message tronqué]")
+    let head = message.chars().take(HEAD_CHARS).collect::<String>();
+    let tail = message.chars().skip(total - TAIL_CHARS).collect::<String>();
+    let omitted = total - HEAD_CHARS - TAIL_CHARS;
+    format!("{head}\n… [{omitted} caractères omis] …\n{tail}")
+}
+
+#[cfg(test)]
+mod failure_message_tests {
+    use super::truncate_failure_message;
+
+    #[test]
+    fn a_short_failure_is_kept_whole() {
+        assert_eq!(truncate_failure_message("ffmpeg a échoué"), "ffmpeg a échoué");
+    }
+
+    #[test]
+    fn a_long_failure_keeps_its_first_and_last_lines() {
+        let message =
+            format!("ffmpeg a terminé avec le code 1 : {}\nFINAL_ERROR", "é".repeat(20_000));
+        let stored = truncate_failure_message(&message);
+        assert!(stored.starts_with("ffmpeg a terminé avec le code 1"), "{stored}");
+        assert!(stored.ends_with("FINAL_ERROR"), "{stored}");
+        assert!(stored.contains("caractères omis"), "{stored}");
+        assert!(stored.chars().count() < 1_900, "{}", stored.chars().count());
+    }
 }

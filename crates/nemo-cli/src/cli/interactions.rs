@@ -30,6 +30,27 @@ struct UnixTerminalMode {
     previous_state: String,
 }
 
+/// Mode du terminal à rendre si un signal termine Nemo pendant la lecture des
+/// touches : `process::exit` ne détruit pas le lecteur, son `Drop` ne passerait
+/// pas et le terminal resterait sans écho.
+#[cfg(unix)]
+static ACTIVE_TERMINAL_STATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+fn remember_terminal_state(state: Option<String>) -> Option<String> {
+    static RESTORE_ON_EXIT: std::sync::Once = std::sync::Once::new();
+    RESTORE_ON_EXIT.call_once(|| {
+        nemo_shutdown::on_exit(|| {
+            if let Some(state) = remember_terminal_state(None) {
+                restore_terminal_state(&state);
+            }
+        });
+    });
+    let mut active =
+        ACTIVE_TERMINAL_STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::replace(&mut *active, state)
+}
+
 #[cfg(unix)]
 impl UnixTerminalMode {
     fn try_enter() -> Result<Option<Self>> {
@@ -53,6 +74,7 @@ impl UnixTerminalMode {
             restore_terminal_state(&previous_state);
             bail!("impossible d'activer la lecture immédiate des touches du terminal");
         }
+        remember_terminal_state(Some(previous_state.clone()));
         Ok(Some(Self { previous_state }))
     }
 }
@@ -72,6 +94,7 @@ impl Drop for UnixTerminalMode {
     fn drop(&mut self) {
         // La restauration est best-effort dans Drop ; toutes les sorties normales et les erreurs
         // passent ici, sans remplacer l'erreur primaire par une erreur de nettoyage.
+        remember_terminal_state(None);
         restore_terminal_state(&self.previous_state);
     }
 }
@@ -278,9 +301,9 @@ fn prompt_function_key_choice_with_reader(
                 FunctionKeyChoiceAction::PreviousPage => break page - 1,
                 FunctionKeyChoiceAction::NextPage => break page + 1,
                 FunctionKeyChoiceAction::Cancel => return Err(SelectionCancelled.into()),
-                FunctionKeyChoiceAction::Interrupt => {
-                    bail!("sélection annulée par Ctrl+C");
-                }
+                // Ctrl+C arrive ici comme une touche (`-isig`) : il interrompt la
+                // commande comme partout ailleurs, avec le code 130.
+                FunctionKeyChoiceAction::Interrupt => return Err(nemo_shutdown::Interrupted.into()),
                 FunctionKeyChoiceAction::Wait => {}
             }
         };

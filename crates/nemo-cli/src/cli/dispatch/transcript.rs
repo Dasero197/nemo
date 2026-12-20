@@ -107,13 +107,22 @@ pub(super) fn dispatch(
                 // `OsString` peut contenir des octets non UTF-8 sur Unix ; convertir
                 // uniquement pour le message d'erreur, sans altérer l'argument passé au processus.
                 let program_display = program.to_string_lossy();
-                let status = std::process::Command::new(&program)
-                    .args(&arguments)
-                    .arg(&path)
-                    .status()
-                    .with_context(|| format!("lancement de l'éditeur {program_display}"))?;
-                if !status.success() {
-                    bail!("l'éditeur {program_display} s'est terminé avec le statut {status}");
+                let mut command = std::process::Command::new(&program);
+                command.args(&arguments).arg(&path);
+                // Au premier plan : l'éditeur garde le terminal et son Ctrl+C.
+                match nemo_shutdown::process::foreground_child(
+                    format!("éditeur {program_display}"),
+                    &mut command,
+                )
+                .with_context(|| format!("lancement de l'éditeur {program_display}"))?
+                {
+                    nemo_shutdown::process::ChildOutcome::Success => {}
+                    nemo_shutdown::process::ChildOutcome::Interrupted => {
+                        return Err(nemo_shutdown::Interrupted.into());
+                    }
+                    nemo_shutdown::process::ChildOutcome::Failed(code) => {
+                        bail!("l'éditeur {program_display} s'est terminé avec le code {code}");
+                    }
                 }
                 true
             } else if !cli.no_interactive && io::stdin().is_terminal() {

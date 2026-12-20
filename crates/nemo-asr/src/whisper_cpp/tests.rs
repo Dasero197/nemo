@@ -606,13 +606,22 @@ fn reports_process_failure_and_timeout() -> Result<(), Box<dyn std::error::Error
     fs::write(&input, b"audio")?;
     fs::write(&model, b"model")?;
     let failing = dir.path().join("failing-whisper-cli");
-    write_executable(&failing, "#!/bin/sh\necho 'model load failed' >&2\nexit 7\n")?;
+    // Une longue bannière, puis la vraie erreur en dernier : elle doit rester.
+    write_executable(
+        &failing,
+        "#!/bin/sh\nhead -c 40000 /dev/zero | tr '\\0' 'x' >&2\necho >&2\necho 'model load failed' >&2\nexit 7\n",
+    )?;
     let failing_engine =
         WhisperCliEngine::with_program(failing.into_os_string(), Duration::from_secs(1));
     let failed_output = dir.path().join("failed.json");
-    let failure =
-        failing_engine.transcribe(&input, &model, &failed_output, TranscriptionOptions::default());
-    assert!(failure.is_err());
+    let Err(failure) =
+        failing_engine.transcribe(&input, &model, &failed_output, TranscriptionOptions::default())
+    else {
+        return Err("la transcription aurait dû échouer".into());
+    };
+    let message = failure.to_string();
+    assert!(message.contains("a terminé avec le code 7"), "{message}");
+    assert!(message.trim_end().ends_with("model load failed"), "{message}");
     assert!(!failed_output.exists());
 
     let slow = dir.path().join("slow-whisper-cli");

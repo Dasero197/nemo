@@ -22,11 +22,16 @@ use crate::voice_enhancement::{
     DEEP_FILTER_SAMPLE_RATE_HZ, deep_filter_arguments, rnnoise_model_version, user_resources_root,
     verify_deep_filter, verify_rnnoise_model,
 };
+use nemo_shutdown::process::{CapturePolicy, HeadTailCapture, failure_message, spawn_capture};
 use serde_json::Value;
 use uuid::Uuid;
 
-const MAX_STDERR_BYTES: usize = 4 * 1024;
+/// Sortie que Nemo analyse (JSON de ffprobe, liste des filtres) : au-delà,
+/// le résultat est refusé plutôt que lu à moitié.
 const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+/// Fin gardée d'une sortie bavarde que Nemo n'analyse pas (deep-filter).
+const DISCARDED_STDOUT_TAIL_BYTES: usize = 8 * 1024;
+const PARSED_STDOUT: CapturePolicy = CapturePolicy::Complete { max: MAX_STDOUT_BYTES };
 
 /// Chaîne de filtres d'un préréglage. La conversion au format de sortie vient
 /// en tête : les filtres travaillent sur le signal final (16 kHz mono par
@@ -255,6 +260,7 @@ impl FfmpegAudioEngine {
                 self.probe_timeout,
                 "ffprobe",
                 "inspect",
+                PARSED_STDOUT,
                 callback,
             )?,
             None => run_command(command, self.probe_timeout, "ffprobe", "inspect")?,
@@ -383,11 +389,14 @@ impl FfmpegAudioEngine {
             .arg("-o")
             .arg(&denoised_directory)
             .arg(&source);
+        // deep-filter écrit sa progression sur stdout : son volume ne doit jamais
+        // faire échouer le débruitage.
         run_command_with_activity(
             command,
             self.normalization_timeout,
             "deep-filter",
             "denoise",
+            CapturePolicy::Discard { keep_tail: DISCARDED_STDOUT_TAIL_BYTES },
             progress,
         )?;
         // `deep-filter` écrit le fichier débruité sous le même nom dans le dossier de sortie.
@@ -853,7 +862,8 @@ fn read_version_with_activity(
 ) -> CoreResult<String> {
     let mut command = Command::new(program);
     command.arg("-version");
-    let output = run_command_with_activity(command, timeout, component, "version", progress)?;
+    let output =
+        run_command_with_activity(command, timeout, component, "version", PARSED_STDOUT, progress)?;
     parse_version_output(&output, component)
 }
 
@@ -876,11 +886,6 @@ struct CommandOutput {
     stderr: Vec<u8>,
 }
 
-struct CapturedBytes {
-    bytes: Vec<u8>,
-    truncated: bool,
-}
-
 // `ETXTBSY` peut être transitoire lorsqu'un exécutable est encore ouvert
 // en écriture au moment de son lancement. Ne réessayer que cette erreur précise.
 fn is_text_file_busy(error: &io::Error) -> bool {
@@ -901,7 +906,7 @@ fn run_command(
     component: &'static str,
     operation: &'static str,
 ) -> CoreResult<CommandOutput> {
-    run_command_observed(command, timeout, component, operation, None, None)
+    run_command_observed(command, timeout, component, operation, PARSED_STDOUT, None, None)
 }
 
 fn run_command_with_activity(
@@ -909,9 +914,10 @@ fn run_command_with_activity(
     timeout: Duration,
     component: &'static str,
     operation: &'static str,
+    stdout: CapturePolicy,
     progress: &mut ProgressCallback<'_>,
 ) -> CoreResult<CommandOutput> {
-    run_command_observed(command, timeout, component, operation, Some(progress), None)
+    run_command_observed(command, timeout, component, operation, stdout, Some(progress), None)
 }
 
 fn run_command_with_progress(
@@ -922,16 +928,28 @@ fn run_command_with_progress(
     duration_ms: u64,
     progress: &mut ProgressCallback<'_>,
 ) -> CoreResult<CommandOutput> {
-    run_command_observed(command, timeout, component, operation, Some(progress), Some(duration_ms))
+    // Le flux stdout ne porte que la progression : sa politique est sans objet.
+    run_command_observed(
+        command,
+        timeout,
+        component,
+        operation,
+        PARSED_STDOUT,
+        Some(progress),
+        Some(duration_ms),
+    )
 }
 
 /// Exécute un sous-processus en drainant ses deux flux et en relayant sa progression.
 /// Le pourcentage n'est activé que pour les outils qui fournissent un temps de sortie mesurable.
+/// stdout suit `stdout_policy` ; stderr garde son début et sa fin, pour qu'un
+/// échec cite la dernière ligne de l'outil.
 fn run_command_observed(
     mut command: Command,
     timeout: Duration,
     component: &'static str,
     operation: &'static str,
+    stdout_policy: CapturePolicy,
     mut progress: Option<&mut ProgressCallback<'_>>,
     progress_duration_ms: Option<u64>,
 ) -> CoreResult<CommandOutput> {
@@ -982,9 +1000,9 @@ fn run_command_observed(
         spawn_progress_reader(stdout, progress_sender)
     } else {
         drop(progress_sender);
-        spawn_reader(stdout, MAX_STDOUT_BYTES)
+        spawn_capture(stdout, stdout_policy)
     };
-    let stderr_reader = spawn_reader(stderr, MAX_STDERR_BYTES);
+    let stderr_reader = spawn_capture(stderr, CapturePolicy::Diagnostic);
     let started_at = Instant::now();
     let mut last_heartbeat = started_at;
     let deadline = started_at + timeout;
@@ -1070,26 +1088,18 @@ fn run_command_observed(
             format!("{program} a dépassé le délai de {timeout_description}"),
         ));
     }
-    if stdout.truncated {
+    if !status.success() {
+        return Err(external_error(
+            component,
+            operation,
+            failure_message(&program, status, &stderr),
+        ));
+    }
+    if matches!(stdout_policy, CapturePolicy::Complete { .. }) && !stdout.is_complete() {
         return Err(external_error(
             component,
             operation,
             format!("{program} a dépassé la limite de sortie stdout ({MAX_STDOUT_BYTES} octets)"),
-        ));
-    }
-    if !status.success() {
-        let stderr_text = String::from_utf8_lossy(&stderr.bytes);
-        let detail = if stderr_text.is_empty() {
-            "aucun détail stderr".to_owned()
-        } else if stderr.truncated {
-            format!("{}… [sortie stderr tronquée]", truncate(&stderr_text, MAX_STDERR_BYTES))
-        } else {
-            truncate(&stderr_text, MAX_STDERR_BYTES)
-        };
-        return Err(external_error(
-            component,
-            operation,
-            format!("{program} a terminé avec le code {:?} : {detail}", status.code()),
         ));
     }
     if let Some(callback) = progress.as_mut() {
@@ -1099,7 +1109,7 @@ fn run_command_observed(
             callback(ExecutionProgress::activity(format!("{component} terminé")));
         }
     }
-    Ok(CommandOutput { stdout: stdout.bytes, stderr: stderr.bytes })
+    Ok(CommandOutput { stdout: stdout.bytes(), stderr: stderr.bytes() })
 }
 
 fn is_ffmpeg_progress_line(line: &str) -> bool {
@@ -1134,7 +1144,7 @@ fn format_elapsed(duration: Duration) -> String {
 fn spawn_progress_reader<R>(
     mut reader: R,
     sender: SyncSender<String>,
-) -> JoinHandle<io::Result<CapturedBytes>>
+) -> JoinHandle<io::Result<HeadTailCapture>>
 where
     R: Read + Send + 'static,
 {
@@ -1167,37 +1177,15 @@ where
                 let _send_result = sender.try_send(message);
             }
         }
-        Ok(CapturedBytes { bytes: Vec::new(), truncated: false })
-    })
-}
-
-fn spawn_reader<R>(mut reader: R, maximum_bytes: usize) -> JoinHandle<io::Result<CapturedBytes>>
-where
-    R: Read + Send + 'static,
-{
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let mut buffer = [0_u8; 8 * 1024];
-        let mut truncated = false;
-        loop {
-            let count = reader.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            let remaining = maximum_bytes.saturating_sub(bytes.len());
-            let retained = count.min(remaining);
-            bytes.extend_from_slice(&buffer[..retained]);
-            truncated |= retained < count;
-        }
-        Ok(CapturedBytes { bytes, truncated })
+        Ok(HeadTailCapture::new(CapturePolicy::Discard { keep_tail: 0 }))
     })
 }
 
 fn join_reader(
-    reader: JoinHandle<io::Result<CapturedBytes>>,
+    reader: JoinHandle<io::Result<HeadTailCapture>>,
     component: &'static str,
     operation: &'static str,
-) -> CoreResult<CapturedBytes> {
+) -> CoreResult<HeadTailCapture> {
     reader
         .join()
         .map_err(|_| external_error(component, operation, "thread de lecture interrompu"))?
@@ -1212,17 +1200,6 @@ fn external_error(
     message: impl Into<String>,
 ) -> CoreError {
     CoreError::External { component, operation, message: message.into() }
-}
-
-fn truncate(value: &str, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value.trim().to_owned();
-    }
-    let mut end = max_bytes;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}… [sortie tronquée]", value[..end].trim())
 }
 
 #[cfg(all(test, unix))]
@@ -1783,6 +1760,68 @@ mod tests {
         assert!(fs::read_dir(dir.path())?.all(|entry| {
             entry.is_ok_and(|entry| !entry.file_name().to_string_lossy().ends_with(".partial.wav"))
         }));
+        Ok(())
+    }
+
+    /// Un outil bavard écrit sa vraie erreur en dernier : elle doit figurer dans
+    /// le message, avec le code de sortie lisible.
+    #[test]
+    fn a_chatty_failure_keeps_its_last_line() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("lecture.m4a");
+        let ffprobe = dir.path().join("fake-ffprobe");
+        let ffmpeg = dir.path().join("chatty-ffmpeg");
+        fs::write(&source, b"source-audio-original")?;
+        write_executable(&ffprobe, &format!("#!/bin/sh\ncat <<'JSON'\n{INPUT_PROBE}\nJSON\n"))?;
+        write_executable(
+            &ffmpeg,
+            "#!/bin/sh\necho 'ffmpeg version test' >&2\nhead -c 20480 /dev/zero | tr '\\0' 'x' >&2\necho >&2\necho FINAL_ERROR >&2\nexit 23\n",
+        )?;
+        let engine = FfmpegAudioEngine::with_programs(
+            ffmpeg.into_os_string(),
+            ffprobe.into_os_string(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        let output = dir.path().join("normalized.wav");
+        let Err(error) = engine.normalize(&source, &output, AudioNormalizationOptions::default())
+        else {
+            return Err(std::io::Error::other("la conversion aurait dû échouer").into());
+        };
+        let message = error.to_string();
+        assert!(message.contains("a terminé avec le code 23"), "{message}");
+        assert!(message.contains("ffmpeg version test"), "{message}");
+        assert!(message.contains("octets omis"), "{message}");
+        assert!(message.trim_end().ends_with("FINAL_ERROR"), "{message}");
+        Ok(())
+    }
+
+    /// deep-filter écrit sa progression sur stdout : 32 Mio ne font pas échouer
+    /// le débruitage.
+    #[test]
+    fn a_chatty_deep_filter_stdout_does_not_fail() -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{DeepFilterSettings, VoiceEnhancement};
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("cours.m4a");
+        fs::write(&source, b"source-audio-original")?;
+        let quiet = dir.path().join("quiet-deep-filter");
+        fake_deep_filter(&quiet, "deep_filter 0.5.6", &dir.path().join("deep-filter.log"), 0)?;
+        let deep_filter = dir.path().join("deep-filter");
+        write_executable(
+            &deep_filter,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" != '--version' ]; then head -c 33554432 /dev/zero; fi\nexec '{}' \"$@\"\n",
+                quiet.display()
+            ),
+        )?;
+        let (engine, _ffmpeg_log) = deep_filter_engine(dir.path(), &deep_filter)?;
+        let options = AudioNormalizationOptions {
+            voice_enhancement: Some(VoiceEnhancement::DeepFilter(DeepFilterSettings::default())),
+            ..AudioNormalizationOptions::default()
+        };
+        let output = dir.path().join("normalized.wav");
+        engine.normalize(&source, &output, options)?;
+        assert_eq!(fs::read(&output)?, b"RIFF0000WAVE");
         Ok(())
     }
 
