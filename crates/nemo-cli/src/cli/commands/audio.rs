@@ -55,6 +55,34 @@ impl From<AudioEnhancementArg> for AudioEnhancementPreset {
     }
 }
 
+/// Débruiteur vocal neuronal demandé explicitement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum VoiceEnhancementArg {
+    /// RNNoise, par le filtre arnndn de FFmpeg ; réglages dans le Transcribe Set.
+    Rnnoise,
+}
+
+impl From<VoiceEnhancementArg> for nemo_core::VoiceEnhancementMethod {
+    fn from(value: VoiceEnhancementArg) -> Self {
+        match value {
+            VoiceEnhancementArg::Rnnoise => Self::Rnnoise,
+        }
+    }
+}
+
+/// `nemo audio voice-enhancement` : ressources des débruiteurs vocaux.
+#[derive(Debug, Subcommand)]
+pub(crate) enum VoiceEnhancementCommand {
+    /// Affiche l'état des débruiteurs vocaux et de leurs modèles.
+    Status,
+    /// Installe les modèles d'un débruiteur vocal (téléchargements épinglés et vérifiés).
+    Install {
+        /// Débruiteur à installer.
+        #[arg(value_enum)]
+        method: VoiceEnhancementArg,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum AudioCommand {
     /// Liste les périphériques d'entrée audio locaux.
@@ -113,6 +141,16 @@ pub(crate) enum AudioCommand {
         /// Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes).
         #[arg(long, value_name = "SECONDS", value_parser = parse_audio_noise_sample_seconds)]
         noise_sample_seconds: Option<u64>,
+        /// Débruitage vocal neuronal, à la place de la réduction de bruit du profil ;
+        /// réglages du Transcribe Set par défaut. Jamais appliqué sans cette option.
+        #[arg(long, value_enum, value_name = "METHOD", conflicts_with = "noise_sample_seconds")]
+        voice_enhancement: Option<VoiceEnhancementArg>,
+    },
+    /// Débruiteurs vocaux neuronaux : état et installation de leurs modèles.
+    #[command(name = "voice-enhancement")]
+    VoiceEnhancement {
+        #[command(subcommand)]
+        command: VoiceEnhancementCommand,
     },
 }
 
@@ -146,6 +184,10 @@ pub(crate) struct TranscribeArgs {
     /// Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes).
     #[arg(long, value_name = "SECONDS", value_parser = parse_audio_noise_sample_seconds)]
     pub(crate) noise_sample_seconds: Option<u64>,
+    /// Débruitage vocal neuronal, à la place de la réduction de bruit du profil ;
+    /// réglages du Transcribe Set. Jamais appliqué sans cette option.
+    #[arg(long, value_enum, value_name = "METHOD", conflicts_with = "noise_sample_seconds")]
+    pub(crate) voice_enhancement: Option<VoiceEnhancementArg>,
     /// Remplace le prompt permanent du cours au lieu de le compléter.
     #[arg(long)]
     pub(crate) replace_prompt: bool,

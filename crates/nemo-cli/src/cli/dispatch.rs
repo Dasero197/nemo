@@ -232,6 +232,10 @@ pub(super) fn run() -> Result<ExitCode> {
             run_defaults_config(command, cli.json)?;
         }
         Command::Pdf { command } => run_pdf_theme_command(command, cli.json)?,
+        // Les modèles de débruitage vivent dans le magasin de ressources : aucun vault requis.
+        Command::Audio { command: AudioCommand::VoiceEnhancement { command } } => {
+            super::voice_enhancement::run(command, cli.json)?;
+        }
         // Usage et cooldowns sont communs à tous les vaults : aucun vault requis.
         Command::Ai { command: command @ (AiCommand::Usage(_) | AiCommand::Cooldowns { .. }) } => {
             ai::run_global(command, cli.json)?;

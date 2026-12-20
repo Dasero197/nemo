@@ -1,0 +1,327 @@
+//! Débruitage vocal neuronal : modèles RNNoise épinglés du magasin de ressources.
+//!
+//! RNNoise s'exécute dans FFmpeg, par le filtre `arnndn` ; seuls ses modèles
+//! (`.rnnn`, environ 300 Kio chacun) sont téléchargés. Les six modèles du dépôt
+//! `richardpl/arnndn-models` sont épinglés (commit, taille, SHA-256) et
+//! installés ensemble sous `<ressources>/audio-models/rnnoise/<commit>/`, avec
+//! le reçu du magasin. Un modèle est revérifié avant chaque usage : la
+//! vérification d'un fichier de 300 Kio reste instantanée.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use nemo_core::{CoreError, CoreResult, ExecutionProgress, ProgressCallback, RnnoiseModel};
+use nemo_deps::{
+    DepsError, ResourceKey, ResourceStore, Target,
+    integrity::{Digest, verify_file},
+    store::ReceiptSource,
+    transfer::{DownloadRequest, HttpClient},
+};
+use serde::Serialize;
+
+/// Dépôt des modèles RNNoise au format du filtre `arnndn` de FFmpeg.
+pub const RNNOISE_MODELS_REPOSITORY: &str = "richardpl/arnndn-models";
+/// Commit immuable du dépôt ; jamais une branche.
+pub const RNNOISE_MODELS_REVISION: &str = "0fda24c46d78f0207d820bb970fbe85c1971b39c";
+/// Clé des modèles RNNoise dans le magasin de ressources.
+const RNNOISE_STORE_KEY: &str = "audio-models/rnnoise";
+
+/// Provenance et licences, installées à côté des modèles.
+const RNNOISE_NOTICE: &str = "\
+Modèles RNNoise pour le filtre arnndn de FFmpeg.
+Source : https://github.com/richardpl/arnndn-models, commit 0fda24c46d78f0207d820bb970fbe85c1971b39c.
+
+std.rnnn : modèle d'origine de RNNoise, Copyright (c) Xiph.Org Foundation et
+Mozilla, licence BSD-3-Clause (https://github.com/xiph/rnnoise/blob/main/COPYING).
+
+bd.rnnn, cb.rnnn, lq.rnnn, mp.rnnn, sh.rnnn : modèles entraînés par Gregor
+Richards (https://github.com/GregorR/rnnoise-models), que leur auteur déclare
+non soumis au droit d'auteur.
+";
+
+/// Modèle épinglé : taille et empreinte SHA-256 au commit épinglé.
+struct PinnedModel {
+    model: RnnoiseModel,
+    size: u64,
+    sha256: &'static str,
+}
+
+const PINNED_MODELS: [PinnedModel; 6] = [
+    PinnedModel {
+        model: RnnoiseModel::Std,
+        size: 302_903,
+        sha256: "6b8943dc4a9b6b24425873992a44f29c0577503276456af46a8854774faeb294",
+    },
+    PinnedModel {
+        model: RnnoiseModel::Sh,
+        size: 297_646,
+        sha256: "70bb6685eb0c2a1d18e2918dca3fbfbd39317010b1802eb1b6ea73a92f3fdec0",
+    },
+    PinnedModel {
+        model: RnnoiseModel::Bd,
+        size: 299_693,
+        sha256: "ae3f7411e1e6a884f839a4a145c394408398f09854dbc1216ee02faafc98a17b",
+    },
+    PinnedModel {
+        model: RnnoiseModel::Cb,
+        size: 299_741,
+        sha256: "f1357c4e5be9dee8467bead486dfced2d75b640c26ad0b594fa7f102322371d9",
+    },
+    PinnedModel {
+        model: RnnoiseModel::Lq,
+        size: 297_041,
+        sha256: "1957528b752799fddf06270bc5469af7cf54c3badc358544ae2abed730943ff9",
+    },
+    PinnedModel {
+        model: RnnoiseModel::Mp,
+        size: 296_861,
+        sha256: "4e84a448a4baf937992aaf4d10c8258007ec5d24219b6647dfd5fb4b563ad231",
+    },
+];
+
+/// Commande qui installe les modèles RNNoise, citée par chaque erreur.
+pub const RNNOISE_INSTALL_COMMAND: &str = "nemo audio voice-enhancement install rnnoise";
+
+/// Résultat de l'installation des modèles RNNoise.
+#[derive(Debug, Clone, Serialize)]
+pub struct RnnoiseModelsReport {
+    pub repository: &'static str,
+    pub revision: &'static str,
+    pub directory: PathBuf,
+    pub models: Vec<&'static str>,
+    /// `downloaded` ou `already_installed`.
+    pub status: &'static str,
+}
+
+/// Racine du magasin de ressources de l'utilisateur.
+pub fn user_resources_root() -> CoreResult<PathBuf> {
+    nemo_config::user_resources_directory().map_err(|error| CoreError::Conflict(error.to_string()))
+}
+
+/// Dossier des modèles RNNoise épinglés. Calcul pur, sans accès disque.
+#[must_use]
+pub fn rnnoise_models_directory(resources_root: &Path) -> PathBuf {
+    resources_root.join(RNNOISE_STORE_KEY).join(RNNOISE_MODELS_REVISION)
+}
+
+fn pinned(model: RnnoiseModel) -> CoreResult<&'static PinnedModel> {
+    pinned_in(&PINNED_MODELS, model)
+}
+
+fn pinned_in(pins: &[PinnedModel], model: RnnoiseModel) -> CoreResult<&PinnedModel> {
+    pins.iter().find(|pinned| pinned.model == model).ok_or_else(|| {
+        CoreError::Conflict(format!("modèle RNNoise {} absent du catalogue", model.as_str()))
+    })
+}
+
+fn deps_error(error: DepsError) -> CoreError {
+    CoreError::External {
+        component: "nemo-deps",
+        operation: "rnnoise_models",
+        message: error.to_string(),
+    }
+}
+
+/// Vérifie qu'un chemin est un dossier réel, pas un lien symbolique.
+fn ensure_real_directory(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
+        Ok(_) => Err(format!("{} n'est pas un dossier réel", path.display())),
+        Err(error) => Err(format!("{} : {error}", path.display())),
+    }
+}
+
+fn verify_pinned(directory: &Path, pinned: &PinnedModel) -> Result<PathBuf, String> {
+    let path = directory.join(pinned.model.file_name());
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(format!("{} n'est pas un fichier régulier", path.display())),
+        Err(error) => return Err(format!("{} : {error}", path.display())),
+    }
+    let digest = Digest::sha256(pinned.sha256).map_err(|error| error.to_string())?;
+    verify_file(&path, &digest, Some(pinned.size)).map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+/// Vérifie le modèle RNNoise installé (dossier réel, fichier régulier, taille
+/// et SHA-256 épinglés) et retourne son chemin. L'erreur cite la commande
+/// d'installation.
+pub fn verify_rnnoise_model(resources_root: &Path, model: RnnoiseModel) -> CoreResult<PathBuf> {
+    verify_model_in(resources_root, &PINNED_MODELS, model)
+}
+
+fn verify_model_in(
+    resources_root: &Path,
+    pins: &[PinnedModel],
+    model: RnnoiseModel,
+) -> CoreResult<PathBuf> {
+    let pinned = pinned_in(pins, model)?;
+    let directory = rnnoise_models_directory(resources_root);
+    ensure_real_directory(&directory).and_then(|()| verify_pinned(&directory, pinned)).map_err(
+        |error| {
+            CoreError::Conflict(format!(
+                "modèle RNNoise {} absent ou invalide ({error}) ; installe-le avec \
+                 `{RNNOISE_INSTALL_COMMAND}`",
+                model.as_str()
+            ))
+        },
+    )
+}
+
+/// Modèles RNNoise installés et intègres, ou la raison de leur absence.
+pub fn verify_rnnoise_models(resources_root: &Path) -> CoreResult<PathBuf> {
+    verify_models_in(resources_root, &PINNED_MODELS)
+}
+
+fn verify_models_in(resources_root: &Path, pins: &[PinnedModel]) -> CoreResult<PathBuf> {
+    for pinned in pins {
+        verify_model_in(resources_root, pins, pinned.model)?;
+    }
+    Ok(rnnoise_models_directory(resources_root))
+}
+
+/// Vrai si le dossier des modèles existe, même incomplet ou altéré.
+#[must_use]
+pub fn rnnoise_models_present(resources_root: &Path) -> bool {
+    fs::symlink_metadata(rnnoise_models_directory(resources_root)).is_ok()
+}
+
+/// Installe les six modèles RNNoise : téléchargements épinglés et vérifiés,
+/// puis publication atomique dans le magasin. Des modèles déjà installés et
+/// intègres sont seulement revérifiés ; une installation altérée est remplacée.
+pub fn install_rnnoise_models(
+    resources_root: &Path,
+    progress: &mut ProgressCallback<'_>,
+) -> CoreResult<RnnoiseModelsReport> {
+    install_models_from(
+        resources_root,
+        &format!("https://raw.githubusercontent.com/{RNNOISE_MODELS_REPOSITORY}"),
+        &HttpClient::new().map_err(deps_error)?,
+        &PINNED_MODELS,
+        progress,
+    )
+}
+
+fn install_models_from(
+    resources_root: &Path,
+    base_url: &str,
+    http: &HttpClient,
+    pins: &[PinnedModel],
+    progress: &mut ProgressCallback<'_>,
+) -> CoreResult<RnnoiseModelsReport> {
+    let _activity = nemo_shutdown::activity("installation des modèles RNNoise");
+    if rnnoise_models_present(resources_root) && verify_models_in(resources_root, pins).is_ok() {
+        progress(ExecutionProgress::informational(
+            "Modèles RNNoise déjà installés ; intégrité confirmée",
+        ));
+        return Ok(report(resources_root, pins, "already_installed"));
+    }
+
+    fs::create_dir_all(resources_root).map_err(|error| {
+        CoreError::Persistence(format!("création de {} : {error}", resources_root.display()))
+    })?;
+    let store = ResourceStore::new(resources_root);
+    let key = ResourceKey::new(RNNOISE_STORE_KEY).map_err(deps_error)?;
+    let lock = store.lock(&key).map_err(deps_error)?;
+    let downloads = store.downloads(&lock).map_err(deps_error)?.join(RNNOISE_MODELS_REVISION);
+    fs::create_dir_all(&downloads).map_err(|error| {
+        CoreError::Persistence(format!("création de {} : {error}", downloads.display()))
+    })?;
+
+    let total: u64 = pins.iter().map(|pinned| pinned.size).sum();
+    let mut done = 0_u64;
+    let cancelled = || nemo_shutdown::token().is_requested();
+    for pinned in pins {
+        let file_name = pinned.model.file_name();
+        let destination = downloads.join(file_name);
+        if destination.exists() {
+            fs::remove_file(&destination).map_err(|error| {
+                CoreError::Persistence(format!("retrait de {} : {error}", destination.display()))
+            })?;
+        }
+        let url = format!("{base_url}/{RNNOISE_MODELS_REVISION}/{file_name}");
+        let digest = Digest::sha256(pinned.sha256).map_err(deps_error)?;
+        let request = DownloadRequest {
+            url: &url,
+            destination: &destination,
+            digest: &digest,
+            size: Some(pinned.size),
+            max_size: pinned.size,
+            accept: None,
+        };
+        let mut report_transfer = |transfer: nemo_deps::transfer::TransferProgress| {
+            let received = done.saturating_add(transfer.received);
+            let percent = received.saturating_mul(100) / total.max(1);
+            progress(ExecutionProgress::percentage(
+                u8::try_from(percent.min(100)).unwrap_or(100),
+                format!("Téléchargement du modèle RNNoise {file_name}"),
+            ));
+        };
+        http.download(&request, &mut report_transfer, &cancelled).map_err(deps_error)?;
+        done = done.saturating_add(pinned.size);
+    }
+
+    // Publication atomique : la fin de l'installation n'est pas coupée.
+    let _publishing = nemo_shutdown::protect("installation des modèles RNNoise");
+    let staging = store.staging(&lock).map_err(deps_error)?;
+    for pinned in pins {
+        let file_name = pinned.model.file_name();
+        let staged = staging.path().join(file_name);
+        fs::rename(downloads.join(file_name), &staged).map_err(|error| {
+            CoreError::Persistence(format!("préparation de {file_name} : {error}"))
+        })?;
+        verify_pinned(staging.path(), pinned).map_err(CoreError::Conflict)?;
+    }
+    fs::write(staging.path().join("NOTICE.txt"), RNNOISE_NOTICE).map_err(|error| {
+        CoreError::Persistence(format!("écriture de la notice RNNoise : {error}"))
+    })?;
+    let target =
+        Target::current().map_or_else(|_| "unknown".to_owned(), |target| target.to_string());
+    let source = ReceiptSource {
+        kind: "download".to_owned(),
+        location: format!(
+            "https://github.com/{RNNOISE_MODELS_REPOSITORY}@{RNNOISE_MODELS_REVISION}"
+        ),
+        digest: None,
+    };
+    store.publish(&lock, staging, RNNOISE_MODELS_REVISION, &target, source, None).map_err(
+        |error| CoreError::Persistence(format!("publication des modèles RNNoise : {error}")),
+    )?;
+    store.prune(&lock).map_err(deps_error)?;
+    let _ = fs::remove_dir_all(&downloads);
+
+    verify_models_in(resources_root, pins)?;
+    progress(ExecutionProgress::informational(
+        "Modèles RNNoise téléchargés, empreintes vérifiées et installés",
+    ));
+    Ok(report(resources_root, pins, "downloaded"))
+}
+
+fn report(
+    resources_root: &Path,
+    pins: &[PinnedModel],
+    status: &'static str,
+) -> RnnoiseModelsReport {
+    RnnoiseModelsReport {
+        repository: RNNOISE_MODELS_REPOSITORY,
+        revision: RNNOISE_MODELS_REVISION,
+        directory: rnnoise_models_directory(resources_root),
+        models: pins.iter().map(|pinned| pinned.model.as_str()).collect(),
+        status,
+    }
+}
+
+/// Version affichée et consignée d'un modèle RNNoise : dépôt, commit et empreinte.
+#[must_use]
+pub fn rnnoise_model_version(model: RnnoiseModel) -> String {
+    let sha256 = pinned(model).map_or("", |pinned| pinned.sha256);
+    format!(
+        "{RNNOISE_MODELS_REPOSITORY}@{RNNOISE_MODELS_REVISION} {} sha256:{sha256}",
+        model.file_name()
+    )
+}
+
+#[cfg(test)]
+mod tests;

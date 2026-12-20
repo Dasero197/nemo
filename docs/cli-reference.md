@@ -169,12 +169,13 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 - `nemo audio show <audio-id> [--session <référence>] [--course <référence>] [--year <référence>]` affiche leurs métadonnées techniques et leur état inspectable.
 - `nemo ingest add <fichier.pdf> --session <séance> --pages 3 --pages 7-9` (ou `--pages 1-5,12`) importe le PDF en entier mais ne retient pour la séance que ces pages : digest, compaction et questions de la séance ne lisent qu'elles, et l'extraction ne traite et ne passe à l'OCR que l'union des pages retenues par les séances liées. Les bornes sont vérifiées à l'import (`pdfinfo`) : une page hors du document est refusée et rien n'est importé. Sans `--pages`, la séance utilise tout le document. `--pages` est répétable, exige une séance et ne s'applique qu'aux PDF. `nemo doc link <ressource> --session <séance> --pages …` fixe ou change la portion d'un lien (un même PDF peut servir des pages différentes à plusieurs séances) ; `--pages all` rend le document entier ; sans `--pages`, un lien existant garde sa portion. `nemo doc list` affiche la portion de chaque séance.
 - `nemo ingest add <fichier> [--noise-sample-seconds 5|10|15|20]` et `nemo ingest record [--noise-sample-seconds 5|10|15|20]` associent facultativement un préambule de bruit conservé dans le fichier ; en interactif, Nemo demande si le préambule est présent.
-- `nemo audio normalize <ressource> --enhance minimal|speech|lecture-room [--noise-sample-seconds <secondes>] [--open]` produit une dérivation indépendante de l'original. Les alias `passthrough` et `broadcast` restent acceptés.
+- `nemo audio normalize <ressource> --enhance minimal|speech|lecture-room [--noise-sample-seconds <secondes>] [--voice-enhancement rnnoise] [--open]` produit une dérivation indépendante de l'original. Les alias `passthrough` et `broadcast` restent acceptés.
+- `nemo audio voice-enhancement status` indique si les modèles de chaque débruiteur vocal sont installés et intacts ; `nemo audio voice-enhancement install rnnoise` télécharge les six modèles RNNoise épinglés (SHA-256 vérifiés) dans le magasin de ressources. Aucune de ces commandes n'ouvre le vault.
 - `nemo audio play <ressource> [--normalized]` ouvre l'original ou la dernière dérivation normalisée.
 
 ## Transcriptions
 
-- `nemo transcribe <ressource> [--language <code>] [--prompt <texte>] [--lexicon <fichier>] [--replace-prompt] [--replace-lexicon] [--enhance minimal|speech|lecture-room]` utilise le profil du cours propriétaire puis les options explicites de l'exécution. En mode interactif, l'audio est préparé et présenté à l'écoute avant le lancement de Whisper.
+- `nemo transcribe <ressource> [--language <code>] [--prompt <texte>] [--lexicon <fichier>] [--replace-prompt] [--replace-lexicon] [--enhance minimal|speech|lecture-room] [--voice-enhancement rnnoise]` utilise le profil du cours propriétaire puis les options explicites de l'exécution. En mode interactif, l'audio est préparé et présenté à l'écoute avant le lancement de Whisper.
 - `nemo transcript recover <job>` crée une récupération locale depuis le JSON brut d'un job Whisper échoué/interrompu, sans relancer l'inférence. Le job historique et le JSON brut restent intacts.
 - `nemo transcript show <ressource>` affiche la transcription la plus récente.
 - `nemo transcript edit <ressource>` prépare/ouvre un document de travail persistant ; enregistrer ou fermer un éditeur ne valide jamais. `path` affiche son chemin, `validate` approuve explicitement une nouvelle révision et `reconcile` réévalue la quarantaine sans valider le transcript principal.
@@ -1863,12 +1864,13 @@ Inspecte et prépare les ressources audio locales
 Usage: nemo audio [OPTIONS] <COMMAND>
 
 Commands:
-  devices    Liste les périphériques d'entrée audio locaux
-  list       Liste les ressources audio persistées
-  show       Affiche les métadonnées et l'état de traitement d'une ressource audio
-  inspect    Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées
-  play       Ouvre l'original ou la dernière dérivation normalisée dans l'application système
-  normalize  Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original
+  devices            Liste les périphériques d'entrée audio locaux
+  list               Liste les ressources audio persistées
+  show               Affiche les métadonnées et l'état de traitement d'une ressource audio
+  inspect            Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées
+  play               Ouvre l'original ou la dernière dérivation normalisée dans l'application système
+  normalize          Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original
+  voice-enhancement  Débruiteurs vocaux neuronaux : état et installation de leurs modèles
 ```
 
 ## `nemo audio devices`
@@ -1947,6 +1949,38 @@ Options:
       --enhance <ENHANCE>               Chaîne déterministe appliquée avant la conversion mono 16 kHz [default: speech] [possible values: minimal, speech, lecture-room]
       --open                            Ouvre la dérivation produite avec l'application système
       --noise-sample-seconds <SECONDS>  Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes)
+      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil ; réglages du Transcribe Set par défaut. Jamais appliqué sans cette option [possible values: rnnoise]
+```
+
+## `nemo audio voice-enhancement`
+
+```text
+Débruiteurs vocaux neuronaux : état et installation de leurs modèles
+
+Usage: nemo audio voice-enhancement [OPTIONS] <COMMAND>
+
+Commands:
+  status   Affiche l'état des débruiteurs vocaux et de leurs modèles
+  install  Installe les modèles d'un débruiteur vocal (téléchargements épinglés et vérifiés)
+```
+
+## `nemo audio voice-enhancement status`
+
+```text
+Affiche l'état des débruiteurs vocaux et de leurs modèles
+
+Usage: nemo audio voice-enhancement status [OPTIONS]
+```
+
+## `nemo audio voice-enhancement install`
+
+```text
+Installe les modèles d'un débruiteur vocal (téléchargements épinglés et vérifiés)
+
+Usage: nemo audio voice-enhancement install [OPTIONS] <METHOD>
+
+Arguments:
+  <METHOD>  Débruiteur à installer [possible values: rnnoise]
 ```
 
 ## `nemo transcribe`
@@ -1968,6 +2002,7 @@ Options:
       --lexicon <LEXICON>               Fichier UTF-8 contenant un terme du lexique par ligne
       --enhance <ENHANCE>               Profil audio préparé avant l'ASR ; par défaut speech [default: speech] [possible values: minimal, speech, lecture-room]
       --noise-sample-seconds <SECONDS>  Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes)
+      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil ; réglages du Transcribe Set. Jamais appliqué sans cette option [possible values: rnnoise]
       --replace-prompt                  Remplace le prompt permanent du cours au lieu de le compléter
       --replace-lexicon                 Remplace le lexique permanent du cours au lieu de le compléter
       --recompute                       Retranscrit même si une transcription réussie existe déjà (en attente de validation ou approuvée) ; sans cette option, Nemo demande confirmation en terminal et refuse sinon

@@ -4,7 +4,7 @@ use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::mpsc::{self, SyncSender},
     thread::{self, JoinHandle},
@@ -14,8 +14,10 @@ use std::{
 use nemo_core::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,
     AudioNormalizationResult, AudioStreamInfo, AudioToolchainVersion, CoreError, CoreResult,
-    ExecutionProgress, ProgressCallback,
+    ExecutionProgress, ProgressCallback, RnnoiseSettings, VoiceEnhancement, VoiceEnhancementTool,
 };
+
+use crate::voice_enhancement::{rnnoise_model_version, user_resources_root, verify_rnnoise_model};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -30,28 +32,51 @@ const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 /// son spectrogramme, et une normalisation dynamique remonte le bruit et les
 /// voix lointaines dans les pauses, ce qui favorise les hallucinations. Le
 /// limiteur final évite seulement l'écrêtage.
+///
+/// RNNoise, demandé explicitement, remplace la réduction de bruit `afftdn` du
+/// préréglage. Il travaille à 48 kHz : le signal y est converti avant le
+/// débruitage, puis ramené à la fréquence de sortie. Le modèle est désigné par
+/// son seul nom de fichier ; FFmpeg s'exécute dans le dossier des modèles, ce
+/// qui évite d'échapper un chemin dans le graphe de filtres.
 fn enhancement_filter_chain(
     preset: AudioEnhancementPreset,
     noise_sample_duration_ms: Option<u64>,
     sample_rate_hz: u32,
     channels: u16,
+    rnnoise: Option<RnnoiseSettings>,
 ) -> Option<String> {
+    let conversion_to = |rate: u32| {
+        if channels == 1 {
+            format!("aresample={rate},aformat=sample_fmts=fltp:channel_layouts=mono")
+        } else {
+            format!("aresample={rate}")
+        }
+    };
+    // La parole utile à l'ASR s'arrête sous 8 kHz ; le passe-bas reste sous la
+    // fréquence de Nyquist quelle que soit la fréquence de sortie.
+    let lowpass_hz = 7_600.min(sample_rate_hz.saturating_mul(19) / 40);
+    let band = format!("highpass=f=100:p=2,lowpass=f={lowpass_hz}:p=2");
+    const LIMITER: &str = "alimiter=limit=0.95:level=false";
+    if let Some(settings) = rnnoise {
+        let denoise = format!(
+            "{},arnndn=m={}:mix={:.2},aresample={sample_rate_hz}",
+            conversion_to(48_000),
+            settings.model.file_name(),
+            f64::from(settings.mix_percent) / 100.0
+        );
+        return Some(match preset {
+            AudioEnhancementPreset::Minimal => denoise,
+            AudioEnhancementPreset::Speech | AudioEnhancementPreset::LectureRoom => {
+                format!("{denoise},{band},{LIMITER}")
+            }
+        });
+    }
     let noise_reduction = match preset {
         AudioEnhancementPreset::Minimal => return None,
         AudioEnhancementPreset::Speech => "afftdn=nr=10:nf=-50:tn=1",
         AudioEnhancementPreset::LectureRoom => "afftdn=nr=14:nf=-45:tn=1",
     };
-    let conversion = if channels == 1 {
-        format!("aresample={sample_rate_hz},aformat=sample_fmts=fltp:channel_layouts=mono")
-    } else {
-        format!("aresample={sample_rate_hz}")
-    };
-    // La parole utile à l'ASR s'arrête sous 8 kHz ; le passe-bas reste sous la
-    // fréquence de Nyquist quelle que soit la fréquence de sortie.
-    let lowpass_hz = 7_600.min(sample_rate_hz.saturating_mul(19) / 40);
-    let chain = format!(
-        "{conversion},highpass=f=100:p=2,lowpass=f={lowpass_hz}:p=2,{noise_reduction},alimiter=limit=0.95:level=false"
-    );
+    let chain = format!("{},{band},{noise_reduction},{LIMITER}", conversion_to(sample_rate_hz));
     let Some(duration_ms) = noise_sample_duration_ms else {
         return Some(chain);
     };
@@ -68,6 +93,9 @@ pub struct FfmpegAudioEngine {
     ffprobe_program: OsString,
     probe_timeout: Duration,
     normalization_timeout: Duration,
+    /// Magasin de ressources des modèles de débruitage vocal ; absent, celui
+    /// de l'utilisateur.
+    resources_root: Option<PathBuf>,
 }
 
 impl Default for FfmpegAudioEngine {
@@ -79,6 +107,7 @@ impl Default for FfmpegAudioEngine {
             normalization_timeout: Duration::from_secs(
                 nemo_config::defaults().audio.normalization_timeout_seconds,
             ),
+            resources_root: None,
         }
     }
 }
@@ -103,7 +132,32 @@ impl FfmpegAudioEngine {
             ffprobe_program: ffprobe_program.into(),
             probe_timeout,
             normalization_timeout,
+            resources_root: None,
         }
+    }
+
+    /// Lit les modèles de débruitage vocal dans ce magasin de ressources.
+    #[must_use]
+    pub fn with_resources_root(mut self, resources_root: impl Into<PathBuf>) -> Self {
+        self.resources_root = Some(resources_root.into());
+        self
+    }
+
+    fn resources_root(&self) -> CoreResult<PathBuf> {
+        match &self.resources_root {
+            Some(root) => Ok(root.clone()),
+            None => user_resources_root(),
+        }
+    }
+
+    /// Vrai si FFmpeg fournit ce filtre (`ffmpeg -filters`).
+    fn has_filter(&self, name: &str) -> CoreResult<bool> {
+        let mut command = Command::new(&self.ffmpeg_program);
+        command.arg("-hide_banner").arg("-filters");
+        let output = run_command(command, self.probe_timeout, "ffmpeg", "list_filters")?;
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(name)))
     }
 
     fn inspect_with_probe(&self, input: &Path) -> CoreResult<AudioInspection> {
@@ -155,7 +209,30 @@ impl FfmpegAudioEngine {
         input_duration_ms: u64,
         progress: &mut ProgressCallback<'_>,
     ) -> CoreResult<()> {
+        let rnnoise = options.voice_enhancement.and_then(VoiceEnhancement::rnnoise);
         let mut command = Command::new(&self.ffmpeg_program);
+        let (input, temporary_output) = match rnnoise {
+            Some(settings) => {
+                // FFmpeg lit le modèle par son nom dans son dossier courant :
+                // les chemins de l'audio deviennent absolus.
+                let model = verify_rnnoise_model(&self.resources_root()?, settings.model)?;
+                let directory = model.parent().ok_or_else(|| {
+                    external_error("ffmpeg", "rnnoise", "dossier du modèle RNNoise introuvable")
+                })?;
+                command.current_dir(directory);
+                let absolute = |path: &Path| {
+                    std::path::absolute(path).map_err(|error| {
+                        external_error(
+                            "ffmpeg",
+                            "rnnoise",
+                            format!("chemin absolu de {} : {error}", path.display()),
+                        )
+                    })
+                };
+                (absolute(input)?, absolute(temporary_output)?)
+            }
+            None => (input.to_path_buf(), temporary_output.to_path_buf()),
+        };
         command
             .arg("-nostdin")
             .arg("-hide_banner")
@@ -168,7 +245,7 @@ impl FfmpegAudioEngine {
             .arg("-protocol_whitelist")
             .arg("file,pipe")
             .arg("-i")
-            .arg(input)
+            .arg(&input)
             .arg("-map")
             .arg("0:a:0")
             .arg("-vn")
@@ -187,12 +264,17 @@ impl FfmpegAudioEngine {
             options.noise_sample_duration_ms,
             options.sample_rate_hz,
             options.channels,
+            rnnoise,
         ) {
             command.arg("-af").arg(filter_chain);
         }
-        command.arg("-f").arg("wav").arg(temporary_output);
+        command.arg("-f").arg("wav").arg(&temporary_output);
 
-        progress(ExecutionProgress::activity("Démarrage de la normalisation FFmpeg"));
+        progress(ExecutionProgress::activity(if rnnoise.is_some() {
+            "Démarrage de la normalisation FFmpeg avec débruitage RNNoise"
+        } else {
+            "Démarrage de la normalisation FFmpeg"
+        }));
         let _output = run_command_with_progress(
             command,
             self.normalization_timeout,
@@ -257,6 +339,33 @@ impl AudioEngine for FfmpegAudioEngine {
     ) -> CoreResult<AudioNormalizationResult> {
         let mut no_progress = |_event: ExecutionProgress| {};
         self.normalize_with_progress(input, output, options, &mut no_progress)
+    }
+
+    fn check_voice_enhancement(
+        &self,
+        enhancement: VoiceEnhancement,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<VoiceEnhancementTool> {
+        match enhancement.validate()? {
+            VoiceEnhancement::Rnnoise(settings) => {
+                progress(ExecutionProgress::activity("Vérification du filtre RNNoise de FFmpeg"));
+                if !self.has_filter("arnndn")? {
+                    return Err(external_error(
+                        "ffmpeg",
+                        "rnnoise",
+                        "ce FFmpeg n'a pas le filtre arnndn (RNNoise) ; installe un FFmpeg 4.3 \
+                         ou plus récent compilé avec ses filtres standard",
+                    ));
+                }
+                progress(ExecutionProgress::activity("Vérification du modèle RNNoise"));
+                verify_rnnoise_model(&self.resources_root()?, settings.model)?;
+                progress(ExecutionProgress::activity("Débruitage RNNoise prêt"));
+                Ok(VoiceEnhancementTool {
+                    name: "rnnoise (ffmpeg arnndn)".to_owned(),
+                    version: rnnoise_model_version(settings.model),
+                })
+            }
+        }
     }
 
     fn normalize_with_progress(
@@ -985,7 +1094,7 @@ mod tests {
     #[test]
     fn enhancement_presets_have_distinct_safe_filter_chains() {
         use AudioEnhancementPreset::{LectureRoom, Minimal, Speech};
-        let chain = |preset| super::enhancement_filter_chain(preset, None, 16_000, 1);
+        let chain = |preset| super::enhancement_filter_chain(preset, None, 16_000, 1, None);
         assert_eq!(chain(Minimal), None);
         for preset in [Speech, LectureRoom] {
             let filters = chain(preset).unwrap_or_default();
@@ -1005,9 +1114,86 @@ mod tests {
     }
 
     #[test]
+    fn rnnoise_replaces_afftdn_at_48_khz_and_keeps_the_band_of_the_preset() {
+        use nemo_core::{RnnoiseModel, RnnoiseSettings};
+        let rnnoise = Some(RnnoiseSettings { model: RnnoiseModel::Sh, mix_percent: 50 });
+        let chain = |preset| super::enhancement_filter_chain(preset, None, 16_000, 1, rnnoise);
+        let denoise = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,\
+                       arnndn=m=sh.rnnn:mix=0.50,aresample=16000";
+        for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
+            assert_eq!(
+                chain(preset).as_deref(),
+                Some(
+                    format!(
+                        "{denoise},highpass=f=100:p=2,lowpass=f=7600:p=2,\
+                         alimiter=limit=0.95:level=false"
+                    )
+                    .as_str()
+                )
+            );
+        }
+        // Sans préréglage, seule la conversion encadre le débruitage.
+        assert_eq!(chain(AudioEnhancementPreset::Minimal).as_deref(), Some(denoise));
+        let full = super::enhancement_filter_chain(
+            AudioEnhancementPreset::Speech,
+            None,
+            16_000,
+            1,
+            Some(RnnoiseSettings { model: RnnoiseModel::Std, mix_percent: 100 }),
+        )
+        .unwrap_or_default();
+        assert!(full.contains("arnndn=m=std.rnnn:mix=1.00"));
+        assert!(!full.contains("afftdn"));
+    }
+
+    #[test]
+    fn voice_enhancement_check_requires_the_arnndn_filter_then_the_model()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{RnnoiseSettings, VoiceEnhancement};
+        let dir = tempfile::tempdir()?;
+        let enhancement = VoiceEnhancement::Rnnoise(RnnoiseSettings::default());
+        let engine = |ffmpeg: &Path| {
+            FfmpegAudioEngine::with_programs(
+                ffmpeg.as_os_str(),
+                ffmpeg.as_os_str(),
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+            )
+            .with_resources_root(dir.path().join("resources"))
+        };
+        let mut no_progress = |_event: nemo_core::ExecutionProgress| {};
+
+        let without_filter = dir.path().join("ffmpeg-sans-arnndn");
+        write_executable(
+            &without_filter,
+            "#!/bin/sh\necho ' TS afftdn            A->A       Denoise audio samples using FFT.'\n",
+        )?;
+        let error = engine(&without_filter)
+            .check_voice_enhancement(enhancement, &mut no_progress)
+            .err()
+            .ok_or("un FFmpeg sans arnndn doit être refusé")?;
+        assert!(error.to_string().contains("arnndn"));
+
+        let with_filter = dir.path().join("ffmpeg-avec-arnndn");
+        write_executable(
+            &with_filter,
+            "#!/bin/sh\necho ' TS arnndn            A->A       Reduce noise from speech using Recurrent Neural Networks.'\n",
+        )?;
+        let error = engine(&with_filter)
+            .check_voice_enhancement(enhancement, &mut no_progress)
+            .err()
+            .ok_or("un modèle RNNoise absent doit être refusé")?;
+        assert!(
+            error.to_string().contains(crate::voice_enhancement::RNNOISE_INSTALL_COMMAND),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn the_lowpass_stays_below_nyquist_for_any_output_rate() {
         let filters =
-            super::enhancement_filter_chain(AudioEnhancementPreset::Speech, None, 8_000, 2)
+            super::enhancement_filter_chain(AudioEnhancementPreset::Speech, None, 8_000, 2, None)
                 .unwrap_or_default();
         assert!(filters.starts_with("aresample=8000,highpass"));
         assert!(filters.contains("lowpass=f=3800:"));
@@ -1021,12 +1207,13 @@ mod tests {
         // mesure du bruit n'est pas oubliée par le profil Lecture Room.
         for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
             for duration_ms in [5_000_u64, 10_000, 15_000, 20_000] {
-                let filters = super::enhancement_filter_chain(preset, Some(duration_ms), 16_000, 1)
-                    .ok_or_else(|| {
-                        std::io::Error::other(
-                            "un profil avec amélioration doit produire une chaîne de filtres",
-                        )
-                    })?;
+                let filters =
+                    super::enhancement_filter_chain(preset, Some(duration_ms), 16_000, 1, None)
+                        .ok_or_else(|| {
+                            std::io::Error::other(
+                                "un profil avec amélioration doit produire une chaîne de filtres",
+                            )
+                        })?;
                 let expected_stop =
                     format!("asendcmd={:.3} afftdn sn stop", duration_ms as f64 / 1_000.0);
 
@@ -1046,7 +1233,8 @@ mod tests {
                 AudioEnhancementPreset::Minimal,
                 Some(10_000),
                 16_000,
-                1
+                1,
+                None
             ),
             None
         );
@@ -1054,8 +1242,8 @@ mod tests {
         // Sans échantillon, les profils restent utilisables avec leur chaîne
         // statique et ne doivent pas tenter d'apprendre un profil inexistant.
         for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
-            let filters =
-                super::enhancement_filter_chain(preset, None, 16_000, 1).ok_or_else(|| {
+            let filters = super::enhancement_filter_chain(preset, None, 16_000, 1, None)
+                .ok_or_else(|| {
                     std::io::Error::other(
                         "un profil avec amélioration doit produire une chaîne de filtres",
                     )
