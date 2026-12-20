@@ -1,0 +1,230 @@
+//! Questions posées au clavier.
+//!
+//! Une valeur saisie passe par [`ask`] avec sa règle de validation. Une saisie
+//! refusée ([`Refusal::Invalid`]) est expliquée et la question reposée : elle
+//! n'est jamais enregistrée et ne fait pas échouer la commande. Il n'y a pas de
+//! limite d'essais, car une limite ramènerait l'échec. Seule une erreur qui ne
+//! dépend pas de la saisie (fin de l'entrée, Ctrl+C, disque) arrête la
+//! commande.
+//!
+//! [`Prompter`] sépare la question du terminal : [`Terminal`] lit le clavier,
+//! les tests rejouent un script.
+
+use anyhow::{Context, Result};
+
+/// Le clavier, vu par une question.
+pub(crate) trait Prompter {
+    /// Affiche l'invite et lit une ligne, sans ses espaces de bord. La fin de
+    /// l'entrée est une erreur.
+    fn line(&mut self, prompt: &str) -> Result<String>;
+    /// Lit une ligne sans l'afficher (clé, phrase secrète).
+    fn masked(&mut self, prompt: &str) -> Result<String>;
+    /// Explique pourquoi une saisie est refusée.
+    fn notice(&mut self, text: &str) -> Result<()>;
+}
+
+/// Le terminal de l'utilisateur.
+pub(crate) struct Terminal;
+
+impl Prompter for Terminal {
+    fn line(&mut self, prompt: &str) -> Result<String> {
+        super::interactions::prompt_line(prompt)
+    }
+
+    fn masked(&mut self, prompt: &str) -> Result<String> {
+        let _waiting = nemo_notify::awaiting_input(prompt);
+        rpassword::prompt_password(prompt).context("lecture masquée impossible")
+    }
+
+    fn notice(&mut self, text: &str) -> Result<()> {
+        crate::nemo_eprintln!("{text}");
+        Ok(())
+    }
+}
+
+/// Ce que signifie une ligne vide.
+enum Empty<'a> {
+    /// La valeur proposée, affichée entre crochets.
+    Default(&'a str),
+    /// Rien : la question est reposée.
+    Required,
+    /// Une réponse comme une autre, que la validation interprète.
+    Allowed,
+}
+
+/// Une question et le sens d'une ligne vide.
+pub(crate) struct Question<'a> {
+    label: &'a str,
+    empty: Empty<'a>,
+}
+
+impl<'a> Question<'a> {
+    /// Une ligne vide est refusée.
+    pub(crate) fn required(label: &'a str) -> Self {
+        Self { label, empty: Empty::Required }
+    }
+
+    /// Une ligne vide choisit `default`.
+    pub(crate) fn with_default(label: &'a str, default: &'a str) -> Self {
+        Self { label, empty: Empty::Default(default) }
+    }
+
+    /// Une ligne vide est transmise telle quelle à la validation.
+    pub(crate) fn optional(label: &'a str) -> Self {
+        Self { label, empty: Empty::Allowed }
+    }
+
+    fn prompt(&self) -> String {
+        match self.empty {
+            Empty::Default(default) => format!("{} [{default}] > ", self.label),
+            Empty::Required | Empty::Allowed => format!("{} > ", self.label),
+        }
+    }
+}
+
+/// Pourquoi une validation n'aboutit pas.
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    /// L'utilisateur peut corriger : la raison s'affiche, la question revient.
+    Invalid(String),
+    /// Échec indépendant de la saisie : la commande s'arrête.
+    Abort(anyhow::Error),
+}
+
+impl Refusal {
+    pub(crate) fn invalid(reason: impl std::fmt::Display) -> Self {
+        Self::Invalid(reason.to_string())
+    }
+}
+
+impl From<anyhow::Error> for Refusal {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Abort(error)
+    }
+}
+
+/// Validation qui accepte toute saisie : la valeur n'a pas d'autre règle que
+/// celle de la question (obligatoire, valeur proposée).
+pub(crate) fn as_typed(value: &str) -> Result<String, Refusal> {
+    Ok(value.to_owned())
+}
+
+/// Pose `question` jusqu'à ce que `validate` accepte la réponse.
+pub(crate) fn ask<T>(
+    ui: &mut dyn Prompter,
+    question: Question<'_>,
+    mut validate: impl FnMut(&str) -> Result<T, Refusal>,
+) -> Result<T> {
+    let prompt = question.prompt();
+    loop {
+        let typed = ui.line(&prompt)?;
+        let answer = match (&question.empty, typed.is_empty()) {
+            (Empty::Default(default), true) => (*default).to_owned(),
+            (Empty::Required, true) => {
+                ui.notice("Cette valeur est obligatoire.")?;
+                continue;
+            }
+            _ => typed,
+        };
+        match validate(&answer) {
+            Ok(value) => return Ok(value),
+            Err(Refusal::Invalid(reason)) => {
+                ui.notice(&format!("{reason} ; corrige ou Ctrl+C pour arrêter."))?;
+            }
+            Err(Refusal::Abort(error)) => return Err(error),
+        }
+    }
+}
+
+/// Clavier rejoué pour les tests : les réponses viennent d'un texte, l'écran
+/// est un tampon.
+#[cfg(test)]
+pub(crate) struct Script<R, W> {
+    pub(crate) input: R,
+    pub(crate) output: W,
+}
+
+#[cfg(test)]
+impl<'a> Script<std::io::Cursor<&'a [u8]>, Vec<u8>> {
+    /// Une réponse par ligne.
+    pub(crate) fn new(answers: &'a str) -> Self {
+        Self { input: std::io::Cursor::new(answers.as_bytes()), output: Vec::new() }
+    }
+
+    /// Tout ce qui a été affiché.
+    pub(crate) fn shown(&self) -> String {
+        String::from_utf8_lossy(&self.output).into_owned()
+    }
+}
+
+#[cfg(test)]
+impl<R: std::io::BufRead, W: std::io::Write> Prompter for Script<R, W> {
+    fn line(&mut self, prompt: &str) -> Result<String> {
+        super::interactions::prompt_line_from(&mut self.input, &mut self.output, prompt)
+    }
+
+    fn masked(&mut self, prompt: &str) -> Result<String> {
+        self.line(prompt)
+    }
+
+    fn notice(&mut self, text: &str) -> Result<()> {
+        super::output::render_paragraph_to(&mut self.output, text, true, false)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn even(value: &str) -> Result<u32, Refusal> {
+        match value.parse::<u32>() {
+            Ok(number) if number % 2 == 0 => Ok(number),
+            Ok(_) => Err(Refusal::invalid("nombre impair")),
+            Err(_) => Err(Refusal::invalid("pas un nombre")),
+        }
+    }
+
+    #[test]
+    fn a_refused_answer_is_explained_and_asked_again() -> Result<()> {
+        let mut script = Script::new("x\n3\n4\n");
+        assert_eq!(ask(&mut script, Question::required("Nombre pair"), even)?, 4);
+        let shown = script.shown();
+        assert!(shown.contains("pas un nombre ; corrige ou Ctrl+C pour arrêter."), "{shown}");
+        assert!(shown.contains("nombre impair ; corrige"), "{shown}");
+        assert_eq!(shown.matches("Nombre pair > ").count(), 3, "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_line_follows_the_question() -> Result<()> {
+        let mut script = Script::new("\n6\n");
+        assert_eq!(ask(&mut script, Question::required("Nombre"), even)?, 6);
+        assert!(script.shown().contains("Cette valeur est obligatoire."));
+
+        let mut script = Script::new("\n");
+        assert_eq!(ask(&mut script, Question::with_default("Nombre", "8"), even)?, 8);
+        assert!(script.shown().contains("Nombre [8] > "));
+
+        let mut script = Script::new("\n");
+        let answer = ask(&mut script, Question::optional("Nombre"), |value| {
+            if value.is_empty() { Ok(None) } else { even(value).map(Some) }
+        })?;
+        assert_eq!(answer, None);
+        Ok(())
+    }
+
+    #[test]
+    fn an_abort_or_the_end_of_input_stops_the_question() {
+        let mut script = Script::new("1\n");
+        let error = ask(&mut script, Question::required("Nombre"), |_| -> Result<(), Refusal> {
+            Err(anyhow::anyhow!("disque plein").into())
+        })
+        .err()
+        .map(|error| error.to_string());
+        assert_eq!(error.as_deref(), Some("disque plein"));
+
+        let mut script = Script::new("3\n");
+        assert!(ask(&mut script, Question::required("Nombre"), even).is_err());
+    }
+}

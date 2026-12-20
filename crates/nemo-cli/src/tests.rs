@@ -1027,11 +1027,10 @@ fn setup_interactive_gemini_prompt_distinguishes_environment_name_from_api_key()
 #[test]
 fn setup_interactive_prompts_validate_timezone_and_retry_yes_no()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut timezone_input = std::io::Cursor::new("Mars/Olympus\nAfrica/Porto-Novo\n".as_bytes());
-    let mut timezone_output = Vec::new();
-    let timezone = super::prompt_timezone_from(&mut timezone_input, &mut timezone_output, "UTC")?;
+    let mut script = crate::cli::prompter::Script::new("Mars/Olympus\nAfrica/Porto-Novo\n");
+    let timezone = super::prompt_timezone(&mut script, "UTC")?;
     assert_eq!(timezone, "Africa/Porto-Novo");
-    assert!(String::from_utf8(timezone_output)?.contains("fuseau horaire IANA inconnu"));
+    assert!(script.shown().contains("fuseau horaire IANA inconnu"));
 
     let mut yes_no_input = std::io::Cursor::new("peut-être\noui\n".as_bytes());
     let mut yes_no_output = Vec::new();

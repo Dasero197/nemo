@@ -84,7 +84,7 @@ pub(crate) fn resolve_discovery_target(
                 .with_context(|| format!("la variable `{variable}` est absente ou vide"))?,
         ),
         None if kind.requires_api_credential() && can_ask(json, no_interactive) => {
-            Some(prompt_masked_credential()?)
+            Some(prompt_masked_credential(&mut crate::cli::prompter::Terminal)?)
         }
         None => None,
     };

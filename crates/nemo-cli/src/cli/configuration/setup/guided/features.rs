@@ -7,6 +7,7 @@ use nemo_core::{AsrEngineId, AsrModelId, VoiceEnhancementMethod, voice_enhanceme
 use nemo_deps::ResourceId;
 
 use crate::cli::hints;
+use crate::cli::prompter::{Question, Refusal, Terminal, as_typed, ask};
 
 fn engine_label(engine: AsrEngineId) -> &'static str {
     match engine {
@@ -228,20 +229,23 @@ fn confirm_remote_transcription(profile: &ProviderProfile) -> Result<bool> {
 }
 
 fn prompt_language(current: &str) -> Result<String> {
-    loop {
-        let language = prompt_line_default(
+    let language = ask(
+        &mut Terminal,
+        Question::with_default(
             "Langue parlée dans tes cours : fr, en… ou auto pour la détecter",
             current,
-        )?;
-        let language = language.trim().to_lowercase();
-        if language == current {
-            return Ok(language);
-        }
-        match apply_asr_value("asr.language", &language) {
-            Ok(()) => return Ok(language),
-            Err(error) => crate::nemo_eprintln!("{error:#}. Réessaie, par exemple fr ou auto."),
-        }
+        ),
+        |value| {
+            let language = value.to_lowercase();
+            nemo_core::validate_language(&language)
+                .map(|()| language)
+                .map_err(|error| Refusal::invalid(format!("{error} (par exemple fr ou auto)")))
+        },
+    )?;
+    if language != current {
+        apply_asr_value("asr.language", &language)?;
     }
+    Ok(language)
 }
 
 pub(super) fn audio_section(session: &mut SetupSession, badge: &str) -> Result<()> {
@@ -386,7 +390,12 @@ pub(super) fn first_course_section(session: &mut SetupSession, badge: &str) -> R
     let mut commands = Vec::new();
     let years = app.list_years()?;
     let year = if years.is_empty() {
-        let label = prompt_line_default("Libellé de l'année", &default_year_label())?;
+        let default_label = default_year_label();
+        let label = ask(
+            &mut Terminal,
+            Question::with_default("Libellé de l'année", &default_label),
+            as_typed,
+        )?;
         let year = app
             .create_year_use_case(&CreateYearInput {
                 label: label.trim().to_owned(),
@@ -403,7 +412,8 @@ pub(super) fn first_course_section(session: &mut SetupSession, badge: &str) -> R
         years.get(selected).cloned().context("année sélectionnée indisponible")?
     };
     app.use_year_use_case(&UseYearInput { year_reference: year.id.to_string() })?;
-    let name = prompt_required_line("Nom du cours, par exemple Algorithmes")?;
+    let name =
+        ask(&mut Terminal, Question::required("Nom du cours, par exemple Algorithmes"), as_typed)?;
     let course = app
         .create_course_use_case(&CreateCourseInput {
             name: name.trim().to_owned(),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::prompter::{Prompter, Question, Refusal, Terminal, as_typed, ask};
 
 mod guided;
 
@@ -72,10 +73,11 @@ pub(crate) fn run_setup_with_config_directory(
     let mut selected_path = default_path;
     if interactive {
         let fallback = selected_path.as_ref().map(|path| path.display().to_string());
-        let entered = match fallback.as_deref() {
-            Some(value) => prompt_line_default("Emplacement du vault Nemo", value)?,
-            None => prompt_required_line("Emplacement du vault Nemo")?,
+        let question = match fallback.as_deref() {
+            Some(value) => Question::with_default("Emplacement du vault Nemo", value),
+            None => Question::required("Emplacement du vault Nemo"),
         };
+        let entered = ask(&mut Terminal, question, as_typed)?;
         if !entered.trim().is_empty() {
             selected_path = Some(PathBuf::from(entered));
         }
@@ -106,7 +108,7 @@ pub(crate) fn run_setup_with_config_directory(
         crate::nemo_println!(
             "Le fuseau sert à afficher les dates et à déterminer le jour local. Il reste propre à ce vault."
         );
-        Some(prompt_timezone(nemo_app::default_timezone())?)
+        Some(prompt_timezone(&mut Terminal, nemo_app::default_timezone())?)
     } else {
         Some(nemo_app::default_timezone().to_owned())
     };
@@ -331,31 +333,12 @@ pub(crate) fn validate_setup_timezone(value: &str) -> Result<()> {
         .with_context(|| format!("fuseau horaire IANA inconnu : `{}`", value.trim()))
 }
 
-pub(crate) fn prompt_timezone(default: &str) -> Result<String> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut input = stdin.lock();
-    let mut output = stdout.lock();
-    prompt_timezone_from(&mut input, &mut output, default)
-}
-
-pub(crate) fn prompt_timezone_from<R: BufRead, W: Write>(
-    input: &mut R,
-    output: &mut W,
-    default: &str,
-) -> Result<String> {
-    loop {
-        let value = prompt_line_default_from(input, output, "Fuseau IANA", default)?;
-        match validate_setup_timezone(&value) {
-            Ok(()) => return Ok(value.trim().to_owned()),
-            Err(error) => super::super::output::render_paragraph_to(
-                output,
-                &format!("{error:#}. Réessaie avec un fuseau IANA, par exemple Africa/Porto-Novo."),
-                true,
-                false,
-            )?,
-        }
-    }
+pub(crate) fn prompt_timezone(ui: &mut dyn Prompter, default: &str) -> Result<String> {
+    ask(ui, Question::with_default("Fuseau IANA", default), |value| {
+        validate_setup_timezone(value)
+            .map(|()| value.to_owned())
+            .map_err(|error| Refusal::invalid(format!("{error:#} (par exemple Africa/Porto-Novo)")))
+    })
 }
 
 pub(crate) fn credential_env_available(name: &str) -> bool {
@@ -446,11 +429,7 @@ pub(crate) fn prompt_provider_profile() -> Result<SetupProviderOptions> {
         .get(selected)
         .map(|(_, _, kind)| *kind)
         .context("fournisseur sélectionné indisponible")?;
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut input = stdin.lock();
-    let mut output = stdout.lock();
-    prompt_provider_profile_details_from(&mut input, &mut output, kind)
+    prompt_provider_profile_details(&mut Terminal, kind)
 }
 
 /// Variante textuelle injectée pour les tests et les hôtes qui ne disposent pas d'un terminal
@@ -460,103 +439,51 @@ pub(crate) fn prompt_provider_profile_from<R: BufRead, W: Write>(
     input: &mut R,
     output: &mut W,
 ) -> Result<SetupProviderOptions> {
-    super::super::output::render_paragraph_to(output, "Choisis le fournisseur :", true, false)?;
+    let mut ui = crate::cli::prompter::Script { input, output };
+    ui.notice("Choisis le fournisseur :")?;
     for (number, label, _) in SETUP_PROVIDER_CHOICES {
-        super::super::output::render_paragraph_to(
-            output,
-            &format!("  {number}. {label}"),
-            true,
-            false,
-        )?;
+        ui.notice(&format!("  {number}. {label}"))?;
     }
-    let kind = loop {
-        let choice = prompt_line_from(input, output, "Fournisseur [1-6] > ")?;
-        if let Some(kind) = provider_kind_from_setup_choice(&choice) {
-            break kind;
-        }
-        super::super::output::render_paragraph_to(
-            output,
-            "Choix invalide ; sélectionne un nombre entre 1 et 6.",
-            true,
-            false,
-        )?;
-    };
-    prompt_provider_profile_details_from(input, output, kind)
+    let kind = ask(&mut ui, Question::required("Fournisseur [1-6]"), |choice| {
+        provider_kind_from_setup_choice(choice)
+            .ok_or_else(|| Refusal::invalid("Choix invalide : sélectionne un nombre entre 1 et 6"))
+    })?;
+    prompt_provider_profile_details(&mut ui, kind)
 }
 
-fn prompt_provider_profile_details_from<R: BufRead, W: Write>(
-    input: &mut R,
-    output: &mut W,
+fn prompt_provider_profile_details(
+    ui: &mut dyn Prompter,
     kind: ProviderKind,
 ) -> Result<SetupProviderOptions> {
     let default_id = format!("{}-main", kind.as_str());
-    let id = prompt_line_default_from(input, output, "Identifiant local du profil", &default_id)?;
-    let model = prompt_required_line_from(
-        input,
-        output,
-        "Nom exact du modèle (voir la documentation du fournisseur)",
+    let id = ask(ui, Question::with_default("Identifiant local du profil", &default_id), as_typed)?;
+    let model = ask(
+        ui,
+        Question::required("Nom exact du modèle (voir la documentation du fournisseur)"),
+        as_typed,
     )?;
-    let default_base = kind.default_base_url();
-    let base = prompt_line_from(
-        input,
-        output,
-        &format!("URL personnalisée (Entrée = {default_base}) > "),
-    )?;
+    let base_label = format!("URL personnalisée (Entrée = {})", kind.default_base_url());
+    let base = ask(ui, Question::optional(&base_label), as_typed)?;
     let base_url = (!base.is_empty()).then_some(base);
-    let credential_default = default_credential_env(kind).unwrap_or("");
-    let credential_prompt = if credential_default.is_empty() {
-        "Nom de variable d'environnement contenant la clé API (facultatif, pas la clé elle-même)"
-    } else {
-        "Nom de variable d'environnement contenant la clé API (pas la clé elle-même)"
+    let credential = match default_credential_env(kind) {
+        Some(default) => ask(
+            ui,
+            Question::with_default(
+                "Nom de variable d'environnement contenant la clé API (pas la clé elle-même)",
+                default,
+            ),
+            as_typed,
+        )?,
+        None => ask(
+            ui,
+            Question::optional(
+                "Nom de variable d'environnement contenant la clé API (facultatif, pas la clé elle-même)",
+            ),
+            as_typed,
+        )?,
     };
-    let credential =
-        prompt_line_default_from(input, output, credential_prompt, credential_default)?;
     let credential_env = (!credential.is_empty()).then_some(credential);
     Ok(SetupProviderOptions { id, kind, model, base_url, credential_env })
-}
-
-pub(crate) fn prompt_line_default(prompt: &str, default: &str) -> Result<String> {
-    let answer = prompt_line(&format!("{prompt} [{default}] > "))?;
-    Ok(if answer.is_empty() { default.to_owned() } else { answer })
-}
-
-pub(crate) fn prompt_line_default_from<R: BufRead, W: Write>(
-    input: &mut R,
-    output: &mut W,
-    prompt: &str,
-    default: &str,
-) -> Result<String> {
-    let answer = prompt_line_from(input, output, &format!("{prompt} [{default}] > "))?;
-    Ok(if answer.is_empty() { default.to_owned() } else { answer })
-}
-
-pub(crate) fn prompt_required_line(prompt: &str) -> Result<String> {
-    loop {
-        let answer = prompt_line(&format!("{prompt} > "))?;
-        if !answer.trim().is_empty() {
-            return Ok(answer);
-        }
-        crate::nemo_eprintln!("Cette valeur est obligatoire.");
-    }
-}
-
-pub(crate) fn prompt_required_line_from<R: BufRead, W: Write>(
-    input: &mut R,
-    output: &mut W,
-    prompt: &str,
-) -> Result<String> {
-    loop {
-        let answer = prompt_line_from(input, output, &format!("{prompt} > "))?;
-        if !answer.trim().is_empty() {
-            return Ok(answer);
-        }
-        super::super::output::render_paragraph_to(
-            output,
-            "Cette valeur est obligatoire.",
-            true,
-            false,
-        )?;
-    }
 }
 
 pub(crate) fn configure_setup_provider(
@@ -626,10 +553,12 @@ pub(crate) fn setup_should_offer_credential_prompt(
 }
 
 /// Saisit une clé API deux fois, sans écho, et retourne la valeur confirmée.
-pub(crate) fn prompt_masked_credential() -> Result<String> {
-    let credential = rpassword::prompt_password("Clé API (saisie masquée) : ")
+pub(crate) fn prompt_masked_credential(ui: &mut dyn Prompter) -> Result<String> {
+    let credential = ui
+        .masked("Clé API (saisie masquée) : ")
         .context("impossible de lire la clé API de façon masquée")?;
-    let confirmation = rpassword::prompt_password("Confirme la clé API : ")
+    let confirmation = ui
+        .masked("Confirme la clé API : ")
         .context("impossible de confirmer la clé API de façon masquée")?;
     // Une espace collée avec la clé ne doit pas faire échouer la confirmation ; le
     // stockage la retire aussi.
@@ -640,7 +569,7 @@ pub(crate) fn prompt_masked_credential() -> Result<String> {
 }
 
 pub(crate) fn prompt_and_store_provider_credential(profile_id: &str) -> Result<()> {
-    let credential = prompt_masked_credential()?;
+    let credential = prompt_masked_credential(&mut Terminal)?;
     store_provider_credential(profile_id, &credential).with_context(|| {
         format!(
             "impossible d'enregistrer l'identifiant dans le trousseau ; le profil `{profile_id}` reste configuré, réessaie avec `{}`",

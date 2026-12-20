@@ -88,6 +88,7 @@ mod moved;
 mod notifications;
 mod onboarding;
 pub(crate) mod output;
+mod prompter;
 mod shell;
 mod shutdown;
 mod support;

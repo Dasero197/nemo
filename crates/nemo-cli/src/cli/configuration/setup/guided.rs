@@ -5,6 +5,7 @@
 //! ces commandes. Rien n'est téléchargé pendant les sections : les
 //! téléchargements choisis forment une commande finale, lancée ou copiée à la fin.
 use super::*;
+use crate::cli::prompter::{Question, Terminal, as_typed, ask};
 
 mod ai;
 mod downloads;
@@ -202,10 +203,11 @@ fn vault_section(session: &mut SetupSession, badge: &str) -> Result<()> {
     emit_presentation(false, &page)?;
 
     let fallback = session.vault_path.as_ref().map(|path| path.display().to_string());
-    let entered = match fallback.as_deref() {
-        Some(value) => prompt_line_default("Emplacement du vault", value)?,
-        None => prompt_required_line("Emplacement du vault")?,
+    let question = match fallback.as_deref() {
+        Some(value) => Question::with_default("Emplacement du vault", value),
+        None => Question::required("Emplacement du vault"),
     };
+    let entered = ask(&mut Terminal, question, as_typed)?;
     let vault_path = PathBuf::from(entered.trim());
     let has_config = vault_config_file_exists(&vault_path)?;
     if has_config && session.timezone.is_some() {
@@ -222,7 +224,7 @@ fn vault_section(session: &mut SetupSession, badge: &str) -> Result<()> {
         crate::nemo_println!(
             "Le fuseau sert à dater tes séances et à savoir quel jour on est. Il reste propre à ce vault."
         );
-        Some(prompt_timezone(nemo_app::default_timezone())?)
+        Some(prompt_timezone(&mut Terminal, nemo_app::default_timezone())?)
     };
     let allow_non_empty_directory = !has_config
         && directory_has_entries(&vault_path)?

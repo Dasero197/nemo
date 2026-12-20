@@ -116,7 +116,7 @@ pub(crate) fn run_provider_connections(
                             "la saisie masquée de la clé est impossible avec --no-interactive ; utilise --from-profile ou la variable d'environnement de la connexion"
                         );
                     }
-                    let credential = prompt_masked_credential()?;
+                    let credential = prompt_masked_credential(&mut crate::cli::prompter::Terminal)?;
                     nemo_ai::store_connection_credential(&id, &credential)?;
                     serde_json::json!({"entered": true})
                 }

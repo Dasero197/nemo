@@ -6,6 +6,7 @@
 //! tient aucun classement des modèles : la liste suit ce que le fournisseur
 //! publie, et le choix revient à l'utilisateur.
 use super::*;
+use crate::cli::prompter::{Question, Refusal, Terminal, as_typed, ask};
 
 use crate::cli::hints::{
     self, ConnectionAddress, ConnectionSpec, ModelLimit, ProfileSource, ProviderTarget, Quota,
@@ -167,15 +168,16 @@ fn configure_provider(
         ProviderKind::OpenAiCompatible | ProviderKind::Ollama | ProviderKind::LlamaCpp
     ) {
         let current = connection.base_url.clone();
-        let address = match (kind, current.as_deref()) {
-            (ProviderKind::OpenAiCompatible, None) => prompt_required_line(
-                "Adresse du service, par exemple https://openrouter.ai/api/v1",
-            )?,
-            (_, current) => prompt_line_default(
+        let question = match (kind, current.as_deref()) {
+            (ProviderKind::OpenAiCompatible, None) => {
+                Question::required("Adresse du service, par exemple https://openrouter.ai/api/v1")
+            }
+            (_, current) => Question::with_default(
                 "Adresse du serveur",
                 current.unwrap_or_else(|| kind.default_base_url()),
-            )?,
+            ),
         };
+        let address = ask(&mut Terminal, question, as_typed)?;
         let address = address.trim().trim_end_matches('/').to_owned();
         connection.base_url =
             (address != kind.default_base_url().trim_end_matches('/')).then_some(address);
@@ -345,7 +347,7 @@ fn choose_credential(
             connection.credential_env = variable;
             Ok(None)
         }
-        2 => prompt_masked_credential().map(Some),
+        2 => prompt_masked_credential(&mut Terminal).map(Some),
         _ => Ok(None),
     }
 }
@@ -554,17 +556,16 @@ fn prompt_served_window(maximum: Option<u32>) -> Result<u32> {
 
 /// Nombre de tokens saisi ; une ligne vide rend `None`.
 fn prompt_optional_tokens(prompt: &str) -> Result<Option<u32>> {
-    loop {
-        let line = prompt_line(&format!("{prompt} > "))?;
+    ask(&mut Terminal, Question::optional(prompt), |line| {
         let digits: String = line.chars().filter(|character| !character.is_whitespace()).collect();
         if digits.is_empty() {
             return Ok(None);
         }
         match digits.parse::<u32>() {
-            Ok(tokens) if tokens > 0 => return Ok(Some(tokens)),
-            _ => crate::nemo_eprintln!("Saisis un nombre entier de tokens, par exemple 32768."),
+            Ok(tokens) if tokens > 0 => Ok(Some(tokens)),
+            _ => Err(Refusal::invalid("un nombre entier de tokens est attendu, par exemple 32768")),
         }
-    }
+    })
 }
 
 /// Modèles de génération de la liste, classés selon ce que le fournisseur publie :
@@ -643,7 +644,7 @@ fn choose_and_test_model(
     }
     loop {
         let model = if candidates.is_empty() {
-            prompt_required_line("Nom exact du modèle")?.trim().to_owned()
+            ask(&mut Terminal, Question::required("Nom exact du modèle"), as_typed)?
         } else {
             let mut labels: Vec<String> =
                 candidates.iter().map(|model| candidate_label(model)).collect();
@@ -651,7 +652,7 @@ fn choose_and_test_model(
             let selected = prompt_function_key_choice("Modèle", &labels)?;
             match candidates.get(selected) {
                 Some(model) => model.id.clone(),
-                None => prompt_required_line("Nom exact du modèle")?.trim().to_owned(),
+                None => ask(&mut Terminal, Question::required("Nom exact du modèle"), as_typed)?,
             }
         };
         let test = support.probe_cost == ProbeCost::LocalCompute
