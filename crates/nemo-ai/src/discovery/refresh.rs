@@ -199,8 +199,12 @@ pub fn plan_profile_refresh(
     let listed = listing.and_then(|listing| listing.get(&profile.model));
     let status = match (listing, listed) {
         (None, _) => ModelStatus::Unknown,
-        // Une liste coupée ne prouve pas l'absence d'un modèle.
-        (Some(listing), None) if listing.truncated => ModelStatus::Unknown,
+        // Une liste incomplète ne prouve pas l'absence d'un modèle, ni une liste
+        // vide : une clé qui ne voit aucun modèle est mal réglée, pas privée de
+        // celui-ci.
+        (Some(listing), None) if listing.truncated || listing.models.is_empty() => {
+            ModelStatus::Unknown
+        }
         (Some(_), None) => ModelStatus::Missing,
         (Some(_), Some(model)) if model.is_retired() => ModelStatus::Retired,
         (Some(_), Some(model)) if model.is_deprecated() => ModelStatus::Deprecated,
@@ -209,10 +213,15 @@ pub fn plan_profile_refresh(
     let probes: Vec<ProbeReport> =
         probes.iter().filter(|report| report.model == profile.model).cloned().collect();
     let gone = matches!(status, ModelStatus::Missing | ModelStatus::Retired);
-    let not_found = probes.iter().any(|report| report.outcome == ProbeOutcome::NotFound);
+    // Seuls les tests de ce que le profil fait peuvent confirmer une disparition :
+    // le 404 d'une route qu'il n'emprunte jamais ne dit rien de son modèle. Un
+    // modèle qui répond, lui, existe, quel que soit le test.
+    let declared: Vec<&ProbeReport> =
+        probes.iter().filter(|report| profile.supports(report.capability)).collect();
+    let not_found = declared.iter().any(|report| report.outcome == ProbeOutcome::NotFound);
     let missing = gone
         && !probes.iter().any(|report| report.outcome.confirms_access())
-        && (probes.is_empty() || not_found);
+        && (declared.is_empty() || not_found);
 
     let mut proposals: Vec<(RefreshField, u64, ValueSource)> = Vec::new();
     if let Some(model) = listed.filter(|_| profile.uses_generation_budgets()) {

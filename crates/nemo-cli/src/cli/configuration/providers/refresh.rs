@@ -32,9 +32,18 @@ struct AccountReport {
     base_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     listing_error: Option<String>,
-    /// La liste a été coupée : un modèle absent n'est pas conclu disparu.
+    /// La liste est incomplète : un modèle absent n'est pas conclu disparu.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     listing_truncated: bool,
+    /// Pourquoi la liste est incomplète.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listing_truncation: Option<nemo_ai::TruncationReason>,
+    /// Un test a été redirigé : où corriger l'adresse.
+    #[serde(skip)]
+    redirect_note: Option<String>,
+    /// La clé ne voit aucun modèle : rien n'est conclu disparu non plus.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    listing_empty: bool,
     profiles: Vec<ProfileRefresh>,
     suggestions: Vec<ModelSuggestion>,
     #[serde(skip)]
@@ -98,11 +107,16 @@ pub(crate) fn refresh_providers(
         if !json {
             crate::nemo_eprintln!("Liste des modèles — {}…", account.label);
         }
-        let listed = ProviderDiscovery::new(account.target.clone())
-            .map_err(anyhow::Error::from)
-            .and_then(|discovery| {
-                discovery.list_models().map_err(|error| discovery_error(error, KeyOwner::Given))
-            });
+        // Les profils d'un compte partagent adresse et clé : le premier dit où
+        // les corriger.
+        let owner = account
+            .profiles
+            .first()
+            .map_or(KeyOwner::Given, |profile| KeyOwner::Profile(registry, profile));
+        let listed =
+            ProviderDiscovery::new(account.target.clone()).map_err(anyhow::Error::from).and_then(
+                |discovery| discovery.list_models().map_err(|error| discovery_error(error, owner)),
+            );
         match listed {
             Ok(listing) => account.listing = Some(listing),
             Err(error) => account.listing_error = Some(error.to_string()),
@@ -395,6 +409,13 @@ fn account_report(registry: &ProviderRegistry, account: &Account) -> AccountRepo
         base_url: account.target.base_url().to_owned(),
         listing_error: account.listing_error.clone(),
         listing_truncated: account.listing.as_ref().is_some_and(|listing| listing.truncated),
+        listing_truncation: account.listing.as_ref().and_then(|listing| listing.truncation),
+        redirect_note: account.profiles.first().and_then(|profile| {
+            account.probes.iter().find_map(|probe| {
+                super::models::redirect_note(&probe.outcome, KeyOwner::Profile(registry, profile))
+            })
+        }),
+        listing_empty: account.listing.as_ref().is_some_and(|listing| listing.models.is_empty()),
         profiles,
         suggestions,
         connection: account.profiles.first().and_then(|profile| profile.connection.clone()),
@@ -455,7 +476,19 @@ fn refresh_presentation(
         if let Some(error) = &report.listing_error {
             presentation.add_paragraph(format!("Liste indisponible : {error}"));
         }
+        if let Some(reason) = report.listing_truncation {
+            presentation.add_paragraph(format!(
+                "Liste incomplète ({reason}) : aucun modèle n'est déclaré disparu."
+            ));
+        } else if report.listing_empty {
+            presentation.add_paragraph(
+                "La clé ne voit aucun modèle : aucun modèle n'est déclaré disparu. Vérifie les droits de la clé.",
+            );
+        }
         presentation.add_table(profiles_table(report));
+        if let Some(note) = &report.redirect_note {
+            presentation.add_paragraph(note.clone());
+        }
         add_updates(&mut presentation, report);
         add_manual_values(&mut presentation, report);
         add_suggestions(&mut presentation, report);
@@ -494,6 +527,7 @@ fn profiles_table(report: &AccountReport) -> PresentationTable {
             }
             ModelStatus::Missing => "absent de la liste",
             ModelStatus::Unknown if report.listing_truncated => "liste incomplète",
+            ModelStatus::Unknown if report.listing_empty => "liste vide",
             ModelStatus::Unknown => "liste indisponible",
         };
         let tests = if profile.probes.is_empty() {

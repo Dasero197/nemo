@@ -233,6 +233,9 @@ fn confirm_remote_transcription(
     let mut result = PresentationModel::with_title(format!("Test de {}", profile.model))
         .with_badge(PresentationBadge::info(outcome_status(&report.outcome)));
     result.add_paragraph(outcome_label(profile.kind, &report.outcome));
+    if let Some(note) = redirect_note(&report.outcome, KeyOwner::Profile(registry, profile)) {
+        result.add_paragraph(note);
+    }
     emit_presentation(false, &result)?;
     if report.outcome.is_available() {
         return Ok(true);

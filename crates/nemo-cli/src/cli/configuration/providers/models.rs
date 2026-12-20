@@ -25,6 +25,17 @@ pub(crate) struct ResolvedTarget {
 }
 
 impl ResolvedTarget {
+    /// Ce qui tient l'adresse et la clé de la cible.
+    fn owner<'a>(&'a self, registry: &'a ProviderRegistry) -> KeyOwner<'a> {
+        if let Some(profile) = &self.profile {
+            return KeyOwner::Profile(registry, profile);
+        }
+        self.connection
+            .as_deref()
+            .and_then(|id| registry.connection(id))
+            .map_or(KeyOwner::Given, KeyOwner::Connection)
+    }
+
     fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "kind": self.target.kind(),
@@ -78,24 +89,18 @@ pub(crate) fn resolve_discovery_target(
         );
     };
     let kind = crate::cli::commands::values::parse_provider_kind(kind)?;
-    let credential = match args.api_key_env.as_deref() {
-        Some(variable) => Some(
-            std::env::var(variable)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .with_context(|| format!("la variable `{variable}` est absente ou vide"))?,
-        ),
-        None if kind.requires_api_credential() && can_ask(json, no_interactive) => {
-            Some(prompt_masked_credential(&mut crate::cli::prompter::Terminal)?)
+    let base_url = args.base_url.clone();
+    let target = match args.api_key_env.as_deref() {
+        Some(variable) => {
+            DiscoveryTarget::from_environment(kind, base_url, args.allow_insecure_http, variable)
         }
-        None => None,
-    };
-    let target = DiscoveryTarget::with_credential(
-        kind,
-        args.base_url.clone(),
-        args.allow_insecure_http,
-        credential,
-    )
+        None => {
+            let credential = (kind.requires_api_credential() && can_ask(json, no_interactive))
+                .then(|| prompt_masked_credential(&mut crate::cli::prompter::Terminal))
+                .transpose()?;
+            DiscoveryTarget::with_credential(kind, base_url, args.allow_insecure_http, credential)
+        }
+    }
     .map_err(|error| discovery_error(error, KeyOwner::Given))?;
     Ok(ResolvedTarget { target, label: kind.as_str().to_owned(), profile: None, connection: None })
 }
@@ -128,6 +133,34 @@ impl KeyOwner<'_> {
             Self::Given => None,
             Self::Profile(_, profile) => Some(profile_key_commands(profile)),
             Self::Connection(connection) => Some(connection_key_commands(&connection.id)),
+        }
+    }
+
+    /// Où corriger une adresse : la connexion d'un profil rattaché, le profil,
+    /// ou l'option passée.
+    pub(crate) fn address_fix(self) -> String {
+        let connection_fix = |id: &str, kind: ProviderKind| {
+            format!(
+                "corrige l'adresse de la connexion : `{}`",
+                hints::connection_add(hints::ConnectionSpec {
+                    id,
+                    kind: kind.as_str(),
+                    address: hints::ConnectionAddress::Placeholder,
+                    allow_insecure_http: false,
+                    api_key_env: None,
+                })
+            )
+        };
+        match self {
+            Self::Given => "corrige --base-url".to_owned(),
+            Self::Profile(_, profile) => match profile.connection.as_deref() {
+                Some(connection) => connection_fix(connection, profile.kind),
+                None => format!(
+                    "corrige l'adresse du profil : `{}`",
+                    hints::provider_readdress(&profile.id, profile.kind.as_str(), &profile.model)
+                ),
+            },
+            Self::Connection(connection) => connection_fix(&connection.id, connection.kind),
         }
     }
 
@@ -164,9 +197,23 @@ pub(crate) fn discovery_error(error: DiscoveryError, owner: KeyOwner<'_>) -> any
         DiscoveryError::Transport(_) => {
             " ; vérifie l'adresse et que le service est lancé et joignable".to_owned()
         }
+        DiscoveryError::Redirect { .. } => format!(" ; {}", owner.address_fix()),
+        DiscoveryError::InvalidVariableName => {
+            " ; passe à --api-key-env le nom de la variable, par exemple --api-key-env GEMINI_API_KEY"
+                .to_owned()
+        }
+        DiscoveryError::MissingVariable(_) => {
+            " ; exporte-la avant de lancer la commande, ou omets --api-key-env pour saisir la clé dans un terminal".to_owned()
+        }
         _ => String::new(),
     };
     anyhow::anyhow!("{error}{hint}")
+}
+
+/// Ce qu'il faut corriger quand un test a été redirigé.
+pub(crate) fn redirect_note(outcome: &ProbeOutcome, owner: KeyOwner<'_>) -> Option<String> {
+    matches!(outcome, ProbeOutcome::Redirected { .. })
+        .then(|| format!("Adresse à corriger : {}.", owner.address_fix()))
 }
 
 pub(crate) fn list_provider_models(
@@ -182,8 +229,9 @@ pub(crate) fn list_provider_models(
     let resolved =
         resolve_discovery_target(resolver, registry, target, None, json, no_interactive)?;
     let discovery = ProviderDiscovery::new(resolved.target.clone()).map_err(anyhow::Error::from)?;
-    let listing =
-        discovery.list_models().map_err(|error| discovery_error(error, KeyOwner::Given))?;
+    let listing = discovery
+        .list_models()
+        .map_err(|error| discovery_error(error, resolved.owner(registry)))?;
     let total = listing.models.len();
     let needle = search.as_deref().map(str::to_lowercase);
     let models: Vec<&DiscoveredModel> = listing
@@ -205,6 +253,11 @@ pub(crate) fn list_provider_models(
                 "target": resolved.json(),
                 "support": support,
                 "total": total,
+                "truncated": listing.truncated,
+                "truncation": listing.truncation,
+                "ignored": listing.ignored,
+                "details_skipped": listing.details_skipped,
+                "details_budget_reached": listing.details_budget_reached,
                 "models": models,
             }),
         );
@@ -219,6 +272,7 @@ pub(crate) fn list_provider_models(
         } else {
             "Aucun modèle ne correspond aux filtres demandés.".to_owned()
         });
+        add_listing_notes(&mut presentation, &listing);
         return emit_presentation(false, &presentation);
     }
     presentation.add_table(models_table(registry, &resolved, &listing, &models));
@@ -230,11 +284,7 @@ pub(crate) fn list_provider_models(
             "≤ : fenêtre maximale du modèle. Le serveur réserve la mémoire de la fenêtre déclarée dans le profil : choisis-la avec `nemo config providers set-model-limits`.",
         );
     }
-    if listing.truncated {
-        presentation.add_paragraph(
-            "La liste du fournisseur a été coupée : certains modèles n'y figurent pas.",
-        );
-    }
+    add_listing_notes(&mut presentation, &listing);
     let example = models.first().map_or("<modèle>", |model| model.id.as_str());
     let mut next_steps = vec![
         format!("Tester un modèle : `{}`", test_command(&resolved, example)),
@@ -297,6 +347,37 @@ fn rate_limit_reporting_label(reporting: RateLimitReporting) -> &'static str {
         }
         RateLimitReporting::QuotaErrors => "non publiés : consultez la page des quotas du compte",
         RateLimitReporting::NotApplicable => "aucun (serveur local)",
+    }
+}
+
+/// Ce que la liste ne montre pas : une suite non lue, des entrées écartées.
+fn add_listing_notes(presentation: &mut PresentationModel, listing: &ModelListing) {
+    if let Some(reason) = listing.truncation {
+        presentation.add_paragraph(format!(
+            "Liste incomplète ({reason}) : certains modèles n'y figurent peut-être pas."
+        ));
+    }
+    if listing.ignored > 0 {
+        presentation.add_paragraph(format!(
+            "{} entrée{} ignorée{} (identifiant invalide).",
+            listing.ignored,
+            plural(listing.ignored),
+            plural(listing.ignored)
+        ));
+    }
+    let skipped = listing.details_skipped;
+    if skipped > 0 {
+        let models = format!("{skipped} modèle{}", plural(skipped));
+        presentation.add_paragraph(if listing.details_budget_reached {
+            format!(
+                "Détails non lus pour {models} (délai de {} s atteint) : ils restent listés, fenêtre et capacités à vérifier ; relance `models` pour les compléter.",
+                nemo_config::defaults().ai.discovery.local_details_budget_seconds
+            )
+        } else {
+            format!(
+                "Détails non lus pour {models} (Nemo en lit 500 au plus) : ils restent listés, fenêtre et capacités à vérifier."
+            )
+        });
     }
 }
 
@@ -504,7 +585,13 @@ pub(crate) fn test_provider_models(
             }),
         );
     }
-    emit_presentation(false, &probe_presentation(&resolved, &support, &reports))
+    let mut presentation = probe_presentation(&resolved, &support, &reports);
+    if let Some(note) =
+        reports.iter().find_map(|report| redirect_note(&report.outcome, resolved.owner(registry)))
+    {
+        presentation.add_paragraph(note);
+    }
+    emit_presentation(false, &presentation)
 }
 
 fn plan_probes(models: &[String], capabilities: &[AiCapability]) -> Vec<PlannedProbe> {
@@ -649,6 +736,8 @@ pub(crate) fn outcome_status(outcome: &ProbeOutcome) -> &'static str {
         | ProbeOutcome::NotInPlan
         | ProbeOutcome::Unauthorized { .. }
         | ProbeOutcome::NotFound
+        | ProbeOutcome::RouteOrModelNotFound { .. }
+        | ProbeOutcome::Redirected { .. }
         | ProbeOutcome::Rejected { .. } => "Échec",
     }
 }
@@ -694,6 +783,12 @@ pub(crate) fn outcome_label(kind: ProviderKind, outcome: &ProbeOutcome) -> Strin
             | ProviderKind::OpenAi
             | ProviderKind::OpenAiCompatible => "modèle introuvable avec cette clé".to_owned(),
         },
+        ProbeOutcome::RouteOrModelNotFound { route } => {
+            format!("introuvable : ce service ne sert pas `{route}`, ou ne connaît pas ce modèle")
+        }
+        ProbeOutcome::Redirected { http_status, location } => {
+            nemo_ai::redirect_message(*http_status, location.as_deref())
+        }
         ProbeOutcome::Rejected { http_status, code } => {
             let mut label = if *http_status == 0 {
                 "requête refusée par Nemo".to_owned()
@@ -721,4 +816,70 @@ pub(super) fn capability_label(capability: AiCapability) -> &'static str {
 
 pub(super) fn plural(count: usize) -> &'static str {
     if count > 1 { "s" } else { "" }
+}
+
+#[cfg(test)]
+mod tests {
+    use nemo_ai::{
+        DiscoveryError, ProviderConnection, ProviderKind, ProviderProfile, ProviderRegistry,
+    };
+
+    use super::{KeyOwner, discovery_error};
+
+    /// Une redirection se corrige là où l'adresse est tenue : la connexion d'un
+    /// profil rattaché, le profil lui-même, ou l'option passée.
+    #[test]
+    fn a_redirect_names_the_address_to_fix_for_its_owner() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut registry = ProviderRegistry::default();
+        let mut router =
+            ProviderConnection::new("router".to_owned(), ProviderKind::OpenAiCompatible);
+        router.base_url = Some("https://router.example/v1".to_owned());
+        registry.upsert_connection(router)?;
+        let mut attached = ProviderProfile::new(
+            "attached".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "m".to_owned(),
+        );
+        attached.base_url = Some("https://router.example/v1".to_owned());
+        registry.upsert(attached)?;
+        registry.attach_connection("attached", "router")?;
+        let mut alone = ProviderProfile::new(
+            "alone".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "m2".to_owned(),
+        );
+        alone.base_url = Some("https://alone.example/v1".to_owned());
+        registry.upsert(alone)?;
+        let redirect = || DiscoveryError::Redirect {
+            status: 301,
+            location: Some("https://elsewhere.example/v1".to_owned()),
+        };
+        let message = |owner: KeyOwner<'_>| discovery_error(redirect(), owner).to_string();
+        let attached = registry.get("attached").ok_or("profil rattaché")?;
+        let alone = registry.get("alone").ok_or("profil seul")?;
+        let connection = registry.connection("router").ok_or("connexion")?;
+
+        let through_profile = message(KeyOwner::Profile(&registry, attached));
+        assert!(
+            through_profile.contains("connections add router --kind openai-compatible --base-url"),
+            "{through_profile}"
+        );
+        assert_eq!(through_profile, message(KeyOwner::Connection(connection)));
+        let own = message(KeyOwner::Profile(&registry, alone));
+        assert!(
+            own.contains("providers add alone --kind openai-compatible --model m2 --base-url"),
+            "{own}"
+        );
+        let given = message(KeyOwner::Given);
+        assert!(given.ends_with("corrige --base-url"), "{given}");
+        for text in [&through_profile, &own, &given] {
+            assert!(
+                text.starts_with(
+                    "redirection refusée (HTTP 301 vers https://elsewhere.example/v1)"
+                )
+            );
+        }
+        Ok(())
+    }
 }

@@ -133,12 +133,46 @@ fn parse_duration_seconds(value: &str) -> Option<Duration> {
         .then(|| Duration::from_secs_f64(seconds))
 }
 
+/// Pourquoi Nemo ne suit aucune redirection.
+pub(crate) const REDIRECT_REASON: &str =
+    "Nemo ne suit pas les redirections, pour ne jamais envoyer la clé à un autre hôte";
+
+/// Longueur affichée au plus d'une cible de redirection.
+const MAX_REDIRECT_TARGET_CHARS: usize = 200;
+
+/// Cible d'une redirection, sans requête, fragment ni identifiants : schéma,
+/// hôte et chemin d'une adresse absolue, chemin seul d'une adresse relative.
+pub(crate) fn redirect_target(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let location = headers.get(reqwest::header::LOCATION)?.to_str().ok()?.trim();
+    let shown = match reqwest::Url::parse(location) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => {
+            let host = url.host_str()?;
+            let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
+            format!("{}://{host}{port}{}", url.scheme(), url.path())
+        }
+        Ok(_) => return None,
+        Err(_) => location.split(['?', '#']).next().unwrap_or_default().to_owned(),
+    };
+    let shown: String = shown.chars().filter(|character| !character.is_control()).collect();
+    if shown.is_empty() {
+        return None;
+    }
+    Some(if shown.chars().count() > MAX_REDIRECT_TARGET_CHARS {
+        let cut: String = shown.chars().take(MAX_REDIRECT_TARGET_CHARS).collect();
+        format!("{cut}…")
+    } else {
+        shown
+    })
+}
+
 pub(crate) fn http_provider_status_message(status: u16) -> String {
     match status {
         400 => "requête fournisseur invalide".to_owned(),
         401 => "authentification fournisseur refusée".to_owned(),
         403 => "autorisation fournisseur refusée".to_owned(),
-        300..=399 => "redirection refusée : corrige l'URL de base du profil".to_owned(),
+        // Le profil peut tenir son adresse d'une connexion : l'appelant qui sait
+        // d'où vient l'adresse dit quoi corriger.
+        300..=399 => format!("redirection refusée (HTTP {status}) : {REDIRECT_REASON}"),
         404 => "modèle ou endpoint fournisseur introuvable".to_owned(),
         413 => "requête trop volumineuse pour le fournisseur ; pour une transcription, réduis `asr.remote.segment_seconds`".to_owned(),
         429 => "quota ou débit fournisseur dépassé".to_owned(),

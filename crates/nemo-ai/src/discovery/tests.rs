@@ -9,10 +9,10 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::json;
 
 use super::listing::{
-    enrich_from_llama_props, enrich_from_ollama_show, parse_anthropic_page, parse_gemini_page,
-    parse_ollama_tags, parse_openai_list,
+    NextPage, Page, enrich_from_llama_props, enrich_from_ollama_show, paginated,
+    parse_anthropic_page, parse_gemini_page, parse_ollama_tags, parse_openai_list,
 };
-use super::probe::{api_key_rejected, classify, embedding_dimensions, silent_wav};
+use super::probe::{api_key_rejected, classify, embedding_dimensions, probe_route, silent_wav};
 use super::rate_limits::{gemini_quota_violations, limits_from_violations};
 use super::*;
 use crate::adapters::RawExchange;
@@ -27,12 +27,21 @@ fn exchange(status: u16, body: &str, headers: &[(&'static str, &'static str)]) -
     RawExchange { status, headers: map, body: body.to_owned() }
 }
 
+/// Classe la réponse d'un sondage de génération.
+fn classify_generation(
+    kind: ProviderKind,
+    exchange: &RawExchange,
+    check: super::probe::SuccessCheck,
+) -> (ProbeOutcome, ObservedRateLimits) {
+    classify(kind, &probe_route(kind, AiCapability::TextGeneration), exchange, check)
+}
+
 fn available(_: &str) -> ProbeOutcome {
     ProbeOutcome::Available { embedding_dimensions: None }
 }
 
 #[test]
-fn gemini_listing_reads_limits_methods_and_next_page() {
+fn gemini_listing_reads_limits_methods_and_next_page() -> TestResult {
     let page = parse_gemini_page(&json!({
         "models": [
             {
@@ -51,8 +60,8 @@ fn gemini_listing_reads_limits_methods_and_next_page() {
             { "name": "" }
         ],
         "nextPageToken": "page-2"
-    }));
-    assert_eq!(page.next.as_deref(), Some("page-2"));
+    }))?;
+    assert_eq!(page.next, NextPage::Cursor("page-2".to_owned()));
     assert_eq!(page.models.len(), 2);
     let flash = &page.models[0];
     assert_eq!(flash.id, "gemini-2.5-flash");
@@ -67,10 +76,11 @@ fn gemini_listing_reads_limits_methods_and_next_page() {
     assert_eq!(embedding.evidence(AiCapability::Embeddings), Evidence::Stated);
     assert_eq!(embedding.evidence(AiCapability::TextGeneration), Evidence::Denied);
     assert_eq!(embedding.evidence(AiCapability::Transcription), Evidence::Denied);
+    Ok(())
 }
 
 #[test]
-fn anthropic_listing_reads_capabilities_lifecycle_and_cursor() {
+fn anthropic_listing_reads_capabilities_lifecycle_and_cursor() -> TestResult {
     let page = parse_anthropic_page(&json!({
         "data": [{
             "id": "claude-sonnet-4-5",
@@ -87,8 +97,8 @@ fn anthropic_listing_reads_capabilities_lifecycle_and_cursor() {
         }],
         "has_more": true,
         "last_id": "claude-sonnet-4-5"
-    }));
-    assert_eq!(page.next.as_deref(), Some("claude-sonnet-4-5"));
+    }))?;
+    assert_eq!(page.next, NextPage::Cursor("claude-sonnet-4-5".to_owned()));
     let model = &page.models[0];
     assert_eq!(model.created_at, Some(1_759_104_000));
     assert_eq!(model.context_tokens, Some(200_000));
@@ -100,17 +110,19 @@ fn anthropic_listing_reads_capabilities_lifecycle_and_cursor() {
     assert_eq!(model.evidence(AiCapability::TextGeneration), Evidence::Stated);
     assert_eq!(model.evidence(AiCapability::Embeddings), Evidence::Denied);
     assert_eq!(model.evidence(AiCapability::Transcription), Evidence::Denied);
+    Ok(())
 }
 
 #[test]
 fn official_openai_listing_leaves_unknown_what_it_does_not_publish() -> TestResult {
-    let models = parse_openai_list(
+    let fetched = parse_openai_list(
         ProviderKind::OpenAi,
         &json!({ "object": "list", "data": [
             { "id": "gpt-5-mini", "object": "model", "created": 1_754_000_000, "owned_by": "openai" }
         ] }),
     )?;
-    let model = &models[0];
+    assert_eq!(fetched.truncation, None);
+    let model = &fetched.models[0];
     assert_eq!(model.created_at, Some(1_754_000_000));
     assert_eq!(model.context_tokens, None);
     assert_eq!(model.evidence(AiCapability::TextGeneration), Evidence::Unknown);
@@ -143,7 +155,7 @@ fn compatible_listing_reads_the_fields_services_commonly_add() -> TestResult {
             { "id": "paid", "pricing": { "prompt": "0.000001", "completion": "0.000002" } },
             { "id": "router", "pricing": { "prompt": "-1", "completion": "-1" } }
         ] }),
-    )?;
+    )?.models;
     let free = &models[0];
     assert_eq!(free.display_name.as_deref(), Some("Free model"));
     assert_eq!(free.context_tokens, Some(131_072));
@@ -168,10 +180,11 @@ fn compatible_listing_reads_the_fields_services_commonly_add() -> TestResult {
 
 #[test]
 fn ollama_details_give_capabilities_and_architecture_context() -> TestResult {
-    let names = parse_ollama_tags(&json!({ "models": [
-        { "name": "qwen3:8b" }, { "model": "nomic-embed-text:latest" }
+    let (names, ignored) = parse_ollama_tags(&json!({ "models": [
+        { "name": "qwen3:8b" }, { "model": "nomic-embed-text:latest" }, { "name": "bad name" }
     ] }))?;
     assert_eq!(names, ["qwen3:8b", "nomic-embed-text:latest"]);
+    assert_eq!(ignored, 1, "un nom avec une espace est écarté et compté");
     let mut model = DiscoveredModel::new("qwen3:8b", ProviderKind::Ollama);
     enrich_from_ollama_show(
         &mut model,
@@ -197,7 +210,8 @@ fn llama_server_props_give_the_served_window_and_modalities() -> TestResult {
     let mut models = parse_openai_list(
         ProviderKind::LlamaCpp,
         &json!({ "data": [{ "id": "model.gguf", "meta": { "n_ctx_train": 131_072 } }] }),
-    )?;
+    )?
+    .models;
     assert_eq!(models[0].context_tokens, Some(131_072));
     assert!(models[0].context_is_maximum, "fenêtre d'entraînement, pas la fenêtre servie");
     enrich_from_llama_props(
@@ -278,8 +292,11 @@ fn gemini_quota_refusals_tell_exhausted_from_not_in_plan() {
             {"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests",
              "quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"250"}]},
         {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"37s"}]}}"#;
-    let (outcome, limits) =
-        classify(ProviderKind::Gemini, &exchange(429, exhausted, &[]), Box::new(available));
+    let (outcome, limits) = classify_generation(
+        ProviderKind::Gemini,
+        &exchange(429, exhausted, &[]),
+        Box::new(available),
+    );
     assert_eq!(
         outcome,
         ProbeOutcome::QuotaExhausted {
@@ -293,8 +310,11 @@ fn gemini_quota_refusals_tell_exhausted_from_not_in_plan() {
 
     let not_in_plan = r#"{"error":{"code":429,"details":[{"violations":[
         {"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier","quotaValue":"0"}]}]}}"#;
-    let (outcome, _) =
-        classify(ProviderKind::Gemini, &exchange(429, not_in_plan, &[]), Box::new(available));
+    let (outcome, _) = classify_generation(
+        ProviderKind::Gemini,
+        &exchange(429, not_in_plan, &[]),
+        Box::new(available),
+    );
     assert_eq!(outcome, ProbeOutcome::NotInPlan);
 
     let tokens = gemini_quota_violations(
@@ -306,7 +326,7 @@ fn gemini_quota_refusals_tell_exhausted_from_not_in_plan() {
 
 #[test]
 fn probe_classification_reads_headers_and_structured_identifiers_only() {
-    let (outcome, limits) = classify(
+    let (outcome, limits) = classify_generation(
         ProviderKind::Anthropic,
         &exchange(
             200,
@@ -322,7 +342,7 @@ fn probe_classification_reads_headers_and_structured_identifiers_only() {
     assert_eq!(limits.requests_per_minute, Some(50));
     assert_eq!(limits.input_tokens_per_minute, Some(30_000));
 
-    let (_, compatible) = classify(
+    let (_, compatible) = classify_generation(
         ProviderKind::OpenAiCompatible,
         &exchange(200, "{}", &[("x-ratelimit-limit-requests", "14400")]),
         Box::new(available),
@@ -330,14 +350,14 @@ fn probe_classification_reads_headers_and_structured_identifiers_only() {
     assert_eq!(compatible.unqualified_requests_limit, Some(14_400));
     assert_eq!(compatible.requests_per_minute, None);
 
-    let (outcome, _) = classify(
+    let (outcome, _) = classify_generation(
         ProviderKind::OpenAi,
         &exchange(429, r#"{"error":{"message":"secret text","code":"insufficient_quota"}}"#, &[]),
         Box::new(available),
     );
     assert_eq!(outcome, ProbeOutcome::NotInPlan);
 
-    let (outcome, _) = classify(
+    let (outcome, _) = classify_generation(
         ProviderKind::OpenAi,
         &exchange(400, r#"{"error":{"message":"sk-leaked","type":"invalid_request_error"}}"#, &[]),
         Box::new(available),
@@ -350,15 +370,21 @@ fn probe_classification_reads_headers_and_structured_identifiers_only() {
 
     let invalid_key = r#"{"error":{"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#;
     assert!(api_key_rejected(invalid_key));
-    let (outcome, _) =
-        classify(ProviderKind::Gemini, &exchange(400, invalid_key, &[]), Box::new(available));
+    let (outcome, _) = classify_generation(
+        ProviderKind::Gemini,
+        &exchange(400, invalid_key, &[]),
+        Box::new(available),
+    );
     assert_eq!(outcome, ProbeOutcome::Unauthorized { http_status: 400 });
 
     let (outcome, _) =
-        classify(ProviderKind::Gemini, &exchange(404, "{}", &[]), Box::new(available));
+        classify_generation(ProviderKind::Gemini, &exchange(404, "{}", &[]), Box::new(available));
     assert!(outcome.denies_model());
-    let (outcome, _) =
-        classify(ProviderKind::Anthropic, &exchange(529, "{}", &[]), Box::new(available));
+    let (outcome, _) = classify_generation(
+        ProviderKind::Anthropic,
+        &exchange(529, "{}", &[]),
+        Box::new(available),
+    );
     assert!(matches!(outcome, ProbeOutcome::Unavailable { http_status: Some(529), .. }));
 }
 
@@ -396,6 +422,30 @@ fn a_target_never_shows_its_key_and_requires_one_when_the_protocol_does() -> Tes
     ));
     assert!(DiscoveryTarget::with_credential(ProviderKind::Ollama, None, true, None).is_ok());
     Ok(())
+}
+
+#[test]
+fn a_key_given_instead_of_a_variable_name_is_never_echoed() {
+    let long_name = "A".repeat(129);
+    for given in ["sk-abc123-secret-value", "gemini_api_key", "GEMINI API KEY", long_name.as_str()]
+    {
+        let error = DiscoveryTarget::from_environment(ProviderKind::Gemini, None, false, given)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("pas la clé elle-même"), "{given}: {error}");
+        assert!(!error.contains(given), "{error}");
+    }
+    let missing = DiscoveryTarget::from_environment(
+        ProviderKind::Gemini,
+        None,
+        false,
+        "NEMO_TEST_VARIABLE_THAT_IS_NEVER_SET",
+    );
+    assert!(matches!(
+        missing,
+        Err(DiscoveryError::MissingVariable(ref name)) if name == "NEMO_TEST_VARIABLE_THAT_IS_NEVER_SET"
+    ));
 }
 
 #[test]
@@ -707,7 +757,8 @@ fn quotas_observed_by_a_test_are_proposed_only_with_a_known_window() {
 
 #[test]
 fn a_model_is_missing_only_when_the_list_and_the_tests_agree() {
-    let listing = ModelListing::new(ProviderKind::Gemini, Vec::new());
+    let listing =
+        ModelListing::new(ProviderKind::Gemini, vec![listed_model("flash", 1_048_576, 65_536)]);
     let profile = gemini_profile("old", "old-model");
     let probe = |outcome: ProbeOutcome| ProbeReport {
         model: "old-model".to_owned(),
@@ -721,9 +772,17 @@ fn a_model_is_missing_only_when_the_list_and_the_tests_agree() {
     let confirmed =
         plan_profile_refresh(&profile, Some(&listing), &[probe(ProbeOutcome::NotFound)]);
     assert!(confirmed.missing && confirmed.missing_confirmed);
-    let truncated = ModelListing { truncated: true, ..listing.clone() };
+    let truncated = listing.clone().with_truncation(Some(TruncationReason::RepeatedCursor));
     let plan = plan_profile_refresh(&profile, Some(&truncated), &[]);
     assert_eq!(plan.status, ModelStatus::Unknown, "une liste coupée ne prouve rien");
+    assert!(!plan.missing);
+    let empty = ModelListing::new(ProviderKind::Gemini, Vec::new());
+    let plan = plan_profile_refresh(&profile, Some(&empty), &[]);
+    assert_eq!(
+        plan.status,
+        ModelStatus::Unknown,
+        "une clé qui ne voit aucun modèle est mal réglée"
+    );
     assert!(!plan.missing);
     let exhausted =
         ProbeOutcome::QuotaExhausted { limit: None, window: None, retry_after_seconds: None };
@@ -770,4 +829,437 @@ fn suggestions_rely_only_on_published_criteria() {
             .iter()
             .all(|suggestion| suggestion.model != "old" && suggestion.model != "mystery")
     );
+}
+
+/// Curseurs demandés, dans l'ordre.
+type AskedCursors = std::rc::Rc<std::cell::RefCell<Vec<Option<String>>>>;
+
+/// Pages fournies dans l'ordre ; note chaque curseur demandé.
+fn scripted_pages(
+    pages: Vec<Result<NextPage, DiscoveryError>>,
+) -> (impl FnMut(Option<&str>) -> Result<Page, DiscoveryError>, AskedCursors) {
+    let asked = AskedCursors::default();
+    let log = std::rc::Rc::clone(&asked);
+    let mut pages = pages.into_iter();
+    let fetch = move |cursor: Option<&str>| {
+        log.borrow_mut().push(cursor.map(str::to_owned));
+        let index = log.borrow().len();
+        let next = pages.next().unwrap_or(Ok(NextPage::End))?;
+        Ok(Page {
+            models: vec![DiscoveredModel::new(format!("m{index}"), ProviderKind::Gemini)],
+            next,
+            ignored: 0,
+        })
+    };
+    (fetch, asked)
+}
+
+fn cursor(token: &str) -> Result<NextPage, DiscoveryError> {
+    Ok(NextPage::Cursor(token.to_owned()))
+}
+
+#[test]
+fn pagination_reports_why_a_listing_is_incomplete() -> TestResult {
+    let (fetch, _) = scripted_pages(vec![Ok(NextPage::End)]);
+    assert_eq!(paginated(fetch)?.truncation, None, "une seule page");
+    let (fetch, asked) = scripted_pages(vec![cursor("A"), Ok(NextPage::End)]);
+    let fetched = paginated(fetch)?;
+    assert_eq!((fetched.models.len(), fetched.truncation), (2, None));
+    assert_eq!(*asked.borrow(), [None, Some("A".to_owned())]);
+    let (fetch, _) = scripted_pages(vec![cursor("A"), cursor("A")]);
+    assert_eq!(paginated(fetch)?.truncation, Some(TruncationReason::RepeatedCursor));
+    let (fetch, asked) = scripted_pages(vec![cursor("A"), cursor("B"), cursor("A")]);
+    let fetched = paginated(fetch)?;
+    assert_eq!(fetched.truncation, Some(TruncationReason::RepeatedCursor), "cycle A, B, A");
+    assert_eq!(fetched.models.len(), 3, "les pages lues restent listées");
+    assert_eq!(asked.borrow().len(), 3, "aucune page relue");
+    let (fetch, _) = scripted_pages(vec![Ok(NextPage::MoreWithoutCursor)]);
+    assert_eq!(paginated(fetch)?.truncation, Some(TruncationReason::MissingCursor));
+    let distinct = (0..20).map(|index| cursor(&format!("c{index}"))).collect();
+    let (fetch, asked) = scripted_pages(distinct);
+    assert_eq!(paginated(fetch)?.truncation, Some(TruncationReason::PageLimit));
+    assert_eq!(asked.borrow().len(), 20);
+    let (fetch, _) =
+        scripted_pages(vec![cursor("A"), Err(DiscoveryError::Transport("coupure".to_owned()))]);
+    assert_eq!(
+        paginated(fetch).err(),
+        Some(DiscoveryError::Transport("coupure".to_owned())),
+        "une page en erreur fait échouer la liste, jamais une liste partielle"
+    );
+    Ok(())
+}
+
+#[test]
+fn gemini_pages_reject_malformed_fields_but_accept_an_empty_page() -> TestResult {
+    let empty = parse_gemini_page(&json!({}))?;
+    assert!(empty.models.is_empty());
+    assert_eq!(empty.next, NextPage::End, "Gemini omet une liste vide");
+    assert_eq!(
+        parse_gemini_page(&json!({ "models": [], "nextPageToken": "" }))?.next,
+        NextPage::End
+    );
+    assert!(matches!(
+        parse_gemini_page(&json!({ "models": "a" })),
+        Err(DiscoveryError::InvalidResponse(_))
+    ));
+    assert!(matches!(
+        parse_gemini_page(&json!({ "models": [], "nextPageToken": 2 })),
+        Err(DiscoveryError::InvalidResponse(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn anthropic_pages_follow_has_more_even_without_last_id() -> TestResult {
+    let page = |value: serde_json::Value| parse_anthropic_page(&value).map(|page| page.next);
+    assert_eq!(
+        page(json!({ "data": [{ "id": "a" }], "has_more": true, "last_id": "z" }))?,
+        NextPage::Cursor("z".to_owned())
+    );
+    assert_eq!(
+        page(json!({ "data": [{ "id": "a" }, { "id": "b" }], "has_more": true }))?,
+        NextPage::Cursor("b".to_owned()),
+        "sans last_id, la suite part du dernier modèle reçu"
+    );
+    assert_eq!(page(json!({ "data": [], "has_more": true }))?, NextPage::MoreWithoutCursor);
+    assert_eq!(page(json!({ "data": [{ "id": "a" }], "has_more": false }))?, NextPage::End);
+    assert!(matches!(page(json!({ "has_more": false })), Err(DiscoveryError::InvalidResponse(_))));
+    assert!(matches!(
+        page(json!({ "data": [], "has_more": "yes" })),
+        Err(DiscoveryError::InvalidResponse(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn an_openai_list_announcing_more_is_incomplete() -> TestResult {
+    for kind in [ProviderKind::OpenAi, ProviderKind::OpenAiCompatible] {
+        let fetched =
+            parse_openai_list(kind, &json!({ "data": [{ "id": "a" }], "has_more": true }))?;
+        assert_eq!(fetched.truncation, Some(TruncationReason::MissingCursor));
+        let fetched = parse_openai_list(kind, &json!({ "data": [{ "id": "a" }] }))?;
+        assert_eq!(fetched.truncation, None);
+        assert!(matches!(
+            parse_openai_list(kind, &json!({ "data": [], "has_more": 1 })),
+            Err(DiscoveryError::InvalidResponse(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_server_repeating_its_cursor_yields_an_incomplete_listing() -> TestResult {
+    let page = json!({ "data": [{ "id": "claude-a" }], "has_more": true, "last_id": "claude-a" })
+        .to_string();
+    let server = spawn_server(vec![
+        Route { path_prefix: "/v1/models?limit=1000", status: "200 OK", body: page.clone() },
+        Route {
+            path_prefix: "/v1/models?limit=1000&after_id=claude-a",
+            status: "200 OK",
+            body: page,
+        },
+    ])?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Anthropic,
+        Some(server.base_url.clone()),
+        true,
+        Some("key".to_owned()),
+    )?;
+    let listing = ProviderDiscovery::new(target)?.list_models()?;
+    assert_eq!(finish(server)?.len(), 2, "la page répétée n'est pas relue en boucle");
+    assert!(listing.truncated);
+    assert_eq!(listing.truncation, Some(TruncationReason::RepeatedCursor));
+    assert_eq!(listing.models.len(), 1, "les doublons sont fusionnés");
+    let json = serde_json::to_value(&listing)?;
+    assert_eq!(json["truncation"], "repeated_cursor");
+    assert_eq!(json["truncated"], true);
+    Ok(())
+}
+
+#[test]
+fn listed_ids_a_profile_would_refuse_are_dropped_and_counted() -> TestResult {
+    let long = "x".repeat(300);
+    let fetched = parse_openai_list(
+        ProviderKind::OpenAiCompatible,
+        &json!({ "data": [
+            { "id": "good-model" },
+            { "id": long },
+            { "id": "with space" },
+            { "id": "bell\u{7}" },
+            { "id": "" },
+            { "object": "model" }
+        ] }),
+    )?;
+    let ids: Vec<&str> = fetched.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["good-model"]);
+    assert_eq!(fetched.ignored, 5);
+    let page = parse_gemini_page(&json!({ "models": [
+        { "name": "models/gemini-ok" }, { "name": "models/../tuned?x=1" }
+    ] }))?;
+    assert_eq!(page.models.len(), 1);
+    assert_eq!(page.ignored, 1, "Gemini place l'identifiant dans l'URL");
+    Ok(())
+}
+
+#[test]
+fn display_names_and_string_lists_are_cleaned_and_bounded() -> TestResult {
+    let fetched = parse_openai_list(
+        ProviderKind::OpenAiCompatible,
+        &json!({ "data": [{
+            "id": "m",
+            "name": "\u{1b}[31mRouge\u{1b}[0m \u{202e}inversé\u{1b}]8;;http://x\u{7}lien",
+            "architecture": {
+                "input_modalities": (0..40).map(|index| format!("mode{index}")).chain(["y".repeat(65)]).collect::<Vec<_>>()
+            }
+        }, {
+            "id": "long",
+            "name": "n".repeat(500)
+        }] }),
+    )?;
+    let model = &fetched.models[0];
+    assert_eq!(model.display_name.as_deref(), Some("Rouge inversélien"));
+    assert_eq!(model.input_modalities.len(), 32, "liste gardée bornée");
+    assert!(model.input_modalities.iter().all(|mode| mode.chars().count() <= 64));
+    assert_eq!(
+        fetched.models[1].display_name.as_deref().map(|name| name.chars().count()),
+        Some(128)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_listing_keeps_at_most_ten_thousand_models() -> TestResult {
+    let data: Vec<serde_json::Value> =
+        (0..10_001).map(|index| json!({ "id": format!("m{index:05}") })).collect();
+    let fetched = parse_openai_list(ProviderKind::OpenAiCompatible, &json!({ "data": data }))?;
+    assert_eq!(fetched.models.len(), 10_000);
+    assert_eq!(fetched.truncation, Some(TruncationReason::EntryLimit));
+    let pages: Vec<Result<NextPage, DiscoveryError>> =
+        (0..20).map(|index| cursor(&format!("c{index}"))).collect();
+    let mut pages = pages.into_iter();
+    let big_page = move |_: Option<&str>| {
+        Ok(Page {
+            models: (0..4_000)
+                .map(|index| DiscoveredModel::new(format!("p{index}"), ProviderKind::Gemini))
+                .collect(),
+            next: pages.next().unwrap_or(Ok(NextPage::End))?,
+            ignored: 0,
+        })
+    };
+    let fetched = paginated(big_page)?;
+    assert_eq!(fetched.models.len(), 10_000);
+    assert_eq!(fetched.truncation, Some(TruncationReason::EntryLimit), "pas de page de plus");
+    Ok(())
+}
+
+/// Serveur Ollama dont `/api/show` répond après `delay` : la liste, elle, répond
+/// tout de suite.
+fn spawn_slow_ollama(names: &[&str], delay: Duration) -> Result<TestServer, Box<dyn Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let tags =
+        json!({ "models": names.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>() })
+            .to_string();
+    let (sender, requests) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        for (index, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { return };
+            let request = read_request(&mut stream);
+            let _ = sender.send(request);
+            let body = if index == 0 {
+                tags.clone()
+            } else {
+                // Le client a renoncé avant : plus aucune requête n'arrivera.
+                thread::sleep(delay);
+                "{}".to_owned()
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            if index > 0 {
+                return;
+            }
+        }
+    });
+    Ok(TestServer { base_url: format!("http://{address}"), requests, handle })
+}
+
+#[test]
+fn ollama_details_stop_at_their_time_budget_but_every_name_stays() -> TestResult {
+    let names = ["a:1", "b:1", "c:1", "d:1"];
+    let server = spawn_slow_ollama(&names, Duration::from_millis(1_500))?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Ollama,
+        Some(server.base_url.clone()),
+        true,
+        None,
+    )?;
+    let discovery = ProviderDiscovery::new(target)?.with_details_budget(Duration::from_millis(700));
+    let started = std::time::Instant::now();
+    let listing = discovery.list_models()?;
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(2), "la liste tient son budget : {elapsed:?}");
+    let ids: Vec<&str> = listing.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, names, "tous les noms restent listés");
+    assert_eq!(listing.details_skipped, 4);
+    assert!(listing.details_budget_reached);
+    assert!(!listing.truncated, "des détails manquants ne coupent pas la liste");
+    let requests = finish(server)?;
+    assert_eq!(requests.len(), 2, "aucune requête de détails après le budget");
+    Ok(())
+}
+
+#[test]
+fn ollama_keeps_every_name_beyond_the_detail_request_cap() -> TestResult {
+    let names: Vec<String> = (0..600).map(|index| format!("m{index:03}:latest")).collect();
+    let mut routes = vec![Route {
+        path_prefix: "/api/tags",
+        status: "200 OK",
+        body: json!({ "models": names.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>() })
+            .to_string(),
+    }];
+    routes.extend((0..500).map(|_| Route {
+        path_prefix: "/api/show",
+        status: "200 OK",
+        body: json!({ "capabilities": ["completion"] }).to_string(),
+    }));
+    let server = spawn_server(routes)?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Ollama,
+        Some(server.base_url.clone()),
+        true,
+        None,
+    )?;
+    let listing = ProviderDiscovery::new(target)?.list_models()?;
+    assert_eq!(finish(server)?.len(), 501);
+    assert_eq!(listing.models.len(), 600);
+    assert_eq!(listing.details_skipped, 100);
+    assert!(!listing.details_budget_reached);
+    assert!(!listing.truncated);
+    Ok(())
+}
+
+#[test]
+fn a_404_blames_the_model_only_when_nothing_else_can_be_missing() {
+    let not_found = |kind: ProviderKind, capability: AiCapability, body: &str| {
+        classify(
+            kind,
+            &probe_route(kind, capability),
+            &exchange(404, body, &[]),
+            Box::new(available),
+        )
+        .0
+    };
+    let ambiguous = |route: &str| ProbeOutcome::RouteOrModelNotFound { route: route.to_owned() };
+    use AiCapability::{Embeddings, TextGeneration, Transcription};
+    use ProviderKind::{Anthropic, Gemini, LlamaCpp, Ollama, OpenAi, OpenAiCompatible};
+    // Modèle dans le chemin, ou route qui existe toujours.
+    assert_eq!(not_found(Gemini, TextGeneration, "{}"), ProbeOutcome::NotFound);
+    assert_eq!(not_found(Gemini, Embeddings, "{}"), ProbeOutcome::NotFound);
+    assert_eq!(not_found(Anthropic, TextGeneration, "{}"), ProbeOutcome::NotFound);
+    assert_eq!(not_found(Ollama, TextGeneration, "404 page not found"), ProbeOutcome::NotFound);
+    // Route qu'un service compatible peut ne pas servir.
+    assert_eq!(not_found(OpenAiCompatible, Embeddings, "{}"), ambiguous("/embeddings"));
+    assert_eq!(not_found(OpenAi, TextGeneration, "{}"), ambiguous("/chat/completions"));
+    assert_eq!(not_found(LlamaCpp, Embeddings, ""), ambiguous("/v1/embeddings"));
+    assert_eq!(not_found(Gemini, Transcription, "{}"), ambiguous("/interactions"));
+    assert_eq!(not_found(Ollama, Embeddings, "404 page not found"), ambiguous("/api/embed"));
+    // Le refus nomme le modèle.
+    assert_eq!(
+        not_found(Ollama, Embeddings, r#"{"error":"model \"x\" not found, try pulling it first"}"#),
+        ProbeOutcome::NotFound
+    );
+    assert_eq!(
+        not_found(OpenAiCompatible, Embeddings, r#"{"error":{"code":"model_not_found"}}"#),
+        ProbeOutcome::NotFound
+    );
+    assert_eq!(
+        not_found(OpenAi, TextGeneration, r#"{"error":{"type":"not_found_error"}}"#),
+        ProbeOutcome::NotFound
+    );
+    assert!(!ambiguous("/embeddings").denies_model(), "un 404 ambigu ne prouve rien");
+}
+
+#[test]
+fn a_redirect_is_refused_with_a_neutral_message_and_a_clean_target() {
+    let redirected = |location: &'static str| {
+        classify_generation(
+            ProviderKind::OpenAiCompatible,
+            &exchange(301, "", &[("location", location)]),
+            Box::new(available),
+        )
+        .0
+    };
+    assert_eq!(
+        redirected("https://user:pass@other.example:8443/v1/models?key=secret#frag"),
+        ProbeOutcome::Redirected {
+            http_status: 301,
+            location: Some("https://other.example:8443/v1/models".to_owned())
+        }
+    );
+    assert_eq!(
+        redirected("/v2/chat?token=x"),
+        ProbeOutcome::Redirected { http_status: 301, location: Some("/v2/chat".to_owned()) }
+    );
+    assert_eq!(
+        redirected("javascript:alert(1)"),
+        ProbeOutcome::Redirected { http_status: 301, location: None }
+    );
+    let message = DiscoveryError::Redirect {
+        status: 302,
+        location: Some("https://other.example/".to_owned()),
+    }
+    .to_string();
+    assert_eq!(
+        message,
+        "redirection refusée (HTTP 302 vers https://other.example/) : Nemo ne suit pas les redirections, pour ne jamais envoyer la clé à un autre hôte"
+    );
+    assert!(!message.contains("profil"), "le message ne présume pas d'où vient l'adresse");
+}
+
+#[test]
+fn only_tests_of_declared_capabilities_confirm_a_disappearance() {
+    let listing =
+        ModelListing::new(ProviderKind::Gemini, vec![listed_model("flash", 1_048_576, 65_536)]);
+    let profile = gemini_profile("old", "old-model");
+    let probe = |capability: AiCapability, outcome: ProbeOutcome| ProbeReport {
+        model: "old-model".to_owned(),
+        capability,
+        outcome,
+        rate_limits: ObservedRateLimits::default(),
+        elapsed_ms: 1,
+    };
+    let undeclared = plan_profile_refresh(
+        &profile,
+        Some(&listing),
+        &[probe(AiCapability::Embeddings, ProbeOutcome::NotFound)],
+    );
+    assert!(undeclared.missing, "absent de la liste");
+    assert!(!undeclared.missing_confirmed, "un test d'embeddings ne parle pas de ce profil");
+    let declared = plan_profile_refresh(
+        &profile,
+        Some(&listing),
+        &[probe(AiCapability::TextGeneration, ProbeOutcome::NotFound)],
+    );
+    assert!(declared.missing_confirmed);
+    let ambiguous = plan_profile_refresh(
+        &profile,
+        Some(&listing),
+        &[probe(
+            AiCapability::TextGeneration,
+            ProbeOutcome::RouteOrModelNotFound { route: "/chat/completions".to_owned() },
+        )],
+    );
+    assert!(!ambiguous.missing_confirmed, "un 404 ambigu ne confirme rien");
+    let answered = plan_profile_refresh(
+        &profile,
+        Some(&listing),
+        &[probe(
+            AiCapability::Embeddings,
+            ProbeOutcome::Available { embedding_dimensions: Some(8) },
+        )],
+    );
+    assert!(!answered.missing, "un modèle qui répond existe, quel que soit le test");
 }

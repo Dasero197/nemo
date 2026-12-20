@@ -114,21 +114,80 @@ impl DiscoveredModel {
     }
 }
 
+/// Pourquoi une liste de modèles est incomplète.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TruncationReason {
+    /// Le fournisseur renvoie un curseur déjà lu : la suite relirait les mêmes pages.
+    RepeatedCursor,
+    /// Le fournisseur annonce une suite sans dire où la lire.
+    MissingCursor,
+    /// Plus de pages que Nemo n'en lit.
+    PageLimit,
+    /// Plus de modèles que Nemo n'en lit.
+    EntryLimit,
+}
+
+impl std::fmt::Display for TruncationReason {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::RepeatedCursor => "le fournisseur renvoie une page déjà lue",
+            Self::MissingCursor => "le fournisseur annonce une suite sans dire où la lire",
+            Self::PageLimit => "plus de pages que Nemo n'en lit",
+            Self::EntryLimit => "plus de modèles que Nemo n'en lit",
+        })
+    }
+}
+
 /// Résultat d'une liste : modèles triés par identifiant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelListing {
     pub kind: ProviderKind,
     pub models: Vec<DiscoveredModel>,
-    /// La liste a été coupée (trop de pages ou de modèles locaux) : un modèle
-    /// absent n'en est pas moins disponible.
+    /// La liste est incomplète : un modèle absent n'en est pas moins disponible.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// Pourquoi la liste est incomplète.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncation: Option<TruncationReason>,
+    /// Entrées écartées : identifiant absent, trop long ou avec des caractères
+    /// qu'un profil refuserait.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ignored: usize,
+    /// Modèles listés sans leurs détails (fenêtre, capacités) : ce n'est pas
+    /// une liste incomplète, tous les noms y sont.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub details_skipped: usize,
+    /// Les détails manquants le sont faute de temps
+    /// (`ai.discovery.local_details_budget_seconds`), pas faute de place.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub details_budget_reached: bool,
+}
+
+const fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl ModelListing {
     #[must_use]
     pub fn new(kind: ProviderKind, models: Vec<DiscoveredModel>) -> Self {
-        Self { kind, models, truncated: false }
+        Self {
+            kind,
+            models,
+            truncated: false,
+            truncation: None,
+            ignored: 0,
+            details_skipped: 0,
+            details_budget_reached: false,
+        }
+    }
+
+    /// Même liste, incomplète pour `reason` quand il y en a une.
+    #[must_use]
+    pub fn with_truncation(mut self, reason: Option<TruncationReason>) -> Self {
+        self.truncated = reason.is_some();
+        self.truncation = reason;
+        self
     }
 
     /// Modèle désigné par `id`, sous le nom qu'accepte le serveur : Ollama lit un

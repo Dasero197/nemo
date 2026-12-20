@@ -343,6 +343,20 @@
             "jitter_percent"
           ]
         },
+        "discovery": {
+          "type": "object",
+          "properties": {
+            "local_details_budget_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "local_details_budget_seconds"
+          ]
+        },
         "token_budget": {
           "type": "object",
           "properties": {
@@ -483,6 +497,7 @@
         "model_contract",
         "token_budget",
         "retry",
+        "discovery",
         "provider_pages"
       ]
     },

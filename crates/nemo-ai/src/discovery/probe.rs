@@ -25,7 +25,7 @@ use crate::{
         RawExchange, authorize,
         http::{
             http_provider_status_message, map_transport_error, parse_retry_after,
-            provider_error_identifiers, rate_limit_signals,
+            provider_error_identifiers, rate_limit_signals, redirect_target,
         },
         provider_http_client,
     },
@@ -73,8 +73,18 @@ pub enum ProbeOutcome {
     NotInPlan,
     /// Clé refusée ou accès interdit.
     Unauthorized { http_status: u16 },
-    /// Modèle inconnu ou invisible avec cette clé.
+    /// Modèle inconnu ou invisible avec cette clé : le 404 ne pouvait viser que lui.
     NotFound,
+    /// 404 sans dire ce qui manque : ce service ne sert peut-être pas `route`.
+    /// Ne prouve jamais la disparition du modèle.
+    RouteOrModelNotFound { route: String },
+    /// Le fournisseur renvoie ailleurs ; Nemo ne suit pas, pour ne jamais
+    /// envoyer la clé à un autre hôte. Seule la cible épurée est gardée.
+    Redirected {
+        http_status: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        location: Option<String>,
+    },
     /// Requête refusée ; seuls les identifiants structurés du refus sont gardés.
     Rejected {
         http_status: u16,
@@ -138,7 +148,9 @@ pub(super) fn run(target: &DiscoveryTarget, model: &str, capability: AiCapabilit
             AiCapability::Transcription => transcription(target, model),
         };
         match exchange {
-            Ok((exchange, check)) => classify(target.kind(), &exchange, check),
+            Ok((exchange, check)) => {
+                classify(target.kind(), &probe_route(target.kind(), capability), &exchange, check)
+            }
             Err(error) => (unreachable_outcome(&error), ObservedRateLimits::default()),
         }
     };
@@ -312,9 +324,54 @@ pub(super) fn silent_wav() -> Vec<u8> {
     wav
 }
 
+/// Route d'un sondage, pour lire un 404.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProbeRoute {
+    /// Chemin cité quand un 404 ne dit pas ce qui manque.
+    pub(super) path: &'static str,
+    /// Un 404 ne peut viser que le modèle : il est dans le chemin, ou la route
+    /// existe toujours chez ce fournisseur.
+    pub(super) model_scoped: bool,
+}
+
+/// Route qu'emprunte le sondage d'une capacité.
+pub(super) fn probe_route(kind: ProviderKind, capability: AiCapability) -> ProbeRoute {
+    let (path, model_scoped) = match (capability, kind) {
+        (AiCapability::Transcription, _) => ("/interactions", false),
+        (AiCapability::Embeddings, ProviderKind::Gemini) => (":embedContent", true),
+        (AiCapability::Embeddings, ProviderKind::Ollama) => ("/api/embed", false),
+        (AiCapability::Embeddings, ProviderKind::LlamaCpp) => ("/v1/embeddings", false),
+        (AiCapability::Embeddings, _) => ("/embeddings", false),
+        (_, ProviderKind::Gemini) => (":generateContent", true),
+        (_, ProviderKind::Anthropic) => ("/v1/messages", true),
+        (_, ProviderKind::Ollama) => ("/api/chat", true),
+        (_, ProviderKind::LlamaCpp) => ("/v1/chat/completions", false),
+        (_, ProviderKind::OpenAi | ProviderKind::OpenAiCompatible) => ("/chat/completions", false),
+    };
+    ProbeRoute { path, model_scoped }
+}
+
+/// Un 404 vise le modèle quand le refus le dit : identifiant `model_not_found`
+/// ou `not_found_error`, ou corps JSON `{ "error": … }` d'Ollama, dont une route
+/// absente répond en texte brut.
+fn names_a_missing_model(kind: ProviderKind, body: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    if kind == ProviderKind::Ollama && value.get("error").is_some_and(Value::is_string) {
+        return true;
+    }
+    let error = value.get("error").unwrap_or(&value);
+    ["code", "type"]
+        .iter()
+        .filter_map(|key| error.get(*key).and_then(Value::as_str))
+        .any(|identifier| matches!(identifier, "model_not_found" | "not_found_error"))
+}
+
 /// Interprète la réponse d'un sondage, sans jamais garder le texte d'un refus.
 pub(super) fn classify(
     kind: ProviderKind,
+    route: &ProbeRoute,
     exchange: &RawExchange,
     check: SuccessCheck,
 ) -> (ProbeOutcome, ObservedRateLimits) {
@@ -322,8 +379,15 @@ pub(super) fn classify(
     let status = exchange.status;
     let outcome = match status {
         200..=299 => check(&exchange.body),
+        300..=399 => ProbeOutcome::Redirected {
+            http_status: status,
+            location: redirect_target(&exchange.headers),
+        },
         401 | 403 => ProbeOutcome::Unauthorized { http_status: status },
-        404 => ProbeOutcome::NotFound,
+        404 if route.model_scoped || names_a_missing_model(kind, &exchange.body) => {
+            ProbeOutcome::NotFound
+        }
+        404 => ProbeOutcome::RouteOrModelNotFound { route: route.path.to_owned() },
         429 => {
             let violations = if kind == ProviderKind::Gemini {
                 gemini_quota_violations(&exchange.body)

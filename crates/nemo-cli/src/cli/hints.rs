@@ -343,6 +343,16 @@ pub(crate) fn provider_add(
         .flag_if("--default", default)
 }
 
+/// `nemo config providers add` qui donne une nouvelle adresse à un profil, en
+/// gardant son type et son modèle.
+pub(crate) fn provider_readdress(id: &str, kind: &str, model: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "add"])
+        .value("profil", id)
+        .option_value("--kind", "type", kind)
+        .option_value("--model", "modèle", model)
+        .option("--base-url", Text::Placeholder("adresse"))
+}
+
 /// `nemo config providers test` : essaie un modèle, coût annoncé.
 pub(crate) fn provider_test(target: ProviderTarget<'_>, model: &str) -> NemoCommand {
     NemoCommand::new(&["config", "providers", "test"])
@@ -805,6 +815,7 @@ mod tests {
             ),
             provider_add(Some("gemini-main"), ProfileSource::Connection("google"), Some("m"), true),
             provider_add(Some("local"), ProfileSource::AnyKind, None, false),
+            provider_readdress("maison", "openai-compatible", "m"),
             provider_test(ProviderTarget::Profile("gemini-main"), "m"),
             provider_test(ProviderTarget::Connection("google"), "m"),
             provider_test(

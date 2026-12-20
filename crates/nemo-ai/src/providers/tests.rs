@@ -401,6 +401,15 @@ fn fallback_validation_rejects_missing_profiles_and_cycles() {
 }
 
 #[test]
+fn a_credential_variable_name_is_bounded() {
+    let mut named = profile("openai-main", ProviderKind::OpenAi);
+    named.credential_env = Some(format!("A{}", "_".repeat(127)));
+    assert!(named.validate().is_ok(), "128 caractères restent un nom");
+    named.credential_env = Some(format!("A{}", "_".repeat(128)));
+    assert!(named.validate().is_err(), "au-delà, c'est une clé collée, pas un nom");
+}
+
+#[test]
 fn credential_resolution_prefers_keyring_then_environment_fallback()
 -> Result<(), ProviderConfigError> {
     let mut profile = profile("openai-main", ProviderKind::OpenAi);

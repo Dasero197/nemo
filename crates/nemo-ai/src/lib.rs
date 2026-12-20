@@ -83,7 +83,8 @@ pub use discovery::{
     ManualValue, ModelListing, ModelStatus, ModelSuggestion, ObservedRateLimits,
     PROBE_MAX_OUTPUT_TOKENS, ProbeCost, ProbeOutcome, ProbeReport, ProfileRefresh,
     ProviderDiscovery, QuotaWindow, RateLimitReporting, RefreshField, SuggestionReason, Support,
-    ValueOrigin, ValueSource, apply_refresh, plan_profile_refresh, suggest_models,
+    TruncationReason, ValueOrigin, ValueSource, apply_refresh, plan_profile_refresh,
+    redirect_message, suggest_models,
 };
 pub use fallback::{FallbackProvider, ProviderRoute};
 pub use outcome::{

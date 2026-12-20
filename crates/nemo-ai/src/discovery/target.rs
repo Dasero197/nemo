@@ -6,6 +6,7 @@ use super::DiscoveryError;
 use crate::{
     CredentialResolver, ProviderConfigError, ProviderConnection, ProviderKind, ProviderProfile,
     StoredCredentialResolver,
+    providers::{credentials::environment_value, valid_environment_name},
 };
 
 /// Adresse, type et clé d'un fournisseur. La clé n'est conservée qu'en mémoire ;
@@ -82,6 +83,24 @@ impl DiscoveryTarget {
             credential,
             kind.as_str().to_owned(),
         )
+    }
+
+    /// Cible explicite dont la clé vient de la variable d'environnement `variable`.
+    /// Un nom invalide n'est jamais recopié dans l'erreur : c'est souvent la clé
+    /// elle-même, collée à la place du nom.
+    pub fn from_environment(
+        kind: ProviderKind,
+        base_url: Option<String>,
+        allow_insecure_http: bool,
+        variable: &str,
+    ) -> Result<Self, DiscoveryError> {
+        if !valid_environment_name(variable) {
+            return Err(DiscoveryError::InvalidVariableName);
+        }
+        let credential = environment_value(Some(variable))
+            .map_err(|error| DiscoveryError::Invalid(error.to_string()))?
+            .ok_or_else(|| DiscoveryError::MissingVariable(variable.to_owned()))?;
+        Self::with_credential(kind, base_url, allow_insecure_http, Some(credential))
     }
 
     fn checked(

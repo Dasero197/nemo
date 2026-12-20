@@ -25,7 +25,7 @@ mod refresh;
 mod support;
 mod target;
 
-pub use model::{DiscoveredModel, Evidence, ModelListing};
+pub use model::{DiscoveredModel, Evidence, ModelListing, TruncationReason};
 pub use probe::{PROBE_MAX_OUTPUT_TOKENS, ProbeOutcome, ProbeReport, QuotaWindow};
 pub use rate_limits::ObservedRateLimits;
 pub use refresh::{
@@ -46,6 +46,15 @@ pub enum DiscoveryError {
     Invalid(String),
     #[error("aucune clé disponible pour `{0}`")]
     MissingCredential(String),
+    /// Le nom reçu n'est pas un nom de variable ; il n'est jamais recopié, car
+    /// c'est souvent la clé elle-même.
+    #[error(
+        "nom de variable d'environnement invalide : il faut le nom de la variable qui contient la clé (ex. GEMINI_API_KEY), pas la clé elle-même"
+    )]
+    InvalidVariableName,
+    /// La variable nommée est absente ou vide.
+    #[error("la variable `{0}` est absente ou vide")]
+    MissingVariable(String),
     /// Le coffre des clés n'a pas pu lire la clé.
     #[error("{0}")]
     CredentialStore(crate::SecretStoreError),
@@ -56,12 +65,26 @@ pub enum DiscoveryError {
     CredentialBoundElsewhere { owner: String, bound_url: String, live_url: String },
     #[error("le fournisseur refuse la clé ou l'accès (HTTP {0})")]
     Unauthorized(u16),
+    /// Le fournisseur renvoie ailleurs ; seule la cible épurée est gardée.
+    #[error("{}", redirect_message(*status, location.as_deref()))]
+    Redirect { status: u16, location: Option<String> },
     #[error("le fournisseur a répondu HTTP {status} : {message}")]
     Http { status: u16, message: String },
     #[error("fournisseur injoignable : {0}")]
     Transport(String),
     #[error("réponse inattendue du fournisseur : {0}")]
     InvalidResponse(String),
+}
+
+/// Message neutre d'une redirection refusée : il ne dit pas quelle adresse
+/// corriger, l'appelant le sait.
+#[must_use]
+pub fn redirect_message(status: u16, location: Option<&str>) -> String {
+    let target = location.map(|location| format!(" vers {location}")).unwrap_or_default();
+    format!(
+        "redirection refusée (HTTP {status}{target}) : {}",
+        crate::adapters::http::REDIRECT_REASON
+    )
 }
 
 impl From<LlmError> for DiscoveryError {
@@ -80,12 +103,22 @@ impl From<LlmError> for DiscoveryError {
 pub struct ProviderDiscovery {
     target: DiscoveryTarget,
     client: Client,
+    /// Temps accordé aux détails des modèles locaux, une requête par modèle.
+    details_budget: Duration,
 }
 
 impl ProviderDiscovery {
     pub fn new(target: DiscoveryTarget) -> Result<Self, DiscoveryError> {
         let client = provider_http_client(LISTING_TIMEOUT)?;
-        Ok(Self { target, client })
+        let details_budget =
+            Duration::from_secs(nemo_config::defaults().ai.discovery.local_details_budget_seconds);
+        Ok(Self { target, client, details_budget })
+    }
+
+    #[cfg(test)]
+    fn with_details_budget(mut self, budget: Duration) -> Self {
+        self.details_budget = budget;
+        self
     }
 
     #[must_use]
@@ -101,10 +134,16 @@ impl ProviderDiscovery {
 
     /// Liste les modèles visibles avec cette clé, avec ce que le fournisseur en dit.
     pub fn list_models(&self) -> Result<ModelListing, DiscoveryError> {
-        let (mut models, truncated) = listing::fetch(self)?;
+        let fetched = listing::fetch(self)?.bounded();
+        let mut models = fetched.models;
         models.sort_by(|left, right| left.id.cmp(&right.id));
         models.dedup_by(|left, right| left.id == right.id);
-        Ok(ModelListing { truncated, ..ModelListing::new(self.target.kind(), models) })
+        let mut listing =
+            ModelListing::new(self.target.kind(), models).with_truncation(fetched.truncation);
+        listing.ignored = fetched.ignored;
+        listing.details_skipped = fetched.details_skipped;
+        listing.details_budget_reached = fetched.details_budget_reached;
+        Ok(listing)
     }
 
     /// Sonde un modèle pour une capacité, avec la requête que Nemo enverrait.
@@ -128,9 +167,15 @@ impl ProviderDiscovery {
         json_body(RawExchange::read(response)?)
     }
 
-    fn post_json(&self, url: &str, body: &Value) -> Result<Value, DiscoveryError> {
+    /// `POST` JSON qui doit aboutir dans `timeout`, corps compris.
+    fn post_json_within(
+        &self,
+        url: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, DiscoveryError> {
         let builder = authorize(
-            self.client.post(url),
+            self.client.post(url).timeout(timeout),
             self.target.kind(),
             self.target.credential(),
             self.target.owner(),
@@ -145,6 +190,10 @@ fn json_body(exchange: RawExchange) -> Result<Value, DiscoveryError> {
         200..=299 => serde_json::from_str(&exchange.body)
             .map_err(|_| DiscoveryError::InvalidResponse("corps non JSON".to_owned())),
         status @ (401 | 403) => Err(DiscoveryError::Unauthorized(status)),
+        status @ 300..=399 => Err(DiscoveryError::Redirect {
+            status,
+            location: crate::adapters::http::redirect_target(&exchange.headers),
+        }),
         status => Err(DiscoveryError::Http {
             status,
             message: crate::adapters::http::http_provider_status_message(status),

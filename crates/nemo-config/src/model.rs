@@ -139,6 +139,16 @@ pub struct AiDefaults {
     pub model_contract: ProviderModelContractDefaults,
     pub token_budget: ProviderTokenBudgetDefaults,
     pub retry: RetryDefaults,
+    pub discovery: DiscoveryDefaults,
+}
+
+/// Découverte des modèles d'un fournisseur.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryDefaults {
+    /// Temps accordé à la lecture des détails des modèles locaux (Ollama, une
+    /// requête par modèle) ; au-delà, les noms restent listés sans détails.
+    pub local_details_budget_seconds: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

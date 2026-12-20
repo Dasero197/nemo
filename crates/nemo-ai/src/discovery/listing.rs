@@ -15,21 +15,62 @@
 //! - llama.cpp : `GET /v1/models` (`meta.n_ctx_train`), puis `GET /props`
 //!   (`default_generation_settings.n_ctx`, `modalities`) quand un seul modèle est servi.
 
+use std::collections::HashSet;
+use std::time::Instant;
+
 use reqwest::Url;
 use serde_json::Value;
 
-use super::{DiscoveredModel, DiscoveryError, Evidence, ProviderDiscovery};
+use super::{
+    DiscoveredModel, DiscoveryError, Evidence, LISTING_TIMEOUT, ProviderDiscovery, TruncationReason,
+};
 use crate::{AiCapability, ProviderKind};
 
 /// Pages lues au plus : une liste plus longue est tronquée plutôt que de boucler.
 const MAX_PAGES: usize = 20;
-/// Modèles locaux détaillés au plus (une requête `/api/show` par modèle).
-const MAX_LOCAL_MODELS: usize = 500;
+/// Requêtes de détails au plus (`/api/show`, une par modèle) : les noms au-delà
+/// restent listés, sans détails.
+const MAX_DETAIL_REQUESTS: usize = 500;
 
-/// Modèles listés, et `true` quand la liste a été coupée par une limite.
-pub(super) fn fetch(
-    discovery: &ProviderDiscovery,
-) -> Result<(Vec<DiscoveredModel>, bool), DiscoveryError> {
+// Plafonds de sécurité : la liste vient d'un service tiers et finit affichée,
+// écrite dans un profil ou envoyée en JSON.
+/// Modèles gardés au plus dans une liste.
+pub(super) const MAX_LISTED_MODELS: usize = 10_000;
+/// Identifiant de modèle, comme pour un profil.
+const MAX_MODEL_ID_CHARS: usize = 256;
+/// Nom affiché d'un modèle.
+const MAX_DISPLAY_NAME_CHARS: usize = 128;
+/// Entrées gardées d'une liste de textes (modalités…).
+const MAX_STORED_STRINGS: usize = 32;
+/// Entrées lues d'une liste de textes pour y chercher un nom (paramètres…).
+const MAX_SCANNED_STRINGS: usize = 256;
+/// Longueur d'une entrée de liste de textes.
+const MAX_LIST_ITEM_CHARS: usize = 64;
+
+/// Modèles listés, pourquoi la liste est incomplète quand elle l'est, et
+/// combien d'entrées ont été écartées faute d'identifiant valable.
+#[derive(Debug, Default)]
+pub(super) struct Fetched {
+    pub(super) models: Vec<DiscoveredModel>,
+    pub(super) truncation: Option<TruncationReason>,
+    pub(super) ignored: usize,
+    pub(super) details_skipped: usize,
+    pub(super) details_budget_reached: bool,
+}
+
+impl Fetched {
+    /// Garde au plus [`MAX_LISTED_MODELS`] modèles ; au-delà, la liste est incomplète.
+    pub(super) fn bounded(mut self) -> Self {
+        if self.models.len() > MAX_LISTED_MODELS {
+            self.models.truncate(MAX_LISTED_MODELS);
+            self.truncation.get_or_insert(TruncationReason::EntryLimit);
+        }
+        self
+    }
+}
+
+/// Modèles listés, et pourquoi la liste est incomplète quand elle l'est.
+pub(super) fn fetch(discovery: &ProviderDiscovery) -> Result<Fetched, DiscoveryError> {
     let target = &discovery.target;
     match target.kind() {
         ProviderKind::Gemini => paginated(|token| {
@@ -38,7 +79,7 @@ pub(super) fn fetch(
                 params.push(("pageToken", token));
             }
             let url = with_params(&format!("{}/models", target.base_url()), &params)?;
-            Ok(parse_gemini_page(&discovery.get_json(&url)?))
+            parse_gemini_page(&discovery.get_json(&url)?)
         }),
         ProviderKind::Anthropic => paginated(|after| {
             let mut params = vec![("limit", "1000")];
@@ -46,37 +87,66 @@ pub(super) fn fetch(
                 params.push(("after_id", after));
             }
             let url = with_params(&format!("{}/v1/models", target.base_url()), &params)?;
-            Ok(parse_anthropic_page(&discovery.get_json(&url)?))
+            parse_anthropic_page(&discovery.get_json(&url)?)
         }),
         kind @ (ProviderKind::OpenAi | ProviderKind::OpenAiCompatible) => {
             let value = discovery.get_json(&format!("{}/models", target.base_url()))?;
-            parse_openai_list(kind, &value).map(|models| (models, false))
+            parse_openai_list(kind, &value)
         }
         ProviderKind::Ollama => fetch_ollama(discovery),
         ProviderKind::LlamaCpp => fetch_llama_cpp(discovery),
     }
 }
 
-pub(super) struct Page {
-    pub(super) models: Vec<DiscoveredModel>,
-    pub(super) next: Option<String>,
+/// Ce qui suit une page.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NextPage {
+    End,
+    Cursor(String),
+    /// Le fournisseur annonce une suite sans dire où la lire.
+    MoreWithoutCursor,
 }
 
-fn paginated(
+pub(super) struct Page {
+    pub(super) models: Vec<DiscoveredModel>,
+    pub(super) next: NextPage,
+    /// Entrées écartées faute d'identifiant valable.
+    pub(super) ignored: usize,
+}
+
+/// Lit les pages jusqu'à la dernière. Une page en erreur fait échouer toute la
+/// liste : une liste partielle ne se fait jamais passer pour complète.
+pub(super) fn paginated(
     mut fetch_page: impl FnMut(Option<&str>) -> Result<Page, DiscoveryError>,
-) -> Result<(Vec<DiscoveredModel>, bool), DiscoveryError> {
-    let mut models = Vec::new();
+) -> Result<Fetched, DiscoveryError> {
+    let mut fetched = Fetched::default();
+    let mut seen = HashSet::new();
     let mut next: Option<String> = None;
     for _ in 0..MAX_PAGES {
         let page = fetch_page(next.as_deref())?;
-        models.extend(page.models);
-        match page.next {
-            Some(token) if next.as_deref() != Some(token.as_str()) => next = Some(token),
-            _ => return Ok((models, false)),
+        fetched.models.extend(page.models);
+        fetched.ignored += page.ignored;
+        let stop = match page.next {
+            // Assez de modèles : les pages suivantes ne seraient pas gardées.
+            _ if fetched.models.len() > MAX_LISTED_MODELS => Some(TruncationReason::EntryLimit),
+            NextPage::End => return Ok(fetched),
+            NextPage::MoreWithoutCursor => Some(TruncationReason::MissingCursor),
+            // Un curseur déjà lu ferait relire les mêmes pages (A, B, A…).
+            NextPage::Cursor(cursor) if !seen.insert(cursor.clone()) => {
+                Some(TruncationReason::RepeatedCursor)
+            }
+            NextPage::Cursor(cursor) => {
+                next = Some(cursor);
+                None
+            }
+        };
+        if let Some(reason) = stop {
+            fetched.truncation = Some(reason);
+            return Ok(fetched.bounded());
         }
     }
-    // Une page suivante restait annoncée : la liste est incomplète.
-    Ok((models, true))
+    fetched.truncation = Some(TruncationReason::PageLimit);
+    Ok(fetched.bounded())
 }
 
 fn with_params(base: &str, params: &[(&str, &str)]) -> Result<String, DiscoveryError> {
@@ -85,12 +155,19 @@ fn with_params(base: &str, params: &[(&str, &str)]) -> Result<String, DiscoveryE
         .map_err(|_| DiscoveryError::Invalid("adresse du fournisseur invalide".to_owned()))
 }
 
-pub(super) fn parse_gemini_page(value: &Value) -> Page {
-    let models = array(value, "models")
+/// Page Gemini. Une page sans `models` est une page vide : Gemini omet les
+/// listes vides.
+pub(super) fn parse_gemini_page(value: &Value) -> Result<Page, DiscoveryError> {
+    let mut ignored = 0;
+    let models = optional_array(value, "models")?
         .iter()
         .filter_map(|item| {
-            let name = non_empty(item.get("name"))?;
-            let id = name.strip_prefix("models/").unwrap_or(name);
+            let name = non_empty(item.get("name"))
+                .map(|name| name.strip_prefix("models/").unwrap_or(name));
+            let Some(id) = name.filter(|id| usable_model_id(ProviderKind::Gemini, id)) else {
+                ignored += 1;
+                return None;
+            };
             let mut model = DiscoveredModel::new(id, ProviderKind::Gemini);
             model.display_name = display_name(item.get("displayName"), id);
             model.context_tokens = positive_u32(item.get("inputTokenLimit"));
@@ -115,14 +192,24 @@ pub(super) fn parse_gemini_page(value: &Value) -> Page {
             Some(model)
         })
         .collect();
-    Page { models, next: non_empty(value.get("nextPageToken")).map(str::to_owned) }
+    let next = match optional_text(value, "nextPageToken")? {
+        Some(token) => NextPage::Cursor(token.to_owned()),
+        None => NextPage::End,
+    };
+    Ok(Page { models, next, ignored })
 }
 
-pub(super) fn parse_anthropic_page(value: &Value) -> Page {
-    let models: Vec<DiscoveredModel> = array(value, "data")
+/// Page Anthropic : `data` est toujours présent.
+pub(super) fn parse_anthropic_page(value: &Value) -> Result<Page, DiscoveryError> {
+    let items = required_array(value, "data")?;
+    let mut ignored = 0;
+    let models: Vec<DiscoveredModel> = items
         .iter()
         .filter_map(|item| {
-            let id = non_empty(item.get("id"))?;
+            let Some(id) = listed_id(ProviderKind::Anthropic, item.get("id")) else {
+                ignored += 1;
+                return None;
+            };
             let mut model = DiscoveredModel::new(id, ProviderKind::Anthropic);
             model.display_name = display_name(item.get("display_name"), id);
             model.created_at = item
@@ -156,32 +243,43 @@ pub(super) fn parse_anthropic_page(value: &Value) -> Page {
             Some(model)
         })
         .collect();
-    let has_more = value.get("has_more").and_then(Value::as_bool).unwrap_or(false);
-    let next = if has_more {
-        non_empty(value.get("last_id"))
-            .or_else(|| models.last().map(|model| model.id.as_str()))
-            .map(str::to_owned)
+    let next = if optional_bool(value, "has_more")?.unwrap_or(false) {
+        // Sans `last_id`, la page suivante part du dernier modèle reçu.
+        let last_item =
+            items.last().and_then(|item| listed_id(ProviderKind::Anthropic, item.get("id")));
+        match optional_text(value, "last_id")?.or(last_item) {
+            Some(cursor) => NextPage::Cursor(cursor.to_owned()),
+            None => NextPage::MoreWithoutCursor,
+        }
     } else {
-        None
+        NextPage::End
     };
-    Page { models, next }
+    Ok(Page { models, next, ignored })
 }
 
-/// `/models` d'OpenAI ou d'un service compatible.
+/// `/models` d'OpenAI ou d'un service compatible, en une seule page : un
+/// `has_more` vrai signale une suite que cette route ne sait pas demander.
 pub(super) fn parse_openai_list(
     kind: ProviderKind,
     value: &Value,
-) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
-    let Some(items) = value.get("data").and_then(Value::as_array) else {
-        return Err(DiscoveryError::InvalidResponse(
-            "liste de modèles absente (champ `data`)".to_owned(),
-        ));
-    };
-    Ok(items.iter().filter_map(|item| parse_openai_model(kind, item)).collect())
+) -> Result<Fetched, DiscoveryError> {
+    let items = required_array(value, "data")?;
+    let truncation = optional_bool(value, "has_more")?
+        .unwrap_or(false)
+        .then_some(TruncationReason::MissingCursor);
+    let mut fetched = Fetched { truncation, ..Fetched::default() };
+    // Les entrées au-delà du plafond ne seraient pas gardées : inutile de les lire.
+    for item in items.iter().take(MAX_LISTED_MODELS + 1) {
+        match parse_openai_model(kind, item) {
+            Some(model) => fetched.models.push(model),
+            None => fetched.ignored += 1,
+        }
+    }
+    Ok(fetched.bounded())
 }
 
 fn parse_openai_model(kind: ProviderKind, item: &Value) -> Option<DiscoveredModel> {
-    let id = non_empty(item.get("id"))?;
+    let id = listed_id(kind, item.get("id"))?;
     let mut model = DiscoveredModel::new(id, kind);
     model.display_name = display_name(item.get("name").or_else(|| item.get("display_name")), id);
     model.created_at = item.get("created").and_then(Value::as_i64).filter(|seconds| *seconds > 0);
@@ -209,12 +307,13 @@ fn parse_openai_model(kind: ProviderKind, item: &Value) -> Option<DiscoveredMode
         ],
     );
     let architecture = item.get("architecture");
-    if let Some(inputs) = string_list(architecture.and_then(|value| value.get("input_modalities")))
+    if let Some(inputs) =
+        stored_strings(architecture.and_then(|value| value.get("input_modalities")))
     {
         model.input_modalities = inputs;
     }
     if let Some(outputs) =
-        string_list(architecture.and_then(|value| value.get("output_modalities")))
+        scanned_strings(architecture.and_then(|value| value.get("output_modalities")))
     {
         let text = outputs.iter().any(|output| output == "text");
         model.set_generation(if text { Evidence::Stated } else { Evidence::Denied });
@@ -244,7 +343,7 @@ fn parse_openai_model(kind: ProviderKind, item: &Value) -> Option<DiscoveredMode
         }
         _ => {}
     }
-    if let Some(parameters) = string_list(item.get("supported_parameters")) {
+    if let Some(parameters) = scanned_strings(item.get("supported_parameters")) {
         model.structured_output =
             Some(parameters.iter().any(|parameter| {
                 parameter == "structured_outputs" || parameter == "response_format"
@@ -276,47 +375,65 @@ fn free_pricing(pricing: &Value) -> Option<bool> {
     Some(prompt == 0.0 && completion == 0.0)
 }
 
-fn fetch_ollama(
-    discovery: &ProviderDiscovery,
-) -> Result<(Vec<DiscoveredModel>, bool), DiscoveryError> {
+/// Tous les noms de `/api/tags`, qui font foi, puis les détails de chacun tant
+/// que le temps accordé le permet : au-delà, un modèle reste listé sans détails.
+fn fetch_ollama(discovery: &ProviderDiscovery) -> Result<Fetched, DiscoveryError> {
     let base = discovery.target.base_url();
     let tags = discovery.get_json(&format!("{base}/api/tags"))?;
-    let names = parse_ollama_tags(&tags)?;
-    let truncated = names.len() > MAX_LOCAL_MODELS;
-    let mut models = Vec::with_capacity(names.len().min(MAX_LOCAL_MODELS));
-    for name in names.into_iter().take(MAX_LOCAL_MODELS) {
+    let (names, ignored) = parse_ollama_tags(&tags)?;
+    let deadline = Instant::now() + discovery.details_budget;
+    let mut fetched = Fetched { ignored, ..Fetched::default() };
+    for (index, name) in names.into_iter().enumerate() {
         let mut model = DiscoveredModel::new(name.as_str(), ProviderKind::Ollama);
-        match discovery
-            .post_json(&format!("{base}/api/show"), &serde_json::json!({ "model": name }))
-        {
-            Ok(details) => enrich_from_ollama_show(&mut model, &details),
-            // Un modèle illisible reste listé, sans détails ; une clé refusée ou un
-            // serveur injoignable arrête la liste.
-            Err(error @ (DiscoveryError::Unauthorized(_) | DiscoveryError::Transport(_))) => {
-                return Err(error);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if fetched.details_budget_reached || remaining.is_zero() {
+            fetched.details_budget_reached = true;
+            fetched.details_skipped += 1;
+        } else if index >= MAX_DETAIL_REQUESTS {
+            fetched.details_skipped += 1;
+        } else {
+            // Une requête bornée par le temps restant qui l'épuise n'accuse pas le
+            // serveur : le modèle reste listé sans détails.
+            let timeout = remaining.min(LISTING_TIMEOUT);
+            let started = Instant::now();
+            let body = serde_json::json!({ "model": name });
+            match discovery.post_json_within(&format!("{base}/api/show"), &body, timeout) {
+                Ok(details) => enrich_from_ollama_show(&mut model, &details),
+                Err(_) if timeout < LISTING_TIMEOUT && started.elapsed() >= timeout => {
+                    fetched.details_budget_reached = true;
+                    fetched.details_skipped += 1;
+                }
+                // Un modèle illisible reste listé, sans détails ; une clé refusée ou
+                // un serveur injoignable arrête la liste.
+                Err(error @ (DiscoveryError::Unauthorized(_) | DiscoveryError::Transport(_))) => {
+                    return Err(error);
+                }
+                Err(_) => {}
             }
-            Err(_) => {}
         }
-        models.push(model);
+        fetched.models.push(model);
     }
-    Ok((models, truncated))
+    Ok(fetched.bounded())
 }
 
-pub(super) fn parse_ollama_tags(value: &Value) -> Result<Vec<String>, DiscoveryError> {
-    let Some(items) = value.get("models").and_then(Value::as_array) else {
-        return Err(DiscoveryError::InvalidResponse(
-            "liste de modèles absente (champ `models`)".to_owned(),
-        ));
-    };
-    Ok(items
-        .iter()
-        .filter_map(|item| non_empty(item.get("name")).or_else(|| non_empty(item.get("model"))))
-        .map(str::to_owned)
-        .collect())
+/// Noms des modèles d'Ollama, et nombre d'entrées sans nom valable.
+pub(super) fn parse_ollama_tags(value: &Value) -> Result<(Vec<String>, usize), DiscoveryError> {
+    let items = required_array(value, "models")?;
+    let mut names = Vec::new();
+    let mut ignored = 0;
+    for item in items.iter().take(MAX_LISTED_MODELS + 1) {
+        let name = listed_id(ProviderKind::Ollama, item.get("name"))
+            .or_else(|| listed_id(ProviderKind::Ollama, item.get("model")));
+        match name {
+            Some(name) => names.push(name.to_owned()),
+            None => ignored += 1,
+        }
+    }
+    Ok((names, ignored))
 }
 
 pub(super) fn enrich_from_ollama_show(model: &mut DiscoveredModel, details: &Value) {
-    if let Some(capabilities) = string_list(details.get("capabilities")) {
+    if let Some(capabilities) = scanned_strings(details.get("capabilities")) {
         let has = |name: &str| capabilities.iter().any(|capability| capability == name);
         model.set_generation(if has("completion") { Evidence::Stated } else { Evidence::Denied });
         model.set(
@@ -340,19 +457,17 @@ pub(super) fn enrich_from_ollama_show(model: &mut DiscoveredModel, details: &Val
     }
 }
 
-fn fetch_llama_cpp(
-    discovery: &ProviderDiscovery,
-) -> Result<(Vec<DiscoveredModel>, bool), DiscoveryError> {
+fn fetch_llama_cpp(discovery: &ProviderDiscovery) -> Result<Fetched, DiscoveryError> {
     let target = &discovery.target;
     let value = discovery.get_json(&format!("{}/models", target.openai_v1_base()))?;
-    let mut models = parse_openai_list(ProviderKind::LlamaCpp, &value)?;
+    let mut fetched = parse_openai_list(ProviderKind::LlamaCpp, &value)?;
     // `/props` décrit le seul modèle servi : en mode routeur, il exige un modèle.
-    if let [model] = models.as_mut_slice()
+    if let [model] = fetched.models.as_mut_slice()
         && let Ok(props) = discovery.get_json(&format!("{}/props", target.server_root()))
     {
         enrich_from_llama_props(model, &props);
     }
-    Ok((models, false))
+    Ok(fetched)
 }
 
 pub(super) fn enrich_from_llama_props(model: &mut DiscoveredModel, props: &Value) {
@@ -377,16 +492,110 @@ pub(super) fn enrich_from_llama_props(model: &mut DiscoveredModel, props: &Value
     }
 }
 
-fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
-    value.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
+fn wrong_type(key: &str, expected: &str) -> DiscoveryError {
+    DiscoveryError::InvalidResponse(format!("champ `{key}` : {expected} attendu"))
+}
+
+/// Liste obligatoire de la réponse.
+fn required_array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], DiscoveryError> {
+    match value.get(key) {
+        Some(Value::Array(items)) => Ok(items),
+        Some(_) => Err(wrong_type(key, "une liste")),
+        None => Err(DiscoveryError::InvalidResponse(format!(
+            "liste de modèles absente (champ `{key}`)"
+        ))),
+    }
+}
+
+/// Liste facultative : absente ou nulle, elle est vide.
+fn optional_array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], DiscoveryError> {
+    match value.get(key) {
+        Some(Value::Array(items)) => Ok(items),
+        None | Some(Value::Null) => Ok(&[]),
+        Some(_) => Err(wrong_type(key, "une liste")),
+    }
+}
+
+/// Texte facultatif : absent, nul ou vide, il ne dit rien.
+fn optional_text<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>, DiscoveryError> {
+    match value.get(key) {
+        Some(Value::String(text)) => Ok(Some(text.trim()).filter(|text| !text.is_empty())),
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => Err(wrong_type(key, "un texte")),
+    }
+}
+
+fn optional_bool(value: &Value, key: &str) -> Result<Option<bool>, DiscoveryError> {
+    match value.get(key) {
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => Err(wrong_type(key, "un booléen")),
+    }
 }
 
 fn non_empty(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
 }
 
+/// Identifiant qu'un profil accepterait et qu'un sondage peut envoyer : ni vide,
+/// ni trop long, sans espace ni caractère de contrôle ; pour Gemini, qui le place
+/// dans l'URL, seulement des lettres, chiffres, `-`, `_`, `.` et `:`.
+fn usable_model_id(kind: ProviderKind, id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().count() <= MAX_MODEL_ID_CHARS
+        && !id.chars().any(|character| character.is_control() || character.is_whitespace())
+        && (kind != ProviderKind::Gemini
+            || id.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+            }))
+}
+
+fn listed_id(kind: ProviderKind, value: Option<&Value>) -> Option<&str> {
+    non_empty(value).filter(|id| usable_model_id(kind, id))
+}
+
 fn display_name(value: Option<&Value>, id: &str) -> Option<String> {
-    non_empty(value).filter(|name| *name != id).map(str::to_owned)
+    let name = printable(non_empty(value)?, MAX_DISPLAY_NAME_CHARS);
+    (!name.is_empty() && name != id).then_some(name)
+}
+
+/// Texte sûr à afficher : sans séquence d'échappement de terminal, sans caractère
+/// de contrôle ni d'inversion du sens d'écriture, coupé à `max_chars`.
+fn printable(text: &str, max_chars: usize) -> String {
+    let mut characters = text.chars();
+    let mut output = String::new();
+    while let Some(character) = characters.next() {
+        if character == '\u{1b}' {
+            match characters.next() {
+                // CSI : jusqu'à l'octet final.
+                Some('[') => {
+                    characters.by_ref().find(|code| ('@'..='~').contains(code));
+                }
+                // OSC : jusqu'à BEL ou ESC \.
+                Some(']') => {
+                    let mut escaped = false;
+                    for code in characters.by_ref() {
+                        if code == '\u{7}' || (escaped && code == '\\') {
+                            break;
+                        }
+                        escaped = code == '\u{1b}';
+                    }
+                }
+                _ => {}
+            }
+        } else if !character.is_control() && !reorders_text(character) {
+            output.push(character);
+        }
+    }
+    output.trim().chars().take(max_chars).collect::<String>().trim_end().to_owned()
+}
+
+/// Caractères invisibles qui changent l'ordre ou la jonction du texte affiché.
+fn reorders_text(character: char) -> bool {
+    matches!(
+        character,
+        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+    )
 }
 
 fn positive_u32(value: Option<&Value>) -> Option<u32> {
@@ -405,9 +614,30 @@ fn first_positive(item: &Value, paths: &[&[&str]]) -> Option<u32> {
     })
 }
 
-fn string_list(value: Option<&Value>) -> Option<Vec<String>> {
+/// Textes d'une liste, bornés : les entrées trop longues sont écartées plutôt
+/// que coupées, pour qu'un nom tronqué ne passe jamais pour un autre.
+fn bounded_strings(value: Option<&Value>, max_items: usize) -> Option<Vec<String>> {
     let items = value?.as_array()?;
-    Some(items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+    Some(
+        items
+            .iter()
+            .take(max_items)
+            .filter_map(Value::as_str)
+            .filter(|text| text.chars().count() <= MAX_LIST_ITEM_CHARS)
+            .map(|text| printable(text, MAX_LIST_ITEM_CHARS))
+            .filter(|text| !text.is_empty())
+            .collect(),
+    )
+}
+
+/// Liste gardée dans le modèle (modalités).
+fn stored_strings(value: Option<&Value>) -> Option<Vec<String>> {
+    bounded_strings(value, MAX_STORED_STRINGS)
+}
+
+/// Liste lue seulement pour y chercher un nom (paramètres, capacités).
+fn scanned_strings(value: Option<&Value>) -> Option<Vec<String>> {
+    bounded_strings(value, MAX_SCANNED_STRINGS)
 }
 
 /// Cycle de vie publié en texte, ou dans un objet `{ "status": … }`.

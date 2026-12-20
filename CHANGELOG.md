@@ -404,6 +404,47 @@
   toucher au dossier `ai` d'un dossier de données qui est lui-même un vault.
   Le test du désinstalleur Unix vérifie les dispositions Linux et macOS sur
   tout hôte.
+- Une liste de modèles pouvait passer pour complète alors qu'elle ne l'était
+  pas : un cycle de pages (A, B, A) s'arrêtait comme une fin de liste,
+  Anthropic annonçant une suite sans curseur coupait la liste en silence, un
+  `has_more` d'un service compatible OpenAI était ignoré, et une réponse sans
+  sa liste (ou avec un champ du mauvais type) comptait pour une page vide. La
+  liste est maintenant marquée incomplète avec sa raison (`truncation` dans le
+  JSON de `providers models` et de `refresh`), une réponse mal formée est une
+  erreur, et `refresh` ne déclare jamais disparu un modèle d'une liste
+  incomplète ou vide.
+- Les listes de modèles reprenaient telles quelles les données du service :
+  identifiants de toute longueur ou avec des caractères qu'un profil refuse,
+  noms affichés avec séquences de terminal ou inversion du sens d'écriture,
+  listes de textes et nombre d'entrées sans limite. Les identifiants sont
+  maintenant validés comme ceux d'un profil (les autres entrées sont écartées
+  et comptées : `ignored`), les noms nettoyés et coupés à 128 caractères, les
+  listes de textes bornées et une liste limitée à 10 000 modèles. Un nom de
+  variable de clé (`--api-key-env`) est limité à 128 caractères.
+- La liste des modèles Ollama pouvait durer des heures (jusqu'à 500 requêtes
+  de détails de 30 s chacune, l'une après l'autre), et les noms au-delà du
+  500ᵉ disparaissaient. Tous les noms de `/api/tags` sont maintenant gardés ;
+  seuls les détails sont lus dans un délai total
+  (`ai.discovery.local_details_budget_seconds`, 60 s), chaque requête bornée
+  par le temps qui reste. Les modèles sans détails restent listés et comptés
+  (`details_skipped`), sans que la liste soit marquée incomplète.
+- Un test de modèle lisait tout 404 comme « modèle introuvable avec cette
+  clé », même quand le service ne sert pas la route (`/embeddings` d'un
+  service compatible), et `refresh` en concluait la disparition d'un modèle,
+  y compris par le test d'une capacité que le profil ne déclare pas. Un 404
+  ne vise maintenant le modèle que si rien d'autre ne peut manquer (modèle
+  dans l'adresse, route toujours présente, refus qui le nomme) ; sinon il est
+  rapporté comme route ou modèle introuvable et ne confirme rien. Seuls les
+  tests des capacités déclarées confirment une disparition.
+- Une redirection refusée disait toujours « corrige l'URL de base du
+  profil », même pour une connexion ou un type passé en option. Le message
+  est neutre, cite la cible sans requête ni identifiants, et la CLI nomme la
+  commande qui corrige l'adresse là où elle est tenue.
+- `providers models` et `providers test --kind … --api-key-env <valeur>`
+  recopiaient la valeur reçue dans l'erreur quand la variable manquait :
+  une clé collée à la place du nom de la variable s'affichait en clair. Le nom
+  est maintenant vérifié comme pour un profil, et un nom invalide n'est jamais
+  recopié.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

@@ -177,7 +177,7 @@ Par défaut, les endpoints distants doivent utiliser HTTPS ; HTTP reste accepté
 
 Une mise à jour qui omet `--allow-insecure-http` ou `--api-key-env` garde l'autorisation HTTP et la variable de clé du profil tant que son type et son adresse effective ne changent pas. Accordées à un service, elles ne suivent jamais vers une autre adresse : si la commande change le type ou l'adresse, Nemo les retire, le signale (champ `dropped_target_settings` en JSON) et il faut les redonner pour la nouvelle cible. `--https-only` et `--no-api-key-env` les retirent explicitement, sans changer d'adresse.
 
-Les redirections HTTP sont désactivées pour empêcher le transfert accidentel d'une clé vers un autre hôte. Les corps de réponse sont bornés ; les corps d'erreur ne sont pas recopiés dans les erreurs Nemo afin de ne pas exposer d'éventuels secrets renvoyés par un gateway.
+Les redirections HTTP sont désactivées pour empêcher le transfert accidentel d'une clé vers un autre hôte. Une redirection refusée cite sa cible sans requête ni identifiants, et `providers models`, `test` et `refresh` disent quoi corriger : l'adresse de la connexion pour un profil rattaché, celle du profil sinon, ou `--base-url`. Les corps de réponse sont bornés ; les corps d'erreur ne sont pas recopiés dans les erreurs Nemo afin de ne pas exposer d'éventuels secrets renvoyés par un gateway.
 
 ### Secrets
 
@@ -307,7 +307,10 @@ changer l'adresse d'un profil rattaché à une connexion.
 Deux commandes interrogent un fournisseur sans rien enregistrer. Elles visent une
 connexion (`--connection <id>`), un profil (`--profile <id>`), ou un type seul
 (`--kind <type>`, avec `--base-url`, `--allow-insecure-http` et `--api-key-env` au
-besoin ; sans variable, la clé est demandée par saisie masquée).
+besoin ; sans variable, la clé est demandée par saisie masquée). `--api-key-env`
+attend le nom d'une variable, comme pour un profil : une valeur qui n'en est pas un
+nom est refusée sans être recopiée dans l'erreur, car c'est souvent la clé
+elle-même.
 
 ```bash
 # Modèles visibles avec la clé, et ce que le fournisseur en publie : gratuit
@@ -385,10 +388,29 @@ Précisions par fournisseur (le mode d'emploi de chacun, côté utilisateur, est
   celle de son option `-c`, plus juste que celle de l'entraînement, et sert aussi
   de sortie maximale. Sans `/props`, la fenêtre d'entraînement que publie la liste
   est affichée `≤ N`, comme un maximum.
-- **Listes longues** : Nemo lit au plus 20 pages d'une liste distante et 500
-  modèles locaux. Au-delà, la liste est marquée incomplète : un modèle qui n'y
-  figure pas peut encore se choisir par son nom (« Saisir un autre modèle » dans
-  `nemo setup`), et `refresh` ne le déclare pas disparu.
+- **Détails des modèles Ollama** : la liste de `/api/tags` fait foi, tous ses
+  noms sont gardés. Les détails (fenêtre, capacités) demandent une requête par
+  modèle : Nemo en lit au plus 500, dans un délai de 60 s en tout
+  (`ai.discovery.local_details_budget_seconds` dans `config/defaults.json`). Au-delà,
+  les modèles restent listés sans détails (`details_skipped` en JSON) ; la liste
+  n'est pas incomplète pour autant.
+- **Listes incomplètes** : Nemo lit au plus 20 pages d'une liste distante. Une
+  liste est aussi incomplète quand le fournisseur renvoie une
+  page déjà lue ou annonce une suite (`has_more`) sans dire où la lire. Elle est
+  alors marquée comme telle, avec sa raison (`truncation` en JSON :
+  `page_limit`, `entry_limit`, `repeated_cursor`, `missing_cursor`) : un modèle
+  qui n'y figure pas peut encore se choisir par son nom (« Saisir un autre
+  modèle » dans `nemo setup`), et `refresh` ne le déclare pas disparu. Une page
+  en erreur fait échouer toute la liste plutôt que d'en donner une partie.
+- **Liste vide** : une clé qui ne voit aucun modèle est le plus souvent mal
+  réglée (droits, projet) ; `refresh` ne déclare alors aucun modèle disparu.
+- **Données bornées** : la liste vient d'un service tiers. Nemo en écarte les
+  entrées dont l'identifiant serait refusé par un profil (vide, plus de 256
+  caractères, espace ou caractère de contrôle ; pour Gemini, autre chose que
+  lettres, chiffres, `-`, `_`, `.`, `:`) et les compte (`ignored` en JSON). Les
+  noms affichés perdent séquences de terminal et caractères de contrôle et sont
+  coupés à 128 caractères ; une liste garde au plus 10 000 modèles
+  (`entry_limit` au-delà).
 
 ### Rafraîchir les profils
 
@@ -437,7 +459,12 @@ contraire) n'est retiré qu'après sa propre question, ou avec `--remove-missing
 `--yes` seul ne retire jamais de profil. La question distingue les modèles qu'un
 test a déclarés introuvables de ceux qui manquent seulement à la liste (« absent de
 la liste, aucun test ne le confirme ») : `nemo config providers models` permet de
-vérifier avant de répondre. Une liste incomplète ne déclare aucun modèle disparu. Le retrait enlève aussi le profil des
+vérifier avant de répondre. Seul le test d'une capacité que le profil déclare peut
+confirmer une disparition, et seulement par un 404 qui vise le modèle : modèle
+placé dans l'adresse (Gemini), route qui existe toujours (génération Anthropic et
+Ollama) ou refus qui le nomme (`model_not_found`, `not_found_error`, erreur JSON
+d'Ollama). Un autre 404 est rapporté « introuvable : ce service ne sert pas
+`/embeddings`, ou ne connaît pas ce modèle » et ne confirme rien. Une liste incomplète ne déclare aucun modèle disparu. Le retrait enlève aussi le profil des
 chaînes de secours et des défauts de capacité qu'il occupait. Sans terminal et sans
 `--yes`, la commande n'affiche que le bilan.
 

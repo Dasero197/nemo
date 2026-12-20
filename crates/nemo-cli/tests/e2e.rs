@@ -1481,6 +1481,77 @@ fn spawn_fake_ollama(
     Ok((format!("http://{address}"), handle))
 }
 
+/// Une liste qui annonce une suite sans dire où la lire est marquée incomplète,
+/// avec sa raison, au lieu de passer pour complète.
+#[test]
+fn provider_models_marks_a_listing_announcing_more_as_incomplete() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let (base_url, server) = spawn_fake_ollama(vec![
+        serde_json::json!({
+            "data": [{ "id": "first.gguf" }, { "id": "second.gguf" }, { "id": "bad id" }],
+            "has_more": true
+        })
+        .to_string(),
+    ])?;
+    let listed = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "config",
+            "providers",
+            "models",
+            "--kind",
+            "llama-cpp",
+            "--base-url",
+            &base_url,
+        ]),
+    )?;
+    let requests = server.join().map_err(|_| anyhow::anyhow!("serveur de test interrompu"))?;
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(listed["total"], 2, "{listed}");
+    assert_eq!(listed["truncated"], true, "{listed}");
+    assert_eq!(listed["truncation"], "missing_cursor", "{listed}");
+    assert_eq!(listed["ignored"], 1, "un identifiant qu'un profil refuserait est écarté");
+    Ok(())
+}
+
+#[test]
+fn provider_models_never_echoes_a_key_given_as_variable_name() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let given = "ma-cle-collee-par-erreur-0123456789";
+    let models = |variable: &str| {
+        run_nemo_raw(
+            &config_home,
+            &[
+                "--no-interactive",
+                "config",
+                "providers",
+                "models",
+                "--kind",
+                "gemini",
+                "--api-key-env",
+                variable,
+            ],
+        )
+    };
+    let refused = models(given)?;
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    let stdout = String::from_utf8_lossy(&refused.stdout);
+    assert!(stderr.contains("pas la clé elle-même"), "{stderr}");
+    assert!(stderr.contains("--api-key-env GEMINI_API_KEY"), "{stderr}");
+    assert!(!stderr.contains(given) && !stdout.contains(given), "{stderr}{stdout}");
+
+    let missing = models("NEMO_E2E_KEY_NEVER_SET")?;
+    assert!(!missing.status.success());
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(stderr.contains("`NEMO_E2E_KEY_NEVER_SET` est absente ou vide"), "{stderr}");
+    Ok(())
+}
+
 #[test]
 fn provider_models_lists_and_tests_a_local_server_without_saving_anything() -> Result<()> {
     let workspace = tempfile::tempdir()?;

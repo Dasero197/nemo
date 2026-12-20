@@ -31,6 +31,9 @@ pub(super) use base_url::validate_base_url;
 
 const MAX_PROVIDER_ID_CHARS: usize = 64;
 const MAX_MODEL_ID_CHARS: usize = 256;
+/// Nom d'une variable d'environnement : un nom plus long est une clé collée
+/// par erreur, pas un nom.
+const MAX_ENVIRONMENT_NAME_CHARS: usize = 128;
 
 /// Profil non secret d'un endpoint et d'un modèle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -303,8 +306,9 @@ pub(super) fn valid_provider_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-pub(super) fn valid_environment_name(value: &str) -> bool {
+pub(crate) fn valid_environment_name(value: &str) -> bool {
     let mut bytes = value.bytes();
-    matches!(bytes.next(), Some(first) if first.is_ascii_uppercase() || first == b'_')
+    value.len() <= MAX_ENVIRONMENT_NAME_CHARS
+        && matches!(bytes.next(), Some(first) if first.is_ascii_uppercase() || first == b'_')
         && bytes.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }

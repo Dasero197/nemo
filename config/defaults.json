@@ -145,6 +145,9 @@
       "max_retry_after_seconds": 60,
       "jitter_percent": 20
     },
+    "discovery": {
+      "local_details_budget_seconds": 60
+    },
     "generation": {
       "timeout_seconds": 120,
       "temperature": 0.2

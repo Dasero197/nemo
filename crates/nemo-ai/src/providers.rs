@@ -22,6 +22,7 @@ pub use model::{
     ProviderTokenBudgets, ProviderTokenCountingScope, ProviderTokenizerBackend,
     ProviderTokenizerConfig,
 };
+pub(crate) use profile::valid_environment_name;
 pub use profile::{
     MAX_PROVIDER_TIMEOUT_SECONDS, ModelBoundValue, ModelTarget, ProviderDiscoveredValues,
     ProviderKind, ProviderPricing, ProviderProfile, ProviderProtocol, ProviderStructuredOutputMode,

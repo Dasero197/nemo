@@ -289,6 +289,12 @@ impl DefaultsFile {
                 "ai.retry contient une valeur hors limites".to_owned(),
             ));
         }
+        if !(1..=600).contains(&ai.discovery.local_details_budget_seconds) {
+            return Err(DefaultsError::Invalid(
+                "ai.discovery.local_details_budget_seconds doit être compris entre 1 et 600"
+                    .to_owned(),
+            ));
+        }
 
         for (name, value) in [
             ("anthropic", &ai.base_urls.anthropic),

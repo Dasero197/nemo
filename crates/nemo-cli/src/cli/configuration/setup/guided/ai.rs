@@ -408,11 +408,11 @@ fn list_models(
             .and_then(|discovery| discovery.list_models());
         match listed {
             Ok(listing) => {
-                if listing.truncated {
+                if let Some(reason) = listing.truncation {
                     let mut note = PresentationModel::new();
-                    note.add_paragraph(
-                        "La liste du fournisseur a été coupée : si ton modèle n'y figure pas, choisis « Saisir un autre modèle ».",
-                    );
+                    note.add_paragraph(format!(
+                        "Liste incomplète ({reason}) : si ton modèle n'y figure pas, choisis « Saisir un autre modèle »."
+                    ));
                     emit_presentation(false, &note)?;
                 }
                 commands.push(
@@ -686,6 +686,9 @@ fn choose_and_test_model(
         let mut result = PresentationModel::with_title(format!("Test de {model}"))
             .with_badge(PresentationBadge::info(outcome_status(&report.outcome)));
         result.add_paragraph(outcome_label(kind, &report.outcome));
+        if let Some(note) = redirect_note(&report.outcome, KeyOwner::Connection(connection)) {
+            result.add_paragraph(note);
+        }
         emit_presentation(false, &result)?;
         if report.outcome.is_available() || report.outcome.confirms_access() {
             return Ok((model, vec![report]));

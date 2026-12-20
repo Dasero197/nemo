@@ -30,8 +30,8 @@ pub use legacy::RetiredAudioProfile;
 pub use load::{defaults, initialize, load_from_path, load_user_default_overrides};
 pub use model::{
     AiDefaults, AppDefaults, AudioDefaults, AudioNormalizationDefaults, CliDefaults, DefaultsError,
-    DefaultsFile, DocumentExtractionDefaults, LlmDefaults, PdfColorDefaults, PdfDefaults,
-    PdfElementDefaults, PdfPageDefaults, PdfThemeDefaults, PdfTypographyDefaults,
+    DefaultsFile, DiscoveryDefaults, DocumentExtractionDefaults, LlmDefaults, PdfColorDefaults,
+    PdfDefaults, PdfElementDefaults, PdfPageDefaults, PdfThemeDefaults, PdfTypographyDefaults,
     ProcessingDefaults, ProviderBaseUrlsDefaults, ProviderDigestBudgetDefaults,
     ProviderGenerationDefaults, ProviderModelContractDefaults, ProviderOutputEstimationDefaults,
     ProviderPages, ProviderPagesDefaults, ProviderRequestAccountingDefaults,
