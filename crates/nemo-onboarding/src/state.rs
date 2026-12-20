@@ -130,9 +130,29 @@ impl OnboardingState {
         self.postponed_until = None;
     }
 
+    /// Repousse la proposition ; l'étape d'un accueil interrompu est gardée, pour
+    /// le reprendre là plus tard.
     pub fn postpone(&mut self, now: DateTime<Utc>) {
         self.status = OnboardingStatus::Postponed;
         self.postponed_until = Some(now + Duration::hours(POSTPONE_HOURS));
+    }
+
+    /// Étape où reprendre un accueil commencé, en cours ou repoussé.
+    #[must_use]
+    pub fn resume_step(&self) -> Option<OnboardingStep> {
+        match self.status {
+            OnboardingStatus::InProgress => Some(self.step.unwrap_or(OnboardingStep::Guide)),
+            OnboardingStatus::Postponed => self.step,
+            _ => None,
+        }
+    }
+
+    /// L'accueil n'a jamais commencé : une installation déjà configurée n'en a
+    /// pas besoin.
+    #[must_use]
+    pub fn never_started(&self) -> bool {
+        matches!(self.status, OnboardingStatus::NotStarted | OnboardingStatus::Postponed)
+            && self.step.is_none()
     }
 
     pub fn dismiss(&mut self) {
@@ -185,14 +205,16 @@ pub fn first_run_offer(
     };
     match state.status {
         OnboardingStatus::Completed | OnboardingStatus::Dismissed => FirstRunOffer::Skip,
-        OnboardingStatus::InProgress => {
-            FirstRunOffer::Resume(state.step.unwrap_or(OnboardingStep::Guide))
-        }
         OnboardingStatus::Postponed
             if state.postponed_until.is_some_and(|until| context.now < until) =>
         {
             FirstRunOffer::Skip
         }
-        OnboardingStatus::Postponed | OnboardingStatus::NotStarted => FirstRunOffer::Offer,
+        _ => match state.resume_step() {
+            Some(step) => FirstRunOffer::Resume(step),
+            // Repoussé sans avoir commencé, puis configuré à la main entre-temps.
+            None if context.already_configured => FirstRunOffer::Skip,
+            None => FirstRunOffer::Offer,
+        },
     }
 }

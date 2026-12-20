@@ -74,7 +74,7 @@ fn defaults_check(registry: &ProviderRegistry) -> DoctorCheck {
         if !registry.providers.iter().any(|profile| profile.supports(capability)) {
             if capability == AiCapability::TextGeneration {
                 problems.push(
-                    "aucun profil ne génère de texte : digest, notions et questions IA sont indisponibles ; `nemo config providers set-capabilities <id> --capability text_generation` l'ajoute à un profil".to_owned(),
+                    "aucun profil ne génère de texte : digest, notions et questions IA sont indisponibles ; `nemo config providers set-capabilities <id> --capability text_generation` l'ajoute à un profil (la liste est remplacée : répète chaque `--capability` qu'il déclare déjà)".to_owned(),
                 );
             }
             continue;
@@ -113,7 +113,7 @@ fn connection_check(
 ) -> DoctorCheck {
     let name = format!("ai_connection_{}", connection.id);
     let summary = format!("{} ; profils : {}", connection.kind.as_str(), users.join(", "));
-    if connection.kind.requires_api_credential() && !inspection.is_available() {
+    if expects_credential(connection.kind, inspection) && !inspection.is_available() {
         return check(
             &name,
             CheckStatus::Warning,
@@ -140,7 +140,7 @@ fn profile_check(
     let id = &profile.id;
     let mut problems = Vec::new();
     if let Some(inspection) = credential
-        && profile.kind.requires_api_credential()
+        && expects_credential(profile.kind, inspection)
         && !inspection.is_available()
     {
         problems.push(format!(
@@ -158,9 +158,10 @@ fn profile_check(
         .collect();
         if !missing.is_empty() {
             problems.push(format!(
-                "{} {} : le moteur IA refuse ce profil ; `nemo config providers refresh --profile {id} --no-probe` complète ce que le fournisseur publie, sinon `nemo config providers set-model-limits {id} --max-context-tokens N --max-output-capacity-tokens N`",
+                "{} {} : le moteur IA refuse ce profil ; {}",
                 missing.join(" et "),
-                if missing.len() > 1 { "inconnues" } else { "inconnue" }
+                if missing.len() > 1 { "inconnues" } else { "inconnue" },
+                limits_hint(profile.kind, id)
             ));
         } else if let Err(error) = profile.token_budgets() {
             problems.push(error.to_string());
@@ -199,6 +200,36 @@ fn profile_check(
         return check(&name, CheckStatus::NotConfigured, parts.join(" ; "));
     }
     check(&name, CheckStatus::Ok, parts.join(" ; "))
+}
+
+/// Comment compléter la fenêtre et la sortie maximale d'un profil, selon ce que
+/// son fournisseur publie.
+fn limits_hint(kind: ProviderKind, id: &str) -> String {
+    let by_hand = format!(
+        "`nemo config providers set-model-limits {id} --max-context-tokens N --max-output-capacity-tokens N`"
+    );
+    match kind {
+        // La liste d'Ollama donne la fenêtre d'entraînement, un maximum : la fenêtre
+        // utilisée se choisit selon la mémoire de la machine.
+        ProviderKind::Ollama => format!(
+            "{by_hand} avec la même valeur N pour les deux (un serveur local génère jusqu'à remplir sa fenêtre) ; Ollama réserve la mémoire de toute la fenêtre : 8192 ou 32768 conviennent à la plupart des machines, `nemo config providers models {id}` montre le maximum du modèle"
+        ),
+        ProviderKind::LlamaCpp => format!(
+            "`nemo config providers refresh --profile {id} --no-probe` lit la fenêtre servie par llama-server (option -c) ; sinon {by_hand} avec la valeur de -c pour les deux"
+        ),
+        ProviderKind::OpenAi => format!(
+            "OpenAI ne publie pas ces limites : lis-les sur la fiche du modèle, puis {by_hand}"
+        ),
+        ProviderKind::Gemini | ProviderKind::Anthropic | ProviderKind::OpenAiCompatible => format!(
+            "`nemo config providers refresh --profile {id} --no-probe` complète ce que le fournisseur publie, sinon {by_hand}"
+        ),
+    }
+}
+
+/// Une clé est attendue quand le type de fournisseur l'exige, ou quand le profil
+/// déclare une variable d'environnement pour un service où elle est facultative.
+fn expects_credential(kind: ProviderKind, inspection: &ProviderCredentialInspection) -> bool {
+    kind.requires_api_credential() || inspection.environment_variable.is_some()
 }
 
 /// Pourquoi aucune clé n'est lisible, sans jamais lire ni afficher sa valeur.
@@ -350,6 +381,58 @@ mod tests {
         let defaults = find(&checks, "ai_defaults")?;
         assert_eq!(defaults.status, CheckStatus::Warning);
         assert!(defaults.detail.contains("defaults set text_generation"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_declared_variable_left_empty_is_reported_even_when_the_key_is_optional() -> TestResult {
+        let mut registry = ProviderRegistry::default();
+        let mut profile = ready("service", ProviderKind::OpenAiCompatible);
+        profile.base_url = Some("https://llm.example.test/v1".to_owned());
+        profile.credential_env = Some("SERVICE_API_KEY".to_owned());
+        registry.upsert(profile)?;
+        let mut local = ready("local", ProviderKind::OpenAiCompatible);
+        local.base_url = Some("http://127.0.0.1:8080/v1".to_owned());
+        registry.upsert(local)?;
+        let checks = diagnose_providers(
+            &registry,
+            |profile| ProviderCredentialInspection {
+                environment_variable: profile.credential_env.clone(),
+                ..inspection(CredentialSource::None)
+            },
+            |_| inspection(CredentialSource::None),
+        );
+        let service = find(&checks, "ai_profile_service")?;
+        assert_eq!(service.status, CheckStatus::Warning, "{}", service.detail);
+        assert!(service.detail.contains("SERVICE_API_KEY est absente ou vide"));
+        let local = find(&checks, "ai_profile_local")?;
+        assert!(local.detail.contains("clé : non requise"), "{}", local.detail);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_limits_point_to_what_each_provider_publishes() -> TestResult {
+        let mut registry = ProviderRegistry::default();
+        for (id, kind) in [
+            ("ollama", ProviderKind::Ollama),
+            ("openai", ProviderKind::OpenAi),
+            ("gemini", ProviderKind::Gemini),
+        ] {
+            registry.upsert(ProviderProfile::new(id.to_owned(), kind, "model".to_owned()))?;
+        }
+        let checks = diagnose_providers(
+            &registry,
+            |_| inspection(CredentialSource::SystemKeyring),
+            |_| inspection(CredentialSource::None),
+        );
+        let ollama = find(&checks, "ai_profile_ollama")?;
+        assert!(!ollama.detail.contains("refresh"), "{}", ollama.detail);
+        assert!(ollama.detail.contains("même valeur N"));
+        let openai = find(&checks, "ai_profile_openai")?;
+        assert!(!openai.detail.contains("refresh"), "{}", openai.detail);
+        assert!(openai.detail.contains("set-model-limits openai"));
+        let gemini = find(&checks, "ai_profile_gemini")?;
+        assert!(gemini.detail.contains("refresh --profile gemini --no-probe"));
         Ok(())
     }
 

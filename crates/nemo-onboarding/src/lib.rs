@@ -16,7 +16,7 @@ mod guide;
 mod state;
 mod steps;
 
-pub use final_command::{Shell, render_final_command};
+pub use final_command::{Shell, quote_argument, render_final_command};
 pub use guide::{GuideBlock, GuidePage, guide_pages};
 pub use state::{
     FirstRunOffer, LaunchContext, ONBOARDING_STATE_FILE, OnboardingState, OnboardingStatus,

@@ -20,7 +20,8 @@ pub(crate) fn run_provider_connections(
             connection.base_url = base_url;
             connection.allow_insecure_http = allow_insecure_http;
             connection.credential_env = api_key_env;
-            let retargeted = save_connection(registry, store, connection.clone())?;
+            let saved = save_connection(registry, store, connection.clone())?;
+            let retargeted = saved.retargeted;
             let inspection = nemo_ai::inspect_connection_credential(&connection);
             let next_step = (connection.kind.requires_api_credential()
                 && !inspection.is_available())
@@ -32,6 +33,8 @@ pub(crate) fn run_provider_connections(
                         "status": "connection_saved",
                         "connection": connection,
                         "retargeted_profiles": retargeted,
+                        "credential_removed": saved.credential_removed,
+                        "keyring_error": saved.keyring_error,
                         "credential": inspection,
                         "next_step": next_step,
                     }),
@@ -43,6 +46,11 @@ pub(crate) fn run_provider_connections(
             ))
             .with_badge(nemo_core::PresentationBadge::success("OK"));
             model.add_key_values(connection_key_values(&connection, &inspection, &retargeted));
+            if saved.credential_removed {
+                model.add_paragraph(
+                    "Le type ou l'adresse a changé : la clé enregistrée a été retirée du trousseau, pour qu'elle ne parte jamais vers une autre cible que la sienne.",
+                );
+            }
             if let Some(command) = next_step {
                 model
                     .add_paragraph(format!("Étape suivante : enregistre sa clé avec `{command}`."));
@@ -82,6 +90,14 @@ pub(crate) fn run_provider_connections(
                             "le profil `{profile_id}` ({}) ne peut pas fournir la clé d'une connexion {}",
                             profile.kind.as_str(),
                             connection.kind.as_str()
+                        );
+                    }
+                    // Une clé ne sert qu'à l'adresse pour laquelle elle a été saisie.
+                    if profile.effective_base_url() != connection.effective_base_url() {
+                        bail!(
+                            "le profil `{profile_id}` vise {} et la connexion `{id}` vise {} : sa clé ne peut pas servir à une autre adresse",
+                            profile.effective_base_url(),
+                            connection.effective_base_url()
                         );
                     }
                     if !nemo_ai::copy_provider_credential_to_connection(&profile_id, &id)? {
@@ -152,31 +168,38 @@ pub(crate) fn run_provider_connections(
                 detached.push((profile_id.clone(), previous));
             }
             save_provider_registry(store, registry)?;
-            // Un profil détaché lit sa propre entrée : il garde la clé de sa connexion
-            // pour continuer à fonctionner, sauf s'il en possède déjà une.
+            // Un profil détaché lit sa propre entrée : il reçoit la clé de sa connexion
+            // pour continuer à fonctionner, sauf s'il en possède déjà une, qu'il garde.
             let mut results = Vec::with_capacity(detached.len());
             for (profile_id, previous) in detached {
-                let copied =
-                    previous.as_deref().map(
-                        |connection| match nemo_ai::provider_has_own_credential(&profile_id) {
-                            Ok(true) => Ok(false),
-                            Ok(false) => nemo_ai::copy_connection_credential_to_provider(
-                                connection,
-                                &profile_id,
-                            ),
-                            Err(error) => Err(error),
+                let (credential, keyring_error) =
+                    match nemo_ai::provider_has_own_credential(&profile_id) {
+                        Ok(true) => ("own_kept", None),
+                        Ok(false) => match nemo_ai::copy_connection_credential_to_provider(
+                            &previous,
+                            &profile_id,
+                        ) {
+                            Ok(true) => ("copied_from_connection", None),
+                            Ok(false) => ("none", None),
+                            Err(error) => ("none", Some(error.to_string())),
                         },
-                    );
-                let (credential_copied, keyring_error) = match copied {
-                    Some(Ok(copied)) => (copied, None),
-                    Some(Err(error)) => (false, Some(error.to_string())),
-                    None => (false, None),
+                        Err(error) => ("unknown", Some(error.to_string())),
+                    };
+                let note = match credential {
+                    "own_kept" => Some(format!(
+                        "`{profile_id}` reprend sa propre clé, peut-être différente de celle de `{previous}` ; `nemo config providers set-credential {profile_id}` la remplace"
+                    )),
+                    "none" => Some(format!(
+                        "`{profile_id}` n'a plus de clé ; `nemo config providers set-credential {profile_id}` l'enregistre"
+                    )),
+                    _ => None,
                 };
                 results.push(serde_json::json!({
                     "profile": profile_id,
                     "previous_connection": previous,
-                    "credential_copied": credential_copied,
+                    "credential": credential,
                     "keyring_error": keyring_error,
+                    "note": note,
                 }));
             }
             emit(json, &serde_json::json!({"status": "profiles_detached", "profiles": results}))
@@ -184,16 +207,55 @@ pub(crate) fn run_provider_connections(
     }
 }
 
-/// Ajoute ou met à jour une connexion et enregistre le registre ; retourne les
-/// profils dont l'adresse a suivi.
+/// Ce qu'a changé l'enregistrement d'une connexion.
+pub(crate) struct SavedConnection {
+    /// Profils dont l'adresse a suivi.
+    pub(crate) retargeted: Vec<String>,
+    /// La clé enregistrée a été retirée : le type ou l'adresse a changé.
+    pub(crate) credential_removed: bool,
+    /// La cible a changé, mais le trousseau n'a pas pu retirer l'ancienne clé.
+    pub(crate) keyring_error: Option<String>,
+}
+
+/// Le type ou l'adresse d'une connexion existante change : sa clé enregistrée,
+/// saisie pour l'ancienne cible, ne doit plus servir.
+pub(crate) fn connection_target_changed(
+    registry: &ProviderRegistry,
+    connection: &ProviderConnection,
+) -> bool {
+    registry.connection(&connection.id).is_some_and(|existing| {
+        existing.kind != connection.kind
+            || existing.effective_base_url() != connection.effective_base_url()
+    })
+}
+
+/// Ajoute ou met à jour une connexion et enregistre le registre. Quand sa cible
+/// change, la clé enregistrée est retirée, comme pour un profil : elle a été
+/// saisie pour l'ancienne adresse. Un trousseau indisponible est signalé, sans
+/// bloquer une machine qui n'en a pas.
 pub(crate) fn save_connection(
     registry: &mut ProviderRegistry,
     store: &AiConfigStore,
     connection: ProviderConnection,
-) -> Result<Vec<String>> {
+) -> Result<SavedConnection> {
+    let target_changed = connection_target_changed(registry, &connection);
+    let id = connection.id.clone();
     let retargeted = registry.upsert_connection(connection).map_err(anyhow::Error::from)?;
     save_provider_registry(store, registry)?;
-    Ok(retargeted)
+    let (credential_removed, keyring_error) = if target_changed {
+        match nemo_ai::delete_connection_credential(&id) {
+            Ok(removed) => (removed, None),
+            Err(error) => (false, Some(error.to_string())),
+        }
+    } else {
+        (false, None)
+    };
+    if let Some(error) = &keyring_error {
+        crate::nemo_eprintln!(
+            "Avertissement : la cible de la connexion `{id}` a changé, mais son ancienne clé n'a pas pu être retirée du trousseau ({error}) ; retire-la avec `nemo config providers connections remove-credential {id}`."
+        );
+    }
+    Ok(SavedConnection { retargeted, credential_removed, keyring_error })
 }
 
 fn list_connections(registry: &ProviderRegistry, json: bool) -> Result<()> {

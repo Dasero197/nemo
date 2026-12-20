@@ -9,8 +9,9 @@
   PowerShell et cmd), que Nemo peut aussi lancer. Proposé à la première commande
   lancée dans un terminal (Oui, Plus tard, Ne plus demander), jamais avec `--json`,
   `--no-interactive`, `CI` ou `NEMO_NO_ONBOARDING=1`, ni sur une installation
-  déjà configurée. Interrompu, il reprend à l'étape quittée ; `--restart` le
-  recommence. L'état est gardé dans `onboarding.toml`, dans la configuration
+  déjà configurée. Interrompu ou remis à plus tard, il reprend à l'étape quittée ;
+  `--restart` le recommence. Échap à la proposition lance la commande demandée
+  sans rien retenir. L'état est gardé dans `onboarding.toml`, dans la configuration
   utilisateur.
 - `nemo guide [page]` : ce qu'est un vault, comment Nemo range les cours, ce que
   fait chaque fonction, les commandes du quotidien et quoi taper dans le doute ;
@@ -18,7 +19,9 @@
 - `nemo setup` configure, dans un terminal, chaque fonction l'une après l'autre :
   vault, fournisseur IA (clé d'API, modèle local ou création d'une clé Gemini
   gratuite ; modèles listés, test au coût annoncé, profil complété par ce que le
-  fournisseur publie), transcription, débruiteur, OCR et supports PDF, puis une
+  fournisseur publie ; pour Ollama, une fenêtre de contexte choisie selon la
+  mémoire de la machine, jusqu'au maximum du modèle ; pour un serveur local, une
+  sortie maximale égale à sa fenêtre), transcription, débruiteur, OCR et supports PDF, puis une
   première année et un premier cours. `--section` limite le parcours à une partie.
   Chaque partie affiche les commandes publiques équivalentes ; rien n'est
   téléchargé avant la fin. Hors terminal ou avec `--provider`, le parcours
@@ -28,8 +31,10 @@
 - `nemo doctor` diagnostique les fournisseurs IA sans rien leur envoyer : profil
   retenu pour chaque capacité, clé lisible pour chaque connexion et chaque profil
   (trousseau ou variable, jamais affichée), fenêtre de contexte et sortie maximale
-  connues, quotas renseignés ou page du fournisseur où les lire. Chaque
-  avertissement donne la commande qui le corrige.
+  connues, quotas renseignés ou page du fournisseur où les lire. Une variable de
+  clé déclarée mais vide est signalée même quand le service n'exige pas de clé.
+  Chaque avertissement donne la commande qui le corrige, adaptée à ce que publie
+  le fournisseur.
 - Documentation : [Fournisseurs IA, un par un](docs/ai-provider-guides.md), le mode
   d'emploi de chaque type (accès, ce que Nemo découvre seul, ce qu'il reste à
   renseigner, coût d'un test).
@@ -38,12 +43,16 @@
   annoncé et confirmé ; `--no-probe` pour s'en passer), puis propose de compléter
   fenêtre, sortie maximale et quotas observés. Une valeur choisie à la main n'est
   jamais remplacée : le profil note les valeurs écrites par un rafraîchissement
-  (`discovered`, registre v5). Les modèles meilleurs sur un critère publié sont
+  (`discovered`, registre v5). Une fenêtre maximale (celle d'un modèle Ollama)
+  n'est jamais écrite. Les modèles meilleurs sur un critère publié sont
   suggérés, jamais ajoutés ; un profil dont le modèle a disparu n'est retiré
-  qu'après confirmation ou avec `--remove-missing`.
+  qu'après confirmation ou avec `--remove-missing`, et la question distingue un
+  modèle introuvable au test d'un modèle seulement absent de la liste. Une liste
+  incomplète (trop de pages) ne déclare aucun modèle disparu.
 - `nemo config providers models` liste les modèles visibles avec une clé et ce
   que le fournisseur en publie : fenêtre, sortie maximale, capacités (oui, non,
-  ou ? quand il ne dit rien), gratuité, arrêt annoncé. Une stratégie par type de
+  ou ? quand il ne dit rien), gratuité, arrêt annoncé ; une fenêtre maximale est
+  affichée `≤ N`. Une stratégie par type de
   fournisseur (Gemini, Anthropic, OpenAI, compatibles OpenAI, Ollama, llama.cpp),
   sans catalogue de modèles dans Nemo. `nemo config providers test` vérifie un
   modèle par une requête minimale (génération JSON, embeddings, transcription),
@@ -54,8 +63,10 @@
   connexion porte le type, l'adresse et la clé d'un compte ; les profils qui s'y
   rattachent (`providers add --connection`, `connections attach`) lisent sa clé,
   enregistrée une seule fois dans le trousseau. Changer l'adresse d'une connexion
-  met à jour tous ses profils. `connections set-credential --from-profile` reprend
-  une clé déjà enregistrée sans la ressaisir. Les profils sans connexion ne
+  met à jour tous ses profils ; changer son type ou son adresse retire sa clé du
+  trousseau, qui appartenait à l'ancien service. `connections set-credential
+  --from-profile` reprend une clé déjà enregistrée sans la ressaisir, seulement
+  depuis un profil qui vise la même adresse. Les profils sans connexion ne
   changent pas, et le registre reste en v4 tant qu'aucune connexion n'existe :
   un Nemo antérieur continue de le lire.
 - Transcribe Sets : options facultatives `best_of`, `vad_parameters` (seuil,

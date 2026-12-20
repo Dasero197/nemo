@@ -26,7 +26,7 @@ mod support;
 mod target;
 
 pub use model::{DiscoveredModel, Evidence, ModelListing};
-pub use probe::{ProbeOutcome, ProbeReport, QuotaWindow};
+pub use probe::{PROBE_MAX_OUTPUT_TOKENS, ProbeOutcome, ProbeReport, QuotaWindow};
 pub use rate_limits::ObservedRateLimits;
 pub use refresh::{
     FieldUpdate, ManualValue, ModelStatus, ModelSuggestion, ProfileRefresh, RefreshField,
@@ -93,10 +93,10 @@ impl ProviderDiscovery {
 
     /// Liste les modèles visibles avec cette clé, avec ce que le fournisseur en dit.
     pub fn list_models(&self) -> Result<ModelListing, DiscoveryError> {
-        let mut models = listing::fetch(self)?;
+        let (mut models, truncated) = listing::fetch(self)?;
         models.sort_by(|left, right| left.id.cmp(&right.id));
         models.dedup_by(|left, right| left.id == right.id);
-        Ok(ModelListing { kind: self.target.kind(), models })
+        Ok(ModelListing { truncated, ..ModelListing::new(self.target.kind(), models) })
     }
 
     /// Sonde un modèle pour une capacité, avec la requête que Nemo enverrait.

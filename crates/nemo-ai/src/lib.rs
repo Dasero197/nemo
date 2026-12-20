@@ -76,10 +76,10 @@ pub use contracts::{
 };
 pub use discovery::{
     DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence, FieldUpdate,
-    ManualValue, ModelListing, ModelStatus, ModelSuggestion, ObservedRateLimits, ProbeCost,
-    ProbeOutcome, ProbeReport, ProfileRefresh, ProviderDiscovery, QuotaWindow, RateLimitReporting,
-    RefreshField, SuggestionReason, Support, ValueOrigin, ValueSource, apply_refresh,
-    plan_profile_refresh, suggest_models,
+    ManualValue, ModelListing, ModelStatus, ModelSuggestion, ObservedRateLimits,
+    PROBE_MAX_OUTPUT_TOKENS, ProbeCost, ProbeOutcome, ProbeReport, ProfileRefresh,
+    ProviderDiscovery, QuotaWindow, RateLimitReporting, RefreshField, SuggestionReason, Support,
+    ValueOrigin, ValueSource, apply_refresh, plan_profile_refresh, suggest_models,
 };
 pub use fallback::{FallbackProvider, ProviderRoute};
 pub use outcome::{

@@ -223,7 +223,9 @@ récupère sans relancer la transcription. Détails :
 > fournisseur local (Ollama, llama.cpp) l'évite.
 
 ```bash
-nemo config providers add ollama-local --kind ollama --model llama3.2 --default
+# Ollama : choisis une fenêtre que ta mémoire supporte, la même pour la sortie
+nemo config providers add ollama-local --kind ollama --model llama3.2 --default \
+  --max-context-tokens 8192 --max-supported-output-tokens 8192
 
 nemo digest prepare      # rassemble les sources de la séance (aucun appel IA)
 nemo digest plan         # facultatif : mode et budgets prévus (aucun appel IA)

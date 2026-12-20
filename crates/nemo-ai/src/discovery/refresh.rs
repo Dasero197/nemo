@@ -170,6 +170,9 @@ pub struct ProfileRefresh {
     pub manual: Vec<ManualValue>,
     /// Le modèle a disparu : absent ou retiré de la liste, et aucun test ne le contredit.
     pub missing: bool,
+    /// Un test a confirmé la disparition (modèle introuvable) ; sinon, seule la
+    /// liste la suggère.
+    pub missing_confirmed: bool,
 }
 
 /// Établit ce qu'un rafraîchissement changerait dans un profil.
@@ -182,6 +185,8 @@ pub fn plan_profile_refresh(
     let listed = listing.and_then(|listing| listing.get(&profile.model));
     let status = match (listing, listed) {
         (None, _) => ModelStatus::Unknown,
+        // Une liste coupée ne prouve pas l'absence d'un modèle.
+        (Some(listing), None) if listing.truncated => ModelStatus::Unknown,
         (Some(_), None) => ModelStatus::Missing,
         (Some(_), Some(model)) if model.is_retired() => ModelStatus::Retired,
         (Some(_), Some(model)) if model.is_deprecated() => ModelStatus::Deprecated,
@@ -190,14 +195,16 @@ pub fn plan_profile_refresh(
     let probes: Vec<ProbeReport> =
         probes.iter().filter(|report| report.model == profile.model).cloned().collect();
     let gone = matches!(status, ModelStatus::Missing | ModelStatus::Retired);
+    let not_found = probes.iter().any(|report| report.outcome == ProbeOutcome::NotFound);
     let missing = gone
         && !probes.iter().any(|report| report.outcome.confirms_access())
-        && (probes.is_empty()
-            || probes.iter().any(|report| report.outcome == ProbeOutcome::NotFound));
+        && (probes.is_empty() || not_found);
 
     let mut proposals: Vec<(RefreshField, u64, ValueSource)> = Vec::new();
     if let Some(model) = listed.filter(|_| profile.uses_generation_budgets()) {
-        if let Some(context) = model.context_tokens {
+        // Un maximum (Ollama, entraînement llama.cpp) n'est pas la fenêtre servie :
+        // la reporter ferait réserver par le serveur une mémoire démesurée.
+        if let Some(context) = model.context_tokens.filter(|_| !model.context_is_maximum) {
             proposals.push((
                 RefreshField::MaxContextTokens,
                 u64::from(context),
@@ -256,6 +263,7 @@ pub fn plan_profile_refresh(
         updates,
         manual,
         missing,
+        missing_confirmed: missing && not_found,
     }
 }
 

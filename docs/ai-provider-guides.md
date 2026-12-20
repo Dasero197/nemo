@@ -43,11 +43,15 @@ nemo doctor
 | Type | Accès | Nemo lit seul | À renseigner | Un test coûte |
 |---|---|---|---|---|
 | `gemini` | clé Google AI Studio, niveau gratuit | modèles, fenêtre, sortie, capacités | quotas | une requête du quota journalier |
-| `anthropic` | clé payante | modèles, fenêtre, sortie, capacités, arrêt annoncé | rien d'obligatoire | une requête facturée |
-| `openai` | clé payante | identifiants seulement | fenêtre et sortie | une requête facturée |
+| `anthropic` | clé payante | modèles, fenêtre, sortie, capacités, arrêt annoncé | quotas, recommandés | une requête facturée |
+| `openai` | clé payante | identifiants seulement | fenêtre et sortie, quotas recommandés | une requête facturée |
 | `openai-compatible` | adresse, clé selon le service | selon le service | ce que le service ne publie pas, quotas | selon le service |
-| `ollama` | serveur local | modèles installés, fenêtre, capacités | rien | rien |
-| `llama-cpp` | serveur local | modèle servi, fenêtre servie | rien | rien |
+| `ollama` | serveur local | modèles installés, fenêtre maximale, capacités | la fenêtre à utiliser, selon ta mémoire | rien |
+| `llama-cpp` | serveur local | modèle servi, fenêtre servie | rien quand le serveur publie sa fenêtre | rien |
+
+Une fenêtre affichée `≤ N` par `nemo config providers models` est un maximum
+(celle de l'entraînement du modèle), pas la fenêtre qu'un serveur local utilise :
+`refresh` ne l'écrit jamais dans un profil.
 
 ## Gemini (Google AI Studio)
 
@@ -74,8 +78,9 @@ seconde de silence).
 **Transcription distante.** Gemini est le seul type que le moteur ASR `remote`
 sait utiliser. Il faut un profil doté de la capacité `transcription`, puis
 `nemo config asr remote set-provider <profil>` et `nemo config asr engine set
-remote`. `nemo setup --section transcription` le propose dès qu'un tel profil
-existe. Voir le [guide ASR](./asr.md).
+remote`. `nemo setup --section transcription` le propose dès qu'un profil Gemini
+existe, et lui ajoute la capacité `transcription` s'il ne l'a pas encore. Voir le
+[guide ASR](./asr.md).
 
 ## Anthropic (Claude)
 
@@ -85,13 +90,15 @@ l'usage de l'API est facturé.
 **Ce que Nemo lit seul.** Les modèles, avec leur fenêtre, leur sortie maximale,
 leurs capacités et leur cycle de vie (arrêt annoncé, retrait).
 
-**À renseigner.** Rien d'obligatoire. Les limites par minute arrivent dans les
-en-têtes de chaque réponse : un test les affiche et `refresh` les propose. Les
-limites de ton compte sont sur <https://platform.claude.com/usage/limits>.
+**À renseigner.** Rien d'obligatoire, mais les quotas sont recommandés : sans
+eux, Nemo ne peut pas espacer ses requêtes, et `nemo doctor` le signale en
+information. Les limites par minute arrivent dans les en-têtes de chaque
+réponse : un test les affiche et `refresh` les propose. Les limites de ton compte
+sont sur <https://platform.claude.com/usage/limits>.
 
-**Un test** est une requête facturée de quelques dizaines de tokens. Nemo teste
-la génération et la décision ; cette API ne fournit ni embeddings ni
-transcription.
+**Un test** est une requête facturée de quelques dizaines de tokens ; un modèle
+qui raisonne peut en produire jusqu'à 2 048 en sortie. Nemo teste la génération
+et la décision ; cette API ne fournit ni embeddings ni transcription.
 
 ## OpenAI
 
@@ -105,10 +112,12 @@ documentation du modèle : `nemo config providers set-model-limits <profil>
 --max-context-tokens N --max-output-capacity-tokens N`. Sans elles, le moteur IA
 refuse le profil, et `nemo doctor` le signale. Les limites par minute arrivent
 dans les en-têtes : un test les affiche et `refresh` les propose. Les limites de
-ton compte sont sur <https://platform.openai.com/settings/organization/limits>.
+ton compte sont sur <https://platform.openai.com/settings/organization/limits> ;
+`nemo doctor` signale en information des quotas non renseignés.
 
-**Un test** est une requête facturée. Nemo teste la génération, la décision et
-les embeddings.
+**Un test** est une requête facturée de quelques dizaines de tokens ; un modèle
+qui raisonne peut en produire jusqu'à 2 048 en sortie. Nemo teste la génération,
+la décision et les embeddings.
 
 ## Services compatibles OpenAI
 
@@ -139,11 +148,16 @@ embeddings.
 **Accès.** Ollama installé et lancé (`http://127.0.0.1:11434` par défaut), avec
 au moins un modèle téléchargé par Ollama (`ollama pull <modèle>`). Aucune clé.
 
-**Ce que Nemo lit seul.** Les modèles installés, puis la fenêtre et les
-capacités de chacun.
+**Ce que Nemo lit seul.** Les modèles installés, puis la fenêtre maximale
+(celle de l'entraînement) et les capacités de chacun.
 
-**À renseigner.** Rien. Nemo envoie à Ollama la fenêtre déclarée dans le profil
-(`num_ctx`) : une fenêtre plus grande demande plus de mémoire.
+**À renseigner.** La fenêtre à utiliser. Nemo l'envoie à Ollama avec chaque
+requête (`num_ctx`), et Ollama réserve la mémoire de toute la fenêtre : 8 192
+tokens conviennent à la plupart des machines, 32 768 demandent beaucoup de
+mémoire, le maximum du modèle rarement possible. `nemo setup` pose la question ;
+à la main, `nemo config providers set-model-limits <profil> --max-context-tokens N
+--max-output-capacity-tokens N`. La sortie maximale prend la même valeur : un
+serveur local génère jusqu'à remplir sa fenêtre.
 
 **Un test** ne coûte rien et `nemo setup` le lance sans demander. Le premier
 appel charge le modèle en mémoire et peut prendre du temps. Nemo teste la
@@ -157,8 +171,10 @@ génération, la décision et les embeddings. Rien ne quitte ta machine.
 la fenêtre réellement servie (option `-c`), plus juste que celle de
 l'entraînement.
 
-**À renseigner.** Rien d'obligatoire quand le serveur publie sa fenêtre ; sinon
-`set-model-limits`.
+**À renseigner.** Rien d'obligatoire quand le serveur publie sa fenêtre : Nemo
+l'utilise aussi comme sortie maximale, puisqu'un serveur local génère jusqu'à
+remplir sa fenêtre. Sinon, `nemo setup` demande la valeur de `-c` ; à la main,
+`set-model-limits` avec cette valeur pour les deux limites.
 
 **Un test** ne coûte rien et `nemo setup` le lance sans demander. Nemo teste la
 génération, la décision et les embeddings. Rien ne quitte ta machine.
@@ -173,7 +189,7 @@ fournisseur :
 | `ai_providers` | aucun fournisseur configuré, ou registre illisible |
 | `ai_defaults` | le profil qu'utilisera chaque capacité ; une capacité ambiguë (plusieurs profils, aucun défaut) ou l'absence de profil de génération |
 | `ai_connection_<id>` | la clé d'une connexion : trousseau, variable, ou absente avec la commande qui l'enregistre |
-| `ai_profile_<id>` | la clé d'un profil sans connexion, la fenêtre et la sortie maximale, les quotas non renseignés avec la page du fournisseur |
+| `ai_profile_<id>` | la clé d'un profil sans connexion (ou la variable qu'il déclare, même pour un service où la clé est facultative), la fenêtre et la sortie maximale avec la commande qui convient à son fournisseur, les quotas non renseignés avec la page du fournisseur |
 
 Un problème de fournisseur est un avertissement, jamais une erreur bloquante :
 Nemo fonctionne sans IA. Pour vérifier qu'un modèle répond vraiment, lance

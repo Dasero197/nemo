@@ -45,7 +45,7 @@ pub fn render_final_command(downloads: &[Vec<String>], shell: Shell) -> String {
         .iter()
         .map(|arguments| {
             std::iter::once("nemo".to_owned())
-                .chain(arguments.iter().map(|argument| quote(argument, shell)))
+                .chain(arguments.iter().map(|argument| quote_argument(argument, shell)))
                 .collect::<Vec<_>>()
                 .join(" ")
         })
@@ -72,12 +72,20 @@ pub fn render_final_command(downloads: &[Vec<String>], shell: Shell) -> String {
     }
 }
 
-/// Cite un argument quand il contient autre chose que des caractères sûrs.
-fn quote(argument: &str, shell: Shell) -> String {
+/// Cite un argument pour `shell` quand il contient autre chose que des caractères
+/// sûrs : espaces, `$`, guillemets ou caractères que le shell interprète.
+#[must_use]
+pub fn quote_argument(argument: &str, shell: Shell) -> String {
+    // PowerShell lit `,` comme un tableau, `@` comme une projection de variable et
+    // `+` comme un opérateur : il les reçoit entre guillemets.
+    let safe_punctuation = match shell {
+        Shell::Posix | Shell::Cmd => "-_./=:,+@",
+        Shell::PowerShell => "-_./=:",
+    };
     let safe = !argument.is_empty()
-        && argument
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "-_./=:,+@".contains(character));
+        && argument.chars().all(|character| {
+            character.is_ascii_alphanumeric() || safe_punctuation.contains(character)
+        });
     if safe {
         return argument.to_owned();
     }

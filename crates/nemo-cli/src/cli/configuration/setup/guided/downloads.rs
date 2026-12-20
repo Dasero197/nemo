@@ -8,10 +8,11 @@ use super::*;
 use nemo_app::external_resources::{DependencySelection, ResourceContext, dependency_plan};
 use nemo_onboarding::{Shell, render_final_command};
 
-/// Téléchargements à lancer : les outils requis qui manquent, puis les choix des sections.
+/// Téléchargements à lancer : les outils requis que Nemo sait installer, puis les
+/// choix des sections.
 pub(crate) fn final_downloads(chosen: &[Vec<String>]) -> Result<Vec<Vec<String>>> {
     let mut downloads = Vec::new();
-    if required_tools_missing()? {
+    if required_tools()?.installable {
         downloads
             .push(["deps", "tools", "install", "--needed", "--yes"].map(str::to_owned).to_vec());
     }
@@ -23,13 +24,25 @@ pub(crate) fn final_downloads(chosen: &[Vec<String>]) -> Result<Vec<Vec<String>>
     Ok(downloads)
 }
 
-/// Un outil requis par les fonctions configurées manque (FFmpeg, Poppler, moteur ASR…).
-fn required_tools_missing() -> Result<bool> {
+/// Outils requis par les fonctions configurées (FFmpeg, Poppler, moteur ASR…) qui
+/// manquent.
+struct RequiredTools {
+    /// `nemo deps tools install --needed` en installe au moins un.
+    installable: bool,
+    /// Ceux qu'il faut installer à la main : la commande finale ne peut pas les
+    /// installer, et ne doit pas s'arrêter sur eux.
+    manual: Vec<&'static str>,
+}
+
+fn required_tools() -> Result<RequiredTools> {
     let context = ResourceContext::detect().context("détection de la plateforme")?;
     let engine = asr_preferences()?.default_engine;
     let plan = dependency_plan(&context.inspector(), engine, DependencySelection::Needed)
         .context("résolution des dépendances")?;
-    Ok(plan.steps().next().is_some() || plan.manual().next().is_some())
+    Ok(RequiredTools {
+        installable: plan.steps().next().is_some(),
+        manual: plan.manual().map(|node| node.name).collect(),
+    })
 }
 
 /// Ce qu'installe une commande de téléchargement.
@@ -69,6 +82,13 @@ pub(crate) fn offer_downloads(downloads: &[Vec<String>]) -> Result<bool> {
         );
         model.add_list(PresentationList::numbered(
             downloads.iter().map(|arguments| describe(arguments)),
+        ));
+    }
+    let manual = required_tools()?.manual;
+    if !manual.is_empty() {
+        model.add_paragraph(format!(
+            "À installer toi-même, Nemo ne sait pas le faire sur cette machine : {}. `nemo deps list` dit comment.",
+            manual.join(", ")
         ));
     }
     let shells: &[Shell] =

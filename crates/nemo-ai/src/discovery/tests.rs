@@ -181,6 +181,7 @@ fn ollama_details_give_capabilities_and_architecture_context() -> TestResult {
         }),
     );
     assert_eq!(model.context_tokens, Some(40_960));
+    assert!(model.context_is_maximum, "Ollama sert la fenêtre que Nemo demande");
     assert_eq!(model.thinking, Some(true));
     assert_eq!(model.evidence(AiCapability::TextGeneration), Evidence::Stated);
     assert_eq!(model.evidence(AiCapability::Embeddings), Evidence::Denied);
@@ -198,6 +199,7 @@ fn llama_server_props_give_the_served_window_and_modalities() -> TestResult {
         &json!({ "data": [{ "id": "model.gguf", "meta": { "n_ctx_train": 131_072 } }] }),
     )?;
     assert_eq!(models[0].context_tokens, Some(131_072));
+    assert!(models[0].context_is_maximum, "fenêtre d'entraînement, pas la fenêtre servie");
     enrich_from_llama_props(
         &mut models[0],
         &json!({
@@ -206,8 +208,51 @@ fn llama_server_props_give_the_served_window_and_modalities() -> TestResult {
         }),
     );
     assert_eq!(models[0].context_tokens, Some(8_192));
+    assert!(!models[0].context_is_maximum);
+    assert_eq!(models[0].output_tokens, Some(8_192), "un serveur local génère jusqu'à sa fenêtre");
     assert_eq!(models[0].input_modalities, ["text", "image"]);
     Ok(())
+}
+
+#[test]
+fn a_maximum_window_is_never_written_into_a_profile() {
+    let mut model = DiscoveredModel::new("llama3.2:3b", ProviderKind::Ollama);
+    model.context_tokens = Some(131_072);
+    model.context_is_maximum = true;
+    let listing = ModelListing::new(ProviderKind::Ollama, vec![model]);
+    let profile = crate::ProviderProfile::new(
+        "local".to_owned(),
+        ProviderKind::Ollama,
+        "llama3.2:3b".to_owned(),
+    );
+    let plan = plan_profile_refresh(&profile, Some(&listing), &[]);
+    assert_eq!(plan.status, ModelStatus::Listed);
+    assert!(plan.updates.is_empty(), "{:?}", plan.updates);
+    assert!(plan.manual.is_empty());
+}
+
+#[test]
+fn models_are_found_under_the_names_their_server_accepts() {
+    let ollama = ModelListing::new(
+        ProviderKind::Ollama,
+        vec![
+            DiscoveredModel::new("llama3.1:latest", ProviderKind::Ollama),
+            DiscoveredModel::new("registry.local:5000/team/coder:latest", ProviderKind::Ollama),
+        ],
+    );
+    assert!(ollama.get("llama3.1").is_some(), "sans étiquette, Ollama lit :latest");
+    assert!(ollama.get("llama3.1:8b").is_none());
+    assert!(ollama.get("registry.local:5000/team/coder").is_some());
+    let served = ModelListing::new(
+        ProviderKind::LlamaCpp,
+        vec![DiscoveredModel::new("model.gguf", ProviderKind::LlamaCpp)],
+    );
+    assert!(served.get("n-importe-quel-nom").is_some(), "un seul modèle servi");
+    let gemini = ModelListing::new(
+        ProviderKind::Gemini,
+        vec![DiscoveredModel::new("flash", ProviderKind::Gemini)],
+    );
+    assert!(gemini.get("flash-latest").is_none());
 }
 
 #[test]
@@ -586,10 +631,8 @@ fn gemini_profile(id: &str, model: &str) -> crate::ProviderProfile {
 
 #[test]
 fn a_refresh_fills_empty_values_and_keeps_those_set_by_hand() -> TestResult {
-    let listing = ModelListing {
-        kind: ProviderKind::Gemini,
-        models: vec![listed_model("flash", 1_048_576, 65_536)],
-    };
+    let listing =
+        ModelListing::new(ProviderKind::Gemini, vec![listed_model("flash", 1_048_576, 65_536)]);
     let mut profile = gemini_profile("flash-profile", "flash");
     let plan = plan_profile_refresh(&profile, Some(&listing), &[]);
     assert_eq!(plan.status, ModelStatus::Listed);
@@ -600,10 +643,8 @@ fn a_refresh_fills_empty_values_and_keeps_those_set_by_hand() -> TestResult {
     assert_eq!(RefreshField::MaxContextTokens.origin(&profile), ValueOrigin::Discovered);
 
     // Le fournisseur change ses limites : une valeur écrite par refresh suit.
-    let grown = ModelListing {
-        kind: ProviderKind::Gemini,
-        models: vec![listed_model("flash", 2_000_000, 65_536)],
-    };
+    let grown =
+        ModelListing::new(ProviderKind::Gemini, vec![listed_model("flash", 2_000_000, 65_536)]);
     let plan = plan_profile_refresh(&profile, Some(&grown), &[]);
     assert_eq!(plan.updates.len(), 1);
     assert_eq!(plan.updates[0].proposed, 2_000_000);
@@ -628,10 +669,8 @@ fn a_refresh_fills_empty_values_and_keeps_those_set_by_hand() -> TestResult {
 
 #[test]
 fn a_profile_set_before_any_refresh_counts_as_set_by_hand() {
-    let listing = ModelListing {
-        kind: ProviderKind::Gemini,
-        models: vec![listed_model("flash", 1_048_576, 65_536)],
-    };
+    let listing =
+        ModelListing::new(ProviderKind::Gemini, vec![listed_model("flash", 1_048_576, 65_536)]);
     let mut profile = gemini_profile("flash-profile", "flash");
     profile.max_context_tokens = Some(1_048_576);
     profile.max_supported_output_tokens = Some(8_192);
@@ -668,7 +707,7 @@ fn quotas_observed_by_a_test_are_proposed_only_with_a_known_window() {
 
 #[test]
 fn a_model_is_missing_only_when_the_list_and_the_tests_agree() {
-    let listing = ModelListing { kind: ProviderKind::Gemini, models: Vec::new() };
+    let listing = ModelListing::new(ProviderKind::Gemini, Vec::new());
     let profile = gemini_profile("old", "old-model");
     let probe = |outcome: ProbeOutcome| ProbeReport {
         model: "old-model".to_owned(),
@@ -677,10 +716,15 @@ fn a_model_is_missing_only_when_the_list_and_the_tests_agree() {
         rate_limits: ObservedRateLimits::default(),
         elapsed_ms: 1,
     };
-    assert!(plan_profile_refresh(&profile, Some(&listing), &[]).missing);
-    assert!(
-        plan_profile_refresh(&profile, Some(&listing), &[probe(ProbeOutcome::NotFound)]).missing
-    );
+    let unconfirmed = plan_profile_refresh(&profile, Some(&listing), &[]);
+    assert!(unconfirmed.missing && !unconfirmed.missing_confirmed);
+    let confirmed =
+        plan_profile_refresh(&profile, Some(&listing), &[probe(ProbeOutcome::NotFound)]);
+    assert!(confirmed.missing && confirmed.missing_confirmed);
+    let truncated = ModelListing { truncated: true, ..listing.clone() };
+    let plan = plan_profile_refresh(&profile, Some(&truncated), &[]);
+    assert_eq!(plan.status, ModelStatus::Unknown, "une liste coupée ne prouve rien");
+    assert!(!plan.missing);
     let exhausted =
         ProbeOutcome::QuotaExhausted { limit: None, window: None, retry_after_seconds: None };
     assert!(!plan_profile_refresh(&profile, Some(&listing), &[probe(exhausted)]).missing);
@@ -693,9 +737,9 @@ fn suggestions_rely_only_on_published_criteria() {
     deprecated.lifecycle = Some("deprecated".to_owned());
     let mut unknown_limits = DiscoveredModel::new("mystery", ProviderKind::Gemini);
     unknown_limits.capabilities.insert(AiCapability::TextGeneration, Evidence::Unknown);
-    let listing = ModelListing {
-        kind: ProviderKind::Gemini,
-        models: vec![
+    let listing = ModelListing::new(
+        ProviderKind::Gemini,
+        vec![
             listed_model("current", 128_000, 8_192),
             listed_model("bigger", 1_000_000, 65_536),
             listed_model("smaller", 32_000, 8_192),
@@ -703,7 +747,7 @@ fn suggestions_rely_only_on_published_criteria() {
             deprecated,
             unknown_limits,
         ],
-    };
+    );
     let profile = gemini_profile("main", "current");
     let suggestions = suggest_models(&listing, &[&profile], &[]);
     assert_eq!(suggestions.len(), 1);

@@ -351,20 +351,23 @@ impl ProviderRegistry {
                 )));
             }
         }
-        for profile in &mut self.providers {
+        // Modifié sur une copie : un registre invalide reste inchangé.
+        let mut next = self.clone();
+        for profile in &mut next.providers {
             if profile.connection.as_deref() == Some(connection.id.as_str()) {
                 connection.apply_to(profile);
             }
         }
         if let Some(existing) =
-            self.connections.iter_mut().find(|existing| existing.id == connection.id)
+            next.connections.iter_mut().find(|existing| existing.id == connection.id)
         {
             *existing = connection;
         } else {
-            self.connections.push(connection);
+            next.connections.push(connection);
         }
-        self.schema_version = Self::CURRENT_SCHEMA_VERSION;
-        self.validate()?;
+        next.schema_version = Self::CURRENT_SCHEMA_VERSION;
+        next.validate()?;
+        *self = next;
         Ok(attached)
     }
 
@@ -395,7 +398,8 @@ impl ProviderRegistry {
             .connection(connection_id)
             .cloned()
             .ok_or_else(|| ProviderConfigError::NotFound(connection_id.to_owned()))?;
-        let profile = self
+        let mut next = self.clone();
+        let profile = next
             .providers
             .iter_mut()
             .find(|profile| profile.id == profile_id)
@@ -408,23 +412,28 @@ impl ProviderRegistry {
             )));
         }
         connection.apply_to(profile);
-        self.schema_version = Self::CURRENT_SCHEMA_VERSION;
-        self.validate()
+        next.schema_version = Self::CURRENT_SCHEMA_VERSION;
+        next.validate()?;
+        *self = next;
+        Ok(())
     }
 
     /// Détache un profil de sa connexion ; il garde l'adresse recopiée et reprend
     /// sa propre entrée de trousseau. Retourne la connexion quittée.
-    pub fn detach_connection(
-        &mut self,
-        profile_id: &str,
-    ) -> Result<Option<String>, ProviderConfigError> {
-        let profile = self
+    pub fn detach_connection(&mut self, profile_id: &str) -> Result<String, ProviderConfigError> {
+        let mut next = self.clone();
+        let profile = next
             .providers
             .iter_mut()
             .find(|profile| profile.id == profile_id)
             .ok_or_else(|| ProviderConfigError::NotFound(profile_id.to_owned()))?;
-        let previous = profile.connection.take();
-        self.validate()?;
+        let previous = profile.connection.take().ok_or_else(|| {
+            ProviderConfigError::Invalid(format!(
+                "le profil `{profile_id}` n'utilise aucune connexion"
+            ))
+        })?;
+        next.validate()?;
+        *self = next;
         Ok(previous)
     }
 
