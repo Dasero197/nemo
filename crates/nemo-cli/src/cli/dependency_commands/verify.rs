@@ -56,7 +56,14 @@ fn repair_hint(key: &str) -> String {
         nemo_deps::RESOURCE_CATALOG.iter().find(|spec| resource_key(spec.id).as_str() == key)
     {
         let id = spec.id.as_str();
-        return format!("`nemo deps remove {id} --yes` puis `nemo deps install --all`");
+        // `deps install --all` installerait aussi toutes les ressources
+        // facultatives : le débruiteur a sa propre commande d'installation.
+        let install = if spec.id == ResourceId::DeepFilter {
+            "nemo audio voice-enhancement install deep-filter"
+        } else {
+            "nemo deps install --all"
+        };
+        return format!("`nemo deps remove {id} --yes` puis `{install}`");
     }
     if key == "audio-models/rnnoise" {
         return "`nemo audio voice-enhancement install rnnoise`".to_owned();
@@ -91,6 +98,11 @@ mod tests {
         assert_eq!(
             repair_hint("audio-models/rnnoise"),
             "`nemo audio voice-enhancement install rnnoise`"
+        );
+        assert_eq!(
+            repair_hint("deep_filter"),
+            "`nemo deps remove deep_filter --yes` puis \
+             `nemo audio voice-enhancement install deep-filter`"
         );
     }
 }

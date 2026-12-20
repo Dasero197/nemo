@@ -1765,7 +1765,7 @@ fn identical_normalization_is_reused_and_existing_transcription_is_reported()
 #[test]
 fn a_voice_enhanced_normalization_is_traced_and_reused_only_with_the_same_settings()
 -> Result<(), Box<dyn std::error::Error>> {
-    use nemo_core::{RnnoiseModel, RnnoiseSettings, VoiceEnhancement};
+    use nemo_core::{DeepFilterSettings, RnnoiseModel, RnnoiseSettings, VoiceEnhancement};
     let dir = tempfile::tempdir()?;
     let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
     let app = NemoApp::from_vault_with_engines(
@@ -1818,6 +1818,22 @@ fn a_voice_enhanced_normalization_is_traced_and_reused_only_with_the_same_settin
         ..defaults
     };
     assert!(app.find_reusable_audio_normalization(&reference, other, &mut no_progress)?.is_none());
+    let deep_filter = AudioNormalizationOptions {
+        voice_enhancement: Some(VoiceEnhancement::DeepFilter(DeepFilterSettings::default())),
+        ..defaults
+    };
+    assert!(
+        app.find_reusable_audio_normalization(&reference, deep_filter, &mut no_progress)?.is_none()
+    );
+    let filtered = app.normalize_audio_with_options(&reference, deep_filter)?;
+    assert_eq!(
+        filtered.run.options["voice_enhancement"],
+        serde_json::json!({"method": "deep_filter", "attenuation_limit_db": 6, "post_filter": false})
+    );
+    let reused = app
+        .find_reusable_audio_normalization(&reference, deep_filter, &mut no_progress)?
+        .ok_or("la normalisation DeepFilterNet doit être réutilisée")?;
+    assert_eq!(reused.run.id, filtered.run.id);
 
     // La normalisation habituelle garde exactement ses options : aucune clé ajoutée.
     let plain = app.normalize_audio(&reference)?;

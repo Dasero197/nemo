@@ -26,6 +26,17 @@
   manquant arrête la commande avant toute normalisation, sans repli silencieux.
   La méthode, ses réglages et la version du modèle entrent dans les options du
   run : une normalisation n'est réutilisée qu'avec le même débruitage.
+- Débruitage vocal DeepFilterNet3, seulement sur demande explicite :
+  `--voice-enhancement deep-filter`. FFmpeg convertit l'audio en 48 kHz,
+  l'exécutable `deep-filter` le débruite, puis FFmpeg applique la fin de chaîne
+  du profil sans `afftdn`. Les réglages viennent de
+  `[voice_enhancement.deep_filter]` (`attenuation_limit_db`, par défaut 6 dB ;
+  `post_filter`). `deep-filter` (DeepFilterNet 0.5.6, version minimale) entre
+  dans le catalogue des dépendances : la release officielle est téléchargée
+  avec un SHA-256 épinglé par plateforme, par
+  `nemo audio voice-enhancement install deep-filter` ou
+  `nemo deps install --all`. La version et l'empreinte de l'exécutable sont
+  consignées dans la trace de la normalisation.
 
 ### Modifié
 

@@ -1,4 +1,6 @@
-//! Débruitage vocal neuronal : modèles RNNoise épinglés du magasin de ressources.
+//! Débruitage vocal neuronal : modèles RNNoise épinglés du magasin de
+//! ressources, et exécutable `deep-filter` de DeepFilterNet3 (sous-module
+//! `deep_filter`).
 //!
 //! RNNoise s'exécute dans FFmpeg, par le filtre `arnndn` ; seuls ses modèles
 //! (`.rnnn`, environ 300 Kio chacun) sont téléchargés. Les six modèles du dépôt
@@ -322,6 +324,12 @@ pub fn rnnoise_model_version(model: RnnoiseModel) -> String {
         model.file_name()
     )
 }
+
+mod deep_filter;
+pub use deep_filter::{
+    DEEP_FILTER_INSTALL_COMMAND, DEEP_FILTER_SAMPLE_RATE_HZ, DeepFilterProgram, DeepFilterState,
+    deep_filter_arguments, inspect_deep_filter, verify_deep_filter,
+};
 
 #[cfg(test)]
 mod tests;

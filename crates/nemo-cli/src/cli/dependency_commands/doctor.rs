@@ -31,11 +31,14 @@ pub(crate) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
 
 /// Modèles des débruiteurs vocaux, diagnostiqués seulement une fois installés :
 /// le débruitage vocal est facultatif et jamais appliqué d'office. Lecture seule.
+/// `deep-filter` (DeepFilterNet3) est une ressource du catalogue : les contrôles
+/// des dépendances le diagnostiquent déjà (`deep_filter`).
 fn voice_enhancement_doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
     let statuses = nemo_app::voice_enhancement::voice_enhancement_status()
         .context("état des débruiteurs vocaux")?;
     Ok(statuses
         .into_iter()
+        .filter(|status| status.method != nemo_core::VoiceEnhancementMethod::DeepFilter)
         .filter(|status| status.state != "missing")
         .map(|status| nemo_app::DoctorCheck {
             name: format!("voice_enhancement_{}", status.method),

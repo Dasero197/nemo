@@ -12,8 +12,8 @@ use std::{
 };
 
 use nemo_core::{
-    AsrEngineId, AsrIdentifierError, RnnoiseSettings, VoiceEnhancement, VoiceEnhancementMethod,
-    validate_profile_id,
+    AsrEngineId, AsrIdentifierError, DeepFilterSettings, RnnoiseSettings, VoiceEnhancement,
+    VoiceEnhancementMethod, validate_profile_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,11 +47,13 @@ pub struct TranscribeSet {
 pub struct VoiceEnhancementOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rnnoise: Option<RnnoiseSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deep_filter: Option<DeepFilterSettings>,
 }
 
 impl VoiceEnhancementOptions {
     fn is_empty(&self) -> bool {
-        self.rnnoise.is_none()
+        self.rnnoise.is_none() && self.deep_filter.is_none()
     }
 }
 
@@ -257,6 +259,15 @@ impl TranscribeSet {
                 )
             })?;
         }
+        if let Some(settings) = self.voice_enhancement.deep_filter {
+            settings.validate().map_err(|_| {
+                TranscribeSetError::Invalid(
+                    "voice_enhancement.deep_filter.attenuation_limit_db doit être compris entre 1 \
+                     et 100"
+                        .to_owned(),
+                )
+            })?;
+        }
         Ok(())
     }
 
@@ -267,6 +278,9 @@ impl TranscribeSet {
         match method {
             VoiceEnhancementMethod::Rnnoise => {
                 VoiceEnhancement::Rnnoise(self.voice_enhancement.rnnoise.unwrap_or_default())
+            }
+            VoiceEnhancementMethod::DeepFilter => {
+                VoiceEnhancement::DeepFilter(self.voice_enhancement.deep_filter.unwrap_or_default())
             }
         }
     }
@@ -990,11 +1004,21 @@ no_speech_threshold = 0.6
     #[test]
     fn voice_enhancement_settings_come_from_the_set_or_from_nemo()
     -> Result<(), Box<dyn std::error::Error>> {
-        use nemo_core::{RnnoiseModel, RnnoiseSettings, VoiceEnhancement, VoiceEnhancementMethod};
+        use nemo_core::{
+            DeepFilterSettings, RnnoiseModel, RnnoiseSettings, VoiceEnhancement,
+            VoiceEnhancementMethod,
+        };
         let standard = TranscribeSet::builtin_standard()?;
         assert_eq!(
             standard.voice_enhancement(VoiceEnhancementMethod::Rnnoise),
             VoiceEnhancement::Rnnoise(RnnoiseSettings { model: RnnoiseModel::Sh, mix_percent: 50 })
+        );
+        assert_eq!(
+            standard.voice_enhancement(VoiceEnhancementMethod::DeepFilter),
+            VoiceEnhancement::DeepFilter(DeepFilterSettings {
+                attenuation_limit_db: 6,
+                post_filter: false
+            })
         );
         // Le débruitage n'entre jamais dans les options du moteur ASR.
         let faster = standard.engine_options(AsrEngineId::FasterWhisper)?;
@@ -1006,19 +1030,32 @@ no_speech_threshold = 0.6
             older.voice_enhancement(VoiceEnhancementMethod::Rnnoise),
             VoiceEnhancement::Rnnoise(RnnoiseSettings::default())
         );
+        assert_eq!(
+            older.voice_enhancement(VoiceEnhancementMethod::DeepFilter),
+            VoiceEnhancement::DeepFilter(DeepFilterSettings::default())
+        );
 
         // Réglages personnalisés, conservés à la réécriture.
         let source = include_str!("../profiles/standard.toml");
         let tuned = TranscribeSet::parse(
             &source
                 .replace("model = \"sh\"", "model = \"std\"")
-                .replace("mix_percent = 50", "mix_percent = 80"),
+                .replace("mix_percent = 50", "mix_percent = 80")
+                .replace("attenuation_limit_db = 6", "attenuation_limit_db = 18")
+                .replace("post_filter = false", "post_filter = true"),
         )?;
         assert_eq!(
             tuned.voice_enhancement(VoiceEnhancementMethod::Rnnoise),
             VoiceEnhancement::Rnnoise(RnnoiseSettings {
                 model: RnnoiseModel::Std,
                 mix_percent: 80
+            })
+        );
+        assert_eq!(
+            tuned.voice_enhancement(VoiceEnhancementMethod::DeepFilter),
+            VoiceEnhancement::DeepFilter(DeepFilterSettings {
+                attenuation_limit_db: 18,
+                post_filter: true
             })
         );
         assert_eq!(TranscribeSet::parse(&tuned.to_toml()?)?, tuned);
@@ -1028,6 +1065,9 @@ no_speech_threshold = 0.6
             source.replace("mix_percent = 50", "mix_percent = 101"),
             source.replace("model = \"sh\"", "model = \"xx\""),
             source.replace("mix_percent = 50", "mix_percent = 50\nstrength = 2"),
+            source.replace("attenuation_limit_db = 6", "attenuation_limit_db = 0"),
+            source.replace("attenuation_limit_db = 6", "attenuation_limit_db = 101"),
+            source.replace("post_filter = false", "post_filter = false\npf_beta = 0.02"),
         ] {
             assert!(TranscribeSet::parse(&invalid).is_err());
         }

@@ -117,7 +117,8 @@ profil explicitement fourni ou le défaut configuré.
 ## Débruitage vocal neuronal, sur demande
 
 Un débruiteur neuronal n'est appliqué que si la commande le demande avec
-`--voice-enhancement`, sur `nemo audio normalize` comme sur `nemo transcribe`.
+`--voice-enhancement rnnoise` ou `--voice-enhancement deep-filter`, sur
+`nemo audio normalize` comme sur `nemo transcribe`.
 Sans cette option, la chaîne reste celle du profil, et la transcription est
 identique à celle d'une installation sans débruiteur. Les mesures de
 [asr-benchmarks.md](asr-benchmarks.md) expliquent ce choix : à pleine force,
@@ -152,19 +153,59 @@ mix_percent = 50   # part du signal débruité, de 1 à 100
 
 Sans section dans le set, Nemo applique ces mêmes valeurs. Ce sont les
 réglages doux qui ont évité les défauts de la pleine force dans les mesures.
-Le débruitage vocal ne se combine pas avec un préambule de bruit : RNNoise
-n'en a pas besoin, et la commande refuse les deux options ensemble.
 
-Le débruitage est vérifié avant toute normalisation : filtre `arnndn` présent
-dans FFmpeg, modèle installé et intact. Si l'un manque, la commande s'arrête,
-sans job ni repli silencieux sur `afftdn`, et donne la commande d'installation.
-La méthode, ses réglages et la version exacte du modèle (révision et SHA-256)
-sont enregistrés dans les options du run et dans `normalization.json`. Une
+DeepFilterNet3 passe par l'exécutable `deep-filter` (DeepFilterNet 0.5.6, qui
+embarque son modèle), hors de FFmpeg, en trois étapes :
+
+1. FFmpeg convertit l'original en WAV 48 kHz, fréquence de travail du modèle ;
+2. `deep-filter -D -a <limite>` débruite ce fichier (`-D` compense le délai du
+   modèle : la sortie reste alignée sur l'original) ;
+3. FFmpeg ramène le signal au format de sortie et applique les filtres de bande
+   et le limiteur du profil, sans `afftdn`.
+
+Les fichiers intermédiaires sont écrits à côté de la sortie : un cours entier en
+48 kHz pèse plusieurs centaines de Mo. Ils sont retirés à la fin, que l'opération
+réussisse ou échoue. `deep-filter` est une ressource du catalogue des
+dépendances (`deep_filter`) : la release officielle est téléchargée avec un
+SHA-256 épinglé par plateforme dans le magasin de ressources. Un `deep-filter`
+déjà présent (variable `NEMO_DEEP_FILTER_BIN`, `~/.local/bin` ou `PATH`) est
+utilisé s'il annonce au moins la version 0.5.6.
+
+```bash
+nemo audio voice-enhancement install deep-filter
+nemo transcribe RESOURCE --enhance lecture-room --voice-enhancement deep-filter
+```
+
+```toml
+[voice_enhancement.deep_filter]
+attenuation_limit_db = 6   # réduction maximale du bruit, de 1 à 100 dB
+post_filter = false        # post-filtre de DeepFilterNet (--pf)
+```
+
+La limite d'atténuation mélange la sortie au signal d'origine : le bruit n'est
+jamais réduit de plus de ce nombre de décibels. Sur le cours en salle mesuré,
+l'écart au medium passe de 132 % sans limite à 80 % avec la limite de 6 dB,
+réglage par défaut, qui évite les défauts de la pleine force. Le débruitage
+a duré environ un sixième de la durée de l'audio sur la machine de mesure.
+
+Le débruitage vocal ne se combine pas avec un préambule de bruit : ni RNNoise
+ni DeepFilterNet3 n'en ont besoin, et la commande refuse les deux options
+ensemble.
+
+Le débruitage est vérifié avant toute normalisation. Pour RNNoise : filtre
+`arnndn` présent dans FFmpeg, modèle installé et intact. Pour DeepFilterNet3 :
+`deep-filter` trouvé, assez récent, et son empreinte relevée. Si l'un manque,
+la commande s'arrête, sans job ni repli silencieux sur `afftdn`, et donne la
+commande d'installation.
+La méthode, ses réglages et la version exacte de l'outil (révision et SHA-256
+du modèle RNNoise, ou version et SHA-256 de `deep-filter`) sont enregistrés
+dans les options du run et dans `normalization.json`. Une
 normalisation est donc réutilisée seulement avec le même débruiteur et les
 mêmes réglages. Les normalisations sans débruiteur gardent leurs options
-d'origine et restent réutilisables. `nemo doctor` ne signale le débruiteur que
-s'il est installé, et `nemo deps verify` renvoie vers la commande
-d'installation quand un modèle est altéré.
+d'origine et restent réutilisables. `nemo doctor` ne signale les modèles RNNoise
+que s'ils sont installés ; `deep-filter` y figure parmi les dépendances
+facultatives. `nemo deps verify` renvoie vers la commande d'installation quand
+un modèle ou l'exécutable est altéré.
 
 ## Qualité et récupération ASR
 

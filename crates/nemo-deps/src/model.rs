@@ -29,13 +29,15 @@ pub enum ResourceId {
     Typst,
     Ollama,
     LlamaCpp,
+    DeepFilter,
 }
 
 impl ResourceId {
     /// Ensemble exhaustif, dans l'ordre d'affichage.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Ffmpeg,
         Self::Ffprobe,
+        Self::DeepFilter,
         Self::Poppler,
         Self::FasterWhisperWorker,
         Self::WhisperCli,
@@ -73,6 +75,7 @@ impl ResourceId {
             Self::Typst => "typst",
             Self::Ollama => "ollama",
             Self::LlamaCpp => "llama_cpp",
+            Self::DeepFilter => "deep_filter",
         }
     }
 
@@ -101,6 +104,7 @@ impl ResourceId {
             Self::Typst => "Typst",
             Self::Ollama => "Ollama",
             Self::LlamaCpp => "llama.cpp",
+            Self::DeepFilter => "DeepFilterNet (deep-filter)",
         }
     }
 }
