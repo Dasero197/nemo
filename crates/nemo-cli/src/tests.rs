@@ -148,10 +148,21 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
     assert!(Cli::try_parse_from(["nemo", "search", "x", "--type", "topic"]).is_err());
 
     // Le cours courant peut fournir la cible des opérations sur le profil ASR.
+    let course_profile = |command: super::Command| match command {
+        super::Command::Config {
+            command:
+                super::ConfigCommand::Asr {
+                    command: super::AsrConfigCommand::CourseProfile { command },
+                },
+        } => Some(command),
+        _ => None,
+    };
     let profile_set_from_context = Cli::try_parse_from([
         "nemo",
-        "course",
-        "transcription-profile-set",
+        "config",
+        "asr",
+        "course-profile",
+        "set",
         "--language",
         "fr",
         "--prompt",
@@ -159,13 +170,36 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
         "--lexicon",
         "lexicon.txt",
     ])?;
-    assert!(matches!(profile_set_from_context.command, super::Command::Course { .. }));
+    assert!(matches!(
+        course_profile(profile_set_from_context.command),
+        Some(super::CourseProfileCommand::Set { reference: None, .. })
+    ));
     let profile_reset_from_context =
-        Cli::try_parse_from(["nemo", "course", "transcription-profile-reset"])?;
-    assert!(matches!(profile_reset_from_context.command, super::Command::Course { .. }));
+        Cli::try_parse_from(["nemo", "config", "asr", "course-profile", "reset"])?;
+    assert!(matches!(
+        course_profile(profile_reset_from_context.command),
+        Some(super::CourseProfileCommand::Reset { reference: None })
+    ));
 
     // Une référence explicite reste disponible pour cibler un autre cours.
     let profile_set_explicit = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "asr",
+        "course-profile",
+        "set",
+        "course-1",
+        "--language",
+        "en",
+    ])?;
+    assert!(matches!(
+        course_profile(profile_set_explicit.command),
+        Some(super::CourseProfileCommand::Set { reference: Some(reference), .. })
+            if reference == "course-1"
+    ));
+
+    // L'ancienne forme reste reconnue, pour nommer la nouvelle.
+    let moved = Cli::try_parse_from([
         "nemo",
         "course",
         "transcription-profile-set",
@@ -173,7 +207,12 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
         "--language",
         "en",
     ])?;
-    assert!(matches!(profile_set_explicit.command, super::Command::Course { .. }));
+    assert!(matches!(
+        moved.command,
+        super::Command::Course {
+            command: super::CourseCommand::TranscriptionProfileSet(super::MovedArgs { args })
+        } if args == ["course-1", "--language", "en"]
+    ));
     Ok(())
 }
 
@@ -2457,31 +2496,25 @@ fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>
     };
     assert_eq!(args.theme.as_deref(), Some("academic"));
     assert_eq!(args.output, Some(std::path::PathBuf::from("support.pdf")));
-    let list = Cli::try_parse_from(["nemo", "pdf", "theme", "list"])?;
+    let theme = |command: super::Command| match command {
+        super::Command::Config {
+            command:
+                super::ConfigCommand::Pdf { command: super::PdfConfigCommand::Theme { command } },
+        } => Some(command),
+        _ => None,
+    };
+    let list = Cli::try_parse_from(["nemo", "config", "pdf", "theme", "list"])?;
+    assert!(matches!(theme(list.command), Some(super::PdfThemeCommand::List)));
+    let init = Cli::try_parse_from(["nemo", "config", "pdf", "theme", "init", "academic"])?;
+    assert!(matches!(theme(init.command), Some(super::PdfThemeCommand::Init { .. })));
+    let demo_builtin = Cli::try_parse_from(["nemo", "config", "pdf", "theme", "demo"])?;
     assert!(matches!(
-        list.command,
-        super::Command::Pdf {
-            command: super::PdfCommand::Theme { command: super::PdfThemeCommand::List }
-        }
-    ));
-    let init = Cli::try_parse_from(["nemo", "pdf", "theme", "init", "academic"])?;
-    assert!(matches!(
-        init.command,
-        super::Command::Pdf {
-            command: super::PdfCommand::Theme { command: super::PdfThemeCommand::Init { .. } }
-        }
-    ));
-    let demo_builtin = Cli::try_parse_from(["nemo", "pdf", "theme", "demo"])?;
-    assert!(matches!(
-        demo_builtin.command,
-        super::Command::Pdf {
-            command: super::PdfCommand::Theme {
-                command: super::PdfThemeCommand::Demo { name: None, output: None, open: false }
-            }
-        }
+        theme(demo_builtin.command),
+        Some(super::PdfThemeCommand::Demo { name: None, output: None, open: false })
     ));
     let demo_custom = Cli::try_parse_from([
         "nemo",
+        "config",
         "pdf",
         "theme",
         "demo",
@@ -2491,14 +2524,15 @@ fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>
         "--open",
     ])?;
     assert!(matches!(
-        demo_custom.command,
-        super::Command::Pdf {
-            command: super::PdfCommand::Theme {
-                command: super::PdfThemeCommand::Demo {
-                    name: Some(name), output: Some(output), open: true
-                }
-            }
-        } if name == "academic" && output == *"preview.pdf"
+        theme(demo_custom.command),
+        Some(super::PdfThemeCommand::Demo { name: Some(name), output: Some(output), open: true })
+            if name == "academic" && output == *"preview.pdf"
+    ));
+    // L'ancienne forme reste reconnue, pour nommer la nouvelle.
+    let moved = Cli::try_parse_from(["nemo", "pdf", "theme", "init", "academic"])?;
+    assert!(matches!(
+        moved.command,
+        super::Command::Pdf(super::MovedArgs { args }) if args == ["theme", "init", "academic"]
     ));
     Ok(())
 }

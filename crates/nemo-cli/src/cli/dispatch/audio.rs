@@ -75,18 +75,15 @@ pub(super) fn dispatch(
                     noise_sample_seconds,
                     voice_enhancement,
                 } => {
-                    // Réglages du débruitage : Transcribe Set par défaut.
-                    let voice_enhancement = match voice_enhancement {
-                        Some(method) => Some(checked_voice_enhancement(
-                            app,
-                            cli,
-                            &app.default_transcribe_set()?,
-                            method,
-                        )?),
-                        None => None,
-                    };
+                    let (enhancement, voice_enhancement) = resolve_audio_choice(
+                        app,
+                        cli,
+                        enhance,
+                        voice_enhancement,
+                        noise_sample_seconds,
+                    )?;
                     let options = AudioNormalizationOptions {
-                        enhancement: enhance.into(),
+                        enhancement,
                         noise_sample_duration_ms: noise_sample_seconds
                             .map(|seconds| seconds * 1_000),
                         voice_enhancement,
@@ -111,10 +108,6 @@ pub(super) fn dispatch(
                         }
                         emit_audio_normalize_outcome(cli.json, &outcome)
                     })?;
-                }
-                // Traitée avant l'ouverture du vault ; gardée ici par exhaustivité.
-                AudioCommand::VoiceEnhancement { command } => {
-                    super::super::voice_enhancement::run(command, cli.json)?;
                 }
             };
             Ok(None)
@@ -197,14 +190,15 @@ fn transcribe_material(
         Some(path) => read_lexicon_file(path)?,
         None => Vec::new(),
     };
-    // Débruitage vocal : seulement sur demande, réglages du Transcribe Set,
-    // vérifié avant toute normalisation.
-    let voice_enhancement = match args.voice_enhancement {
-        Some(method) => {
-            Some(checked_voice_enhancement(app, cli, preflight.transcribe_set(), method)?)
-        }
-        None => None,
-    };
+    // Profil audio et débruitage vocal : options de la commande, sinon
+    // `nemo config audio` ; le débruiteur est vérifié avant toute normalisation.
+    let (mut enhancement, voice_enhancement) = resolve_audio_choice(
+        app,
+        cli,
+        args.enhance,
+        args.voice_enhancement,
+        args.noise_sample_seconds,
+    )?;
     let options = TranscriptionOptions {
         language: preflight.preferences().language.clone(),
         language_override: args.language.clone(),
@@ -219,7 +213,6 @@ fn transcribe_material(
     // interactif, l'utilisateur peut comparer l'original et la version préparée.
     // Le profil peut changer après l'écoute comparative : chaque nouvelle passe
     // repart toujours de l'original, jamais d'une dérivation précédente.
-    let mut enhancement: nemo_core::AudioEnhancementPreset = args.enhance.into();
     let noise_sample_duration_ms = args.noise_sample_seconds.map(|seconds| seconds * 1_000);
     let interactive_preview = interactive;
     let normalized = loop {
@@ -314,28 +307,49 @@ fn transcribe_material(
     Ok(())
 }
 
-/// Débruitage vocal demandé, avec les réglages du set, après vérification de
-/// son outil et de son modèle.
-fn checked_voice_enhancement(
+/// Profil audio et débruitage vocal d'une normalisation : options de la
+/// commande, sinon `nemo config audio`. Le débruiteur retenu est vérifié (outil,
+/// modèle) avant toute normalisation.
+fn resolve_audio_choice(
     app: &NemoApp,
     cli: &DispatchOptions,
-    transcribe_set: &nemo_asr::TranscribeSet,
-    method: VoiceEnhancementArg,
-) -> Result<nemo_core::VoiceEnhancement> {
-    let enhancement = transcribe_set.voice_enhancement(method.into());
+    enhance: Option<AudioEnhancementArg>,
+    voice_enhancement: Option<VoiceEnhancementChoice>,
+    noise_sample_seconds: Option<u64>,
+) -> Result<(nemo_core::AudioEnhancementPreset, Option<nemo_core::VoiceEnhancement>)> {
+    let preferences = super::super::configuration::audio_preferences()?;
+    let profile = enhance.map_or(preferences.profile, Into::into);
+    let (method, origin) = match voice_enhancement {
+        Some(choice) => (choice.into(), "demandé pour cette commande"),
+        None => (preferences.voice_enhancement, "défaut de `nemo config audio`"),
+    };
+    let Some(method) = method else {
+        return Ok((profile, None));
+    };
+    let name = nemo_core::voice_enhancement_name(Some(method));
+    if noise_sample_seconds.is_some() {
+        if voice_enhancement.is_none() {
+            bail!(
+                "--noise-sample-seconds règle la réduction de bruit du profil, que remplace le débruitage vocal par défaut ({name}) ; ajoute `--voice-enhancement none` pour l'utiliser"
+            );
+        }
+        bail!(
+            "--noise-sample-seconds et `--voice-enhancement {name}` s'excluent : le débruiteur remplace la réduction de bruit du profil"
+        );
+    }
+    let enhancement = preferences.voice_enhancement_with(method);
     let tool =
         run_with_cli_operation_events("audio.voice_enhancement.preflight", cli.json, |progress| {
             app.preflight_voice_enhancement(enhancement, progress)
         })?;
     if !cli.json {
         crate::nemo_eprintln!(
-            "Débruitage vocal demandé : {} (Transcribe Set `{}`, {}).",
+            "Débruitage vocal : {} ({}, {origin}).",
             describe_voice_enhancement(enhancement),
-            transcribe_set.id,
             tool.version
         );
     }
-    Ok(enhancement)
+    Ok((profile, Some(enhancement)))
 }
 
 fn describe_voice_enhancement(enhancement: nemo_core::VoiceEnhancement) -> String {

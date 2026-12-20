@@ -1,5 +1,6 @@
 //! Commandes `config asr local` : moteurs locaux (faster-whisper, whisper.cpp),
-//! leurs modèles, leurs profils techniques, leur délai et l'exécutable whisper.cpp.
+//! leur modèle par défaut, leurs profils techniques, leur délai et l'exécutable
+//! whisper.cpp. Les modèles se téléchargent avec `nemo deps asr-models`.
 use super::*;
 
 /// Moteurs qui exécutent un modèle local, dans l'ordre d'affichage.
@@ -34,20 +35,14 @@ pub(super) fn local_engines_state(preferences: &AsrPreferences) -> Result<serde_
     }))
 }
 
-pub(super) fn run_asr_local_command(
-    command: AsrLocalCommand,
-    json: bool,
-    no_interactive: bool,
-    yes: bool,
-) -> Result<()> {
+pub(super) fn run_asr_local_command(command: AsrLocalCommand, json: bool) -> Result<()> {
     match command {
         AsrLocalCommand::Show => {
             let preferences = resolved_preferences(&defaults_registry()?)?;
             emit(json, &local_engines_state(&preferences)?)
         }
-        AsrLocalCommand::Model { command } => {
-            run_asr_model_command(command, json, no_interactive, yes)
-        }
+        AsrLocalCommand::SetModel { model } => set_default_model(&model, json),
+        AsrLocalCommand::Model(moved) => Err(moved::moved_asr_model_command(&moved.args)),
         AsrLocalCommand::TranscribeSet { command } => run_transcribe_set_command(command, json),
         AsrLocalCommand::SetEngine { engine } => set_local_engine(&engine, json),
         AsrLocalCommand::SetTimeout { seconds } => {

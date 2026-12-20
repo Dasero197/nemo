@@ -61,6 +61,12 @@ impl DefaultsRegistry {
         "asr.local.engine",
         "asr.legacy_model_reference",
         "asr.remote.segment_seconds",
+        "audio.profile",
+        "audio.voice_enhancement",
+        "audio.rnnoise.model",
+        "audio.rnnoise.mix_percent",
+        "audio.deep_filter.attenuation_limit_db",
+        "audio.deep_filter.post_filter",
         "extract.ocr",
         "extract.ocr_languages",
         "update.check",
@@ -121,6 +127,10 @@ impl DefaultsRegistry {
                 return Err(UserDefaultsError::Invalid(format!(
                     "valeur de default vide, trop longue ou invalide pour `{key}`"
                 )));
+            }
+            if key.starts_with("audio.") {
+                validate_audio_value(key, value)?;
+                continue;
             }
             match key.as_str() {
                 "extract.ocr" if !matches!(value.as_str(), "true" | "false") => {
@@ -420,9 +430,69 @@ impl DefaultsRegistry {
     }
 }
 
+/// Vérifie une valeur `audio.*` : profil de normalisation et débruitage vocal
+/// par défaut (`nemo config audio`). Partagée avec la validation des defaults
+/// livrés, qui contiennent les valeurs d'origine de ces clés.
+pub(crate) fn validate_audio_value(key: &str, value: &str) -> Result<(), UserDefaultsError> {
+    let invalid = |message: &str| Err(UserDefaultsError::Invalid(message.to_owned()));
+    let percent = |value: &str| value.parse::<u8>().is_ok_and(|value| (1..=100).contains(&value));
+    match key {
+        "audio.profile" if !matches!(value, "minimal" | "speech" | "lecture-room") => {
+            invalid("audio.profile doit valoir minimal, speech ou lecture-room")
+        }
+        "audio.voice_enhancement" if !matches!(value, "none" | "rnnoise" | "deep-filter") => {
+            invalid("audio.voice_enhancement doit valoir none, rnnoise ou deep-filter")
+        }
+        "audio.rnnoise.model" if !matches!(value, "std" | "sh" | "bd" | "cb" | "lq" | "mp") => {
+            invalid("audio.rnnoise.model doit valoir std, sh, bd, cb, lq ou mp")
+        }
+        "audio.rnnoise.mix_percent" if !percent(value) => {
+            invalid("audio.rnnoise.mix_percent doit être un entier de 1 à 100")
+        }
+        "audio.deep_filter.attenuation_limit_db" if !percent(value) => {
+            invalid("audio.deep_filter.attenuation_limit_db doit être un entier de 1 à 100")
+        }
+        "audio.deep_filter.post_filter" if !matches!(value, "true" | "false") => {
+            invalid("audio.deep_filter.post_filter doit valoir true ou false")
+        }
+        "audio.profile"
+        | "audio.voice_enhancement"
+        | "audio.rnnoise.model"
+        | "audio.rnnoise.mix_percent"
+        | "audio.deep_filter.attenuation_limit_db"
+        | "audio.deep_filter.post_filter" => Ok(()),
+        _ => Err(UserDefaultsError::Invalid(format!("clé audio inconnue `{key}`"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DefaultsRegistry, UserDefaultsError};
+
+    #[test]
+    fn audio_preferences_are_checked_value_by_value() -> Result<(), UserDefaultsError> {
+        let mut defaults = DefaultsRegistry::default();
+        defaults.set("audio.voice_enhancement", "deep-filter")?;
+        defaults.set("audio.profile", "lecture-room")?;
+        defaults.set("audio.rnnoise.model", "bd")?;
+        defaults.set("audio.deep_filter.post_filter", "true")?;
+        for (key, value) in [
+            ("audio.voice_enhancement", "deepfilter"),
+            ("audio.profile", "broadcast"),
+            ("audio.rnnoise.model", "xx"),
+            ("audio.rnnoise.mix_percent", "0"),
+            ("audio.deep_filter.attenuation_limit_db", "200"),
+            ("audio.deep_filter.post_filter", "yes"),
+            ("audio.unknown", "1"),
+        ] {
+            assert!(defaults.set(key, value).is_err(), "{key}={value}");
+        }
+        assert_eq!(
+            defaults.values.get("audio.voice_enhancement").map(String::as_str),
+            Some("deep-filter")
+        );
+        Ok(())
+    }
 
     #[test]
     fn retired_provider_keys_are_readable_then_extracted() -> Result<(), UserDefaultsError> {

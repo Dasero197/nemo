@@ -94,15 +94,24 @@ pub(super) fn explicit_context_targets(command: &Command) -> Vec<ContextTarget> 
 
 fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
     match command {
+        Command::Config {
+            command:
+                ConfigCommand::Asr {
+                    command:
+                        AsrConfigCommand::CourseProfile {
+                            command:
+                                CourseProfileCommand::Set { reference, .. }
+                                | CourseProfileCommand::Reset { reference },
+                        },
+                },
+        } => reference.as_deref().map(course),
         Command::Course { command } => match command {
             CourseCommand::Show { reference } | CourseCommand::Rename { reference, .. } => {
                 Some(course(reference))
             }
-            CourseCommand::TranscriptionProfileSet { reference, .. }
-            | CourseCommand::TranscriptionProfileReset { reference, .. } => {
-                reference.as_deref().map(course)
-            }
             CourseCommand::New { .. }
+            | CourseCommand::TranscriptionProfileSet(_)
+            | CourseCommand::TranscriptionProfileReset(_)
             | CourseCommand::List { .. }
             | CourseCommand::End { .. }
             | CourseCommand::Reopen { .. }
@@ -140,8 +149,7 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             // Listes : voir `explicit_context_targets`.
             AudioCommand::Inspect { .. }
             | AudioCommand::Normalize { .. }
-            | AudioCommand::Devices
-            | AudioCommand::VoiceEnhancement { .. } => None,
+            | AudioCommand::Devices => None,
         },
         Command::Transcript { command } => Some(match command {
             TranscriptCommand::Recover(args) => {

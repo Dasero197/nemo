@@ -153,7 +153,7 @@ Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enr
 ### 4.1 Premier démarrage
 
 1. Après installation, `nemo doctor` inspecte les outils externes depuis le catalogue `nemo-deps`, même sans vault ; il reste en lecture seule et ne teste pas la connectivité des fournisseurs distants.
-2. `nemo deps list` affiche les méthodes de résolution disponibles ; `nemo deps install --needed` prépare les dépendances requises et leurs prérequis, tandis que `--all` ajoute les dépendances optionnelles.
+2. `nemo deps list` affiche les méthodes de résolution disponibles ; `nemo deps tools install --needed` prépare les dépendances requises et leurs prérequis, tandis que `--all` ajoute les dépendances optionnelles.
 3. `nemo setup` crée ou configure le vault et propose le fuseau horaire ; `nemo init --vault PATH` permet une initialisation explicite. Si un vault existe, `nemo doctor` ajoute ses contrôles de persistance.
 4. Les fournisseurs IA sont configurés séparément. Aucun secret n'est écrit en clair dans le fichier TOML du vault.
 5. L'utilisateur peut créer une année académique et ses premiers cours.
@@ -319,8 +319,8 @@ nemo task add|list|done|edit <...>       # phase académique ultérieure
 nemo build <SESSION_REF> --format md|pdf|anki-tsv|obsidian
 nemo build <SESSION_REF> --format pdf [--profile essential|understanding|practice|exam|complete]
   [--include KIND,KIND,... | --exclude KIND,KIND,...] [--detail-level compact|standard|detailed] [--theme THEME]
-nemo pdf theme list|init|validate <THEME>
-nemo pdf theme demo [THEME] [--output PATH] [--open]
+nemo config pdf theme list|init|validate <THEME>
+nemo config pdf theme demo [THEME] [--output PATH] [--open]
 nemo history status|log|diff|checkpoint|sync|restore
 nemo history -- <GIT_ARGUMENTS...>
 nemo backup [--exclude-media] [--verify]
@@ -525,7 +525,7 @@ Cette section distingue les briques proposées des dépendances à installer imm
 |---|---|---|---|
 | `cpal` | Capture audio native Rust | RETENU pour `ingest record` | Callback temps réel très court ; écrire via file/worker, jamais écrire sur disque dans le callback. [R1] |
 | `hound` | Écriture/lecture WAV | Candidat MVP | Simple et suffisant pour fichier temporaire PCM ; FLAC pourra venir ensuite. |
-| `FFmpeg` / `ffprobe` | Décodage M4A/AAC, resampling, inspection, conversion | RETENU et requis pour les fonctions audio qui les utilisent (`Required` dans `nemo-deps`) | Fiable pour formats variés ; `nemo doctor` vérifie leur présence et `nemo deps install --needed` résout les sources et prérequis disponibles. Les filtres `aresample` et `loudnorm` sont documentés. [R2] |
+| `FFmpeg` / `ffprobe` | Décodage M4A/AAC, resampling, inspection, conversion | RETENU et requis pour les fonctions audio qui les utilisent (`Required` dans `nemo-deps`) | Fiable pour formats variés ; `nemo doctor` vérifie leur présence et `nemo deps tools install --needed` résout les sources et prérequis disponibles. Les filtres `aresample` et `loudnorm` sont documentés. [R2] |
 | `Symphonia` | Décodage audio pure Rust | Alternative/option | Support ISO-MP4 et AAC-LC avec features adaptées, mais vérifier les combinaisons de codecs utilisées par les M4A réels. [R3] |
 | `lofty` | Métadonnées audio | Optionnel | Lecture des tags MP4/iTunes possible ; `ffprobe` peut suffire au début. [R4] |
 
@@ -718,7 +718,7 @@ Les exports sont dérivés des objets approuvés. Le Markdown est plus facile à
 | Terminal avancé | `ratatui` + `crossterm` | Enregistrement interactif si nécessaire ; optionnel au début |
 | Secrets | `keyring` / Secret Service Linux | Les tokens API restent dans le coffre système lorsqu'il existe ; fallback env var. [R23] |
 | Git | CLI `git` système | Éviter une couche libgit2 tant que les commandes système suffisent |
-| PDF | Typst exécutable | Dépendance `Optional` du catalogue ; `nemo doctor` vérifie sa disponibilité et `nemo deps install --all` propose son installation lorsqu'une source est prise en charge |
+| PDF | Typst exécutable | Dépendance `Optional` du catalogue ; `nemo doctor` vérifie sa disponibilité et `nemo deps tools install --all` propose son installation lorsqu'une source est prise en charge |
 
 ## 9. Organisation des fichiers et Git
 
@@ -913,7 +913,7 @@ Les contrôles externes ne sont pas une liste autonome de Doctor :
 Le diagnostic est en lecture seule : il n'installe aucun paquet, ne compile pas
 whisper.cpp, ne télécharge pas le modèle et ne crée jamais un vault. Les contrôles
 système restent disponibles avant le premier `nemo setup` ou `nemo init`. `nemo deps list` expose l'état et
-les possibilités de résolution ; `nemo deps install --needed` traite les
+les possibilités de résolution ; `nemo deps tools install --needed` traite les
 entrées requises et leurs prérequis, tandis que `--all` inclut aussi les entrées
 optionnelles. Le plan est présenté avant confirmation.
 

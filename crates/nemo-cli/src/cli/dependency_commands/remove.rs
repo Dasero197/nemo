@@ -1,4 +1,4 @@
-//! Commande `nemo deps remove`.
+//! Commande `nemo deps tools remove`.
 
 use super::*;
 
@@ -74,7 +74,7 @@ pub(super) fn remove_dependencies(
         store.root().display()
     ));
     if all {
-        model.add_paragraph("Réinstalle-les avec `nemo deps install --needed` ou `--all`.");
+        model.add_paragraph("Réinstalle-les avec `nemo deps tools install --needed` ou `--all`.");
     }
     emit_presentation(false, &model)
 }

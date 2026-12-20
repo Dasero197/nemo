@@ -88,11 +88,11 @@ Transcribe Set actif lorsque l'ancien nombre de threads diffère de `standard`.
 Un ancien ID de modèle reconnu est converti en ID logique. Un ancien chemin de
 modèle arbitraire est conservé dans `asr.legacy_model_reference`, uniquement comme
 référence inactive : Nemo ne le charge ni ne le télécharge. Choisis ensuite un
-modèle du catalogue avec `nemo config asr local model set-default`. Un ancien
+modèle du catalogue avec `nemo config asr local set-model`. Un ancien
 `transcription.program` explicite est conservé comme `asr.whisper_cpp_program` et
 sélectionne whisper.cpp, sauf si une préférence `asr.*` plus récente existe déjà.
-Les modèles ne sont plus des dépendances génériques `nemo deps` : leur gestion
-appartient exclusivement à `nemo config asr local model`.
+Les modèles ASR se téléchargent avec `nemo deps asr-models` ; le choix du modèle
+par défaut appartient à `nemo config asr local set-model`.
 
 Résolution du fournisseur d'une fonctionnalité IA (digest, questions, topics,
 compaction, transcription distante) :

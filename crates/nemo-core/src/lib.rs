@@ -5,6 +5,7 @@ mod application;
 mod asr;
 mod audio;
 mod audio_capture;
+mod audio_preferences;
 mod error;
 mod exchange;
 pub mod logging;
@@ -34,6 +35,11 @@ pub use audio::{
 pub use audio_capture::{
     AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,
     AudioInputConfiguration, AudioInputDevice,
+};
+pub use audio_preferences::{
+    AUDIO_DEEP_FILTER_ATTENUATION_KEY, AUDIO_DEEP_FILTER_POST_FILTER_KEY, AUDIO_PROFILE_KEY,
+    AUDIO_RNNOISE_MIX_PERCENT_KEY, AUDIO_RNNOISE_MODEL_KEY, AUDIO_VOICE_ENHANCEMENT_KEY,
+    AudioPreferences, audio_profile_name, voice_enhancement_name,
 };
 pub use error::{CoreError, CoreResult};
 pub use exchange::{

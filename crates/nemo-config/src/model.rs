@@ -58,7 +58,6 @@ pub struct CliDefaults {
     pub quiz_sessions_limit: usize,
     pub question_list_limit: usize,
     pub review_history_limit: usize,
-    pub audio_enhancement: String,
     pub pdf_build_format: String,
     pub pdf_build_profile: String,
     pub pdf_detail_level: String,
@@ -88,7 +87,6 @@ pub struct AudioDefaults {
 pub struct AudioNormalizationDefaults {
     pub sample_rate_hz: u32,
     pub channels: u16,
-    pub enhancement: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

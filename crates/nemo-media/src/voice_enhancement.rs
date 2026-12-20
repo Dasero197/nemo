@@ -84,7 +84,7 @@ const PINNED_MODELS: [PinnedModel; 6] = [
 ];
 
 /// Commande qui installe les modèles RNNoise, citée par chaque erreur.
-pub const RNNOISE_INSTALL_COMMAND: &str = "nemo audio voice-enhancement install rnnoise";
+pub const RNNOISE_INSTALL_COMMAND: &str = "nemo deps voice-enhancement install rnnoise";
 
 /// Résultat de l'installation des modèles RNNoise.
 #[derive(Debug, Clone, Serialize)]
@@ -188,6 +188,12 @@ fn verify_models_in(resources_root: &Path, pins: &[PinnedModel]) -> CoreResult<P
 #[must_use]
 pub fn rnnoise_models_present(resources_root: &Path) -> bool {
     fs::symlink_metadata(rnnoise_models_directory(resources_root)).is_ok()
+}
+
+/// Retire les modèles RNNoise du magasin ; `None` s'ils n'y étaient pas.
+pub fn remove_rnnoise_models(resources_root: &Path) -> CoreResult<Option<nemo_deps::Removal>> {
+    let key = ResourceKey::new(RNNOISE_STORE_KEY).map_err(deps_error)?;
+    ResourceStore::new(resources_root).remove(&key).map_err(deps_error)
 }
 
 /// Installe les six modèles RNNoise : téléchargements épinglés et vérifiés,

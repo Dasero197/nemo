@@ -102,15 +102,15 @@ n'est pas un WER, le medium se trompe lui aussi.
 - Sur les notes claires, l'écart au medium reste entre 14 et 24 % pour toutes
   les variantes : le débruitage n'apporte rien et coûte jusqu'à 38 s.
 
-Aucun débruiteur neuronal n'est appliqué par défaut. Whisper est entraîné sur
+Nemo est livré sans débruiteur neuronal par défaut. Whisper est entraîné sur
 de l'audio bruité ; les artefacts du débruitage le gênent davantage que le
 bruit de salle. Sur la voix lointaine du professeur, le levier mesuré reste la
 taille du modèle : medium transcrit des passages entiers que small et tous
-les débruiteurs perdent. RNNoise et DeepFilterNet3 sont disponibles sur
-demande explicite (`--voice-enhancement rnnoise` ou `deep-filter`), avec par
-défaut les réglages doux mesurés ici (RNNoise `sh` à moitié d'original,
-DeepFilterNet3 limité à 6 dB), pour les audios de qualité moyenne où l'écoute
-le justifie ; voir
+les débruiteurs perdent. RNNoise et DeepFilterNet3 sont disponibles pour une
+commande (`--voice-enhancement rnnoise` ou `deep-filter`) ou comme défaut choisi
+par l'utilisateur (`nemo config audio`), avec les réglages doux mesurés ici
+(RNNoise `sh` à moitié d'original, DeepFilterNet3 limité à 6 dB), pour les
+audios de qualité moyenne où l'écoute le justifie ; voir
 [transcription-quality-pipeline.md](transcription-quality-pipeline.md).
 
 ## Limites de qualité

@@ -58,6 +58,12 @@ pub(super) fn dispatch(
             };
             Ok(None)
         }
+        Command::Config {
+            command: ConfigCommand::Asr { command: AsrConfigCommand::CourseProfile { command } },
+        } => {
+            run_course_profile(app, cli, command)?;
+            Ok(None)
+        }
         Command::Course { command } => {
             match command {
                 CourseCommand::New { name, year } => {
@@ -103,70 +109,20 @@ pub(super) fn dispatch(
                     })?
                     .data,
                 )?,
-                CourseCommand::TranscriptionProfileSet {
-                    reference,
-                    language,
-                    clear_language,
-                    prompt,
-                    clear_prompt,
-                    lexicon,
-                    clear_lexicon,
-                } => {
-                    if language.is_none()
-                        && !clear_language
-                        && prompt.is_none()
-                        && !clear_prompt
-                        && lexicon.is_none()
-                        && !clear_lexicon
-                    {
-                        bail!(
-                            "spécifie au moins un champ à modifier ; utilise `course transcription-profile-reset` pour effacer tout le profil"
-                        );
-                    }
-                    let current = app
-                        .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
-                            course_reference: reference,
-                        })?
-                        .data;
-                    let course_reference = current.id.to_string();
-                    let mut profile = current.transcription_profile;
-                    if let Some(language) = language {
-                        profile.language = Some(language);
-                    } else if clear_language {
-                        profile.language = None;
-                    }
-                    if let Some(prompt) = prompt {
-                        profile.initial_prompt = Some(prompt);
-                    } else if clear_prompt {
-                        profile.initial_prompt = None;
-                    }
-                    if let Some(path) = lexicon.as_deref() {
-                        profile.lexicon_terms = read_lexicon_file(path)?;
-                    } else if clear_lexicon {
-                        profile.lexicon_terms.clear();
-                    }
-                    let course = app
-                        .set_course_transcription_profile_use_case(
-                            &SetCourseTranscriptionProfileInput { course_reference, profile },
-                        )?
-                        .data;
-                    emit_course_change(app, cli.json, &course)?;
+                // Redirigées avant l'ouverture du vault ; gardées ici par exhaustivité.
+                CourseCommand::TranscriptionProfileSet(moved) => {
+                    return Err(super::super::moved::moved(
+                        "course transcription-profile-set",
+                        "config asr course-profile set",
+                        &moved.args,
+                    ));
                 }
-                CourseCommand::TranscriptionProfileReset { reference } => {
-                    let current = app
-                        .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
-                            course_reference: reference,
-                        })?
-                        .data;
-                    let course = app
-                        .set_course_transcription_profile_use_case(
-                            &SetCourseTranscriptionProfileInput {
-                                course_reference: current.id.to_string(),
-                                profile: nemo_domain::CourseTranscriptionProfile::default(),
-                            },
-                        )?
-                        .data;
-                    emit_course_change(app, cli.json, &course)?;
+                CourseCommand::TranscriptionProfileReset(moved) => {
+                    return Err(super::super::moved::moved(
+                        "course transcription-profile-reset",
+                        "config asr course-profile reset",
+                        &moved.args,
+                    ));
                 }
                 CourseCommand::End { references } => {
                     batch::for_each(cli, "Fin de cours", &references, |reference| {
@@ -372,4 +328,78 @@ fn emit_session_view(app: &NemoApp, json: bool, session: &nemo_domain::Session) 
         .data
         .course;
     emit_session(json, session, Some(&course))
+}
+
+/// `nemo config asr course-profile` : profil ASR persistant d'un cours.
+fn run_course_profile(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    command: CourseProfileCommand,
+) -> Result<()> {
+    match command {
+        CourseProfileCommand::Set {
+            reference,
+            language,
+            clear_language,
+            prompt,
+            clear_prompt,
+            lexicon,
+            clear_lexicon,
+        } => {
+            if language.is_none()
+                && !clear_language
+                && prompt.is_none()
+                && !clear_prompt
+                && lexicon.is_none()
+                && !clear_lexicon
+            {
+                bail!(
+                    "spécifie au moins un champ à modifier ; utilise `nemo config asr course-profile reset` pour effacer tout le profil"
+                );
+            }
+            let current = app
+                .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
+                    course_reference: reference,
+                })?
+                .data;
+            let course_reference = current.id.to_string();
+            let mut profile = current.transcription_profile;
+            if let Some(language) = language {
+                profile.language = Some(language);
+            } else if clear_language {
+                profile.language = None;
+            }
+            if let Some(prompt) = prompt {
+                profile.initial_prompt = Some(prompt);
+            } else if clear_prompt {
+                profile.initial_prompt = None;
+            }
+            if let Some(path) = lexicon.as_deref() {
+                profile.lexicon_terms = read_lexicon_file(path)?;
+            } else if clear_lexicon {
+                profile.lexicon_terms.clear();
+            }
+            let course =
+                app.set_course_transcription_profile_use_case(
+                    &SetCourseTranscriptionProfileInput { course_reference, profile },
+                )?
+                .data;
+            emit_course_change(app, cli.json, &course)?;
+        }
+        CourseProfileCommand::Reset { reference } => {
+            let current = app
+                .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
+                    course_reference: reference,
+                })?
+                .data;
+            let course = app
+                .set_course_transcription_profile_use_case(&SetCourseTranscriptionProfileInput {
+                    course_reference: current.id.to_string(),
+                    profile: nemo_domain::CourseTranscriptionProfile::default(),
+                })?
+                .data;
+            emit_course_change(app, cli.json, &course)?;
+        }
+    }
+    Ok(())
 }

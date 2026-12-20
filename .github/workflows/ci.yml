@@ -93,8 +93,10 @@ jobs:
           [[ -x "$binary" ]] || { echo "::error::binaire absent : $binary"; exit 1; }
           "$binary" config asr --help >/dev/null
           "$binary" config asr engine --help >/dev/null
-          "$binary" config asr local model --help >/dev/null
           "$binary" config asr local transcribe-set --help >/dev/null
+          "$binary" config audio --help >/dev/null
+          "$binary" deps asr-models --help >/dev/null
+          "$binary" deps voice-enhancement --help >/dev/null
           "$binary" discover --json --command config.asr >/dev/null
 
   quality:

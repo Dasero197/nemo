@@ -204,7 +204,7 @@ Dans chaque conteneur :
    ```
 
 3. Lancer `nemo doctor`, `nemo deps list`, puis essayer le plan d'installation
-   et `nemo deps install --needed`. Examiner particulièrement le choix APT/DNF/
+   et `nemo deps tools install --needed`. Examiner particulièrement le choix APT/DNF/
    Pacman, les prérequis conditionnels et les erreurs de permissions.
 
 4. Vérifier après installation que les outils sont disponibles et que `nemo

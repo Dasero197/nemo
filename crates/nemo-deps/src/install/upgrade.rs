@@ -89,7 +89,7 @@ impl<'a> Installer<'a> {
                 return Err(DepsError::new(
                     ErrorKind::MissingPrerequisite,
                     format!(
-                        "la compilation de {} {} demande d'abord : {names} (`nemo deps install --all`)",
+                        "la compilation de {} {} demande d'abord : {names} (`nemo deps tools install --all`)",
                         id.display_name(),
                         build.version
                     ),

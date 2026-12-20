@@ -189,7 +189,7 @@ install -m 0644 "$DEFAULTS_FILE" "$DEFAULTS_TMP"
 mv -f -- "$DEFAULTS_TMP" "$DATA_DIR/defaults.json"
 
 # Les versions antérieures copiaient des scripts d'installation de dépendances.
-# Nemo installe désormais ses dépendances lui-même (`nemo deps install`).
+# Nemo installe désormais ses dépendances lui-même (`nemo deps tools install`).
 if [[ -d "$DATA_DIR/dependency-scripts" && ! -L "$DATA_DIR/dependency-scripts" ]]; then
   rm -rf -- "$DATA_DIR/dependency-scripts"
 fi

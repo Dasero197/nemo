@@ -29,25 +29,38 @@ pub(crate) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
     Ok(checks)
 }
 
-/// Modèles des débruiteurs vocaux, diagnostiqués seulement une fois installés :
-/// le débruitage vocal est facultatif et jamais appliqué d'office. Lecture seule.
-/// `deep-filter` (DeepFilterNet3) est une ressource du catalogue : les contrôles
-/// des dépendances le diagnostiquent déjà (`deep_filter`).
+/// Ressources des débruiteurs vocaux, en lecture seule. Le débruiteur par
+/// défaut de `nemo config audio` est toujours diagnostiqué : sans ses
+/// ressources, chaque normalisation échoue. Les autres, facultatifs, ne le
+/// sont qu'une fois installés.
 fn voice_enhancement_doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
+    let default = super::configuration::audio_preferences()?.voice_enhancement;
     let statuses = nemo_app::voice_enhancement::voice_enhancement_status()
         .context("état des débruiteurs vocaux")?;
     Ok(statuses
         .into_iter()
-        .filter(|status| status.method != nemo_core::VoiceEnhancementMethod::DeepFilter)
-        .filter(|status| status.state != "missing")
-        .map(|status| nemo_app::DoctorCheck {
-            name: format!("voice_enhancement_{}", status.method),
-            status: if status.state == "installed" {
-                nemo_app::CheckStatus::Ok
-            } else {
-                nemo_app::CheckStatus::Warning
-            },
-            detail: status.detail,
+        .filter_map(|status| {
+            let is_default = default == Some(status.method);
+            let (check, detail) = match (status.state, is_default) {
+                ("installed", true) => {
+                    (nemo_app::CheckStatus::Ok, format!("débruiteur par défaut ; {}", status.detail))
+                }
+                ("installed", false) => (nemo_app::CheckStatus::Ok, status.detail),
+                ("missing", false) => return None,
+                (_, true) => (
+                    nemo_app::CheckStatus::Error,
+                    format!(
+                        "débruiteur par défaut de `nemo config audio`, inutilisable : {} ; chaque normalisation échouera, ou choisis `nemo config audio voice-enhancement set none`",
+                        status.detail
+                    ),
+                ),
+                (_, false) => (nemo_app::CheckStatus::Warning, status.detail),
+            };
+            Some(nemo_app::DoctorCheck {
+                name: format!("voice_enhancement_{}", status.method),
+                status: check,
+                detail,
+            })
         })
         .collect())
 }
@@ -159,21 +172,21 @@ fn asr_model_diagnosis(
         Ok(InstalledModelState::Unverified) => (
             CheckStatus::Warning,
             format!(
-                "{label} présent dans {}, mais jamais vérifié par Nemo (copie manuelle ou ancien cache) ; `nemo config asr local model verify {model}` le vérifie et l'enregistre",
+                "{label} présent dans {}, mais jamais vérifié par Nemo (copie manuelle ou ancien cache) ; `nemo deps asr-models verify {model}` le vérifie et l'enregistre",
                 path.display()
             ),
         ),
         Ok(InstalledModelState::Altered { problems }) => (
             CheckStatus::Warning,
             format!(
-                "{label} modifié depuis sa vérification ({}) ; contrôle-le avec `nemo config asr local model verify {model}`, ou retire-le (`nemo config asr local model remove {model}`) puis retélécharge-le",
+                "{label} modifié depuis sa vérification ({}) ; contrôle-le avec `nemo deps asr-models verify {model}`, ou retire-le (`nemo deps asr-models remove {model}`) puis retélécharge-le",
                 problems.join(" ; ")
             ),
         ),
         Ok(InstalledModelState::Missing { reason }) => (
             CheckStatus::Warning,
             format!(
-                "modèle par défaut {label} absent ou invalide : {reason} ; télécharge-le avec `nemo config asr local model download {model}`"
+                "modèle par défaut {label} absent ou invalide : {reason} ; télécharge-le avec `nemo deps asr-models download {model}`"
             ),
         ),
         Err(error) => (CheckStatus::Warning, format!("état du modèle {label} illisible : {error}")),
@@ -257,12 +270,15 @@ mod tests {
     #[test]
     fn unverified_altered_missing_or_unreadable_models_stay_warnings() {
         let cases = [
-            (InstalledModelState::Unverified, "model verify medium"),
+            (InstalledModelState::Unverified, "asr-models verify medium"),
             (
                 InstalledModelState::Altered { problems: vec!["model.bin absent".to_owned()] },
                 "model.bin absent",
             ),
-            (InstalledModelState::Missing { reason: "absent".to_owned() }, "model download medium"),
+            (
+                InstalledModelState::Missing { reason: "absent".to_owned() },
+                "asr-models download medium",
+            ),
         ];
         for (state, expected) in cases {
             let (status, detail) = diagnose(state);

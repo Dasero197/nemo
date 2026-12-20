@@ -1,0 +1,227 @@
+//! `nemo config audio` : profil de normalisation et débruitage vocal appliqués
+//! quand `audio normalize` ou `transcribe` ne les précisent pas.
+//!
+//! Les valeurs vivent dans `defaults.toml` (clés `audio.*`), comme les
+//! préférences ASR ; `nemo config defaults set` les refuse et renvoie ici. Les
+//! ressources des débruiteurs s'installent avec `nemo deps voice-enhancement`.
+
+use super::*;
+use nemo_app::voice_enhancement::{VoiceEnhancementStatus, voice_enhancement_status};
+use nemo_core::{
+    AUDIO_DEEP_FILTER_ATTENUATION_KEY, AUDIO_DEEP_FILTER_POST_FILTER_KEY, AUDIO_PROFILE_KEY,
+    AUDIO_RNNOISE_MIX_PERCENT_KEY, AUDIO_RNNOISE_MODEL_KEY, AUDIO_VOICE_ENHANCEMENT_KEY,
+    AudioPreferences, VoiceEnhancementMethod, audio_profile_name, voice_enhancement_name,
+};
+
+/// Préférences audio effectives : valeurs de l'utilisateur, sinon celles livrées.
+pub(crate) fn audio_preferences() -> Result<AudioPreferences> {
+    resolved_audio_preferences(&load_defaults(&defaults_config_path()?)?)
+}
+
+fn resolved_audio_preferences(defaults: &DefaultsRegistry) -> Result<AudioPreferences> {
+    AudioPreferences::from_layers(&nemo_config::defaults().user_defaults, &defaults.values)
+        .context("résolution des préférences audio")
+}
+
+pub(crate) fn run_audio_config(command: AudioConfigCommand, json: bool) -> Result<()> {
+    match command {
+        AudioConfigCommand::Show => {
+            let preferences = audio_preferences()?;
+            let statuses = voice_enhancement_status().context("état des débruiteurs vocaux")?;
+            let data = serde_json::json!({
+                "profile": audio_profile_name(preferences.profile),
+                "voice_enhancement": voice_enhancement_state(&preferences, &statuses),
+            });
+            let mut model = presentation_from_data("Configuration audio", &data)?;
+            let mut profile = nemo_core::presentation::KeyValueGroup::new();
+            profile.add("Profil de normalisation", audio_profile_name(preferences.profile));
+            model.add_key_values(profile);
+            model.add_key_values(voice_enhancement_group(&preferences, &statuses));
+            emit_presentation(json, &model)
+        }
+        AudioConfigCommand::SetProfile { profile } => {
+            let name = audio_profile_name(profile.into());
+            save_audio_values(&[(AUDIO_PROFILE_KEY, name.to_owned())], None, json)
+        }
+        AudioConfigCommand::VoiceEnhancement { command } => {
+            run_voice_enhancement_config(command, json)
+        }
+    }
+}
+
+fn run_voice_enhancement_config(command: VoiceEnhancementConfigCommand, json: bool) -> Result<()> {
+    match command {
+        VoiceEnhancementConfigCommand::Show => {
+            let preferences = audio_preferences()?;
+            let statuses = voice_enhancement_status().context("état des débruiteurs vocaux")?;
+            let data = voice_enhancement_state(&preferences, &statuses);
+            let mut model = presentation_from_data("Débruitage vocal", &data)?;
+            model.add_key_values(voice_enhancement_group(&preferences, &statuses));
+            emit_presentation(json, &model)
+        }
+        VoiceEnhancementConfigCommand::Set { method } => {
+            let method: Option<VoiceEnhancementMethod> = method.into();
+            // Le choix est enregistré même sans ressources : la normalisation
+            // refusera de partir et nommera la commande d'installation.
+            let warning = match method {
+                Some(method) => missing_resources_warning(method)?,
+                None => None,
+            };
+            save_audio_values(
+                &[(AUDIO_VOICE_ENHANCEMENT_KEY, voice_enhancement_name(method).to_owned())],
+                warning,
+                json,
+            )
+        }
+        VoiceEnhancementConfigCommand::Rnnoise { model, mix_percent } => {
+            let mut values = Vec::new();
+            if let Some(model) = model {
+                let model: nemo_core::RnnoiseModel = model.into();
+                values.push((AUDIO_RNNOISE_MODEL_KEY, model.as_str().to_owned()));
+            }
+            if let Some(percent) = mix_percent {
+                values.push((AUDIO_RNNOISE_MIX_PERCENT_KEY, percent.to_string()));
+            }
+            if values.is_empty() {
+                let settings = audio_preferences()?.rnnoise;
+                return emit(
+                    json,
+                    &serde_json::json!({
+                        "model": settings.model.as_str(),
+                        "mix_percent": settings.mix_percent,
+                    }),
+                );
+            }
+            save_audio_values(&values, None, json)
+        }
+        VoiceEnhancementConfigCommand::DeepFilter { attenuation_limit_db, post_filter } => {
+            let mut values = Vec::new();
+            if let Some(limit) = attenuation_limit_db {
+                values.push((AUDIO_DEEP_FILTER_ATTENUATION_KEY, limit.to_string()));
+            }
+            if let Some(post_filter) = post_filter {
+                values.push((AUDIO_DEEP_FILTER_POST_FILTER_KEY, post_filter.to_string()));
+            }
+            if values.is_empty() {
+                let settings = audio_preferences()?.deep_filter;
+                return emit(
+                    json,
+                    &serde_json::json!({
+                        "attenuation_limit_db": settings.attenuation_limit_db,
+                        "post_filter": settings.post_filter,
+                    }),
+                );
+            }
+            save_audio_values(&values, None, json)
+        }
+    }
+}
+
+/// Débruiteur par défaut, réglages et état des ressources de chaque débruiteur.
+fn voice_enhancement_state(
+    preferences: &AudioPreferences,
+    statuses: &[VoiceEnhancementStatus],
+) -> serde_json::Value {
+    let resources = |method: VoiceEnhancementMethod| resources_state(statuses, method);
+    serde_json::json!({
+        "default": voice_enhancement_name(preferences.voice_enhancement),
+        "rnnoise": {
+            "model": preferences.rnnoise.model.as_str(),
+            "mix_percent": preferences.rnnoise.mix_percent,
+            "resources": resources(VoiceEnhancementMethod::Rnnoise),
+        },
+        "deep_filter": {
+            "attenuation_limit_db": preferences.deep_filter.attenuation_limit_db,
+            "post_filter": preferences.deep_filter.post_filter,
+            "resources": resources(VoiceEnhancementMethod::DeepFilter),
+        },
+    })
+}
+
+fn resources_state(
+    statuses: &[VoiceEnhancementStatus],
+    method: VoiceEnhancementMethod,
+) -> Option<&'static str> {
+    statuses.iter().find(|status| status.method == method).map(|status| status.state)
+}
+
+/// Vue lisible du débruitage : débruiteur par défaut, puis chaque débruiteur
+/// avec ses réglages et l'état de ses ressources.
+fn voice_enhancement_group(
+    preferences: &AudioPreferences,
+    statuses: &[VoiceEnhancementStatus],
+) -> nemo_core::presentation::KeyValueGroup {
+    let resources = |method| match resources_state(statuses, method) {
+        Some("installed") => "ressources installées",
+        Some("missing") => {
+            if preferences.voice_enhancement == Some(method) {
+                "ressources absentes : `nemo deps voice-enhancement install`"
+            } else {
+                "ressources absentes"
+            }
+        }
+        _ => "ressources altérées",
+    };
+    let mut group = nemo_core::presentation::KeyValueGroup::with_title("Débruitage vocal");
+    group.add(
+        "Débruiteur par défaut",
+        match preferences.voice_enhancement {
+            None => "aucun (none)".to_owned(),
+            Some(method) => voice_enhancement_name(Some(method)).to_owned(),
+        },
+    );
+    group.add(
+        "RNNoise",
+        format!(
+            "modèle {}, mélange {} % · {}",
+            preferences.rnnoise.model.as_str(),
+            preferences.rnnoise.mix_percent,
+            resources(VoiceEnhancementMethod::Rnnoise)
+        ),
+    );
+    group.add(
+        "DeepFilterNet3",
+        format!(
+            "atténuation limitée à {} dB{} · {}",
+            preferences.deep_filter.attenuation_limit_db,
+            if preferences.deep_filter.post_filter {
+                ", post-filtre"
+            } else {
+                ", sans post-filtre"
+            },
+            resources(VoiceEnhancementMethod::DeepFilter)
+        ),
+    );
+    group
+}
+
+/// Avertissement quand les ressources du débruiteur choisi ne sont pas prêtes.
+fn missing_resources_warning(method: VoiceEnhancementMethod) -> Result<Option<String>> {
+    let statuses = voice_enhancement_status().context("état des débruiteurs vocaux")?;
+    Ok(statuses
+        .into_iter()
+        .find(|status| status.method == method)
+        .filter(|status| status.state != "installed")
+        .map(|VoiceEnhancementStatus { detail, .. }| {
+            format!(
+                "ressources du débruiteur non prêtes : {detail} ; les normalisations échoueront d'ici là"
+            )
+        }))
+}
+
+/// Enregistre des préférences audio après validation de chaque valeur et des
+/// préférences effectives qui en résultent ; le fichier n'est remplacé qu'ensuite.
+fn save_audio_values(values: &[(&str, String)], warning: Option<String>, json: bool) -> Result<()> {
+    let path = defaults_config_path()?;
+    let mut defaults = load_defaults(&path)?;
+    for (key, value) in values {
+        defaults.set(key, value).with_context(|| format!("valeur refusée pour `{key}`"))?;
+    }
+    resolved_audio_preferences(&defaults)?;
+    save_defaults(&path, &defaults)?;
+    let updated = values
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), serde_json::Value::String(value.clone())))
+        .collect::<serde_json::Map<_, _>>();
+    emit(json, &serde_json::json!({"status": "updated", "values": updated, "warning": warning}))
+}

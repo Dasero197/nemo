@@ -73,34 +73,10 @@ pub(crate) enum CourseCommand {
         /// Nouveau nom
         name: String,
     },
-    /// Modifie les champs fournis du profil ASR persistant d'un cours.
-    TranscriptionProfileSet {
-        /// Cours cible ; à défaut, cours courant ou cours unique de l'année active.
-        reference: Option<String>,
-        /// Langue prioritaire unique du cours : auto, fr, en, pt, etc.
-        #[arg(long)]
-        language: Option<String>,
-        /// Efface la langue du cours et rétablit l'héritage global.
-        #[arg(long, conflicts_with = "language")]
-        clear_language: bool,
-        /// Contexte permanent envoyé au prompt initial de Whisper.
-        #[arg(long)]
-        prompt: Option<String>,
-        /// Efface le prompt permanent.
-        #[arg(long, conflicts_with = "prompt")]
-        clear_prompt: bool,
-        /// Fichier UTF-8 contenant un terme du lexique par ligne.
-        #[arg(long)]
-        lexicon: Option<std::path::PathBuf>,
-        /// Efface le lexique permanent.
-        #[arg(long, conflicts_with = "lexicon")]
-        clear_lexicon: bool,
-    },
-    /// Efface le profil ASR du cours explicite ou du cours courant.
-    TranscriptionProfileReset {
-        /// Cours cible ; à défaut, cours courant ou cours unique de l'année active.
-        reference: Option<String>,
-    },
+    #[command(hide = true)]
+    TranscriptionProfileSet(super::MovedArgs),
+    #[command(hide = true)]
+    TranscriptionProfileReset(super::MovedArgs),
     /// Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et
     /// séances sont figés ; traitements, lecture et quiz restent possibles.
     End {

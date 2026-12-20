@@ -37,7 +37,7 @@ pub(super) fn show_asr_configuration(json: bool) -> Result<()> {
             "local":local,
             "remote":remote,
             "legacy_model_reference":legacy_model_reference,
-            "migration_guidance":legacy_model_reference.as_ref().map(|_| "ancienne référence inactive : choisis un ID du catalogue avec `nemo config asr local model set-default`"),
+            "migration_guidance":legacy_model_reference.as_ref().map(|_| "ancienne référence inactive : choisis un ID du catalogue avec `nemo config asr local set-model`"),
             "configuration_file":defaults_config_path()?,
         }),
     )

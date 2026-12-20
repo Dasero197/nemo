@@ -25,15 +25,15 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 | Rust | Toolchain du workspace | Version épinglée dans `rust-toolchain.toml`, installée automatiquement par [rustup](https://rustup.rs) ; Dependabot propose chaque nouvelle stable |
 | cargo | Build, tests et packaging | Inclus avec Rust |
 | ALSA (Linux) | En-têtes requis pour compiler la capture audio CPAL | Paquet de développement de la distribution (par ex. `libasound2-dev` sur Debian/Ubuntu ou `alsa-lib-devel` sur Fedora) |
-| FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps install --needed` ou `nemo deps install --needed` |
-| Poppler | Extraction PDF | Même commande `nemo deps install --needed` |
-| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo config asr local model download` |
-| Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps install --all` |
+| FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps tools install --needed` ou `nemo deps tools install --needed` |
+| Poppler | Extraction PDF | Même commande `nemo deps tools install --needed` |
+| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo deps asr-models download` |
+| Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps tools install --all` |
 | Git, CMake, Make et compilateur C++ | Construction de whisper.cpp | Prérequis conditionnels décrits par `nemo-deps` ; Windows utilise les composants C++ x64 de Visual Studio Build Tools, pas GNU Make |
 
 Les dépendances externes de runtime sont décrites dans [`dependencies.md`](./dependencies.md). Le guide [`asr.md`](./asr.md) distingue l'état des moteurs, des modèles et des profils techniques, y compris les composants qui ne sont pas encore publiés comme bundles automatisables.
 Une fois le binaire compilé, utilise `nemo doctor` (ou `cargo run --bin nemo -- doctor`)
-pour inspecter l'environnement, puis `nemo deps install --needed` pour préparer
+pour inspecter l'environnement, puis `nemo deps tools install --needed` pour préparer
 les outils requis. Les tests d'installation réelle doivent être réalisés sur
 les plateformes cibles ; les en-têtes ALSA restent un prérequis de compilation
 spécifique à Linux.

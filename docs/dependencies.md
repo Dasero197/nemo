@@ -8,18 +8,30 @@ Le crate primitif `nemo-deps` (qui ne dépend d'aucun autre crate `nemo-*`) est 
 source de vérité. Son catalogue compilé, `RESOURCE_CATALOG`, décrit pour chaque
 ressource et chaque plateforme où la trouver, les méthodes de repli dans l'ordre
 et les prérequis de chaque méthode. `nemo doctor`, `nemo deps list` et
-`nemo deps install` consomment ce même catalogue ; `nemo-app` décide seulement
+`nemo deps tools install` consomment ce même catalogue ; `nemo-app` décide seulement
 quelles ressources Nemo demande selon la configuration (moteur ASR notamment).
+
+`nemo deps` télécharge ; `nemo config` configure. Les téléchargements sont
+rangés par domaine pour ne pas mélanger des ressources de nature différente :
+
+| Domaine | Commandes | Contenu |
+|---|---|---|
+| Outils | `nemo deps tools list\|install\|upgrade\|remove` | Exécutables du catalogue : FFmpeg, Poppler, moteurs ASR, Tesseract, Typst, LLM locaux et leurs prérequis |
+| Modèles ASR | `nemo deps asr-models list\|show\|download\|verify\|remove` | Poids des moteurs locaux, épinglés à des révisions Hugging Face |
+| Débruiteurs vocaux | `nemo deps voice-enhancement list\|install\|remove` | Modèles RNNoise et exécutable `deep-filter` (DeepFilterNet3) |
+
+`nemo deps list` donne la vue d'ensemble des trois domaines et `nemo deps
+verify` revérifie tout ce que Nemo a installé.
 
 ## Vue fonctionnelle du catalogue
 
 | Fonctionnalité | Ressources | Nécessité |
 |---|---|---|
 | Audio | FFmpeg et FFprobe | Requises |
-| Débruitage vocal | `deep-filter` (DeepFilterNet3) | Optionnel ; servi seulement à la demande explicite `--voice-enhancement deep-filter` |
+| Débruitage vocal | `deep-filter` (DeepFilterNet3) | Optionnel ; installé par `nemo deps voice-enhancement install deep-filter`, hors du plan des outils ; servi quand il est demandé (`--voice-enhancement deep-filter`) ou choisi par défaut dans `nemo config audio` |
 | Extraction PDF | Poppler : `pdftotext`, `pdfimages`, `pdftoppm` | Requis |
 | Reconnaissance vocale | Worker faster-whisper ou `whisper-cli` selon le moteur ASR configuré | Le moteur configuré est requis ; l'autre reste optionnel |
-| Modèles de transcription | Catalogue `nemo-asr` (`tiny` à `large-v3`) | Gérés par `nemo config asr local model`, stockés dans le magasin de ressources |
+| Modèles de transcription | Catalogue `nemo-asr` (`tiny` à `large-v3`) | Gérés par `nemo deps asr-models`, stockés dans le magasin de ressources ; le modèle par défaut se choisit avec `nemo config asr local set-model` |
 | OCR | Tesseract | Optionnel |
 | Export PDF | Typst | Optionnel |
 | LLM local | Ollama et llama.cpp | Optionnels ; paquet quand le système en fournit un, sinon guide |
@@ -52,7 +64,7 @@ Les choix actuels :
 | deep-filter | Téléchargement direct de la release `Rikorose/DeepFilterNet` `v0.5.6`, SHA-256 épinglé par cible (ces assets n'ont pas d'empreinte GitHub) : binaire musl statique sous Linux x86_64, glibc sous Linux ARM64, macOS Intel et Apple Silicon, Windows x86_64 ; sinon guide. Version minimale **0.5.6**. Variable d'override `NEMO_DEEP_FILTER_BIN` |
 | Poppler | Paquet (`poppler-utils`, `poppler`, WinGet `oschwartz10612.Poppler`), sinon guide |
 | Tesseract | Moteur et langues `fra` et `eng` ensemble : APT `tesseract-ocr` `tesseract-ocr-eng` `tesseract-ocr-fra`, DNF `tesseract` `tesseract-langpack-eng` `tesseract-langpack-fra`, Pacman `tesseract` `tesseract-data-eng` `tesseract-data-fra`, Homebrew `tesseract` `tesseract-lang`, WinGet `tesseract-ocr.tesseract` ; sinon guide |
-| Typst | Gestionnaire de paquets d'abord (Pacman, Homebrew sur Apple Silicon, WinGet) ; sinon release GitHub `typst/typst` `v0.15.1` (archives musl sous Linux ; x86_64 et ARM64 sous Windows). Version minimale **0.14.0** : un Typst plus ancien est signalé comme inutilisable (diagnostic `Unhealthy`) et `nemo deps install` installe la release |
+| Typst | Gestionnaire de paquets d'abord (Pacman, Homebrew sur Apple Silicon, WinGet) ; sinon release GitHub `typst/typst` `v0.15.1` (archives musl sous Linux ; x86_64 et ARM64 sous Windows). Version minimale **0.14.0** : un Typst plus ancien est signalé comme inutilisable (diagnostic `Unhealthy`) et `nemo deps tools install` installe la release |
 | Worker faster-whisper | Dernière release de `Dasero197/nemo_faster_whisper_worker` (Linux glibc x86_64, macOS Intel et Apple Silicon, Windows x86_64) ; le worker garantit lui-même sa compatibilité avec le protocole demandé par Nemo |
 | whisper-cli | Homebrew `whisper.cpp`, Pacman `whisper-cpp` ; sinon compilation de whisper.cpp `v1.9.6` (commit `96ec4d98…`) avec CMake, binaire statique sorti dans `out/` quel que soit le générateur ; sinon guide |
 | Ollama | Pacman `ollama`, Homebrew `ollama`, WinGet `Ollama.Ollama` ; sinon guide officiel |
@@ -100,7 +112,7 @@ fournit les options utilisées par Nemo.
 
 ## Résolution et exécution
 
-`nemo deps install` construit d'abord un plan, sans rien exécuter :
+`nemo deps tools install` construit d'abord un plan, sans rien exécuter :
 
 1. chaque ressource demandée est inspectée (override, version gérée par Nemo,
    binaire voisin, `~/.local/bin`, `PATH`, avec la sonde déclarée et, pour le
@@ -146,7 +158,7 @@ protocole), puis publiée par renommage atomique avec un reçu qui liste chaque
 fichier et son SHA-256. Elle est contrôlée une seconde fois à son emplacement
 final ; la version précédente n'est retirée qu'après ce contrôle, et redevient
 courante s'il échoue. `nemo deps verify` relit ces reçus ;
-`nemo deps remove <ressource>` supprime une ressource du magasin. Nemo ne
+`nemo deps tools remove <ressource>` supprime une ressource du magasin. Nemo ne
 désinstalle jamais un paquet système.
 
 Les exécutables du magasin sont trouvés directement par Nemo : il n'est pas
@@ -215,22 +227,32 @@ nemo doctor
 nemo deps list
 
 # Installer les ressources requises manquantes et leurs prérequis
-nemo deps install --needed
+nemo deps tools install --needed
 
 # Inclure également les ressources optionnelles
-nemo deps install --all
+nemo deps tools install --all
 
 # Revérifier les fichiers installés par Nemo, en retirer un ou tous
 nemo deps verify
-nemo deps remove typst
-nemo deps remove --all
+nemo deps tools remove typst
+nemo deps tools remove --all
 
-# Installer les nouvelles versions des ressources installées par Nemo
-nemo deps upgrade
-nemo deps upgrade nemo_faster_whisper_worker
+# Installer les nouvelles versions des outils installés par Nemo
+nemo deps tools upgrade
+nemo deps tools upgrade nemo_faster_whisper_worker
+
+# Modèles ASR et débruiteurs vocaux
+nemo deps asr-models list
+nemo deps asr-models download small
+nemo deps voice-enhancement list
+nemo deps voice-enhancement install rnnoise
+nemo deps voice-enhancement remove deep-filter
 ```
 
-`nemo deps upgrade` compare, pour chaque ressource du magasin, la version
+Les anciennes formes `nemo deps install|remove|upgrade` restent reconnues et
+échouent en nommant `nemo deps tools …`.
+
+`nemo deps tools upgrade` compare, pour chaque outil du magasin, la version
 installée à celle que le catalogue installerait aujourd'hui : dernière release
 pour le worker faster-whisper, version épinglée pour Typst et whisper.cpp (qui
 change avec les versions de Nemo). Une version différente est téléchargée,
@@ -250,7 +272,7 @@ migrations). Pour une ressource absente, il indique la méthode qui serait
 retenue et la commande à lancer ; un prérequis absent n'est signalé que
 lorsqu'il est nécessaire à cette méthode.
 
-`nemo deps install` affiche le plan avant de demander confirmation. `--yes`
+`nemo deps tools install` affiche le plan avant de demander confirmation. `--yes`
 confirme le plan et les replis ; lorsque l'entrée ou la sortie standard n'est
 pas un terminal, que `--no-interactive` est actif ou que `--json` est demandé,
 `--yes` est nécessaire. La progression et la sortie des outils lancés (apt, brew, cmake…)
@@ -258,7 +280,7 @@ s'affichent sur la sortie d'erreur ; la sortie standard ne contient que le
 résultat. Avec `--json`, c'est un seul document : le plan (`steps`, `manual`)
 et, si l'installation a eu lieu, son rapport (`report`).
 
-`nemo deps remove` montre ce qu'il va supprimer et demande confirmation, ou
+`nemo deps tools remove` montre ce qu'il va supprimer et demande confirmation, ou
 `--yes`. `nemo deps verify` indique pour chaque ressource altérée la commande
 qui la remplace.
 
@@ -287,7 +309,7 @@ que dans un nouveau terminal, ce que Nemo signale.
 ## Modèles ASR
 
 L'identité logique des modèles et leurs artefacts par moteur restent dans le
-catalogue `nemo-asr`. Les commandes `nemo config asr local model
+catalogue `nemo-asr`. Les commandes `nemo deps asr-models
 list|show|verify|download|remove` les gèrent ; leurs fichiers sont des
 ressources du magasin (`resources/asr-models`), téléchargés et publiés avec les
 mêmes primitives que les autres ressources.

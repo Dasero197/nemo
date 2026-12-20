@@ -89,7 +89,7 @@ pub fn verify_whisper_cpp_vad_model(models_root: &Path) -> CoreResult<PathBuf> {
         .map_err(|error| {
             CoreError::Conflict(format!(
                 "modèle VAD de whisper.cpp absent ou invalide ({error}) ; installe-le avec \
-                 `nemo config asr local model download <modèle> --engine whisper.cpp`"
+                 `nemo deps asr-models download <modèle> --engine whisper.cpp`"
             ))
         })?;
     Ok(path)

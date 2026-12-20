@@ -43,15 +43,21 @@ Toute la configuration de la transcription se trouve sous `nemo config asr` ;
 | Groupe | Commandes | Rôle |
 | --- | --- | --- |
 | Commun à tous les moteurs | `show`, `engine show\|set`, `set-language <auto\|code>` | Vue d'ensemble, moteur actif, langue parlée |
-| `local` (faster-whisper, whisper.cpp) | `local show`, `local set-engine <moteur>`, `local model …`, `local transcribe-set …`, `local set-timeout <s>`, `local set-whisper-cpp-program <programme>` | Moteur local préféré, modèles, profils techniques (threads, décodage), délai, exécutable |
+| `local` (faster-whisper, whisper.cpp) | `local show`, `local set-engine <moteur>`, `local set-model <modèle>`, `local transcribe-set …`, `local set-timeout <s>`, `local set-whisper-cpp-program <programme>` | Moteur local préféré, modèle par défaut, profils techniques (threads, décodage), délai, exécutable |
 | `remote` | `remote show`, `remote set-provider <profil>`, `remote set-segment-seconds <s>` | Profil fournisseur de transcription, découpage de l'audio |
+| `course-profile` | `course-profile set [<cours>] …`, `course-profile reset [<cours>]` | Langue, prompt et lexique propres à un cours (stockés dans le vault) |
+
+Les modèles se téléchargent, se vérifient et se retirent avec `nemo deps
+asr-models list|show|download|verify|remove` : `nemo config` configure, `nemo
+deps` télécharge. La préparation audio (profil, débruitage vocal) se règle avec
+`nemo config audio`.
 
 ## Diagnostic de départ
 
 ```bash
 nemo config asr show
 nemo config asr engine show
-nemo config asr local model list
+nemo deps asr-models list
 nemo config asr local transcribe-set list
 nemo doctor
 nemo deps list
@@ -62,7 +68,7 @@ et le modèle configuré. Un modèle téléchargé ou vérifié par Nemo est rec
 son reçu, sans recalcul d'empreinte : le diagnostic contrôle la présence et la
 taille de chacun de ses fichiers. Un modèle présent mais jamais vérifié, ou dont
 les fichiers ont changé, reste signalé jusqu'à
-`nemo config asr local model verify <model>`. Il n'installe ni moteur ni
+`nemo deps asr-models verify <model>`. Il n'installe ni moteur ni
 modèle. `nemo deps list` affiche les sources et méthodes de résolution connues.
 
 ## Sélectionner le moteur
@@ -102,7 +108,7 @@ nemo transcribe seance.m4a --engine whisper.cpp
 - Le moteur choisi passe le même préflight qu'un moteur par défaut, avant toute
   normalisation : profil de transcription résolu pour `remote` (sinon
   `nemo config asr remote set-provider`), modèle installé pour un moteur local
-  (sinon `nemo config asr local model download <modèle>`), section du moteur
+  (sinon `nemo deps asr-models download <modèle>`), section du moteur
   présente dans le Transcribe Set par défaut.
 - `--model` ne s'applique qu'à un moteur local. La protection contre la
   retranscription (`--recompute`) et la réutilisation de la normalisation sont
@@ -112,7 +118,7 @@ nemo transcribe seance.m4a --engine whisper.cpp
 faster-whisper, la résolution du programme suit cet ordre :
 
 1. `NEMO_FASTER_WHISPER_WORKER_BIN`, lorsqu'il est défini explicitement ;
-2. le worker installé par `nemo deps install` dans le magasin de ressources
+2. le worker installé par `nemo deps tools install` dans le magasin de ressources
    (`resources/faster-whisper-worker/<version>/` sous le répertoire de données
    de Nemo, ou sous `%LOCALAPPDATA%\Nemo\Nemo\data` sous Windows), téléchargé depuis la dernière release du worker et vérifié par
    son empreinte ;
@@ -122,7 +128,7 @@ faster-whisper, la résolution du programme suit cet ordre :
 
 Le magasin de ressources est décrit dans [dependencies.md](dependencies.md).
 L'ancien emplacement `runtime/asr/faster-whisper/current` n'est plus lu : un
-worker installé ainsi doit être réinstallé avec `nemo deps install`.
+worker installé ainsi doit être réinstallé avec `nemo deps tools install`.
 
 Pour développer contre un checkout worker indépendant, utilise
 `scripts/start-from-source.sh --worker-source <repo-worker> --setup-worker --`
@@ -200,7 +206,7 @@ Fonctionnement :
   sont ceux de `nemo-ai`, comme pour les autres opérations IA.
 
 Le moteur distant n'a pas de modèle local : `--model` est refusé à la
-transcription et les commandes `nemo config asr local model` ne s'y appliquent pas. La
+transcription et `nemo deps asr-models` demande alors `--engine`. La
 provenance enregistrée avec le transcript est le profil, le protocole et le
 modèle du fournisseur (`remote_model`) ; `model_sha256` vaut alors `null`.
 
@@ -223,12 +229,12 @@ CTranslate2 multi-fichiers ; whisper.cpp charge un fichier GGML. Le chemin
 physique est résolu en fonction du moteur et de l'ID logique.
 
 ```bash
-nemo config asr local model list
-nemo config asr local model show small
-nemo config asr local model show small --engine whisper.cpp
-nemo config asr local model download small
-nemo config asr local model verify small
-nemo config asr local model set-default small
+nemo deps asr-models list
+nemo deps asr-models show small
+nemo deps asr-models show small --engine whisper.cpp
+nemo deps asr-models download small
+nemo deps asr-models verify small
+nemo config asr local set-model small
 ```
 
 `set-default` sélectionne un ID logique ; il ne garantit pas que l'artefact est
@@ -305,7 +311,7 @@ exactement les mêmes options qu'avant.
 
 faster-whisper embarque Silero VAD. whisper.cpp lit un modèle VAD GGML à part
 (`ggml-org/whisper-vad`, `ggml-silero-v6.2.0.bin`, révision et SHA-256
-épinglés) : `nemo config asr local model download <modèle> --engine whisper.cpp`
+épinglés) : `nemo deps asr-models download <modèle> --engine whisper.cpp`
 l'installe avec le modèle Whisper, sous `whisper.cpp/silero-vad/` du magasin des
 modèles. Quand le set active le VAD de whisper.cpp, le préflight vérifie ce
 fichier avant toute normalisation, et `nemo doctor` le diagnostique.
@@ -333,14 +339,11 @@ ne s'applique qu'à la première fenêtre de 30 s.
 
 ### Débruitage vocal
 
-Les sections facultatives `[voice_enhancement.rnnoise]` (`model`,
-`mix_percent`) et `[voice_enhancement.deep_filter]` (`attenuation_limit_db`,
-`post_filter`) règlent RNNoise et DeepFilterNet3 quand une transcription les
-demande avec `--voice-enhancement rnnoise` ou `--voice-enhancement deep-filter`.
-Elles ne déclenchent rien seules. Le set `standard` les déclare avec les
-valeurs par défaut de Nemo (RNNoise : modèle `sh`, mélange de 50 % ;
-DeepFilterNet3 : atténuation limitée à 6 dB, sans post-filtre), qu'un set sans
-ces sections reçoit aussi. Détails, installation et mesures :
+Le débruitage vocal fait partie de la préparation audio, pas du Transcribe
+Set : il se règle avec `nemo config audio` (débruiteur par défaut, réglages
+de RNNoise et de DeepFilterNet3) et se choisit pour une commande avec
+`--voice-enhancement none|rnnoise|deep-filter`. Nemo est livré sans débruiteur
+par défaut. Détails, installation et mesures :
 [transcription-quality-pipeline.md](transcription-quality-pipeline.md).
 
 ## Résolution et workflow

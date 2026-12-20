@@ -285,7 +285,7 @@ VERSION_OUTPUT="$("$NEMO_BIN" --version 2>&1)" \
 "$NEMO_BIN" doctor --help >/dev/null || fail "nemo doctor --help a échoué"
 "$NEMO_BIN" config asr --help >/dev/null || fail "nemo config asr --help a échoué"
 "$NEMO_BIN" config asr engine --help >/dev/null || fail "nemo config asr engine --help a échoué"
-"$NEMO_BIN" config asr local model --help >/dev/null || fail "nemo config asr local model --help a échoué"
+"$NEMO_BIN" deps asr-models --help >/dev/null || fail "nemo deps asr-models --help a échoué"
 "$NEMO_BIN" config asr local transcribe-set --help >/dev/null || fail "nemo config asr local transcribe-set --help a échoué"
 "$NEMO_BIN" discover --json --command config.asr >/dev/null || fail "nemo discover config.asr a échoué"
 info "$VERSION_OUTPUT"
