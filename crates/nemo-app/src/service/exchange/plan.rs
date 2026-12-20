@@ -404,12 +404,11 @@ impl NemoApp {
                 if record.refs.contains_key(column) {
                     continue;
                 }
-                if let Some(origin_parent) = column_text(&object(record), column) {
-                    if origin_parent != *destination_id
-                        && uuid::Uuid::parse_str(&origin_parent).is_ok()
-                    {
-                        tokens.entry(origin_parent).or_insert_with(|| destination_id.clone());
-                    }
+                if let Some(origin_parent) = column_text(&object(record), column)
+                    && origin_parent != *destination_id
+                    && uuid::Uuid::parse_str(&origin_parent).is_ok()
+                {
+                    tokens.entry(origin_parent).or_insert_with(|| destination_id.clone());
                 }
             }
         }

@@ -200,10 +200,9 @@ impl NemoApp {
                             &job_reference,
                             ProcessingStage::Extract,
                             f64::from(percent) / 100.0,
-                        ) {
-                            if progress_error.is_none() {
-                                progress_error = Some(error.to_string());
-                            }
+                        ) && progress_error.is_none()
+                        {
+                            progress_error = Some(error.to_string());
                         }
                         progress(ExecutionProgress::percentage(
                             percent,

@@ -293,14 +293,12 @@ fn wrap_cell(text: &str, width: usize) -> Vec<String> {
     let mut start = 0;
     while start < characters.len() {
         let mut end = (start + width).min(characters.len());
-        if end < characters.len() {
-            if let Some(space) =
+        if end < characters.len()
+            && let Some(space) =
                 characters[start..end].iter().rposition(|character| *character == ' ')
-            {
-                if space > 0 {
-                    end = start + space;
-                }
-            }
+            && space > 0
+        {
+            end = start + space;
         }
         lines.push(characters[start..end].iter().collect::<String>().trim_end().to_owned());
         start = end;

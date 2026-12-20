@@ -121,10 +121,10 @@ fn find_sensitive_assignment(input: &str, from: usize) -> Option<(usize, usize)>
         if !is_sensitive_name(&input[name_start..name_end]) {
             continue;
         }
-        if let Some((value_start, value_end)) = assignment_value(input, name_end) {
-            if value_start < value_end {
-                return Some((value_start, value_end));
-            }
+        if let Some((value_start, value_end)) = assignment_value(input, name_end)
+            && value_start < value_end
+        {
+            return Some((value_start, value_end));
         }
     }
 
@@ -183,12 +183,11 @@ fn assignment_value(input: &str, name_end: usize) -> Option<(usize, usize)> {
     if scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic") {
         let mut credential_start = end;
         skip_whitespace(input, &mut credential_start);
-        if credential_start > end {
-            if let Some((credential, credential_end, _)) = value_span(input, credential_start) {
-                if credential < credential_end {
-                    return Some((credential, credential_end));
-                }
-            }
+        if credential_start > end
+            && let Some((credential, credential_end, _)) = value_span(input, credential_start)
+            && credential < credential_end
+        {
+            return Some((credential, credential_end));
         }
     }
     Some((start, end))

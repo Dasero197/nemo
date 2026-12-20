@@ -165,6 +165,16 @@
 - Dépendances mises à jour (`keyring` 4, `rusqlite` 0.44, `rand` 0.10, `sha2`
   et `sha1` 0.11, `toml` 1, `age` 0.13, `clap` 4.6 et versions correctives).
   `keyring` 4 relit les identifiants enregistrés par la version 3.
+- Linux : le binaire ne demande plus `libdbus-1.so.3`. Avec `keyring` 4, Nemo
+  parle au service de secrets par D-Bus sans bibliothèque système ; la
+  documentation, la CI et la release n'installent plus ce paquet.
+- Version minimale de Rust déclarée : 1.89, imposée par les dépendances (la
+  valeur 1.85 était fausse depuis la 0.5.2). La CI compile le workspace avec
+  cette version (`scripts/verify.sh msrv`).
+- La CI bloque sur tout avis de sécurité RustSec des dépendances
+  (`scripts/verify.sh advisories`). Les seules exceptions, chrono et
+  chrono-tz (non maintenues, sans vulnérabilité connue), sont justifiées dans
+  `deny.toml` ; leur remplacement par jiff fera l'objet de sa propre branche.
 
 ### Corrigé
 

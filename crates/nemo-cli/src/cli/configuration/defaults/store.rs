@@ -57,13 +57,13 @@ pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<
             format!("protection du répertoire de configuration {}", parent.display())
         })?;
     }
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            bail!(
-                "refus d'écraser des defaults non réguliers ou un lien symbolique : {}",
-                path.display()
-            );
-        }
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && (metadata.file_type().is_symlink() || !metadata.is_file())
+    {
+        bail!(
+            "refus d'écraser des defaults non réguliers ou un lien symbolique : {}",
+            path.display()
+        );
     }
     let serialized = toml::to_string_pretty(defaults).context("sérialisation des defaults")?;
     if serialized.len() as u64 > MAX_PROVIDER_CONFIG_BYTES {

@@ -9,10 +9,10 @@ fn add_short_references(value: &mut serde_json::Value) {
             }
         }
         serde_json::Value::Object(fields) => {
-            if let Some(serde_json::Value::String(id)) = fields.get("id") {
-                if let Some(reference) = short_ref_from_str(id) {
-                    fields.insert("ref".to_owned(), serde_json::Value::String(reference));
-                }
+            if let Some(serde_json::Value::String(id)) = fields.get("id")
+                && let Some(reference) = short_ref_from_str(id)
+            {
+                fields.insert("ref".to_owned(), serde_json::Value::String(reference));
             }
             for child in fields.values_mut() {
                 add_short_references(child);

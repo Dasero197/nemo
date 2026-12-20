@@ -229,20 +229,19 @@ impl NemoApp {
             let mut last_percent = 0_u8;
             let mut transcription = {
                 let mut report_asr_progress = |event: ExecutionProgress| {
-                    if let Some(percent) = event.percent {
-                        if percent > last_percent {
-                            let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
-                            if let Err(error) = self.update_processing_progress(
-                                &job_reference,
-                                ProcessingStage::Transcribe,
-                                mapped.min(0.90),
-                            ) {
-                                if progress_error.is_none() {
-                                    progress_error = Some(error.to_string());
-                                }
-                            }
-                            last_percent = percent;
+                    if let Some(percent) = event.percent
+                        && percent > last_percent
+                    {
+                        let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
+                        if let Err(error) = self.update_processing_progress(
+                            &job_reference,
+                            ProcessingStage::Transcribe,
+                            mapped.min(0.90),
+                        ) && progress_error.is_none()
+                        {
+                            progress_error = Some(error.to_string());
                         }
+                        last_percent = percent;
                     }
                     progress(event);
                 };

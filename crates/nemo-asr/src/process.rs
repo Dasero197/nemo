@@ -146,10 +146,10 @@ pub(crate) fn run_command_with_progress(
     let stderr = join_reader(stderr_reader, operation)?;
     // Traite les derniers événements reçus juste avant la fermeture du processus.
     for line in progress_receiver.try_iter() {
-        if let Some(percent) = parse_whisper_progress(&line) {
-            if let Some(callback) = progress.as_mut() {
-                callback(ExecutionProgress::percentage(percent, "Reconnaissance audio Whisper"));
-            }
+        if let Some(percent) = parse_whisper_progress(&line)
+            && let Some(callback) = progress.as_mut()
+        {
+            callback(ExecutionProgress::percentage(percent, "Reconnaissance audio Whisper"));
         }
     }
     if timed_out {

@@ -176,33 +176,32 @@ externes gérés par `RESOURCE_CATALOG`. Le script `scripts/install.sh` exécute
 une bibliothèque partagée manque ; `nemo doctor` ne peut pas remplacer ce contrôle
 car il ne peut pas démarrer dans ce cas.
 
-Les releases Linux actuelles ont au minimum ces deux dépendances natives :
+Les releases Linux actuelles ont une dépendance native :
 
 | Bibliothèque | Origine dans Nemo | Ubuntu 24.04 | Fedora | Arch Linux |
 |---|---|---|---|---|
 | `libasound.so.2` | Backend ALSA de CPAL (`nemo-media`) | `libasound2t64` | `alsa-lib` | `alsa-lib` |
-| `libdbus-1.so.3` | Backend Secret Service de `keyring` | `libdbus-1-3` | `dbus-libs` | `dbus` |
 
-Elles sont fréquemment présentes sur les installations de bureau, mais ne sont
-pas garanties sur les installations serveur/minimales ni dans les conteneurs.
-Le paquet D-Bus fournit ici la bibliothèque cliente partagée ; le démon D-Bus et
-un fournisseur Secret Service (par exemple GNOME Keyring) sont nécessaires
-uniquement pour accéder effectivement au trousseau de session.
+Elle est fréquemment présente sur les installations de bureau, mais n'est pas
+garantie sur les installations serveur/minimales ni dans les conteneurs.
+Le trousseau système ne demande aucune bibliothèque : Nemo parle directement au
+service de secrets par D-Bus. Seul l'accès effectif aux clés demande une session
+D-Bus et un service de secrets actif et déverrouillé (GNOME Keyring, KWallet).
 
 Commandes de réparation pour les systèmes minimaux :
 
 ```bash
 # Ubuntu 24.04
-sudo apt update && sudo apt install -y libasound2t64 libdbus-1-3
+sudo apt update && sudo apt install -y libasound2t64
 
 # Ubuntu 22.04 et versions antérieures (sans paquet ALSA t64)
-sudo apt update && sudo apt install -y libasound2 libdbus-1-3
+sudo apt update && sudo apt install -y libasound2
 
 # Fedora
-sudo dnf install -y alsa-lib dbus-libs
+sudo dnf install -y alsa-lib
 
 # Arch Linux
-sudo pacman -Syu --needed alsa-lib dbus
+sudo pacman -Syu --needed alsa-lib
 ```
 
 Pour afficher l'ensemble des bibliothèques ELF manquantes sur une installation :

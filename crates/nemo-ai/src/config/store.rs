@@ -43,40 +43,37 @@ impl AiConfigStore {
         // Ne migrer l'ancien emplacement qu'en l'absence du nouvel emplacement.
         // Une configuration cible présente mais invalide doit produire une erreur,
         // jamais déclencher une restauration silencieuse de l'ancien registre.
-        if let Some(legacy_path) = &self.legacy_path {
-            if legacy_path != &self.path {
-                if let Some(raw) =
-                    read_optional_regular_file(legacy_path, "configuration fournisseur historique")?
-                {
-                    // Extraire explicitement les champs historiques avant la
-                    // désérialisation : `legacy_max_output_tokens` est volontairement
-                    // exclu de la sérialisation du schéma courant.
-                    let mut value: toml::Value = toml::from_str(&raw).map_err(|error| {
-                        ProviderConfigError::Invalid(format!(
-                            "configuration fournisseur historique illisible : {error}"
-                        ))
-                    })?;
-                    strip_retired_profile_fields(&mut value);
-                    let legacy_output_tokens = extract_legacy_output_tokens(&mut value)?;
-                    let mut providers: ProviderRegistry = value.try_into().map_err(|error| {
-                        ProviderConfigError::Invalid(format!(
-                            "configuration fournisseur historique invalide : {error}"
-                        ))
-                    })?;
-                    restore_legacy_output_tokens(&mut providers, legacy_output_tokens)?;
-                    // Les chemins relatifs historiques partent du répertoire de
-                    // l'ancien fichier, pas du nouvel emplacement.
-                    resolve_tokenizer_paths(&mut providers, config_parent(legacy_path))?;
-                    providers.migrate_legacy_schema()?;
-                    let config =
-                        AiConfig { schema_version: AiConfig::CURRENT_SCHEMA_VERSION, providers };
-                    config.validate()?;
-                    // La source reste intacte : en cas d'interruption, la prochaine
-                    // ouverture peut répéter la migration sans perte de données.
-                    self.save(&config)?;
-                    return Ok(config);
-                }
-            }
+        if let Some(legacy_path) = &self.legacy_path
+            && legacy_path != &self.path
+            && let Some(raw) =
+                read_optional_regular_file(legacy_path, "configuration fournisseur historique")?
+        {
+            // Extraire explicitement les champs historiques avant la
+            // désérialisation : `legacy_max_output_tokens` est volontairement
+            // exclu de la sérialisation du schéma courant.
+            let mut value: toml::Value = toml::from_str(&raw).map_err(|error| {
+                ProviderConfigError::Invalid(format!(
+                    "configuration fournisseur historique illisible : {error}"
+                ))
+            })?;
+            strip_retired_profile_fields(&mut value);
+            let legacy_output_tokens = extract_legacy_output_tokens(&mut value)?;
+            let mut providers: ProviderRegistry = value.try_into().map_err(|error| {
+                ProviderConfigError::Invalid(format!(
+                    "configuration fournisseur historique invalide : {error}"
+                ))
+            })?;
+            restore_legacy_output_tokens(&mut providers, legacy_output_tokens)?;
+            // Les chemins relatifs historiques partent du répertoire de
+            // l'ancien fichier, pas du nouvel emplacement.
+            resolve_tokenizer_paths(&mut providers, config_parent(legacy_path))?;
+            providers.migrate_legacy_schema()?;
+            let config = AiConfig { schema_version: AiConfig::CURRENT_SCHEMA_VERSION, providers };
+            config.validate()?;
+            // La source reste intacte : en cas d'interruption, la prochaine
+            // ouverture peut répéter la migration sans perte de données.
+            self.save(&config)?;
+            return Ok(config);
         }
 
         Ok(AiConfig::default())

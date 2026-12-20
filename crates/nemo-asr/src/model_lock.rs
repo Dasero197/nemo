@@ -78,13 +78,13 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, model: AsrModelId) -> 
             )));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Err(source) = fs::create_dir(&lock_directory) {
-                if source.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(CoreError::Persistence(format!(
-                        "création du répertoire de verrous ASR {} : {source}",
-                        lock_directory.display()
-                    )));
-                }
+            if let Err(source) = fs::create_dir(&lock_directory)
+                && source.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(CoreError::Persistence(format!(
+                    "création du répertoire de verrous ASR {} : {source}",
+                    lock_directory.display()
+                )));
             }
         }
         Err(source) => {

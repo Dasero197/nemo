@@ -303,42 +303,41 @@ pub(crate) fn emit_ingest_next_actions(
         _ => format!("Consulter la ressource : nemo doc show {reference}"),
     }];
 
-    if let Ok(result) = app.current_context_use_case(&CurrentContextInput {}) {
-        if let Some(session_id) = result.data.session_id {
-            let session_reference = session_id.short_ref();
-            if let Ok(result) = app.list_materials_use_case(&ListMaterialsInput {
-                course_reference: None,
-                session_reference: Some(session_id.to_string()),
-            }) {
-                let remaining = result
-                    .data
-                    .iter()
-                    .filter(|candidate| candidate.id != material.id)
-                    .filter(|candidate| match material.media_kind {
-                        MediaKind::Audio => candidate.media_kind == MediaKind::Audio,
-                        MediaKind::Pdf => candidate.media_kind == MediaKind::Pdf,
-                        _ => false,
-                    })
-                    .take(5)
-                    .map(|candidate| {
-                        let command = match material.media_kind {
-                            MediaKind::Audio => "nemo transcribe",
-                            MediaKind::Pdf => "nemo extract",
-                            _ => "nemo doc show",
-                        };
-                        format!("{command} {}", candidate.id.short_ref())
-                    })
-                    .collect::<Vec<_>>();
-                if !remaining.is_empty() {
-                    model
-                        .add_heading(format!("Autres ressources de la séance {session_reference}"));
-                    actions.extend(remaining);
-                }
+    if let Ok(result) = app.current_context_use_case(&CurrentContextInput {})
+        && let Some(session_id) = result.data.session_id
+    {
+        let session_reference = session_id.short_ref();
+        if let Ok(result) = app.list_materials_use_case(&ListMaterialsInput {
+            course_reference: None,
+            session_reference: Some(session_id.to_string()),
+        }) {
+            let remaining = result
+                .data
+                .iter()
+                .filter(|candidate| candidate.id != material.id)
+                .filter(|candidate| match material.media_kind {
+                    MediaKind::Audio => candidate.media_kind == MediaKind::Audio,
+                    MediaKind::Pdf => candidate.media_kind == MediaKind::Pdf,
+                    _ => false,
+                })
+                .take(5)
+                .map(|candidate| {
+                    let command = match material.media_kind {
+                        MediaKind::Audio => "nemo transcribe",
+                        MediaKind::Pdf => "nemo extract",
+                        _ => "nemo doc show",
+                    };
+                    format!("{command} {}", candidate.id.short_ref())
+                })
+                .collect::<Vec<_>>();
+            if !remaining.is_empty() {
+                model.add_heading(format!("Autres ressources de la séance {session_reference}"));
+                actions.extend(remaining);
             }
-            model.add_paragraph(format!(
-                "Préparer le contexte de digest : nemo digest prepare {session_reference}"
-            ));
         }
+        model.add_paragraph(format!(
+            "Préparer le contexte de digest : nemo digest prepare {session_reference}"
+        ));
     }
 
     model.add_list(PresentationList::bullet(actions));

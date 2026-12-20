@@ -59,7 +59,7 @@ jobs:
           & scripts/test-uninstall.ps1
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       # rustup (présent sur les runners) installe la version de rust-toolchain.toml.
       - name: Install Rust
         shell: bash
@@ -108,7 +108,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux native dependencies
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: Install Rust
         run: |
           rustup toolchain install
@@ -133,4 +133,29 @@ jobs:
           install -m 0755 "$RUNNER_TEMP/$archive/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
           cargo deny --version
       - name: Run shared quality checks
-        run: ./scripts/verify.sh quality
+        run: ./scripts/verify.sh quality advisories
+
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux native dependencies
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      # La rust-version déclarée doit compiler : un bump de dépendance qui
+      # l'élève fait échouer ce job au lieu de mentir aux utilisateurs.
+      - name: Install Rust (MSRV)
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          [[ "$msrv" == *.*.* ]] || msrv="$msrv.0"
+          rustup toolchain install "$msrv" --profile minimal
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: msrv
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+      - name: Check the workspace with the MSRV
+        run: ./scripts/verify.sh msrv

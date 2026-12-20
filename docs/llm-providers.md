@@ -222,7 +222,7 @@ nemo config providers connections set-credential google --from-profile gemini-fl
 nemo config providers connections attach google gemini-flash gemini-pro gemini-lite
 ```
 
-Sous Linux, le backend D-Bus Secret Service de `keyring` entraîne une dépendance native au runtime `libdbus-1.so.3` (paquets `libdbus-1-3` sous Ubuntu, `dbus-libs` sous Fedora, `dbus` sous Arch). Cette bibliothèque est nécessaire au chargement du binaire, même si aucun trousseau n'est utilisé. L'accès effectif aux secrets requiert en plus une session D-Bus et un fournisseur Secret Service disponible et déverrouillé, par exemple GNOME Keyring. Sur Fedora, la compilation de ce backend nécessite les fichiers de développement D-Bus (`dbus-devel`).
+Sous Linux, Nemo parle directement au service de secrets par D-Bus, sans bibliothèque système : ni le binaire ni sa compilation ne demandent de paquet D-Bus. L'accès aux clés requiert seulement une session D-Bus et un service de secrets actif et déverrouillé (GNOME Keyring, KWallet). Sans lui (SSH, WSL, conteneur, serveur), garde la clé dans une variable d'environnement (`--api-key-env`).
 
 Vérifie toujours les conditions d'âge, les règles de confidentialité et les limites du fournisseur avant d'utiliser un adaptateur distant.
 

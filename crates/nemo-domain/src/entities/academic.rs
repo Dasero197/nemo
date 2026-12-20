@@ -23,10 +23,10 @@ impl AcademicYear {
     ) -> Result<Self, DomainError> {
         let label = non_empty("label", label.into(), 64)?;
         let timezone = non_empty("timezone", timezone.into(), 128)?;
-        if let (Some(start), Some(end)) = (start_date, end_date) {
-            if start > end {
-                return Err(DomainError::InvalidDateRange);
-            }
+        if let (Some(start), Some(end)) = (start_date, end_date)
+            && start > end
+        {
+            return Err(DomainError::InvalidDateRange);
         }
         Ok(Self {
             id: YearId::new(),
@@ -135,16 +135,15 @@ impl CourseTranscriptionProfile {
             .take()
             .map(|value| value.trim().to_ascii_lowercase())
             .filter(|value| !value.is_empty());
-        if let Some(language) = self.language.as_deref() {
-            if language != "auto"
-                && (!(2..=3).contains(&language.len())
-                    || !language.bytes().all(|byte| byte.is_ascii_alphabetic()))
-            {
-                return Err(DomainError::invalid_field(
-                    "course.transcription_profile.language",
-                    "`auto` ou un code de langue de deux ou trois lettres est attendu",
-                ));
-            }
+        if let Some(language) = self.language.as_deref()
+            && language != "auto"
+            && (!(2..=3).contains(&language.len())
+                || !language.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        {
+            return Err(DomainError::invalid_field(
+                "course.transcription_profile.language",
+                "`auto` ou un code de langue de deux ou trois lettres est attendu",
+            ));
         }
 
         self.initial_prompt = self

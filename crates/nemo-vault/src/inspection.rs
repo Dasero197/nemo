@@ -95,10 +95,10 @@ fn detect(bytes: &[u8], extension: &str) -> FileInspection {
     if bytes.len() >= 16 && &bytes[4..8] == b"ftyp" {
         let major_brand = &bytes[8..12];
         let compatible_audio_brand =
-            bytes[16..].chunks_exact(4).any(|brand| brand == b"M4A " || brand == b"M4B ");
+            bytes[16..].as_chunks::<4>().0.iter().any(|brand| brand == b"M4A " || brand == b"M4B ");
         if major_brand == b"M4A " || major_brand == b"M4B " || compatible_audio_brand {
-            let is_m4b =
-                major_brand == b"M4B " || bytes[16..].chunks_exact(4).any(|brand| brand == b"M4B ");
+            let is_m4b = major_brand == b"M4B "
+                || bytes[16..].as_chunks::<4>().0.iter().any(|brand| brand == b"M4B ");
             return result(
                 FileKind::Audio,
                 "audio/mp4",

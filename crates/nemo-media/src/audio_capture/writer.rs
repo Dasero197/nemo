@@ -63,7 +63,7 @@ pub(super) fn writer_loop(
         }
 
         if last_checkpoint.elapsed() >= checkpoint_interval
-            && written_samples % u64::from(channels) == 0
+            && written_samples.is_multiple_of(u64::from(channels))
         {
             writer.flush().map_err(|error| capture_error("checkpoint_wav", error.to_string()))?;
             sync_file

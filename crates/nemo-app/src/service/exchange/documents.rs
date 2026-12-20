@@ -357,14 +357,14 @@ fn zip_destination(output: &Path, label: &str) -> Result<PathBuf, AppError> {
         name.push(".zip");
         PathBuf::from(name)
     };
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        if !parent.is_dir() {
-            return Err(CoreError::NotFound {
-                entity: "dossier de destination",
-                reference: parent.display().to_string(),
-            }
-            .into());
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+        && !parent.is_dir()
+    {
+        return Err(CoreError::NotFound {
+            entity: "dossier de destination",
+            reference: parent.display().to_string(),
         }
+        .into());
     }
     Ok(path)
 }

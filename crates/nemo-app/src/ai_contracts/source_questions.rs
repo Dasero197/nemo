@@ -121,29 +121,27 @@ impl SourceQuestionBatch {
                     "énoncé de question source invalide (question {number})"
                 )));
             }
-            if let Some(expected_answer) = question.expected_answer.as_deref() {
-                if expected_answer.trim().is_empty()
+            if let Some(expected_answer) = question.expected_answer.as_deref()
+                && (expected_answer.trim().is_empty()
                     || expected_answer.chars().count() > MAX_EXPECTED_ANSWER_CHARS
                     || expected_answer
                         .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-                {
-                    return Err(LlmError::InvalidResponse(format!(
-                        "réponse attendue invalide (question {number})"
-                    )));
-                }
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+            {
+                return Err(LlmError::InvalidResponse(format!(
+                    "réponse attendue invalide (question {number})"
+                )));
             }
-            if let Some(explanation) = question.explanation.as_deref() {
-                if explanation.trim().is_empty()
+            if let Some(explanation) = question.explanation.as_deref()
+                && (explanation.trim().is_empty()
                     || explanation.chars().count() > MAX_EXPLANATION_CHARS
                     || explanation
                         .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-                {
-                    return Err(LlmError::InvalidResponse(format!(
-                        "explication invalide (question {number})"
-                    )));
-                }
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+            {
+                return Err(LlmError::InvalidResponse(format!(
+                    "explication invalide (question {number})"
+                )));
             }
 
             let is_open = question.question_type == "open_question";

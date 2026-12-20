@@ -342,14 +342,15 @@ impl ProviderRegistry {
         connection.validate()?;
         let attached: Vec<String> =
             self.profiles_using(&connection.id).iter().map(|profile| profile.id.clone()).collect();
-        if let Some(existing) = self.connection(&connection.id) {
-            if existing.kind != connection.kind && !attached.is_empty() {
-                return Err(ProviderConfigError::Invalid(format!(
-                    "la connexion `{}` est utilisée par {} : son type ne peut pas changer ; détache d'abord ces profils",
-                    connection.id,
-                    attached.join(", ")
-                )));
-            }
+        if let Some(existing) = self.connection(&connection.id)
+            && existing.kind != connection.kind
+            && !attached.is_empty()
+        {
+            return Err(ProviderConfigError::Invalid(format!(
+                "la connexion `{}` est utilisée par {} : son type ne peut pas changer ; détache d'abord ces profils",
+                connection.id,
+                attached.join(", ")
+            )));
         }
         // Modifié sur une copie : un registre invalide reste inchangé.
         let mut next = self.clone();

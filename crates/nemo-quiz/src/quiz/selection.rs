@@ -90,12 +90,12 @@ impl QuizSelectionRequest {
                 "une ressource ne peut apparaître qu'une fois dans le filtre".to_owned(),
             ));
         }
-        if let Some(intent) = &self.intent {
-            if intent.trim().is_empty() || intent.trim().len() > 500 {
-                return Err(QuizError::InvalidRequest(
-                    "l'intention doit contenir de 1 à 500 caractères".to_owned(),
-                ));
-            }
+        if let Some(intent) = &self.intent
+            && (intent.trim().is_empty() || intent.trim().len() > 500)
+        {
+            return Err(QuizError::InvalidRequest(
+                "l'intention doit contenir de 1 à 500 caractères".to_owned(),
+            ));
         }
         Ok(())
     }

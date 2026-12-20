@@ -81,7 +81,7 @@ pub(super) fn div_ceil(value: u64, divisor: u64) -> u64 {
         return u64::MAX;
     }
     let quotient = value / divisor;
-    if value % divisor == 0 { quotient } else { quotient.saturating_add(1) }
+    if value.is_multiple_of(divisor) { quotient } else { quotient.saturating_add(1) }
 }
 
 impl AiExecutionEngine {

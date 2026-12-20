@@ -27,7 +27,7 @@ members = [
 [workspace.package]
 version = "0.5.2"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 authors = ["Dayane Assogba & Nemo contributors"]
 license = "AGPL-3.0-only"
 

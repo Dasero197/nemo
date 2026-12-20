@@ -189,28 +189,27 @@ impl NemoApp {
                     message: error.to_string(),
                 }
             })?;
-            if let Some(parent) = ready_path.parent() {
-                if let Ok(directory) = fs::File::open(parent) {
-                    directory.sync_all().map_err(|error| CoreError::External {
-                        component: "audio-capture-recovery",
-                        operation: "sync_recovered_directory",
-                        message: error.to_string(),
-                    })?;
-                }
+            if let Some(parent) = ready_path.parent()
+                && let Ok(directory) = fs::File::open(parent)
+            {
+                directory.sync_all().map_err(|error| CoreError::External {
+                    component: "audio-capture-recovery",
+                    operation: "sync_recovered_directory",
+                    message: error.to_string(),
+                })?;
             }
         }
 
         let wav_info = inspect_recovery_pcm16_wav(&ready_path, false)?;
         let fingerprint = Vault::fingerprint_file(&ready_path)?;
-        if !recovered_from_partial {
-            if let Some(expected_hash) = manifest.sha256.as_deref() {
-                if expected_hash != fingerprint.sha256 {
-                    return Err(CoreError::Conflict(
-                        "empreinte du fichier ready différente de celle du manifeste".to_owned(),
-                    )
-                    .into());
-                }
-            }
+        if !recovered_from_partial
+            && let Some(expected_hash) = manifest.sha256.as_deref()
+            && expected_hash != fingerprint.sha256
+        {
+            return Err(CoreError::Conflict(
+                "empreinte du fichier ready différente de celle du manifeste".to_owned(),
+            )
+            .into());
         }
         manifest.state = "importing".to_owned();
         manifest.frames_written = wav_info.frames;

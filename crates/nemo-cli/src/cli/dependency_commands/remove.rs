@@ -14,13 +14,13 @@ pub(super) fn remove_dependencies(
     let store = context.store();
     let all = ids.is_empty();
     let targets = if all { managed_resources(&context) } else { ids.to_vec() };
-    if let [id] = targets.as_slice() {
-        if std::fs::symlink_metadata(store.root().join(resource_key(*id).as_str())).is_err() {
-            bail!(
-                "{} n'est pas installé par Nemo ; Nemo ne désinstalle jamais les paquets du système",
-                id.display_name()
-            );
-        }
+    if let [id] = targets.as_slice()
+        && std::fs::symlink_metadata(store.root().join(resource_key(*id).as_str())).is_err()
+    {
+        bail!(
+            "{} n'est pas installé par Nemo ; Nemo ne désinstalle jamais les paquets du système",
+            id.display_name()
+        );
     }
     if targets.is_empty() {
         if json {

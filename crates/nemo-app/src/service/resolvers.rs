@@ -120,12 +120,11 @@ impl NemoApp {
         reference: &str,
     ) -> Result<QuizQuestion, AppError> {
         let query = reference.trim();
-        if let Ok(id) = QuestionId::from_str(query) {
-            if let Some(question) = self.repository.get_question(id)? {
-                if question.course_id == course_id {
-                    return Ok(question);
-                }
-            }
+        if let Ok(id) = QuestionId::from_str(query)
+            && let Some(question) = self.repository.get_question(id)?
+            && question.course_id == course_id
+        {
+            return Ok(question);
         }
         let matches = self
             .all_course_questions(course_id, None)?

@@ -32,12 +32,12 @@ impl ProviderDiscoveredValues {
     }
 
     pub(super) fn validate(&self) -> Result<(), ProviderConfigError> {
-        if let Some(date) = &self.refreshed_at {
-            if chrono::DateTime::parse_from_rfc3339(date).is_err() {
-                return Err(ProviderConfigError::Invalid(
-                    "discovered.refreshed_at doit être une date RFC 3339".to_owned(),
-                ));
-            }
+        if let Some(date) = &self.refreshed_at
+            && chrono::DateTime::parse_from_rfc3339(date).is_err()
+        {
+            return Err(ProviderConfigError::Invalid(
+                "discovered.refreshed_at doit être une date RFC 3339".to_owned(),
+            ));
         }
         Ok(())
     }

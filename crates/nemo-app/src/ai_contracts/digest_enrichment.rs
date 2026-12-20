@@ -186,18 +186,17 @@ impl DigestEnrichmentBatch {
                 ("compact", item.presentation.compact.as_deref(), 4_000_usize),
                 ("detailed", item.presentation.detailed.as_deref(), MAX_ENRICHMENT_CONTENT_CHARS),
             ] {
-                if let Some(value) = value {
-                    if value.trim().is_empty()
+                if let Some(value) = value
+                    && (value.trim().is_empty()
                         || value.chars().count() > max_chars
                         || value.chars().any(|character| {
                             character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                        })
-                    {
-                        return Err(LlmError::InvalidResult(format!(
-                            "représentation {field} invalide pour l'enrichissement `{}`",
-                            item.id
-                        )));
-                    }
+                        }))
+                {
+                    return Err(LlmError::InvalidResult(format!(
+                        "représentation {field} invalide pour l'enrichissement `{}`",
+                        item.id
+                    )));
                 }
             }
         }

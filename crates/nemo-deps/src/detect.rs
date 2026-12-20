@@ -179,65 +179,63 @@ impl<'a> Inspector<'a> {
         let target = self.env.target;
         let file_name = target.executable_file_name(name);
         let is_primary = spec.probe.primary_executable() == Some(name);
-        if is_primary {
-            if let Some(variable) = spec.locate.override_env {
-                if let Some(value) = self.env.vars.get(variable) {
-                    return Some(Located {
-                        program: PathBuf::from(value),
-                        origin: Origin::Override { variable: variable.to_owned() },
-                    });
-                }
+        if is_primary
+            && let Some(variable) = spec.locate.override_env
+            && let Some(value) = self.env.vars.get(variable)
+        {
+            return Some(Located {
+                program: PathBuf::from(value),
+                origin: Origin::Override { variable: variable.to_owned() },
+            });
+        }
+        if let Some(store) = self.store
+            && let Ok(Some(installed)) = store.current(&resource_key(spec.id))
+        {
+            let managed = if is_primary {
+                installed.entry_point.clone()
+            } else {
+                Some(installed.directory.join("bin").join(&file_name))
+            };
+            if let Some(program) = managed.filter(|path| regular_file(path)) {
+                return Some(Located {
+                    program,
+                    origin: Origin::Managed { version: installed.version },
+                });
             }
         }
-        if let Some(store) = self.store {
-            if let Ok(Some(installed)) = store.current(&resource_key(spec.id)) {
-                let managed = if is_primary {
-                    installed.entry_point.clone()
-                } else {
-                    Some(installed.directory.join("bin").join(&file_name))
-                };
-                if let Some(program) = managed.filter(|path| regular_file(path)) {
-                    return Some(Located {
-                        program,
-                        origin: Origin::Managed { version: installed.version },
-                    });
-                }
-            }
-        }
-        if spec.locate.sibling {
-            if let Some(program) = self
+        if spec.locate.sibling
+            && let Some(program) = self
                 .env
                 .current_exe_dir
                 .as_ref()
                 .map(|dir| dir.join(&file_name))
                 .filter(|path| regular_file(path))
-            {
-                return Some(Located { program, origin: Origin::Sibling });
-            }
+        {
+            return Some(Located { program, origin: Origin::Sibling });
         }
-        if spec.locate.user_bin && target.os != Os::Windows {
-            if let Some(program) = self
+        if spec.locate.user_bin
+            && target.os != Os::Windows
+            && let Some(program) = self
                 .env
                 .home
                 .as_ref()
                 .map(|home| home.join(".local").join("bin").join(&file_name))
                 .filter(|path| regular_file(path))
-            {
-                return Some(Located { program, origin: Origin::UserBin });
-            }
+        {
+            return Some(Located { program, origin: Origin::UserBin });
         }
         let in_path =
             self.env.path_dirs.iter().map(|dir| dir.join(&file_name)).find(|path| path.is_file());
-        if in_path.is_none() && target.os == Os::Windows {
-            if let Some(program) = spec
+        if in_path.is_none()
+            && target.os == Os::Windows
+            && let Some(program) = spec
                 .locate
                 .program_files
                 .zip(self.env.vars.get("ProgramFiles"))
                 .map(|(directory, root)| PathBuf::from(root).join(directory).join(&file_name))
                 .filter(|path| regular_file(path))
-            {
-                return Some(Located { program, origin: Origin::InstallDirectory });
-            }
+        {
+            return Some(Located { program, origin: Origin::InstallDirectory });
         }
         Some(Located {
             program: in_path.unwrap_or_else(|| PathBuf::from(file_name)),
@@ -278,14 +276,14 @@ impl<'a> Inspector<'a> {
             })
             .unwrap_or_default();
         if spec.probe.primary_executable() == Some(name) {
-            if let Some(minimum) = spec.minimum_version {
-                if let Err(reason) = check_minimum_version(&first_line, minimum) {
-                    return ResourceState::Unhealthy {
-                        origin: located.origin,
-                        program: Some(located.program),
-                        reason,
-                    };
-                }
+            if let Some(minimum) = spec.minimum_version
+                && let Err(reason) = check_minimum_version(&first_line, minimum)
+            {
+                return ResourceState::Unhealthy {
+                    origin: located.origin,
+                    program: Some(located.program),
+                    reason,
+                };
             }
             if let Some(check) = self.health.get(&spec.id) {
                 return match check(&located.program) {
@@ -348,12 +346,11 @@ impl<'a> Inspector<'a> {
         if manager.os() != self.env.target.os {
             return ResourceState::Missing;
         }
-        if self.env.target.os == Os::Linux {
-            if let Some(expected) = self.env.distribution_manager() {
-                if expected != manager {
-                    return ResourceState::Missing;
-                }
-            }
+        if self.env.target.os == Os::Linux
+            && let Some(expected) = self.env.distribution_manager()
+            && expected != manager
+        {
+            return ResourceState::Missing;
         }
         if self.probe_ok(manager.program_name(), &["--version"]) {
             ResourceState::Present {

@@ -60,10 +60,10 @@ fn resolve_log_directory(vault_path: Option<&Path>) -> Result<PathBuf> {
         return ensure_directory(&PathBuf::from(configured));
     }
 
-    if let Some(vault_path) = vault_path {
-        if let Some(directory) = vault_log_directory(vault_path)? {
-            return Ok(directory);
-        }
+    if let Some(vault_path) = vault_path
+        && let Some(directory) = vault_log_directory(vault_path)?
+    {
+        return Ok(directory);
     }
 
     let directories = ProjectDirs::from("org", "Nemo", "Nemo")

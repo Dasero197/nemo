@@ -64,12 +64,12 @@ pub(super) fn refuse_path_collisions<'a>(
 ) -> Result<(), AppError> {
     let mut folded: BTreeMap<String, &str> = BTreeMap::new();
     for path in paths {
-        if let Some(other) = folded.insert(path.to_lowercase(), path) {
-            if other != path {
-                return Err(refuse(format!(
-                    "deux fichiers ne diffèrent que par la casse : {other} et {path}"
-                )));
-            }
+        if let Some(other) = folded.insert(path.to_lowercase(), path)
+            && other != path
+        {
+            return Err(refuse(format!(
+                "deux fichiers ne diffèrent que par la casse : {other} et {path}"
+            )));
         }
     }
     for (key, path) in &folded {

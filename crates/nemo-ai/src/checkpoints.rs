@@ -391,12 +391,12 @@ fn ensure_real_directory(path: &Path) -> Result<(), AiStorageError> {
             break;
         }
     }
-    if let Ok(metadata) = fs::symlink_metadata(&current) {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(AiStorageError::Conflict(
-                "un chemin de checkpoint traverse un élément non sûr".to_owned(),
-            ));
-        }
+    if let Ok(metadata) = fs::symlink_metadata(&current)
+        && (metadata.file_type().is_symlink() || !metadata.is_dir())
+    {
+        return Err(AiStorageError::Conflict(
+            "un chemin de checkpoint traverse un élément non sûr".to_owned(),
+        ));
     }
     for directory in missing.into_iter().rev() {
         if directory.exists() {

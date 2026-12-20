@@ -118,50 +118,49 @@ pour les limites par plateforme et les prérequis de compilation.
 
 ### Bibliothèques natives requises sous Linux
 
-Les archives Linux de Nemo sont des binaires liés dynamiquement. Deux bibliothèques
-runtime doivent donc être disponibles pour que le chargeur Linux puisse démarrer
+Les archives Linux de Nemo sont des binaires liés dynamiquement. Une bibliothèque
+runtime doit donc être disponible pour que le chargeur Linux puisse démarrer
 Nemo :
 
-- `libasound.so.2` : backend ALSA de CPAL, utilisé par les fonctions de capture audio ;
-- `libdbus-1.so.3` : bibliothèque cliente D-Bus liée au backend Secret Service du trousseau système (`keyring`).
+- `libasound.so.2` : backend ALSA de CPAL, utilisé par les fonctions de capture audio.
 
-Ces bibliothèques sont fréquemment déjà installées sur une édition de bureau
-Ubuntu/Fedora/Arch, car elles font partie des piles audio et desktop courantes.
-Elles ne sont toutefois pas garanties sur une installation serveur/minimale ou
-dans un conteneur. L'installateur Linux vérifie les dépendances ELF du binaire
-avant de le copier dans `~/.local/bin` et indique les bibliothèques absentes.
+Cette bibliothèque est fréquemment déjà installée sur une édition de bureau
+Ubuntu/Fedora/Arch, car elle fait partie de la pile audio courante. Elle n'est
+toutefois pas garantie sur une installation serveur/minimale ou dans un
+conteneur. L'installateur Linux vérifie les dépendances ELF du binaire avant de
+le copier dans `~/.local/bin` et indique les bibliothèques absentes.
 
-La bibliothèque cliente D-Bus ne signifie pas que le démon D-Bus ou un
-trousseau Secret Service est déjà actif : elle permet au binaire de se charger ;
-l'accès effectif au trousseau nécessite ensuite une session et un fournisseur
-Secret Service disponibles.
+Le trousseau système ne demande aucune bibliothèque : Nemo parle directement au
+service de secrets par D-Bus. L'accès effectif aux clés nécessite une session
+D-Bus et un service de secrets actif (GNOME Keyring, KWallet) ; sans lui, garde
+la clé dans une variable d'environnement (`--api-key-env`).
 
-Installe les paquets runtime correspondant à ta distribution :
+Installe le paquet runtime correspondant à ta distribution :
 
 **Ubuntu 24.04 LTS :**
 
 ```bash
 sudo apt update
-sudo apt install -y libasound2t64 libdbus-1-3
+sudo apt install -y libasound2t64
 ```
 
 Sur Ubuntu 22.04 et les versions antérieures qui ne proposent pas le paquet
 `t64`, utilise `libasound2` à la place de `libasound2t64` :
 
 ```bash
-sudo apt install -y libasound2 libdbus-1-3
+sudo apt install -y libasound2
 ```
 
 **Fedora :**
 
 ```bash
-sudo dnf install -y alsa-lib dbus-libs
+sudo dnf install -y alsa-lib
 ```
 
 **Arch Linux :**
 
 ```bash
-sudo pacman -Syu --needed alsa-lib dbus
+sudo pacman -Syu --needed alsa-lib
 ```
 
 Les paquets `-dev` / `-devel` ne sont pas nécessaires pour utiliser une release

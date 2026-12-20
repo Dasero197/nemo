@@ -24,6 +24,8 @@ Tâches:
   test             Exécute les tests du workspace
   docs             Construit la documentation Rust sans avertissements
   licenses         Vérifie les licences avec cargo-deny
+  advisories       Vérifie les avis de sécurité RustSec avec cargo-deny (Internet requis)
+  msrv             Compile le workspace avec la version minimale de Rust déclarée
   crate-names      Vérifie les noms de crates sur crates.io (Internet requis)
   diff             Vérifie les espaces et marqueurs de conflit du diff Git
   rust             Alias pour format, clippy, test et docs
@@ -44,7 +46,7 @@ if (($# == 1)); then
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --list)
-      printf '%s\n' bootstrap contracts ai-architecture lab format check clippy test docs licenses crate-names diff rust quality ci all
+      printf '%s\n' bootstrap contracts ai-architecture lab format check clippy test docs licenses advisories msrv crate-names diff rust quality ci all
       exit 0
       ;;
   esac
@@ -61,7 +63,7 @@ add_task() {
 
 add_group() {
   case "$1" in
-    bootstrap|ai-architecture|lab|format|check|clippy|test|docs|licenses|crate-names|diff)
+    bootstrap|ai-architecture|lab|format|check|clippy|test|docs|licenses|advisories|msrv|crate-names|diff)
       add_task "$1"
       ;;
     contracts)
@@ -112,7 +114,7 @@ needs_clippy=false
 for task in "${TASKS[@]}"; do
   case "$task" in
     format) needs_cargo=true; needs_rustfmt=true ;;
-    ai-architecture|check|test|docs|licenses) needs_cargo=true ;;
+    ai-architecture|check|test|docs|licenses|advisories|msrv) needs_cargo=true ;;
     clippy) needs_cargo=true; needs_clippy=true ;;
   esac
 done
@@ -203,6 +205,24 @@ for task in "${TASKS[@]}"; do
       command -v cargo-deny >/dev/null 2>&1 || fail "cargo-deny absent ; installe-le avec cargo install cargo-deny --locked --version 0.22.0"
       section "Licences des dépendances"
       cargo deny check licenses
+      ;;
+    advisories)
+      command -v cargo-deny >/dev/null 2>&1 || fail "cargo-deny absent ; installe-le avec cargo install cargo-deny --locked --version 0.22.0"
+      section "Avis de sécurité des dépendances"
+      # Une vulnérabilité bloque ; un avis toléré figure dans deny.toml avec sa raison.
+      cargo deny check advisories
+      ;;
+    msrv)
+      msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+      [[ -n "$msrv" ]] || fail "rust-version introuvable dans Cargo.toml"
+      # rustup distingue le canal « 1.89 » de la version « 1.89.0 » : on vise la
+      # première version de la série, celle que la rust-version promet.
+      [[ "$msrv" == *.*.* ]] || msrv="$msrv.0"
+      rustup run "$msrv" rustc --version >/dev/null 2>&1 \
+        || fail "Rust $msrv absent ; installe-le avec rustup toolchain install $msrv --profile minimal"
+      section "Version minimale de Rust ($msrv)"
+      # Cible séparée : la toolchain épinglée et la MSRV ne partagent pas d'artefacts.
+      CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/msrv" cargo "+$msrv" check --workspace --all-targets --locked
       ;;
     crate-names)
       section "Noms de crates sur crates.io"

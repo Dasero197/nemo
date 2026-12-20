@@ -186,24 +186,24 @@ impl NemoApp {
             self.repository.find_material_by_hash(course.id, &fingerprint.sha256)?;
         let restoring_archived_material =
             matching_material.as_ref().is_some_and(|existing| existing.archived_at.is_some());
-        if let Some(existing) = matching_material.as_ref() {
-            if existing.archived_at.is_none() {
-                let changes = if let Some(session) = &session {
-                    self.repository.link_material_to_sessions(existing.id, &[session.id], pages)?
-                } else {
-                    MaterialLinkChanges::default()
-                };
-                let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
-                self.index_material(existing, &existing_path)?;
-                let session_pages = self.session_pages_of(session.as_ref(), existing.id)?;
-                return Ok(IngestOutcome {
-                    material: existing.clone(),
-                    created: false,
-                    session_linked: changes.created > 0,
-                    session_pages_updated: changes.pages_updated > 0,
-                    session_pages,
-                });
-            }
+        if let Some(existing) = matching_material.as_ref()
+            && existing.archived_at.is_none()
+        {
+            let changes = if let Some(session) = &session {
+                self.repository.link_material_to_sessions(existing.id, &[session.id], pages)?
+            } else {
+                MaterialLinkChanges::default()
+            };
+            let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
+            self.index_material(existing, &existing_path)?;
+            let session_pages = self.session_pages_of(session.as_ref(), existing.id)?;
+            return Ok(IngestOutcome {
+                material: existing.clone(),
+                created: false,
+                session_linked: changes.created > 0,
+                session_pages_updated: changes.pages_updated > 0,
+                session_pages,
+            });
         }
 
         let year = self.repository.get_year(course.academic_year_id)?.ok_or_else(|| {

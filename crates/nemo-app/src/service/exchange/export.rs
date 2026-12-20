@@ -39,10 +39,10 @@ pub(super) const FOREIGN_KEYS: &[(ExchangeTable, &str, &[ExchangeTable])] = &[
 
 /// Identifiant d'origine d'une ligne : son UUID, ou une empreinte de sa clé composée.
 pub(super) fn origin_id(table: ExchangeTable, row: &ExchangeRow) -> String {
-    if table.key_columns() == ["id"] {
-        if let Some(id) = column_text(row, "id") {
-            return id;
-        }
+    if table.key_columns() == ["id"]
+        && let Some(id) = column_text(row, "id")
+    {
+        return id;
     }
     let key = nemo_core::exchange_row_key(table, row);
     hex::encode(sha2::Sha256::digest(key.as_bytes()))[..32].to_owned()
@@ -547,7 +547,7 @@ impl NemoApp {
                     *counter = counter.saturating_add(1);
                 }
                 handled = handled.saturating_add(1);
-                if handled % 25 == 0 {
+                if handled.is_multiple_of(25) {
                     progress(ExecutionProgress::activity(format!(
                         "Préparation : {handled}/{total_records} enregistrements"
                     )));

@@ -357,10 +357,10 @@ impl NemoApp {
                         self.ensure_topic_terms_unique(&candidate, &[])?;
                     }
                 }
-                if let Some(id) = topic_id {
-                    if !suggested_topic_ids.insert(id) {
-                        continue;
-                    }
+                if let Some(id) = topic_id
+                    && !suggested_topic_ids.insert(id)
+                {
+                    continue;
                 }
                 let evidence = proposal
                     .evidence

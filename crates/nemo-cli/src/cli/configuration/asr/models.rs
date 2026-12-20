@@ -415,12 +415,10 @@ pub(super) fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> 
         };
         fs::remove_file(target)
             .with_context(|| format!("suppression du fichier de modèle {}", target.display()))?;
-        if receipt_exists {
-            if let Some(receipt_path) = receipt {
-                fs::remove_file(&receipt_path).with_context(|| {
-                    format!("suppression du reçu de modèle {}", receipt_path.display())
-                })?;
-            }
+        if receipt_exists && let Some(receipt_path) = receipt {
+            fs::remove_file(&receipt_path).with_context(|| {
+                format!("suppression du reçu de modèle {}", receipt_path.display())
+            })?;
         }
     } else {
         bail!(

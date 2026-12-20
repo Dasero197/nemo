@@ -357,10 +357,10 @@ impl ResourceStore {
                 .ok()
                 .and_then(Path::to_str)
                 .map(|path| path.replace('\\', "/"));
-            if let Some(key) = relative.and_then(|relative| ResourceKey::new(&relative).ok()) {
-                if let Some(resource) = self.current(&key)? {
-                    installed.push(resource);
-                }
+            if let Some(key) = relative.and_then(|relative| ResourceKey::new(&relative).ok())
+                && let Some(resource) = self.current(&key)?
+            {
+                installed.push(resource);
             }
             return Ok(());
         }
@@ -395,18 +395,15 @@ impl ResourceStore {
         let pointer = lock.directory.join(CURRENT_FILE);
         // Réinstallation de la même version : la copie mise de côté par
         // `publish` reprend sa place, et le pointeur reste inchangé.
-        if previous == Some(refused.version.as_str()) {
-            if let Some(aside) = self.latest_replaced(lock, &refused.version) {
-                std::fs::remove_dir_all(&refused.directory).map_err(|error| {
-                    DepsError::io(format!("suppression de {}", refused.directory.display()), &error)
-                })?;
-                return std::fs::rename(&aside, &refused.directory).map_err(|error| {
-                    DepsError::io(
-                        format!("rétablissement de {}", refused.directory.display()),
-                        &error,
-                    )
-                });
-            }
+        if previous == Some(refused.version.as_str())
+            && let Some(aside) = self.latest_replaced(lock, &refused.version)
+        {
+            std::fs::remove_dir_all(&refused.directory).map_err(|error| {
+                DepsError::io(format!("suppression de {}", refused.directory.display()), &error)
+            })?;
+            return std::fs::rename(&aside, &refused.directory).map_err(|error| {
+                DepsError::io(format!("rétablissement de {}", refused.directory.display()), &error)
+            });
         }
         let restorable = previous.filter(|version| {
             *version != refused.version

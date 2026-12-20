@@ -98,7 +98,7 @@ chmod +x "$RUNTIME_FAKE_BIN/ldd"
 )
 cat > "$RUNTIME_FAKE_BIN/ldd" <<'LDD_MISSING'
 #!/bin/sh
-printf '%s\n' 'libasound.so.2 => not found' 'libdbus-1.so.3 => not found'
+printf '%s\n' 'libasound.so.2 => not found' 'libexemple.so.7 => not found'
 LDD_MISSING
 chmod +x "$RUNTIME_FAKE_BIN/ldd"
 if (
@@ -110,7 +110,7 @@ if (
   fail "le précontrôle runtime a accepté des bibliothèques manquantes"
 fi
 grep -Fq 'libasound.so.2' "$TEMP_DIR/runtime-error.txt" || fail "le précontrôle n'a pas indiqué libasound.so.2"
-grep -Fq 'libdbus-1.so.3' "$TEMP_DIR/runtime-error.txt" || fail "le précontrôle n'a pas indiqué libdbus-1.so.3"
+grep -Fq 'libexemple.so.7' "$TEMP_DIR/runtime-error.txt" || fail "le précontrôle n'a pas indiqué toutes les bibliothèques manquantes"
 
 # Exercise the actual append_path_block function from the streamed installer.
 FUNCTION_FILE="$TEMP_DIR/append-path-function.sh"

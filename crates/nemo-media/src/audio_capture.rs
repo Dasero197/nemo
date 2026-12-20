@@ -241,11 +241,11 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let mut checkpoint_observed = false;
         while std::time::Instant::now() < deadline {
-            if let Ok(reader) = WavReader::open(&partial) {
-                if reader.duration() >= 8 {
-                    checkpoint_observed = true;
-                    break;
-                }
+            if let Ok(reader) = WavReader::open(&partial)
+                && reader.duration() >= 8
+            {
+                checkpoint_observed = true;
+                break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }

@@ -144,12 +144,12 @@ impl ProviderTokenizerConfig {
                 return Err(ProviderConfigError::Invalid(format!("{name} est vide ou invalide")));
             }
         }
-        if let Some(hash) = &self.sha256 {
-            if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err(ProviderConfigError::Invalid(
-                    "tokenizer.sha256 doit contenir 64 caractères hexadécimaux".to_owned(),
-                ));
-            }
+        if let Some(hash) = &self.sha256
+            && (hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Err(ProviderConfigError::Invalid(
+                "tokenizer.sha256 doit contenir 64 caractères hexadécimaux".to_owned(),
+            ));
         }
         match self.backend {
             ProviderTokenizerBackend::Tiktoken if self.encoding.is_none() => {

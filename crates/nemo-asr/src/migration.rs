@@ -346,12 +346,12 @@ fn migrate_locked(
                 .map_err(|error| AsrMigrationError::Invalid(error.to_string()))?;
         }
     }
-    if let Some(engine) = next_values.get("asr.default_engine") {
-        if !matches!(engine.as_str(), "faster-whisper" | "whisper.cpp") {
-            return Err(AsrMigrationError::Invalid(format!(
-                "asr.default_engine historique inconnu : `{engine}`"
-            )));
-        }
+    if let Some(engine) = next_values.get("asr.default_engine")
+        && !matches!(engine.as_str(), "faster-whisper" | "whisper.cpp")
+    {
+        return Err(AsrMigrationError::Invalid(format!(
+            "asr.default_engine historique inconnu : `{engine}`"
+        )));
     }
 
     document.values = next_values;

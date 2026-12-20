@@ -10,17 +10,17 @@ impl<'a> Installer<'a> {
         packages: &[&str],
         run: &mut Run<'_>,
     ) -> Result<()> {
-        if run.refreshed.insert(manager) {
-            if let Some(refresh) = manager.refresh_command() {
-                self.run_command(id, &refresh, run)?;
-            }
+        if run.refreshed.insert(manager)
+            && let Some(refresh) = manager.refresh_command()
+        {
+            self.run_command(id, &refresh, run)?;
         }
         for command in manager.install_commands(packages) {
             self.run_command(id, &command, run).map_err(|mut error| {
-                if error.kind == ErrorKind::ProcessFailed {
-                    if let Some(hint) = manager.failure_hint() {
-                        error.message = format!("{} ; {hint}", error.message);
-                    }
+                if error.kind == ErrorKind::ProcessFailed
+                    && let Some(hint) = manager.failure_hint()
+                {
+                    error.message = format!("{} ; {hint}", error.message);
                 }
                 error
             })?;

@@ -13,6 +13,21 @@ fn embedded_defaults_parse_and_validate() {
     assert_eq!(defaults.app.timezone, "Africa/Porto-Novo");
 }
 
+/// Les tests de tout le workspace partagent `defaults()` : s'ils lisaient le
+/// defaults.json installé sur la machine, leur résultat dépendrait de la version de
+/// Nemo installée. `.cargo/config.toml` pointe `NEMO_DEFAULTS_PATH` sur le dépôt.
+#[test]
+fn tests_read_the_repository_defaults_not_an_installed_copy()
+-> Result<(), Box<dyn std::error::Error>> {
+    let configured = std::env::var_os("NEMO_DEFAULTS_PATH")
+        .ok_or("NEMO_DEFAULTS_PATH absent : lance les tests avec cargo depuis le dépôt")?;
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../config/defaults.json")
+        .canonicalize()?;
+    assert_eq!(std::path::PathBuf::from(configured).canonicalize()?, repository);
+    Ok(())
+}
+
 #[test]
 fn retired_provider_settings_from_an_installed_file_are_ignored()
 -> Result<(), Box<dyn std::error::Error>> {

@@ -60,10 +60,10 @@ pub(in crate::providers) fn validate_base_url(
     {
         return Err(ProviderConfigError::Invalid("nom d'hôte de base_url invalide".to_owned()));
     }
-    if let Some(port) = port {
-        if port.is_empty() || port.parse::<u16>().ok().is_none_or(|value| value == 0) {
-            return Err(ProviderConfigError::Invalid("port de base_url invalide".to_owned()));
-        }
+    if let Some(port) = port
+        && (port.is_empty() || port.parse::<u16>().ok().is_none_or(|value| value == 0))
+    {
+        return Err(ProviderConfigError::Invalid("port de base_url invalide".to_owned()));
     }
     if scheme == "https" {
         return Ok(());

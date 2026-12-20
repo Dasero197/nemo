@@ -71,13 +71,13 @@ impl<'a> DigestSourceMap<'a> {
                     source.resource_id
                 )));
             }
-            if let Some(existing) = result.insert(source.resource_id.as_str(), source) {
-                if existing != source {
-                    return Err(DigestValidationError::new(format!(
-                        "les bornes de provenance de `{}` sont incohérentes",
-                        source.resource_id
-                    )));
-                }
+            if let Some(existing) = result.insert(source.resource_id.as_str(), source)
+                && existing != source
+            {
+                return Err(DigestValidationError::new(format!(
+                    "les bornes de provenance de `{}` sont incohérentes",
+                    source.resource_id
+                )));
             }
         }
         Ok(Self { sources: result })

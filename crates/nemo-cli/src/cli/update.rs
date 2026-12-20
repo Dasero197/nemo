@@ -156,10 +156,10 @@ fn latest_version_from(
     let release = match fetch_latest_release_from(release_url, client) {
         Ok(release) => release,
         Err(error) => {
-            if let Some(path) = cache_path {
-                if let Err(cache_error) = write_cache(path, now, None) {
-                    tracing::debug!(%cache_error, "impossible de mettre en cache l'échec de vérification");
-                }
+            if let Some(path) = cache_path
+                && let Err(cache_error) = write_cache(path, now, None)
+            {
+                tracing::debug!(%cache_error, "impossible de mettre en cache l'échec de vérification");
             }
             return Err(error);
         }
@@ -169,10 +169,10 @@ fn latest_version_from(
         Err(error) => {
             // Un tag non semver est mis en cache comme un échec : pas de requête à chaque
             // commande jusqu'à l'expiration du cache.
-            if let Some(path) = cache_path {
-                if let Err(cache_error) = write_cache(path, now, None) {
-                    tracing::debug!(%cache_error, "impossible de mettre en cache l'échec de vérification");
-                }
+            if let Some(path) = cache_path
+                && let Err(cache_error) = write_cache(path, now, None)
+            {
+                tracing::debug!(%cache_error, "impossible de mettre en cache l'échec de vérification");
             }
             return Err(error)
                 .with_context(|| format!("tag de release Nemo invalide : {}", release.tag_name));
@@ -182,18 +182,18 @@ fn latest_version_from(
     if !release.assets.iter().any(|asset| asset.name == RELEASE_COMPLETE_ASSET) {
         // Release en cours de construction : ne rien annoncer que `nemo upgrade` ne
         // pourrait pas installer. Mis en cache comme un échec, donc revérifié plus tôt.
-        if let Some(path) = cache_path {
-            if let Err(cache_error) = write_cache(path, now, None) {
-                tracing::debug!(%cache_error, "impossible de mettre en cache la vérification");
-            }
+        if let Some(path) = cache_path
+            && let Err(cache_error) = write_cache(path, now, None)
+        {
+            tracing::debug!(%cache_error, "impossible de mettre en cache la vérification");
         }
         return Ok(None);
     }
 
-    if let Some(path) = cache_path {
-        if let Err(error) = write_cache(path, now, Some(&release.tag_name)) {
-            tracing::debug!(%error, "impossible de mettre en cache la vérification des mises à jour");
-        }
+    if let Some(path) = cache_path
+        && let Err(error) = write_cache(path, now, Some(&release.tag_name))
+    {
+        tracing::debug!(%error, "impossible de mettre en cache la vérification des mises à jour");
     }
     Ok(Some(version))
 }

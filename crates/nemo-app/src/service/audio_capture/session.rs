@@ -78,14 +78,13 @@ impl NemoApp {
         noise_sample_duration_ms: Option<u64>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<(AudioCaptureStarted, ActiveAudioCapture), AppError> {
-        if let Some(duration_ms) = noise_sample_duration_ms {
-            if !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000) {
-                return Err(CoreError::Conflict(
-                    "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes"
-                        .to_owned(),
-                )
-                .into());
-            }
+        if let Some(duration_ms) = noise_sample_duration_ms
+            && !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000)
+        {
+            return Err(CoreError::Conflict(
+                "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes".to_owned(),
+            )
+            .into());
         }
         let source_kind = SourceKind::from_str(source_kind.trim())?;
         let session = self.resolve_session(session_reference)?;

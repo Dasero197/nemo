@@ -154,10 +154,10 @@ impl NemoApp {
                 });
                 continue;
             }
-            if let Some(session_id) = &session_filter {
-                if &manifest.session_id != session_id {
-                    continue;
-                }
+            if let Some(session_id) = &session_filter
+                && &manifest.session_id != session_id
+            {
+                continue;
             }
 
             let mut warning = None;
@@ -335,20 +335,20 @@ impl NemoApp {
                 };
 
             let expected_manifest_sha = manifest.sha256.as_deref();
-            if artifact_kind == "ready" {
-                if let Some(expected) = expected_manifest_sha {
-                    match Vault::fingerprint_file(&artifact_path) {
-                        Ok(fingerprint) if fingerprint.sha256 == expected => {}
-                        Ok(_) => {
-                            warning.get_or_insert_with(|| {
-                                "empreinte du fichier ready différente du manifeste".to_owned()
-                            });
-                        }
-                        Err(error) => {
-                            warning.get_or_insert_with(|| {
-                                format!("empreinte impossible à vérifier : {error}")
-                            });
-                        }
+            if artifact_kind == "ready"
+                && let Some(expected) = expected_manifest_sha
+            {
+                match Vault::fingerprint_file(&artifact_path) {
+                    Ok(fingerprint) if fingerprint.sha256 == expected => {}
+                    Ok(_) => {
+                        warning.get_or_insert_with(|| {
+                            "empreinte du fichier ready différente du manifeste".to_owned()
+                        });
+                    }
+                    Err(error) => {
+                        warning.get_or_insert_with(|| {
+                            format!("empreinte impossible à vérifier : {error}")
+                        });
                     }
                 }
             }

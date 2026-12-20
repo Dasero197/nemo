@@ -104,10 +104,10 @@ pub(crate) fn apply_compaction(
             CompactionSelection::Auto => {
                 let mut latest: Option<(DateTime<Utc>, CompactionRecord)> = None;
                 for mode in CompactionMode::AI_MODES {
-                    if let Some((created_at, record)) = usable(mode)? {
-                        if latest.as_ref().is_none_or(|(current, _)| created_at > *current) {
-                            latest = Some((created_at, record));
-                        }
+                    if let Some((created_at, record)) = usable(mode)?
+                        && latest.as_ref().is_none_or(|(current, _)| created_at > *current)
+                    {
+                        latest = Some((created_at, record));
                     }
                 }
                 latest.map(|(_, record)| record)

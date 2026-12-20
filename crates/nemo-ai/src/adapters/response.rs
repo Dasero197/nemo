@@ -157,10 +157,10 @@ fn collect_text(blocks: Option<&[Value]>) -> Result<String, LlmError> {
         blocks.ok_or_else(|| LlmError::InvalidResponse("blocs de contenu absents".to_owned()))?;
     let mut output = String::new();
     for block in blocks {
-        if block["type"].as_str() == Some("text") {
-            if let Some(text) = block["text"].as_str() {
-                output.push_str(text);
-            }
+        if block["type"].as_str() == Some("text")
+            && let Some(text) = block["text"].as_str()
+        {
+            output.push_str(text);
         }
     }
     non_empty_output(output)

@@ -33,3 +33,14 @@ allow = [
 exceptions = [
     { allow = ["MPL-2.0"], crate = "option-ext" },
 ]
+
+[advisories]
+version = 2
+# Chaque avis RustSec bloque la CI, sauf ceux listés ici avec leur raison.
+# Réexaminer cette liste à chaque release.
+ignore = [
+    # Non maintenu, sans vulnérabilité connue. La migration vers jiff touche 73
+    # fichiers et des formats de date sérialisés : branche dédiée après la 0.5.
+    { id = "RUSTSEC-2026-0543", reason = "chrono non maintenu, sans vulnérabilité ; migration vers jiff planifiée" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz non maintenu, sans vulnérabilité ; migration vers jiff planifiée" },
+]

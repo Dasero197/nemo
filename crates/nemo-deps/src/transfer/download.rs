@@ -137,13 +137,13 @@ fn stream_body(
             .map_err(|error| DepsError::io("écriture du téléchargement", &error))?;
         progress(TransferProgress { received, total });
     }
-    if let Some(size) = request.size {
-        if received < size {
-            return Err(DepsError::new(
-                ErrorKind::TransientNetwork,
-                format!("transfert de {} incomplet ({received}/{size} octets)", request.url),
-            ));
-        }
+    if let Some(size) = request.size
+        && received < size
+    {
+        return Err(DepsError::new(
+            ErrorKind::TransientNetwork,
+            format!("transfert de {} incomplet ({received}/{size} octets)", request.url),
+        ));
     }
     Ok(())
 }

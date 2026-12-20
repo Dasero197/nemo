@@ -72,12 +72,12 @@ pub(super) fn dispatch(
                     .iter()
                     .find(|candidate| candidate.capture_id == capture_id)
                     .map(|candidate| candidate.session_id.clone());
-                if let Some(session_reference) = args.session.as_deref() {
-                    if selected_session.is_none() {
-                        anyhow::bail!(
-                            "la capture `{capture_id}` n'appartient pas à la séance `{session_reference}` ou n'est pas récupérable"
-                        );
-                    }
+                if let Some(session_reference) = args.session.as_deref()
+                    && selected_session.is_none()
+                {
+                    anyhow::bail!(
+                        "la capture `{capture_id}` n'appartient pas à la séance `{session_reference}` ou n'est pas récupérable"
+                    );
                 }
                 let outcome =
                     run_with_cli_operation_events("audio.capture.recover", cli.json, |progress| {

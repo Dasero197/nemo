@@ -259,13 +259,12 @@ impl AudioNormalizationOptions {
                 "le nombre de canaux audio doit être compris entre 1 et 8".to_owned(),
             ));
         }
-        if let Some(duration_ms) = self.noise_sample_duration_ms {
-            if !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000) {
-                return Err(crate::CoreError::Conflict(
-                    "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes"
-                        .to_owned(),
-                ));
-            }
+        if let Some(duration_ms) = self.noise_sample_duration_ms
+            && !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000)
+        {
+            return Err(crate::CoreError::Conflict(
+                "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes".to_owned(),
+            ));
         }
         if let Some(voice_enhancement) = self.voice_enhancement {
             voice_enhancement.validate()?;

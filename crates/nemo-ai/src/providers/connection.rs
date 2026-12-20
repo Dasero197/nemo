@@ -58,12 +58,12 @@ impl ProviderConnection {
                 "une connexion compatible OpenAI exige une URL racine ; sans elle la clé partirait vers api.openai.com".to_owned(),
             ));
         }
-        if let Some(variable) = &self.credential_env {
-            if !valid_environment_name(variable) {
-                return Err(ProviderConfigError::Invalid(
+        if let Some(variable) = &self.credential_env
+            && !valid_environment_name(variable)
+        {
+            return Err(ProviderConfigError::Invalid(
                     "credential_env doit être un nom de variable d'environnement valide (ex. GEMINI_API_KEY), pas la clé API elle-même".to_owned(),
                 ));
-            }
         }
         validate_base_url(self.effective_base_url(), self.allow_insecure_http)
     }

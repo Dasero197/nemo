@@ -293,10 +293,10 @@ impl Notifier {
             Backend::Auto | Backend::Terminal => self.protocol,
             Backend::System => None,
         };
-        if let Some(protocol) = terminal {
-            if self.sink.write_terminal(&protocol.sequence(notice)).is_ok() {
-                return Delivery::Terminal(protocol);
-            }
+        if let Some(protocol) = terminal
+            && self.sink.write_terminal(&protocol.sequence(notice)).is_ok()
+        {
+            return Delivery::Terminal(protocol);
         }
         if matches!(self.policy.backend, Backend::Auto | Backend::System)
             && self.sink.show_system(notice).is_ok()
@@ -377,11 +377,11 @@ fn open_interaction() {
 fn close_interaction() {
     let mut open = OPEN_INTERACTIONS.lock().unwrap_or_else(PoisonError::into_inner);
     open.0 = open.0.saturating_sub(1);
-    if open.0 == 0 {
-        if let Some(started) = open.1.take() {
-            let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            USER_TIME_MS.fetch_add(elapsed, Ordering::Relaxed);
-        }
+    if open.0 == 0
+        && let Some(started) = open.1.take()
+    {
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        USER_TIME_MS.fetch_add(elapsed, Ordering::Relaxed);
     }
 }
 

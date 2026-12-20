@@ -152,10 +152,10 @@ fn reconcile(state: &mut MonitorState) {
                 state.running = unix::Running::start();
             }
             (false, true) => {
-                if let Some(running) = state.running.take() {
-                    if running.stop() {
-                        state.supported = true;
-                    }
+                if let Some(running) = state.running.take()
+                    && running.stop()
+                {
+                    state.supported = true;
                 }
             }
             _ => {}

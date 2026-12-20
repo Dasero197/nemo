@@ -358,18 +358,17 @@ fn validate_v2_pedagogy(item: &DigestItem) -> Result<(), DigestValidationError> 
         ("compact", presentation.compact.as_deref(), 4_000_usize),
         ("detailed", presentation.detailed.as_deref(), MAX_ITEM_CONTENT_CHARS),
     ] {
-        if let Some(value) = value {
-            if value.trim().is_empty()
+        if let Some(value) = value
+            && (value.trim().is_empty()
                 || value.chars().count() > max_chars
                 || value.chars().any(|character| {
                     character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
-            {
-                return Err(DigestValidationError::new(format!(
-                    "représentation {field} vide, trop longue ou contenant des caractères de contrôle pour `{}`",
-                    item.id
-                )));
-            }
+                }))
+        {
+            return Err(DigestValidationError::new(format!(
+                "représentation {field} vide, trop longue ou contenant des caractères de contrôle pour `{}`",
+                item.id
+            )));
         }
     }
     Ok(())

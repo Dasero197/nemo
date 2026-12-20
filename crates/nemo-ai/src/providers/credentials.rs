@@ -198,10 +198,10 @@ pub fn resolve_connection_credential(
     connection: &ProviderConnection,
 ) -> Result<Option<String>, ProviderConfigError> {
     let keyring = read_keyring_account(&connection_account(&connection.id)?);
-    if let Ok(Some(value)) = &keyring {
-        if !value.trim().is_empty() {
-            return Ok(Some(value.clone()));
-        }
+    if let Ok(Some(value)) = &keyring
+        && !value.trim().is_empty()
+    {
+        return Ok(Some(value.clone()));
     }
     let environment = match connection.credential_env.as_deref() {
         Some(variable) => match env::var(variable) {

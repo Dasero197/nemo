@@ -369,18 +369,16 @@ impl PackageReader {
                     done = done.saturating_add(size);
                 }
                 Expected::Blob { sha256, size } => {
-                    if wanted.is_none() {
-                        if let Some(select) = select.as_mut() {
-                            if expected
-                                .values()
-                                .any(|item| matches!(item, Expected::RecordSet { .. }))
-                            {
-                                return Err(PackageError::invalid(
-                                    "les enregistrements doivent précéder les contenus",
-                                ));
-                            }
-                            wanted = Some(select(&manifest, &records)?);
+                    if wanted.is_none()
+                        && let Some(select) = select.as_mut()
+                    {
+                        if expected.values().any(|item| matches!(item, Expected::RecordSet { .. }))
+                        {
+                            return Err(PackageError::invalid(
+                                "les enregistrements doivent précéder les contenus",
+                            ));
                         }
+                        wanted = Some(select(&manifest, &records)?);
                     }
                     let write_to = staging
                         .filter(|_| wanted.as_ref().is_none_or(|wanted| wanted.contains(&sha256)));

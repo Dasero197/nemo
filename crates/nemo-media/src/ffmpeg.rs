@@ -992,10 +992,10 @@ fn run_command_observed(
 
     let status: ExitStatus = loop {
         for line in progress_receiver.try_iter() {
-            if let (Some(duration_ms), Some(callback)) = (progress_duration_ms, progress.as_mut()) {
-                if let Some(percent) = parse_ffmpeg_progress(&line, duration_ms) {
-                    callback(ExecutionProgress::percentage(percent, "Normalisation audio FFmpeg"));
-                }
+            if let (Some(duration_ms), Some(callback)) = (progress_duration_ms, progress.as_mut())
+                && let Some(percent) = parse_ffmpeg_progress(&line, duration_ms)
+            {
+                callback(ExecutionProgress::percentage(percent, "Normalisation audio FFmpeg"));
             }
         }
 
@@ -1013,14 +1013,14 @@ fn run_command_observed(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
-                if let Some(callback) = progress.as_mut() {
-                    if last_heartbeat.elapsed() >= Duration::from_secs(1) {
-                        callback(ExecutionProgress::activity(format!(
-                            "Processus {component} toujours actif · temps écoulé {}",
-                            format_elapsed(started_at.elapsed())
-                        )));
-                        last_heartbeat = Instant::now();
-                    }
+                if let Some(callback) = progress.as_mut()
+                    && last_heartbeat.elapsed() >= Duration::from_secs(1)
+                {
+                    callback(ExecutionProgress::activity(format!(
+                        "Processus {component} toujours actif · temps écoulé {}",
+                        format_elapsed(started_at.elapsed())
+                    )));
+                    last_heartbeat = Instant::now();
                 }
                 thread::sleep(Duration::from_millis(100));
             }
@@ -1052,10 +1052,10 @@ fn run_command_observed(
     let stdout = join_reader(stdout_reader, component, operation)?;
     let stderr = join_reader(stderr_reader, component, operation)?;
     for line in progress_receiver.try_iter() {
-        if let (Some(duration_ms), Some(callback)) = (progress_duration_ms, progress.as_mut()) {
-            if let Some(percent) = parse_ffmpeg_progress(&line, duration_ms) {
-                callback(ExecutionProgress::percentage(percent, "Normalisation audio FFmpeg"));
-            }
+        if let (Some(duration_ms), Some(callback)) = (progress_duration_ms, progress.as_mut())
+            && let Some(percent) = parse_ffmpeg_progress(&line, duration_ms)
+        {
+            callback(ExecutionProgress::percentage(percent, "Normalisation audio FFmpeg"));
         }
     }
     if timed_out {

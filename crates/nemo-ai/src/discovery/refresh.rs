@@ -410,15 +410,15 @@ fn suggestion_reasons(
         Some(model) if model.is_deprecated() => reasons.push(SuggestionReason::CurrentDeprecated),
         Some(_) => {}
     }
-    if let (Some(current), Some(value)) = (baseline_context, candidate.context_tokens) {
-        if value > current {
-            reasons.push(SuggestionReason::LargerContext { current, candidate: value });
-        }
+    if let (Some(current), Some(value)) = (baseline_context, candidate.context_tokens)
+        && value > current
+    {
+        reasons.push(SuggestionReason::LargerContext { current, candidate: value });
     }
-    if let (Some(current), Some(value)) = (baseline_output, candidate.output_tokens) {
-        if value > current {
-            reasons.push(SuggestionReason::LargerOutput { current, candidate: value });
-        }
+    if let (Some(current), Some(value)) = (baseline_output, candidate.output_tokens)
+        && value > current
+    {
+        reasons.push(SuggestionReason::LargerOutput { current, candidate: value });
     }
     let comparable_limits = candidate.context_tokens.is_some() || baseline_context.is_none();
     if comparable_limits

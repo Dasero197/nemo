@@ -80,10 +80,10 @@ impl AiUsageStore {
                 ));
                 // Un autre processus Nemo peut avoir ajouté la colonne entre la
                 // lecture du schéma et cette instruction.
-                if let Err(error) = added {
-                    if !error.to_string().contains("duplicate column name") {
-                        return Err(sql_error(error));
-                    }
+                if let Err(error) = added
+                    && !error.to_string().contains("duplicate column name")
+                {
+                    return Err(sql_error(error));
                 }
             }
         }

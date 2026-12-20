@@ -2527,7 +2527,7 @@ fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>
     assert!(matches!(
         theme(demo_custom.command),
         Some(super::PdfThemeCommand::Demo { name: Some(name), output: Some(output), open: true })
-            if name == "academic" && output == *"preview.pdf"
+            if name == "academic" && output == std::path::Path::new("preview.pdf")
     ));
     // L'ancienne forme reste reconnue, pour nommer la nouvelle.
     let moved = Cli::try_parse_from(["nemo", "pdf", "theme", "init", "academic"])?;
