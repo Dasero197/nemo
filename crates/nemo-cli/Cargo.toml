@@ -28,6 +28,7 @@ nemo-domain = { path = "../nemo-domain" }
 nemo-export = { path = "../nemo-export" }
 nemo-ai.workspace = true
 nemo-onboarding.workspace = true
+nemo-fs.workspace = true
 nemo-web = { path = "../nemo-web" }
 rpassword.workspace = true
 zeroize.workspace = true

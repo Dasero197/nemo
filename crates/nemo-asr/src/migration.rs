@@ -6,7 +6,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -550,7 +550,8 @@ fn reject_symlink_or_non_file_if_present(path: &Path) -> Result<(), AsrMigration
     }
 }
 
-/// Termine un remplacement interrompu entre ses deux renommages (Windows).
+/// Termine un remplacement interrompu entre ses deux renommages par une version
+/// précédente (Windows), qui passait par un fichier `.swap`.
 fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigrationError> {
     let file_name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
         AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.display()))
@@ -639,55 +640,11 @@ fn atomic_replace_defaults(path: &Path, contents: &[u8]) -> Result<(), AsrMigrat
 /// Remplace `path` sans jamais laisser de fichier tronqué : écriture complète
 /// d'un fichier temporaire voisin, puis renommage.
 fn atomic_replace(path: &Path, contents: &[u8]) -> Result<(), AsrMigrationError> {
-    let parent = path.parent().ok_or_else(|| {
-        AsrMigrationError::Invalid(format!("répertoire parent absent : {}", path.display()))
-    })?;
-    let file_name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
-        AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.display()))
-    })?;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|source| {
-            AsrMigrationError::Invalid(format!("horloge système indisponible : {source}"))
-        })?
-        .as_nanos();
-    let temporary =
-        parent.join(format!(".{file_name}.asr-migrate-{}-{nonce}.partial", std::process::id()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| -> Result<(), AsrMigrationError> {
-        let mut file = options.open(&temporary).map_err(|source| io_error(&temporary, source))?;
-        file.write_all(contents).map_err(|source| io_error(&temporary, source))?;
-        file.sync_all().map_err(|source| io_error(&temporary, source))?;
-
-        #[cfg(windows)]
-        {
-            let swap = path.with_file_name(format!(".{file_name}.asr-migrate.swap"));
-            fs::rename(path, &swap).map_err(|source| io_error(path, source))?;
-            if let Err(source) = fs::rename(&temporary, path) {
-                let _restore = fs::rename(&swap, path);
-                return Err(io_error(path, source));
-            }
-            fs::remove_file(&swap).map_err(|source| io_error(&swap, source))?;
-        }
-        #[cfg(not(windows))]
-        {
-            fs::rename(&temporary, path).map_err(|source| io_error(path, source))?;
-        }
-        if let Ok(directory) = File::open(parent) {
-            let _sync_directory = directory.sync_all();
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _remove_temporary = fs::remove_file(&temporary);
-    }
-    result
+    // `rename` remplace aussi un fichier existant sous Windows : plus besoin du
+    // fichier `.swap` des versions précédentes, que `recover_interrupted_replace` sait encore
+    // restaurer après une migration interrompue.
+    nemo_fs::write_atomic(path, contents, nemo_fs::Mode::Private)
+        .map_err(|source| io_error(path, source))
 }
 
 fn truncate_chars(value: &str, maximum: usize) -> String {

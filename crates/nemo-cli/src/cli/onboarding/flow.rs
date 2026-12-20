@@ -16,11 +16,11 @@ pub(crate) fn run_onboarding(
             "l'accueil pose des questions : lance `nemo onboarding` dans un terminal ; sans terminal, `nemo guide` affiche le guide et `nemo setup` accepte ses options"
         );
     }
-    let path = state_path()?;
+    let store = OnboardingStore::open()?;
     let mut state = if args.restart {
         OnboardingState::default()
     } else {
-        match OnboardingState::load(&path) {
+        match store.load() {
             Ok(state) => state.unwrap_or_default(),
             Err(error) => {
                 crate::nemo_eprintln!(
@@ -45,7 +45,7 @@ pub(crate) fn run_onboarding(
     };
     state.status = OnboardingStatus::InProgress;
     state.step = Some(start);
-    state.save(&path)?;
+    store.save(&state)?;
     emit_presentation(false, &overview(start))?;
 
     let mut session =
@@ -61,7 +61,7 @@ pub(crate) fn run_onboarding(
         })?;
         state.downloads = session.downloads.clone();
         state.complete_step(step);
-        state.save(&path)?;
+        store.save(&state)?;
     }
 
     crate::nemo_println!();

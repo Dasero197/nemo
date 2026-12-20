@@ -19,8 +19,8 @@ mod steps;
 pub use final_command::{Shell, quote_argument, render_final_command};
 pub use guide::{GuideBlock, GuidePage, guide_pages};
 pub use state::{
-    FirstRunOffer, LaunchContext, ONBOARDING_STATE_FILE, OnboardingState, OnboardingStatus,
-    StateError, first_run_offer,
+    FirstRunOffer, LaunchContext, MAX_STATE_BYTES, ONBOARDING_STATE_FILE, OnboardingState,
+    OnboardingStatus, StateError, first_run_offer,
 };
 pub use steps::OnboardingStep;
 

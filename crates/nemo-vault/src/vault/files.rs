@@ -3,7 +3,8 @@
 use super::*;
 
 impl Vault {
-    /// Écrit par fichier temporaire puis renommage dans le même dossier.
+    /// Écrit par fichier temporaire puis renommage dans le même dossier
+    /// (`nemo_fs::write_atomic`), avec les droits par défaut du processus.
     pub fn write_atomic(
         &self,
         relative: impl AsRef<Path>,
@@ -15,25 +16,9 @@ impl Vault {
             .parent()
             .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
         fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
-        let temp = parent.join(format!(".nemo-{}.partial", Uuid::now_v7()));
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(|source| io_error(&temp, source))?;
-            file.write_all(contents).map_err(|source| io_error(&temp, source))?;
-            file.sync_all().map_err(|source| io_error(&temp, source))?;
-            fs::rename(&temp, &destination).map_err(|source| io_error(&destination, source))?;
-            if let Ok(directory) = File::open(parent) {
-                let _ = directory.sync_all();
-            }
-            Ok(destination.clone())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        result
+        nemo_fs::write_atomic(&destination, contents, nemo_fs::Mode::Shared)
+            .map_err(|source| io_error(&destination, source))?;
+        Ok(destination)
     }
 
     /// Crée un fichier qui ne doit pas exister (artefact immuable), lisible par

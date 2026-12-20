@@ -1,12 +1,11 @@
 //! Lecture et écriture de la configuration propre aux providers IA.
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{ProviderConfigError, ProviderRegistry};
 

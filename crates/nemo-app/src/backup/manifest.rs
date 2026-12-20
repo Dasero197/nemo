@@ -107,21 +107,8 @@ pub(super) fn write_manifest(
     manifest: &BackupManifest,
 ) -> Result<(), BackupError> {
     let destination = backup_root.join(MANIFEST_FILE);
-    let temporary = backup_root.join(format!(".{MANIFEST_FILE}.partial"));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|source| io_error(&temporary, source))?;
-        serde_json::to_writer_pretty(&mut file, manifest)?;
-        file.write_all(b"\n").map_err(|source| io_error(&temporary, source))?;
-        file.sync_all().map_err(|source| io_error(&temporary, source))?;
-        fs::rename(&temporary, &destination).map_err(|source| io_error(&destination, source))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    let mut bytes = serde_json::to_vec_pretty(manifest)?;
+    bytes.push(b'\n');
+    nemo_fs::write_atomic(&destination, &bytes, nemo_fs::Mode::Shared)
+        .map_err(|source| io_error(&destination, source))
 }

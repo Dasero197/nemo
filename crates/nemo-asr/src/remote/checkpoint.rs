@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::Path,
 };
 
@@ -94,28 +94,12 @@ pub(super) fn save_piece(
     let bytes = serde_json::to_vec(&checkpoint).map_err(|error| {
         remote_error("checkpoint", format!("sérialisation d'un morceau : {error}"))
     })?;
-    let temporary = path.with_extension("json.tmp");
-    // Un reliquat (ou un lien posé là) est retiré : le temporaire est toujours
-    // un fichier neuf, synchronisé avant de remplacer le checkpoint.
-    match fs::remove_file(&temporary) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(remote_error(
-                "checkpoint",
-                format!("nettoyage d'un morceau temporaire : {error}"),
-            ));
-        }
-    }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
-        .and_then(|()| fs::rename(&temporary, path))
-        .map_err(|error| {
-            remote_error("checkpoint", format!("enregistrement d'un morceau : {error}"))
-        })
+    nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private).map_err(|error| {
+        remote_error("checkpoint", format!("enregistrement d'un morceau : {error}"))
+    })?;
+    // Temporaire à nom fixe des versions précédentes.
+    let _legacy = fs::remove_file(path.with_extension("json.tmp"));
+    Ok(())
 }
 
 /// Un morceau avec du texte mais sans mot horodaté ne peut pas être recalé.

@@ -9,6 +9,9 @@ use super::*;
 mod first_run;
 mod flow;
 mod guide;
+mod store;
+
+use store::OnboardingStore;
 
 pub(crate) use first_run::offer_onboarding;
 pub(crate) use flow::run_onboarding;
@@ -17,7 +20,3 @@ pub(crate) use guide::run_guide;
 /// Variable qui désactive la proposition de l'accueil (scripts, commandes lancées
 /// par l'accueil lui-même).
 pub(crate) const NO_ONBOARDING_ENV: &str = "NEMO_NO_ONBOARDING";
-
-fn state_path() -> Result<PathBuf> {
-    Ok(nemo_config::user_config_directory()?.join(nemo_onboarding::ONBOARDING_STATE_FILE))
-}

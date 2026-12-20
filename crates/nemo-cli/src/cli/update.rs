@@ -392,18 +392,13 @@ fn write_cache(
 ) -> Result<()> {
     let parent = path.parent().context("répertoire du cache des mises à jour absent")?;
     fs::create_dir_all(parent).context("création du répertoire du cache des mises à jour")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)
-        .context("création du fichier temporaire du cache des mises à jour")?;
-    serde_json::to_writer(
-        &mut temporary,
-        &UpdateCache { checked_at, latest_version: latest_version.map(str::to_owned) },
-    )
+    let bytes = serde_json::to_vec(&UpdateCache {
+        checked_at,
+        latest_version: latest_version.map(str::to_owned),
+    })
     .context("écriture du cache des mises à jour")?;
-    temporary
-        .persist(path)
-        .map_err(|error| error.error)
-        .context("publication du cache des mises à jour")?;
-    Ok(())
+    nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private)
+        .context("publication du cache des mises à jour")
 }
 
 fn parse_version_tag(tag: &str) -> Result<Version> {

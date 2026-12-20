@@ -27,42 +27,13 @@ impl NemoApp {
                 parent.display()
             ))
         })?;
-        let temporary = parent.join(format!(".nemo-digest-{}.partial", Uuid::now_v7()));
-        let result = (|| -> Result<(), AppError> {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&temporary).map_err(|error| {
-                CoreError::Persistence(format!(
-                    "création du fichier temporaire {} : {error}",
-                    temporary.display()
-                ))
-            })?;
-            file.write_all(contents).and_then(|()| file.sync_all()).map_err(|error| {
-                CoreError::Persistence(format!(
-                    "écriture de l'artefact digest {} : {error}",
-                    relative.display()
-                ))
-            })?;
-            fs::rename(&temporary, &destination).map_err(|error| {
-                CoreError::Persistence(format!(
-                    "remplacement atomique de l'artefact digest {} : {error}",
-                    relative.display()
-                ))
-            })?;
-            if let Ok(directory) = File::open(parent) {
-                let _ = directory.sync_all();
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        nemo_fs::write_atomic(&destination, contents, nemo_fs::Mode::Private).map_err(|error| {
+            CoreError::Persistence(format!(
+                "remplacement atomique de l'artefact digest {} : {error}",
+                relative.display()
+            ))
+        })?;
+        Ok(())
     }
 
     pub(super) fn write_new_digest_artifact(

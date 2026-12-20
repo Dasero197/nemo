@@ -12,8 +12,7 @@
 //! même temps. Le système libère ce verrou si le processus meurt.
 
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -393,33 +392,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AiStorageError> {
         return Err(AiStorageError::Conflict("chemin d'opération IA invalide".to_owned()));
     };
     ensure_directory(directory)?;
-    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact");
-    let temporary = directory.join(format!(".{file_name}.{}.tmp", Uuid::now_v7()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)?;
-        sync_directory(directory)
-    })();
-    if let Err(error) = result {
-        let _remove_temporary = fs::remove_file(&temporary);
-        return Err(persistence("écriture atomique d'une opération IA", &error));
-    }
-    Ok(())
-}
-
-/// Rend le renommage durable sur Unix. Windows n'ouvre pas un dossier avec
-/// `File::open` (accès refusé) et journalise lui-même le renommage sur NTFS.
-#[cfg(unix)]
-fn sync_directory(directory: &Path) -> std::io::Result<()> {
-    fs::File::open(directory)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_directory: &Path) -> std::io::Result<()> {
-    Ok(())
+    nemo_fs::write_atomic(path, bytes, nemo_fs::Mode::Private)
+        .map_err(|error| persistence("écriture atomique d'une opération IA", &error))
 }
 
 fn persistence(context: &str, error: &std::io::Error) -> AiStorageError {

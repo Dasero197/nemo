@@ -201,17 +201,10 @@ pub(super) fn write_json_atomically_with_limit(
     max_bytes: u64,
 ) -> Result<()> {
     ensure_json_document_size(value, max_bytes)?;
-    let parent = path.parent().context("document JSON sans dossier parent")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)
-        .with_context(|| format!("création d'un fichier temporaire dans {}", parent.display()))?;
-    serde_json::to_writer_pretty(temporary.as_file_mut(), value)?;
-    temporary.as_file_mut().write_all(b"\n")?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist(path)
-        .map_err(|error| error.error)
-        .with_context(|| format!("remplacement atomique du document {}", path.display()))?;
-    Ok(())
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private)
+        .with_context(|| format!("remplacement atomique du document {}", path.display()))
 }
 
 #[cfg(test)]

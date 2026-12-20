@@ -201,49 +201,26 @@ impl AiCheckpointStore {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CHECKPOINT_BYTES {
             return Err(AiStorageError::Conflict("checkpoint IA trop volumineux".to_owned()));
         }
-        // Écriture complète dans un temporaire, puis publication : un arrêt en
-        // cours d'écriture ne laisse jamais un checkpoint partiel au nom final.
-        let temporary = parent.join(format!(".{}.tmp", Uuid::now_v7()));
-        let written = (|| {
-            use std::io::Write;
-            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()
-        })();
-        if let Err(error) = written {
-            let _removed = fs::remove_file(&temporary);
-            return Err(persist_error("écriture du checkpoint", error));
-        }
         let existing = match fs::read(&path) {
             Ok(existing) => Some(existing),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                let _removed = fs::remove_file(&temporary);
-                return Err(persist_error("lecture du checkpoint existant", error));
-            }
+            Err(error) => return Err(persist_error("lecture du checkpoint existant", error)),
         };
         match existing {
-            Some(existing) if existing == bytes => {
-                let _removed = fs::remove_file(&temporary);
-                return Ok(());
-            }
+            Some(existing) if existing == bytes => return Ok(()),
             // Un checkpoint valide et différent reste immuable ; un fichier
             // illisible (écriture interrompue d'une ancienne version) est remplacé.
             Some(existing) if serde_json::from_slice::<AiCheckpoint>(&existing).is_ok() => {
-                let _removed = fs::remove_file(&temporary);
                 return Err(AiStorageError::Conflict(
                     "un checkpoint immuable existe déjà avec un contenu différent".to_owned(),
                 ));
             }
             _ => {}
         }
-        if let Err(error) = fs::rename(&temporary, &path) {
-            let _removed = fs::remove_file(&temporary);
-            return Err(persist_error("publication du checkpoint", error));
-        }
-        if let Ok(handle) = fs::File::open(parent) {
-            let _synced = handle.sync_all();
-        }
+        // Un arrêt en cours d'écriture ne laisse jamais un checkpoint partiel au
+        // nom final.
+        nemo_fs::write_atomic(&path, &bytes, nemo_fs::Mode::Private)
+            .map_err(|error| persist_error("publication du checkpoint", error))?;
         Ok(())
     }
 

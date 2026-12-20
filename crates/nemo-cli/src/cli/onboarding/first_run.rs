@@ -1,9 +1,7 @@
 //! Proposition de l'accueil avant une commande, tant qu'il n'a jamais été lancé.
 use super::*;
 
-use nemo_onboarding::{
-    FirstRunOffer, LaunchContext, OnboardingState, OnboardingStep, first_run_offer,
-};
+use nemo_onboarding::{FirstRunOffer, LaunchContext, OnboardingStep, first_run_offer};
 
 /// Propose l'accueil si `nemo_onboarding::first_run_offer` le demande ; retourne
 /// `true` quand l'accueil a été suivi : la commande d'origine n'est alors pas lancée.
@@ -19,8 +17,8 @@ pub(crate) fn offer_onboarding(
     if !terminal || automated {
         return Ok(false);
     }
-    let path = state_path()?;
-    let state = match OnboardingState::load(&path) {
+    let store = OnboardingStore::open()?;
+    let state = match store.load() {
         Ok(state) => state,
         Err(error) => {
             crate::nemo_eprintln!(
@@ -101,12 +99,12 @@ pub(crate) fn offer_onboarding(
         }
         1 => {
             state.postpone(Utc::now());
-            state.save(&path)?;
+            store.save(&state)?;
             Ok(false)
         }
         _ => {
             state.dismiss();
-            state.save(&path)?;
+            store.save(&state)?;
             let mut note = PresentationModel::new();
             note.add_paragraph(
                 "C'est noté. L'accueil reste disponible avec `nemo onboarding`, le guide avec `nemo guide`.",

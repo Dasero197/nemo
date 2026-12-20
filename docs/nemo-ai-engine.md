@@ -40,7 +40,7 @@ nemo-cli ──▶ nemo-app ─────────────────�
               ─ assemblage final (finalize)            ─ checkpoints, reprise, usage, événements
 ```
 
-`nemo-ai` ne dépend que des primitives `nemo-config`, `nemo-redact` et `nemo-vault`. Il ne connaît ni les
+`nemo-ai` ne dépend que des primitives `nemo-config`, `nemo-fs`, `nemo-redact` et `nemo-vault`. Il ne connaît ni les
 cours, ni les digests, ni les questions. `scripts/check-nemo-ai-architecture.sh`
 le vérifie à chaque `verify.sh`.
 

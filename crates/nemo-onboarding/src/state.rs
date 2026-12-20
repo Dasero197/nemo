@@ -1,12 +1,6 @@
 //! État de l'accueil, gardé dans la configuration utilisateur, et règle de
 //! proposition au premier lancement.
 
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-};
-
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -17,14 +11,12 @@ use crate::OnboardingStep;
 pub const ONBOARDING_STATE_FILE: &str = "onboarding.toml";
 const SCHEMA_VERSION: u32 = 1;
 /// Taille maximale lue : le fichier ne contient que quelques lignes.
-const MAX_STATE_BYTES: u64 = 64 * 1024;
+pub const MAX_STATE_BYTES: u64 = 64 * 1024;
 /// « Plus tard » : l'accueil est reproposé le lendemain.
 const POSTPONE_HOURS: i64 = 24;
 
 #[derive(Debug, Error)]
 pub enum StateError {
-    #[error("lecture de l'état de l'accueil : {0}")]
-    Io(#[from] io::Error),
     #[error("état de l'accueil illisible : {0}")]
     Invalid(String),
 }
@@ -75,42 +67,24 @@ impl Default for OnboardingState {
 }
 
 impl OnboardingState {
-    /// Lit l'état ; `None` si l'accueil n'a jamais été proposé.
-    pub fn load(path: &Path) -> Result<Option<Self>, StateError> {
-        let metadata = match fs::metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        if metadata.len() > MAX_STATE_BYTES {
-            return Err(StateError::Invalid("fichier trop volumineux".to_owned()));
-        }
-        let text = fs::read_to_string(path)?;
+    /// Lit le contenu de `onboarding.toml`. La lecture du fichier, bornée à
+    /// [`MAX_STATE_BYTES`], appartient à l'appelant : cette crate n'accède jamais
+    /// au disque.
+    pub fn parse(text: &str) -> Result<Self, StateError> {
         let state: Self =
-            toml::from_str(&text).map_err(|error| StateError::Invalid(error.to_string()))?;
+            toml::from_str(text).map_err(|error| StateError::Invalid(error.to_string()))?;
         if state.schema_version != SCHEMA_VERSION {
             return Err(StateError::Invalid(format!(
                 "version {} inconnue (attendue : {SCHEMA_VERSION})",
                 state.schema_version
             )));
         }
-        Ok(Some(state))
+        Ok(state)
     }
 
-    /// Écrit l'état d'un bloc : un fichier temporaire, puis un renommage.
-    pub fn save(&self, path: &Path) -> Result<(), StateError> {
-        let text = toml::to_string(self).map_err(|error| StateError::Invalid(error.to_string()))?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let temporary = path.with_extension("toml.tmp");
-        {
-            let mut file = fs::File::create(&temporary)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-        }
-        fs::rename(&temporary, path)?;
-        Ok(())
+    /// Contenu de `onboarding.toml` pour cet état.
+    pub fn to_toml(&self) -> Result<String, StateError> {
+        toml::to_string(self).map_err(|error| StateError::Invalid(error.to_string()))
     }
 
     /// Note qu'une étape est terminée : la reprise commencera à la suivante.

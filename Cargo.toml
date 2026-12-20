@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/nemo-config",
   "crates/nemo-deps",
+  "crates/nemo-fs",
   "crates/nemo-domain",
   "crates/nemo-quiz",
   "crates/nemo-web",
@@ -38,6 +39,7 @@ nemo-config = { path = "crates/nemo-config" }
 nemo-ai = { path = "crates/nemo-ai" }
 nemo-onboarding = { path = "crates/nemo-onboarding" }
 nemo-deps = { path = "crates/nemo-deps" }
+nemo-fs = { path = "crates/nemo-fs" }
 nemo-search = { path = "crates/nemo-search" }
 nemo-shutdown = { path = "crates/nemo-shutdown" }
 nemo-notify = { path = "crates/nemo-notify" }

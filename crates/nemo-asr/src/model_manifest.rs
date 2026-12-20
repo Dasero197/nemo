@@ -1,10 +1,6 @@
 //! Manifeste d'un snapshot de modèle : métadonnées Hugging Face, empreintes et reçu.
 
-use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    path::Path,
-};
+use std::{fs, path::Path};
 
 use nemo_core::{CoreResult, ModelArtifactFormat};
 use nemo_deps::{RetryPolicy, integrity::Digest as ResourceDigest, transfer::HttpClient};
@@ -210,30 +206,17 @@ pub(crate) fn verify_file(path: &Path, expected: &ManifestFile) -> CoreResult<()
 
 pub(crate) fn write_receipt(directory: &Path, receipt: &ManifestReceipt) -> CoreResult<()> {
     let path = directory.join(RECEIPT_NAME);
-    if path_exists_no_follow(&path)? {
-        remove_regular_file(&path)?;
-    }
-    let temporary = directory.join(format!("{RECEIPT_NAME}.tmp"));
-    if path_exists_no_follow(&temporary)? {
-        remove_regular_file(&temporary)?;
-    }
     let bytes = serde_json::to_vec_pretty(receipt)
         .map_err(|error| model_error(format!("sérialisation du reçu de modèle : {error}")))?;
-    let mut receipt_options = OpenOptions::new();
-    receipt_options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        receipt_options.mode(0o600);
-    }
-    let mut file = receipt_options
-        .open(&temporary)
-        .map_err(|error| model_error(format!("création du reçu de modèle : {error}")))?;
-    file.write_all(&bytes)
-        .map_err(|error| model_error(format!("écriture du reçu de modèle : {error}")))?;
-    file.sync_all()
-        .map_err(|error| model_error(format!("synchronisation du reçu de modèle : {error}")))?;
-    fs::rename(&temporary, &path)
+    // Le reçu précédent reste en place jusqu'au renommage : un arrêt pendant
+    // l'écriture ne laisse jamais un modèle vérifié sans reçu.
+    nemo_fs::write_atomic(&path, &bytes, nemo_fs::Mode::Private)
         .map_err(|error| model_error(format!("publication du reçu de modèle : {error}")))?;
+    // Temporaire à nom fixe des versions précédentes, laissé par une écriture
+    // interrompue.
+    let legacy_temporary = directory.join(format!("{RECEIPT_NAME}.tmp"));
+    if path_exists_no_follow(&legacy_temporary)? {
+        remove_regular_file(&legacy_temporary)?;
+    }
     Ok(())
 }

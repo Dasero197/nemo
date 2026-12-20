@@ -4,7 +4,6 @@
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -534,24 +533,11 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>> {
 }
 
 fn write_json_synced(path: &Path, value: &impl Serialize) -> Result<()> {
-    let parent = path.parent().unwrap_or(path);
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
-        DepsError::io(format!("fichier temporaire dans {}", parent.display()), &error)
-    })?;
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| {
         DepsError::new(ErrorKind::Io, format!("sérialisation de {} : {error}", path.display()))
     })?;
-    temporary
-        .write_all(&bytes)
-        .map_err(|error| DepsError::io(format!("écriture de {}", path.display()), &error))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| DepsError::io(format!("synchronisation de {}", path.display()), &error))?;
-    temporary.persist(path).map_err(|error| {
-        DepsError::io(format!("publication de {}", path.display()), &error.error)
-    })?;
-    Ok(())
+    nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private)
+        .map_err(|error| DepsError::io(format!("publication de {}", path.display()), &error))
 }
 
 #[cfg(test)]

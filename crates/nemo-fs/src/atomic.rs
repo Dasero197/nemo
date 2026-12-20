@@ -1,0 +1,137 @@
+//! Écriture atomique d'un petit fichier.
+
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use uuid::Uuid;
+
+/// Droits du fichier publié.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Lisible par son seul propriétaire (0600 sous Unix) : configuration,
+    /// registres, état. Le défaut pour tout fichier de l'utilisateur.
+    Private,
+    /// Droits par défaut du processus (umask) : fichiers destinés à être lus par
+    /// d'autres programmes.
+    Shared,
+}
+
+/// Remplace `path` par `contents`, entièrement ou pas du tout.
+///
+/// Le fichier temporaire porte un nom unique (`.{nom}.{pid}.{uuid}.partial`) :
+/// deux écrivains concurrents ne se mélangent jamais, le dernier renommage gagne.
+/// Il est créé sans jamais suivre un lien, écrit, synchronisé puis renommé ;
+/// le dossier est ensuite synchronisé quand le système le permet. En cas d'échec,
+/// le fichier temporaire est supprimé et la destination reste intacte.
+///
+/// Le dossier parent doit exister : le créer, et décider s'il est de confiance,
+/// appartient à l'appelant.
+pub fn write_atomic(path: &Path, contents: &[u8], mode: Mode) -> io::Result<()> {
+    refuse_irregular_destination(path)?;
+    let parent = parent_of(path);
+    let temporary = temporary_path(path)?;
+    let result = write_and_publish(&temporary, path, contents, mode);
+    if result.is_err() {
+        // Le temporaire peut ne pas exister (échec de création) : rien à signaler.
+        let _ignored = fs::remove_file(&temporary);
+        return result;
+    }
+    sync_directory(parent);
+    Ok(())
+}
+
+fn write_and_publish(
+    temporary: &Path,
+    destination: &Path,
+    contents: &[u8],
+    mode: Mode,
+) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if mode == Mode::Private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = options.open(temporary)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    drop(file);
+    // Une destination devenue symbolique entre la vérification et le renommage
+    // est remplacée par le fichier, jamais suivie : `rename` agit sur le lien.
+    rename_replacing(temporary, destination)
+}
+
+/// Sous Windows, un antivirus, l'indexeur ou un second écrivain qui remplace le
+/// même fichier le tiennent ouvert un instant : le remplacement est alors refusé
+/// (accès refusé). Quelques nouvelles tentatives brèves suffisent.
+#[cfg(windows)]
+fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    const ATTEMPTS: u32 = 50;
+    let mut attempt = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && attempt < ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+/// Refuse d'écraser autre chose qu'un fichier régulier : un lien symbolique
+/// redirigerait l'écriture, un dossier serait une erreur de chemin.
+fn refuse_irregular_destination(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refus de remplacer {} : ce n'est pas un fichier régulier", path.display()),
+            ))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn parent_of(path: &Path) -> &Path {
+    path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
+fn temporary_path(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("chemin sans nom de fichier : {}", path.display()),
+        )
+    })?;
+    let name = name.to_string_lossy();
+    Ok(parent_of(path).join(format!(
+        ".{name}.{}.{}.partial",
+        std::process::id(),
+        Uuid::now_v7().simple()
+    )))
+}
+
+/// Rend durable l'entrée renommée. Certains systèmes de fichiers (et Windows)
+/// refusent d'ouvrir ou de synchroniser un dossier : l'écriture reste valide.
+fn sync_directory(directory: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = fs::File::open(directory) {
+        let _best_effort = handle.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = directory;
+}

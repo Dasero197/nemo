@@ -69,32 +69,8 @@ pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<
     if serialized.len() as u64 > MAX_PROVIDER_CONFIG_BYTES {
         bail!("le fichier defaults dépasse {MAX_PROVIDER_CONFIG_BYTES} octets");
     }
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let temporary = parent.join(format!(".defaults-{}-{nonce}.partial", std::process::id()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| -> Result<()> {
-        let mut file = options.open(&temporary).with_context(|| {
-            format!("création des defaults temporaires {}", temporary.display())
-        })?;
-        file.write_all(serialized.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)
-            .with_context(|| format!("publication des defaults {}", path.display()))?;
-        if let Ok(directory) = fs::File::open(parent) {
-            let _ = directory.sync_all();
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _remove_temporary = fs::remove_file(&temporary);
-    }
-    result
+    nemo_fs::write_atomic(path, serialized.as_bytes(), nemo_fs::Mode::Private)
+        .with_context(|| format!("publication des defaults {}", path.display()))
 }
 
 /// Migre une seule fois les anciens choix de profil par fonctionnalité vers les

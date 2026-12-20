@@ -163,7 +163,7 @@ commande.
 2. **Les cas d'usage de `nemo-app` consomment des ports (traits) déclarés dans `nemo-core`**, jamais des adaptateurs.
 3. **Les adaptateurs** (store, media, asr, docs…) **implémentent les ports** de `nemo-core`.
 4. **Le CLI** (`nemo-cli`) **ne contient pas de logique métier** — il délègue à `nemo-app`.
-5. **Toute IA passe par `nemo-ai`** : ce crate autonome ne dépend, côté Nemo, que des primitives `nemo-config`, `nemo-redact` et `nemo-vault`. Hors de `nemo-ai`, le code de production n'appelle jamais `.generate_structured(` ni `AiOperationStore` ; il exécute une stratégie via `AiRoute::execute`. `scripts/check-nemo-ai-architecture.sh` (tâche `ai-architecture` de `verify.sh`) le vérifie.
+5. **Toute IA passe par `nemo-ai`** : ce crate autonome ne dépend, côté Nemo, que des primitives `nemo-config`, `nemo-fs`, `nemo-redact` et `nemo-vault`. Hors de `nemo-ai`, le code de production n'appelle jamais `.generate_structured(` ni `AiOperationStore` ; il exécute une stratégie via `AiRoute::execute`. `scripts/check-nemo-ai-architecture.sh` (tâche `ai-architecture` de `verify.sh`) le vérifie.
 6. **Aucune dépendance vers un niveau supérieur** : primitives, modèle métier, ports et moteurs, adaptateurs d'entrée (voir `docs/architecture.md`). Une primitive ne dépend que de primitives. `scripts/check-crate-levels.sh` (tâche `contracts` de `verify.sh`) le vérifie ; une nouvelle crate doit y être rangée.
 
 ---

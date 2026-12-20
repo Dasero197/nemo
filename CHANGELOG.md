@@ -175,6 +175,11 @@
   (`scripts/verify.sh advisories`). Les seules exceptions, chrono et
   chrono-tz (non maintenues, sans vulnérabilité connue), sont justifiées dans
   `deny.toml` ; leur remplacement par jiff fera l'objet de sa propre branche.
+- Nouvelle crate primitive `nemo-fs` : écriture atomique (fichier temporaire
+  unique, synchronisation sur disque, droits `0600` pour les fichiers privés,
+  refus des liens symboliques), lecture bornée et verrou de fichier. Les
+  écritures de configuration et d'état y passent une à une ;
+  `scripts/verify.sh contracts` refuse tout nouveau renommage écrit à la main.
 
 ### Corrigé
 

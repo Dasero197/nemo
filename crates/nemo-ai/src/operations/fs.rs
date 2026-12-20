@@ -203,30 +203,12 @@ impl AiOperationStore {
                 ))
             })?;
         }
-        let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact.bin");
-        let temporary_path = path.with_file_name(format!(".{file_name}.{}.tmp", Uuid::now_v7()));
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file =
-                fs::OpenOptions::new().write(true).create_new(true).open(&temporary_path)?;
-            std::io::Write::write_all(&mut file, bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temporary_path, path)?;
-            if let Some(parent) = path.parent()
-                && let Ok(directory) = fs::File::open(parent)
-            {
-                directory.sync_all()?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = write_result {
-            let _remove_temporary = fs::remove_file(&temporary_path);
-            return Err(AiStorageError::Persistence(format!(
+        nemo_fs::write_atomic(path, bytes, nemo_fs::Mode::Private).map_err(|error| {
+            AiStorageError::Persistence(format!(
                 "écriture atomique opération IA {}: {error}",
                 path.display()
-            )));
-        }
-        Ok(())
+            ))
+        })
     }
 
     pub(super) fn write_bytes_immutable(

@@ -10,6 +10,7 @@ rust-version.workspace = true
 nemo-ai.workspace = true
 nemo-config.workspace = true
 nemo-deps.workspace = true
+nemo-fs.workspace = true
 nemo-shutdown.workspace = true
 fs2.workspace = true
 nemo-core = { path = "../nemo-core" }

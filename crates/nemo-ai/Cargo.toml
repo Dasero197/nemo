@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 nemo-redact.workspace = true
 nemo-config.workspace = true
+nemo-fs.workspace = true
 nemo-vault = { path = "../nemo-vault" }
 chrono.workspace = true
 chrono-tz.workspace = true

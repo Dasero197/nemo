@@ -59,16 +59,11 @@ fn steps_follow_the_guide_then_setup_then_downloads() {
 
 #[test]
 fn the_state_survives_a_round_trip_and_resumes_at_the_next_step() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("nemo").join(crate::ONBOARDING_STATE_FILE);
-    assert_eq!(OnboardingState::load(&path)?, None);
-
     let mut state = OnboardingState::default();
     state.complete_step(OnboardingStep::Ai);
     state.downloads = downloads();
-    state.save(&path)?;
 
-    let loaded = OnboardingState::load(&path)?.ok_or("état absent")?;
+    let loaded = OnboardingState::parse(&state.to_toml()?)?;
     assert_eq!(loaded, state);
     assert_eq!(loaded.status, OnboardingStatus::InProgress);
     assert_eq!(loaded.step, Some(OnboardingStep::Transcription));
@@ -84,14 +79,12 @@ fn the_state_survives_a_round_trip_and_resumes_at_the_next_step() -> TestResult 
 }
 
 #[test]
-fn an_unknown_state_file_is_rejected() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join(crate::ONBOARDING_STATE_FILE);
-    std::fs::write(&path, "schema_version = 1\nstatus = \"completed\"\nsurprise = 1\n")?;
-    assert!(OnboardingState::load(&path).is_err());
-    std::fs::write(&path, "schema_version = 9\n")?;
-    assert!(OnboardingState::load(&path).is_err());
-    Ok(())
+fn an_unknown_state_file_is_rejected() {
+    assert!(
+        OnboardingState::parse("schema_version = 1\nstatus = \"completed\"\nsurprise = 1\n")
+            .is_err()
+    );
+    assert!(OnboardingState::parse("schema_version = 9\n").is_err());
 }
 
 #[test]

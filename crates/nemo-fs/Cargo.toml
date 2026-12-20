@@ -1,0 +1,17 @@
+[package]
+name = "nemo-fs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Primitives de fichiers : écriture atomique, lecture bornée et verrou consultatif."
+
+[dependencies]
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

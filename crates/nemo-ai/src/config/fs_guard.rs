@@ -200,9 +200,3 @@ pub(super) fn read_optional_regular_file(
         ProviderConfigError::Invalid(format!("{label} n'est pas un fichier UTF-8 valide : {error}"))
     })
 }
-
-pub(super) fn temporary_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.{}.partial", std::process::id(), Uuid::now_v7()));
-    path.with_file_name(name)
-}

@@ -1,6 +1,6 @@
 //! Magasin atomique du fichier de configuration : lecture, migration et écriture.
 use super::{
-    fs_guard::{config_parent, ensure_directory_chain, read_optional_regular_file, temporary_path},
+    fs_guard::{config_parent, ensure_directory_chain, read_optional_regular_file},
     migration::{
         extract_legacy_output_tokens, restore_legacy_output_tokens, strip_retired_profile_fields,
     },
@@ -141,50 +141,15 @@ impl AiConfigStore {
             )));
         }
 
-        let temporary = temporary_path(&self.path);
-        let mut owns_temporary = false;
-        let write_result = (|| -> Result<(), ProviderConfigError> {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&temporary).map_err(|error| {
-                ProviderConfigError::Invalid(format!(
-                    "création temporaire de la configuration IA : {error}"
-                ))
-            })?;
-            owns_temporary = true;
-            file.write_all(serialized.as_bytes()).map_err(|error| {
-                ProviderConfigError::Invalid(format!("écriture de la configuration IA : {error}"))
-            })?;
-            file.sync_all().map_err(|error| {
-                ProviderConfigError::Invalid(format!(
-                    "synchronisation de la configuration IA : {error}"
-                ))
-            })?;
-            fs::rename(&temporary, &self.path).map_err(|error| {
+        // Fichier temporaire unique en 0600, synchronisé, publié par renommage ;
+        // un lien symbolique posé entre-temps à la place du fichier est refusé.
+        nemo_fs::write_atomic(&self.path, serialized.as_bytes(), nemo_fs::Mode::Private).map_err(
+            |error| {
                 ProviderConfigError::Invalid(format!(
                     "publication de la configuration IA : {error}"
                 ))
-            })?;
-
-            // Le fichier temporaire est synchronisé avant publication. Tenter aussi
-            // de synchroniser le répertoire sur Unix pour renforcer la durabilité de
-            // l'entrée publiée ; certains systèmes de fichiers ne le prennent pas
-            // en charge, donc l'échec de cette synchronisation reste best-effort.
-            #[cfg(unix)]
-            if let Ok(directory) = File::open(parent) {
-                let _sync_directory = directory.sync_all();
-            }
-            Ok(())
-        })();
-        if write_result.is_err() && owns_temporary {
-            let _remove_temporary = fs::remove_file(&temporary);
-        }
-        write_result
+            },
+        )
     }
 }
 

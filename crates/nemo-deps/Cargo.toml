@@ -12,6 +12,7 @@ description = "Résolution, téléchargement vérifié et installation des resso
 test-support = []
 
 [dependencies]
+nemo-fs.workspace = true
 flate2.workspace = true
 fs2.workspace = true
 hex.workspace = true

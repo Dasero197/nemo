@@ -11,6 +11,7 @@ aho-corasick.workspace = true
 nemo-ai.workspace = true
 nemo-config.workspace = true
 nemo-deps.workspace = true
+nemo-fs.workspace = true
 nemo-package.workspace = true
 nemo-search.workspace = true
 nemo-shutdown.workspace = true
