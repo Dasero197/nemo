@@ -25,6 +25,7 @@ pub(crate) fn save_provider_registry(
 mod connections;
 mod credentials;
 mod limits;
+mod models;
 mod profile;
 mod runtime;
 mod summary;
@@ -32,6 +33,7 @@ mod summary;
 pub(crate) use connections::*;
 pub(crate) use credentials::*;
 pub(crate) use limits::*;
+pub(crate) use models::*;
 pub(crate) use profile::*;
 pub(crate) use runtime::*;
 pub(crate) use summary::*;

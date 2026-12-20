@@ -1184,6 +1184,9 @@ Commands:
   inspect                 Inspecte le contrat de capacités complet d'un profil
   add                     Ajoute ou met à jour un profil fournisseur
   remove                  Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés
+  models                  Liste les modèles visibles avec une clé et ce que le fournisseur en publie (contexte, sortie, capacités), sans rien générer ni consommer de quota
+  test                    Vérifie qu'un modèle répond comme Nemo l'attend, par une requête minimale ; le coût est annoncé avant tout envoi (--yes l'accepte sans question)
+  connections             Connexions partagées : une adresse et une clé communes à plusieurs profils
   defaults                Consulte et choisit le profil par défaut de chaque capacité
   set-capabilities        Remplace les capacités déclarées d'un profil
   set-fallbacks           Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne
@@ -1224,16 +1227,18 @@ Arguments:
 ```text
 Ajoute ou met à jour un profil fournisseur
 
-Usage: nemo config providers add [OPTIONS] --kind <KIND> --model <MODEL> <ID>
+Usage: nemo config providers add [OPTIONS] --model <MODEL> <ID>
 
 Arguments:
   <ID>  Identifiant local stable (par exemple openai-main ou ollama-local)
 
 Options:
       --kind <KIND>
-          Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
+          Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp ; facultatif avec --connection, qui le fixe
       --model <MODEL>
           Identifiant exact du modèle sur le fournisseur choisi
+      --connection <CONNECTION>
+          Connexion partagée dont le profil reprend l'adresse et la clé (voir `nemo config providers connections`)
       --base-url <BASE_URL>
           URL racine facultative ; utile pour les API compatibles OpenAI et les serveurs locaux
       --allow-insecure-http
@@ -1263,6 +1268,146 @@ Usage: nemo config providers remove [OPTIONS] <ID>
 
 Arguments:
   <ID>  Identifiant du profil fournisseur
+```
+
+## `nemo config providers models`
+
+```text
+Liste les modèles visibles avec une clé et ce que le fournisseur en publie (contexte, sortie, capacités), sans rien générer ni consommer de quota
+
+Usage: nemo config providers models [OPTIONS]
+
+Options:
+      --connection <CONNECTION>    Connexion partagée dont l'adresse et la clé sont utilisées
+      --profile <PROFILE>          Profil dont l'adresse et la clé sont utilisées
+      --kind <KIND>                Type de fournisseur, sans rien enregistrer : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
+      --base-url <BASE_URL>        URL racine, avec --kind ; sinon l'URL du type
+      --allow-insecure-http        Autorise HTTP non chiffré pour cet endpoint distant de confiance, avec --kind [alias: --force-http]
+      --api-key-env <API_KEY_ENV>  Variable d'environnement contenant la clé API, avec --kind
+      --capability <CAPABILITY>    Ne garde que les modèles qui peuvent remplir cette capacité (annoncée ou à vérifier) : text_generation, decision, transcription ou embeddings
+      --search <SEARCH>            Ne garde que les modèles dont l'identifiant contient ce texte (casse ignorée)
+```
+
+## `nemo config providers test`
+
+```text
+Vérifie qu'un modèle répond comme Nemo l'attend, par une requête minimale ; le coût est annoncé avant tout envoi (--yes l'accepte sans question)
+
+Usage: nemo config providers test [OPTIONS] [ID]
+
+Arguments:
+  [ID]  Profil à tester : son modèle, son adresse, sa clé et ses capacités
+
+Options:
+      --connection <CONNECTION>    Connexion partagée dont l'adresse et la clé sont utilisées
+      --profile <PROFILE>          Profil dont l'adresse et la clé sont utilisées
+      --kind <KIND>                Type de fournisseur, sans rien enregistrer : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
+      --base-url <BASE_URL>        URL racine, avec --kind ; sinon l'URL du type
+      --allow-insecure-http        Autorise HTTP non chiffré pour cet endpoint distant de confiance, avec --kind [alias: --force-http]
+      --api-key-env <API_KEY_ENV>  Variable d'environnement contenant la clé API, avec --kind
+      --model <MODELS>             Modèle à tester ; option répétable. Obligatoire avec --connection ou --kind
+      --capability <CAPABILITIES>  Capacité à tester ; option répétable. Par défaut, celles du profil, sinon text_generation (le même test vaut pour decision)
+```
+
+## `nemo config providers connections`
+
+```text
+Connexions partagées : une adresse et une clé communes à plusieurs profils
+
+Usage: nemo config providers connections [OPTIONS] <COMMAND>
+
+Commands:
+  list               Liste les connexions, l'état de leur clé et les profils qui les utilisent
+  add                Ajoute ou met à jour une connexion ; ses profils reprennent sa nouvelle adresse
+  remove             Supprime une connexion qu'aucun profil n'utilise, avec sa clé du trousseau
+  set-credential     Enregistre la clé de la connexion dans le trousseau, par saisie masquée
+  remove-credential  Supprime la clé de la connexion du trousseau
+  attach             Rattache des profils à la connexion : ils utilisent son adresse et sa clé
+  detach             Détache des profils de leur connexion ; chacun reprend une clé propre
+```
+
+## `nemo config providers connections list`
+
+```text
+Liste les connexions, l'état de leur clé et les profils qui les utilisent
+
+Usage: nemo config providers connections list [OPTIONS]
+```
+
+## `nemo config providers connections add`
+
+```text
+Ajoute ou met à jour une connexion ; ses profils reprennent sa nouvelle adresse
+
+Usage: nemo config providers connections add [OPTIONS] --kind <KIND> <ID>
+
+Arguments:
+  <ID>  Identifiant local stable (par exemple google ou ollama-local)
+
+Options:
+      --kind <KIND>                Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
+      --base-url <BASE_URL>        URL racine ; obligatoire pour openai-compatible, sinon l'URL du type
+      --allow-insecure-http        Autorise HTTP non chiffré pour cet endpoint distant de confiance [alias: --force-http]
+      --api-key-env <API_KEY_ENV>  Nom de variable d'environnement contenant la clé API, jamais la clé elle-même
+```
+
+## `nemo config providers connections remove`
+
+```text
+Supprime une connexion qu'aucun profil n'utilise, avec sa clé du trousseau
+
+Usage: nemo config providers connections remove [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant de la connexion
+```
+
+## `nemo config providers connections set-credential`
+
+```text
+Enregistre la clé de la connexion dans le trousseau, par saisie masquée
+
+Usage: nemo config providers connections set-credential [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant de la connexion
+
+Options:
+      --from-profile <FROM_PROFILE>  Reprend la clé déjà enregistrée pour ce profil, sans la ressaisir
+```
+
+## `nemo config providers connections remove-credential`
+
+```text
+Supprime la clé de la connexion du trousseau
+
+Usage: nemo config providers connections remove-credential [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant de la connexion
+```
+
+## `nemo config providers connections attach`
+
+```text
+Rattache des profils à la connexion : ils utilisent son adresse et sa clé
+
+Usage: nemo config providers connections attach [OPTIONS] <ID> <PROFILES>...
+
+Arguments:
+  <ID>           Identifiant de la connexion
+  <PROFILES>...  Profils à rattacher, du même type que la connexion
+```
+
+## `nemo config providers connections detach`
+
+```text
+Détache des profils de leur connexion ; chacun reprend une clé propre
+
+Usage: nemo config providers connections detach [OPTIONS] <PROFILES>...
+
+Arguments:
+  <PROFILES>...  Profils à détacher
 ```
 
 ## `nemo config providers defaults`

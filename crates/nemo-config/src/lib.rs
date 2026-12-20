@@ -23,8 +23,9 @@ pub use model::{
     PdfElementDefaults, PdfPageDefaults, PdfThemeDefaults, PdfTypographyDefaults,
     ProcessingDefaults, ProviderBaseUrlsDefaults, ProviderDigestBudgetDefaults,
     ProviderGenerationDefaults, ProviderModelContractDefaults, ProviderOutputEstimationDefaults,
-    ProviderRequestAccountingDefaults, ProviderRuntimeDefaults, ProviderTokenBudgetDefaults,
-    ProviderTokenizerDefaults, QuizDefaults, RetryDefaults, TranscriptionDefaults, WebQuizDefaults,
+    ProviderPages, ProviderPagesDefaults, ProviderRequestAccountingDefaults,
+    ProviderRuntimeDefaults, ProviderTokenBudgetDefaults, ProviderTokenizerDefaults, QuizDefaults,
+    RetryDefaults, TranscriptionDefaults, WebQuizDefaults,
 };
 pub use paths::{
     user_cache_directory, user_config_directory, user_data_directory, user_resources_directory,

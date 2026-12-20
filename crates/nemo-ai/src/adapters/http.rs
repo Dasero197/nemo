@@ -8,7 +8,7 @@ use reqwest::{blocking::Response, header::HeaderValue};
 
 use crate::LlmError;
 
-pub(super) fn parse_retry_after(value: &HeaderValue) -> Option<Duration> {
+pub(crate) fn parse_retry_after(value: &HeaderValue) -> Option<Duration> {
     let value = value.to_str().ok()?.trim();
     if let Ok(seconds) = value.parse::<u64>() {
         return (seconds <= 86_400).then(|| Duration::from_secs(seconds));
@@ -133,7 +133,7 @@ fn parse_duration_seconds(value: &str) -> Option<Duration> {
         .then(|| Duration::from_secs_f64(seconds))
 }
 
-pub(super) fn http_provider_status_message(status: u16) -> String {
+pub(crate) fn http_provider_status_message(status: u16) -> String {
     match status {
         400 => "requête fournisseur invalide".to_owned(),
         401 => "authentification fournisseur refusée".to_owned(),
@@ -152,7 +152,7 @@ pub(super) fn http_provider_status_message(status: u16) -> String {
     }
 }
 
-pub(super) fn checked_header_value(value: &str) -> Result<HeaderValue, LlmError> {
+pub(crate) fn checked_header_value(value: &str) -> Result<HeaderValue, LlmError> {
     let mut header = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| {
         LlmError::InvalidRequest(
             "identifiant fournisseur incompatible avec un en-tête HTTP".to_owned(),
@@ -162,7 +162,7 @@ pub(super) fn checked_header_value(value: &str) -> Result<HeaderValue, LlmError>
     Ok(header)
 }
 
-pub(super) fn map_transport_error(error: reqwest::Error) -> LlmError {
+pub(crate) fn map_transport_error(error: reqwest::Error) -> LlmError {
     if error.is_timeout() {
         LlmError::Timeout
     } else {
@@ -175,14 +175,14 @@ pub(super) fn map_transport_error(error: reqwest::Error) -> LlmError {
 
 /// Lit au plus `limit` octets d'un corps d'erreur, sans échouer s'il est plus
 /// long ni s'il n'est pas UTF-8 : seuls des signaux structurés en sont extraits.
-pub(super) fn read_error_prefix(response: Response, limit: u64) -> String {
+pub(crate) fn read_error_prefix(response: Response, limit: u64) -> String {
     let mut bytes = Vec::new();
     // Une lecture interrompue laisse le préfixe déjà reçu, toujours exploitable.
     let _read = response.take(limit).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-pub(super) fn read_limited(response: Response, limit: u64) -> Result<String, LlmError> {
+pub(crate) fn read_limited(response: Response, limit: u64) -> Result<String, LlmError> {
     let mut bytes = Vec::new();
     response
         .take(limit.saturating_add(1))

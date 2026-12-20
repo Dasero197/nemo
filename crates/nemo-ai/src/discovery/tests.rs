@@ -1,0 +1,572 @@
+use std::error::Error;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use reqwest::header::{HeaderMap, HeaderValue};
+use serde_json::json;
+
+use super::listing::{
+    enrich_from_llama_props, enrich_from_ollama_show, parse_anthropic_page, parse_gemini_page,
+    parse_ollama_tags, parse_openai_list,
+};
+use super::probe::{api_key_rejected, classify, embedding_dimensions, silent_wav};
+use super::rate_limits::{gemini_quota_violations, limits_from_violations};
+use super::*;
+use crate::adapters::RawExchange;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+fn exchange(status: u16, body: &str, headers: &[(&'static str, &'static str)]) -> RawExchange {
+    let mut map = HeaderMap::new();
+    for (name, value) in headers {
+        map.insert(*name, HeaderValue::from_static(value));
+    }
+    RawExchange { status, headers: map, body: body.to_owned() }
+}
+
+fn available(_: &str) -> ProbeOutcome {
+    ProbeOutcome::Available { embedding_dimensions: None }
+}
+
+#[test]
+fn gemini_listing_reads_limits_methods_and_next_page() {
+    let page = parse_gemini_page(&json!({
+        "models": [
+            {
+                "name": "models/gemini-2.5-flash",
+                "displayName": "Gemini 2.5 Flash",
+                "inputTokenLimit": 1_048_576,
+                "outputTokenLimit": 65_536,
+                "supportedGenerationMethods": ["generateContent", "countTokens"],
+                "thinking": true
+            },
+            {
+                "name": "models/gemini-embedding-001",
+                "inputTokenLimit": 2_048,
+                "supportedGenerationMethods": ["embedContent"]
+            },
+            { "name": "" }
+        ],
+        "nextPageToken": "page-2"
+    }));
+    assert_eq!(page.next.as_deref(), Some("page-2"));
+    assert_eq!(page.models.len(), 2);
+    let flash = &page.models[0];
+    assert_eq!(flash.id, "gemini-2.5-flash");
+    assert_eq!(flash.context_tokens, Some(1_048_576));
+    assert_eq!(flash.output_tokens, Some(65_536));
+    assert_eq!(flash.thinking, Some(true));
+    assert_eq!(flash.evidence(AiCapability::TextGeneration), Evidence::Stated);
+    assert_eq!(flash.evidence(AiCapability::Decision), Evidence::Stated);
+    assert_eq!(flash.evidence(AiCapability::Embeddings), Evidence::Denied);
+    assert_eq!(flash.evidence(AiCapability::Transcription), Evidence::Unknown);
+    let embedding = &page.models[1];
+    assert_eq!(embedding.evidence(AiCapability::Embeddings), Evidence::Stated);
+    assert_eq!(embedding.evidence(AiCapability::TextGeneration), Evidence::Denied);
+    assert_eq!(embedding.evidence(AiCapability::Transcription), Evidence::Denied);
+}
+
+#[test]
+fn anthropic_listing_reads_capabilities_lifecycle_and_cursor() {
+    let page = parse_anthropic_page(&json!({
+        "data": [{
+            "id": "claude-sonnet-4-5",
+            "display_name": "Claude Sonnet 4.5",
+            "created_at": "2025-09-29T00:00:00Z",
+            "max_input_tokens": 200_000,
+            "max_tokens": 64_000,
+            "capabilities": {
+                "thinking": { "supported": true },
+                "structured_outputs": { "supported": false },
+                "image_input": { "supported": true }
+            },
+            "lifecycle": "deprecated"
+        }],
+        "has_more": true,
+        "last_id": "claude-sonnet-4-5"
+    }));
+    assert_eq!(page.next.as_deref(), Some("claude-sonnet-4-5"));
+    let model = &page.models[0];
+    assert_eq!(model.created_at, Some(1_759_104_000));
+    assert_eq!(model.context_tokens, Some(200_000));
+    assert_eq!(model.output_tokens, Some(64_000));
+    assert_eq!(model.thinking, Some(true));
+    assert_eq!(model.structured_output, Some(false));
+    assert_eq!(model.input_modalities, ["text", "image"]);
+    assert!(model.is_deprecated());
+    assert_eq!(model.evidence(AiCapability::TextGeneration), Evidence::Stated);
+    assert_eq!(model.evidence(AiCapability::Embeddings), Evidence::Denied);
+    assert_eq!(model.evidence(AiCapability::Transcription), Evidence::Denied);
+}
+
+#[test]
+fn official_openai_listing_leaves_unknown_what_it_does_not_publish() -> TestResult {
+    let models = parse_openai_list(
+        ProviderKind::OpenAi,
+        &json!({ "object": "list", "data": [
+            { "id": "gpt-5-mini", "object": "model", "created": 1_754_000_000, "owned_by": "openai" }
+        ] }),
+    )?;
+    let model = &models[0];
+    assert_eq!(model.created_at, Some(1_754_000_000));
+    assert_eq!(model.context_tokens, None);
+    assert_eq!(model.evidence(AiCapability::TextGeneration), Evidence::Unknown);
+    assert_eq!(model.evidence(AiCapability::Embeddings), Evidence::Unknown);
+    assert_eq!(model.evidence(AiCapability::Transcription), Evidence::Denied);
+    assert!(parse_openai_list(ProviderKind::OpenAi, &json!({ "models": [] })).is_err());
+    Ok(())
+}
+
+#[test]
+fn compatible_listing_reads_the_fields_services_commonly_add() -> TestResult {
+    let models = parse_openai_list(
+        ProviderKind::OpenAiCompatible,
+        &json!({ "data": [
+            {
+                "id": "vendor/free-model:free",
+                "name": "Free model",
+                "context_length": 131_072,
+                "top_provider": { "max_completion_tokens": 8_192 },
+                "architecture": { "input_modalities": ["text", "image"], "output_modalities": ["text"] },
+                "supported_parameters": ["temperature", "response_format"],
+                "pricing": { "prompt": "0", "completion": "0" },
+                "expiration_date": "2027-01-31"
+            },
+            { "id": "mistral-small", "max_context_length": 32_768,
+              "capabilities": { "completion_chat": true, "vision": false } },
+            { "id": "served-by-vllm", "max_model_len": 16_384 },
+            { "id": "groq-model", "context_window": 8_192 },
+            { "id": "text-embedder", "type": "embedding" },
+            { "id": "paid", "pricing": { "prompt": "0.000001", "completion": "0.000002" } },
+            { "id": "router", "pricing": { "prompt": "-1", "completion": "-1" } }
+        ] }),
+    )?;
+    let free = &models[0];
+    assert_eq!(free.display_name.as_deref(), Some("Free model"));
+    assert_eq!(free.context_tokens, Some(131_072));
+    assert_eq!(free.output_tokens, Some(8_192));
+    assert_eq!(free.input_modalities, ["text", "image"]);
+    assert_eq!(free.structured_output, Some(true));
+    assert_eq!(free.free, Some(true));
+    assert!(free.is_deprecated());
+    assert_eq!(free.evidence(AiCapability::TextGeneration), Evidence::Stated);
+    let mistral = &models[1];
+    assert_eq!(mistral.context_tokens, Some(32_768));
+    assert_eq!(mistral.input_modalities, ["text"]);
+    assert_eq!(mistral.evidence(AiCapability::Decision), Evidence::Stated);
+    assert_eq!(models[2].context_tokens, Some(16_384));
+    assert_eq!(models[3].context_tokens, Some(8_192));
+    assert_eq!(models[4].evidence(AiCapability::Embeddings), Evidence::Stated);
+    assert_eq!(models[4].evidence(AiCapability::TextGeneration), Evidence::Denied);
+    assert_eq!(models[5].free, Some(false));
+    assert_eq!(models[6].free, None);
+    Ok(())
+}
+
+#[test]
+fn ollama_details_give_capabilities_and_architecture_context() -> TestResult {
+    let names = parse_ollama_tags(&json!({ "models": [
+        { "name": "qwen3:8b" }, { "model": "nomic-embed-text:latest" }
+    ] }))?;
+    assert_eq!(names, ["qwen3:8b", "nomic-embed-text:latest"]);
+    let mut model = DiscoveredModel::new("qwen3:8b", ProviderKind::Ollama);
+    enrich_from_ollama_show(
+        &mut model,
+        &json!({
+            "capabilities": ["completion", "tools", "thinking"],
+            "model_info": { "general.architecture": "qwen3", "qwen3.context_length": 40_960 }
+        }),
+    );
+    assert_eq!(model.context_tokens, Some(40_960));
+    assert_eq!(model.thinking, Some(true));
+    assert_eq!(model.evidence(AiCapability::TextGeneration), Evidence::Stated);
+    assert_eq!(model.evidence(AiCapability::Embeddings), Evidence::Denied);
+    let mut embedder = DiscoveredModel::new("nomic-embed-text:latest", ProviderKind::Ollama);
+    enrich_from_ollama_show(&mut embedder, &json!({ "capabilities": ["embedding"] }));
+    assert_eq!(embedder.evidence(AiCapability::Embeddings), Evidence::Stated);
+    assert_eq!(embedder.evidence(AiCapability::TextGeneration), Evidence::Denied);
+    Ok(())
+}
+
+#[test]
+fn llama_server_props_give_the_served_window_and_modalities() -> TestResult {
+    let mut models = parse_openai_list(
+        ProviderKind::LlamaCpp,
+        &json!({ "data": [{ "id": "model.gguf", "meta": { "n_ctx_train": 131_072 } }] }),
+    )?;
+    assert_eq!(models[0].context_tokens, Some(131_072));
+    enrich_from_llama_props(
+        &mut models[0],
+        &json!({
+            "default_generation_settings": { "n_ctx": 8_192 },
+            "modalities": { "vision": true, "audio": false }
+        }),
+    );
+    assert_eq!(models[0].context_tokens, Some(8_192));
+    assert_eq!(models[0].input_modalities, ["text", "image"]);
+    Ok(())
+}
+
+#[test]
+fn support_describes_cost_pages_and_probeable_capabilities() {
+    let gemini = DiscoverySupport::for_kind(ProviderKind::Gemini);
+    assert_eq!(gemini.probe_cost, ProbeCost::DailyQuota);
+    assert!(gemini.can_probe(AiCapability::Transcription));
+    assert!(gemini.api_keys_page.as_deref().is_some_and(|page| page.starts_with("https://")));
+    let anthropic = DiscoverySupport::for_kind(ProviderKind::Anthropic);
+    assert!(!anthropic.can_probe(AiCapability::Embeddings));
+    assert!(!anthropic.can_probe(AiCapability::Transcription));
+    assert_eq!(anthropic.rate_limits, RateLimitReporting::HeadersPerMinute);
+    let ollama = DiscoverySupport::for_kind(ProviderKind::Ollama);
+    assert_eq!(ollama.probe_cost, ProbeCost::LocalCompute);
+    assert_eq!(ollama.api_keys_page, None);
+    assert!(ollama.can_probe(AiCapability::Embeddings));
+}
+
+#[test]
+fn gemini_quota_refusals_tell_exhausted_from_not_in_plan() {
+    let exhausted = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[
+        {"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[
+            {"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests",
+             "quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"250"}]},
+        {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"37s"}]}}"#;
+    let (outcome, limits) =
+        classify(ProviderKind::Gemini, &exchange(429, exhausted, &[]), Box::new(available));
+    assert_eq!(
+        outcome,
+        ProbeOutcome::QuotaExhausted {
+            limit: Some(250),
+            window: Some(QuotaWindow::Day),
+            retry_after_seconds: Some(37)
+        }
+    );
+    assert_eq!(limits.requests_per_day, Some(250));
+    assert_eq!(limits.free_tier, Some(true));
+
+    let not_in_plan = r#"{"error":{"code":429,"details":[{"violations":[
+        {"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier","quotaValue":"0"}]}]}}"#;
+    let (outcome, _) =
+        classify(ProviderKind::Gemini, &exchange(429, not_in_plan, &[]), Box::new(available));
+    assert_eq!(outcome, ProbeOutcome::NotInPlan);
+
+    let tokens = gemini_quota_violations(
+        r#"{"error":{"details":[{"violations":[
+            {"quotaId":"GenerateContentInputTokensPerModelPerMinute-FreeTier","quotaValue":"250000"}]}]}}"#,
+    );
+    assert_eq!(limits_from_violations(&tokens).input_tokens_per_minute, Some(250_000));
+}
+
+#[test]
+fn probe_classification_reads_headers_and_structured_identifiers_only() {
+    let (outcome, limits) = classify(
+        ProviderKind::Anthropic,
+        &exchange(
+            200,
+            "{}",
+            &[
+                ("anthropic-ratelimit-requests-limit", "50"),
+                ("anthropic-ratelimit-input-tokens-limit", "30000"),
+            ],
+        ),
+        Box::new(available),
+    );
+    assert!(outcome.is_available());
+    assert_eq!(limits.requests_per_minute, Some(50));
+    assert_eq!(limits.input_tokens_per_minute, Some(30_000));
+
+    let (_, compatible) = classify(
+        ProviderKind::OpenAiCompatible,
+        &exchange(200, "{}", &[("x-ratelimit-limit-requests", "14400")]),
+        Box::new(available),
+    );
+    assert_eq!(compatible.unqualified_requests_limit, Some(14_400));
+    assert_eq!(compatible.requests_per_minute, None);
+
+    let (outcome, _) = classify(
+        ProviderKind::OpenAi,
+        &exchange(429, r#"{"error":{"message":"secret text","code":"insufficient_quota"}}"#, &[]),
+        Box::new(available),
+    );
+    assert_eq!(outcome, ProbeOutcome::NotInPlan);
+
+    let (outcome, _) = classify(
+        ProviderKind::OpenAi,
+        &exchange(400, r#"{"error":{"message":"sk-leaked","type":"invalid_request_error"}}"#, &[]),
+        Box::new(available),
+    );
+    assert_eq!(
+        outcome,
+        ProbeOutcome::Rejected { http_status: 400, code: Some("invalid_request_error".to_owned()) }
+    );
+    assert!(!format!("{outcome:?}").contains("sk-leaked"));
+
+    let invalid_key = r#"{"error":{"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#;
+    assert!(api_key_rejected(invalid_key));
+    let (outcome, _) =
+        classify(ProviderKind::Gemini, &exchange(400, invalid_key, &[]), Box::new(available));
+    assert_eq!(outcome, ProbeOutcome::Unauthorized { http_status: 400 });
+
+    let (outcome, _) =
+        classify(ProviderKind::Gemini, &exchange(404, "{}", &[]), Box::new(available));
+    assert!(outcome.denies_model());
+    let (outcome, _) =
+        classify(ProviderKind::Anthropic, &exchange(529, "{}", &[]), Box::new(available));
+    assert!(matches!(outcome, ProbeOutcome::Unavailable { http_status: Some(529), .. }));
+}
+
+#[test]
+fn embedding_bodies_of_every_protocol_give_their_dimensions() {
+    assert_eq!(embedding_dimensions(r#"{"embedding":{"values":[0.1,0.2,0.3]}}"#), Some(3));
+    assert_eq!(embedding_dimensions(r#"{"data":[{"embedding":[0.1,0.2]}]}"#), Some(2));
+    assert_eq!(embedding_dimensions(r#"{"embeddings":[[0.1]]}"#), Some(1));
+    assert_eq!(embedding_dimensions(r#"{"embeddings":[[]]}"#), None);
+    assert_eq!(embedding_dimensions("not json"), None);
+}
+
+#[test]
+fn the_probe_audio_is_one_second_of_valid_silent_wav() {
+    let wav = silent_wav();
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(&wav[8..16], b"WAVEfmt ");
+    assert_eq!(wav.len(), 44 + 32_000);
+    assert!(wav[44..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn a_target_never_shows_its_key_and_requires_one_when_the_protocol_does() -> TestResult {
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Gemini,
+        None,
+        false,
+        Some("AIza-secret-value".to_owned()),
+    )?;
+    assert!(!format!("{target:?}").contains("secret"));
+    assert!(target.base_url().starts_with("https://"));
+    assert!(matches!(
+        DiscoveryTarget::with_credential(ProviderKind::Anthropic, None, false, None),
+        Err(DiscoveryError::MissingCredential(_))
+    ));
+    assert!(DiscoveryTarget::with_credential(ProviderKind::Ollama, None, true, None).is_ok());
+    Ok(())
+}
+
+#[test]
+fn an_unsupported_capability_is_reported_without_any_request() -> TestResult {
+    // Adresse injoignable : un sondage qui enverrait une requête échouerait autrement.
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Anthropic,
+        None,
+        false,
+        Some("key".to_owned()),
+    )?;
+    let report = ProviderDiscovery::new(target)?.probe("claude-x", AiCapability::Embeddings);
+    assert_eq!(report.outcome, ProbeOutcome::Unsupported);
+    Ok(())
+}
+
+struct Route {
+    path_prefix: &'static str,
+    status: &'static str,
+    body: String,
+}
+
+struct TestServer {
+    base_url: String,
+    requests: Receiver<String>,
+    handle: JoinHandle<()>,
+}
+
+/// Serveur local qui répond aux requêtes dans l'ordre, une route par requête.
+fn spawn_server(routes: Vec<Route>) -> Result<TestServer, Box<dyn Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let (sender, requests) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        for route in routes {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let request = read_request(&mut stream);
+            let (status, body) = if request
+                .split_whitespace()
+                .nth(1)
+                .is_some_and(|path| path.starts_with(route.path_prefix))
+            {
+                (route.status, route.body)
+            } else {
+                ("404 Not Found", "{}".to_owned())
+            };
+            let _ = sender.send(request);
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    Ok(TestServer { base_url: format!("http://{address}"), requests, handle })
+}
+
+fn read_request(stream: &mut TcpStream) -> String {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                bytes.extend_from_slice(&buffer[..read]);
+                let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") else {
+                    continue;
+                };
+                let length = String::from_utf8_lossy(&bytes[..end])
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or_default();
+                if bytes.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn finish(server: TestServer) -> Result<Vec<String>, Box<dyn Error>> {
+    server.handle.join().map_err(|_| "serveur de test interrompu")?;
+    Ok(server.requests.try_iter().collect())
+}
+
+#[test]
+fn gemini_listing_follows_pages_and_sends_the_key_in_a_header() -> TestResult {
+    let server = spawn_server(vec![
+        Route {
+            path_prefix: "/models?pageSize=1000",
+            status: "200 OK",
+            body: json!({ "models": [{ "name": "models/b" }], "nextPageToken": "t/2=" })
+                .to_string(),
+        },
+        Route {
+            path_prefix: "/models?pageSize=1000&pageToken=t%2F2%3D",
+            status: "200 OK",
+            body: json!({ "models": [{ "name": "models/a" }] }).to_string(),
+        },
+    ])?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Gemini,
+        Some(server.base_url.clone()),
+        true,
+        Some("gemini-key".to_owned()),
+    )?;
+    let listing = ProviderDiscovery::new(target)?.list_models()?;
+    let ids: Vec<&str> = listing.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    let requests = finish(server)?;
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request.contains("x-goog-api-key: gemini-key")));
+    assert!(requests.iter().all(|request| !request.contains("key=")));
+    Ok(())
+}
+
+#[test]
+fn a_refused_key_is_reported_without_the_response_body() -> TestResult {
+    let server = spawn_server(vec![Route {
+        path_prefix: "/v1/models",
+        status: "401 Unauthorized",
+        body: json!({ "error": { "message": "invalid x-api-key sk-ant-secret" } }).to_string(),
+    }])?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Anthropic,
+        Some(server.base_url.clone()),
+        true,
+        Some("sk-ant-secret".to_owned()),
+    )?;
+    let error = ProviderDiscovery::new(target)?.list_models().err();
+    finish(server)?;
+    assert_eq!(error, Some(DiscoveryError::Unauthorized(401)));
+    assert!(!error.map(|error| error.to_string()).unwrap_or_default().contains("secret"));
+    Ok(())
+}
+
+#[test]
+fn ollama_listing_details_each_local_model() -> TestResult {
+    let server = spawn_server(vec![
+        Route {
+            path_prefix: "/api/tags",
+            status: "200 OK",
+            body: json!({ "models": [{ "name": "qwen3:8b" }] }).to_string(),
+        },
+        Route {
+            path_prefix: "/api/show",
+            status: "200 OK",
+            body: json!({
+                "capabilities": ["completion"],
+                "model_info": { "general.architecture": "qwen3", "qwen3.context_length": 40_960 }
+            })
+            .to_string(),
+        },
+    ])?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Ollama,
+        Some(server.base_url.clone()),
+        true,
+        None,
+    )?;
+    let listing = ProviderDiscovery::new(target)?.list_models()?;
+    let requests = finish(server)?;
+    assert_eq!(listing.models[0].context_tokens, Some(40_960));
+    assert!(requests[1].contains("\"model\":\"qwen3:8b\""));
+    Ok(())
+}
+
+#[test]
+fn a_generation_probe_sends_the_production_request_and_checks_the_json() -> TestResult {
+    let server = spawn_server(vec![Route {
+        path_prefix: "/chat/completions",
+        status: "200 OK",
+        body: json!({
+            "choices": [{ "message": { "content": "{\"ok\": true}" }, "finish_reason": "stop" }],
+            "usage": { "prompt_tokens": 20, "completion_tokens": 5 }
+        })
+        .to_string(),
+    }])?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::OpenAiCompatible,
+        Some(server.base_url.clone()),
+        true,
+        Some("compatible-key".to_owned()),
+    )?;
+    let report = ProviderDiscovery::new(target)?.probe("small-model", AiCapability::Decision);
+    let requests = finish(server)?;
+    assert_eq!(report.outcome, ProbeOutcome::Available { embedding_dimensions: None });
+    assert_eq!(report.capability, AiCapability::Decision);
+    assert!(requests[0].contains("authorization: Bearer compatible-key"));
+    assert!(requests[0].contains("\"model\":\"small-model\""));
+    Ok(())
+}
+
+#[test]
+fn an_embedding_probe_reports_the_vector_size() -> TestResult {
+    let server = spawn_server(vec![Route {
+        path_prefix: "/api/embed",
+        status: "200 OK",
+        body: json!({ "embeddings": [[0.1, 0.2, 0.3, 0.4]] }).to_string(),
+    }])?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Ollama,
+        Some(server.base_url.clone()),
+        true,
+        None,
+    )?;
+    let report =
+        ProviderDiscovery::new(target)?.probe("nomic-embed-text", AiCapability::Embeddings);
+    finish(server)?;
+    assert_eq!(report.outcome, ProbeOutcome::Available { embedding_dimensions: Some(4) });
+    Ok(())
+}

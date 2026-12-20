@@ -436,6 +436,66 @@
             "tokens_per_byte_numerator",
             "tokens_per_byte_denominator"
           ]
+        },
+        "provider_pages": {
+          "type": "object",
+          "description": "Pages console des fournisseurs : création de clé API et consultation des quotas, citées par l'onboarding et la découverte des modèles.",
+          "properties": {
+            "gemini": {
+              "type": "object",
+              "properties": {
+                "api_keys": {
+                  "type": "string"
+                },
+                "rate_limits": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "api_keys",
+                "rate_limits"
+              ]
+            },
+            "anthropic": {
+              "type": "object",
+              "properties": {
+                "api_keys": {
+                  "type": "string"
+                },
+                "rate_limits": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "api_keys",
+                "rate_limits"
+              ]
+            },
+            "openai": {
+              "type": "object",
+              "properties": {
+                "api_keys": {
+                  "type": "string"
+                },
+                "rate_limits": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "api_keys",
+                "rate_limits"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "gemini",
+            "anthropic",
+            "openai"
+          ]
         }
       },
       "additionalProperties": false,

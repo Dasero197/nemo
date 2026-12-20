@@ -123,6 +123,9 @@ pub struct ProcessingDefaults {
 pub struct AiDefaults {
     pub generation: ProviderGenerationDefaults,
     pub base_urls: ProviderBaseUrlsDefaults,
+    /// Pages console où l'utilisateur crée une clé et consulte ses quotas.
+    #[serde(default)]
+    pub provider_pages: ProviderPagesDefaults,
     pub runtime: ProviderRuntimeDefaults,
     pub tokenizer: ProviderTokenizerDefaults,
     pub request_accounting: ProviderRequestAccountingDefaults,
@@ -144,6 +147,7 @@ impl Default for AiDefaults {
                 ollama: "http://127.0.0.1:11434".to_owned(),
                 llama_cpp: "http://127.0.0.1:8080".to_owned(),
             },
+            provider_pages: ProviderPagesDefaults::default(),
             runtime: ProviderRuntimeDefaults {
                 max_requests_per_minute: None,
                 max_tokens_per_minute: None,
@@ -230,6 +234,49 @@ pub struct LlmDefaults {
 pub struct ProviderGenerationDefaults {
     pub timeout_seconds: u64,
     pub temperature: f32,
+}
+
+/// Pages console d'un fournisseur, citées telles quelles à l'utilisateur.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderPages {
+    /// Création et gestion des clés API.
+    pub api_keys: String,
+    /// Consultation des quotas (RPM, TPM, RPD) du compte.
+    pub rate_limits: String,
+}
+
+/// Pages console des fournisseurs qui en publient. Les services compatibles OpenAI
+/// et les serveurs locaux n'en ont pas de commune.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderPagesDefaults {
+    pub gemini: ProviderPages,
+    pub anthropic: ProviderPages,
+    pub openai: ProviderPages,
+}
+
+impl Default for ProviderPagesDefaults {
+    fn default() -> Self {
+        let pages = |api_keys: &str, rate_limits: &str| ProviderPages {
+            api_keys: api_keys.to_owned(),
+            rate_limits: rate_limits.to_owned(),
+        };
+        Self {
+            gemini: pages(
+                "https://aistudio.google.com/apikey",
+                "https://aistudio.google.com/usage?tab=rate-limit",
+            ),
+            anthropic: pages(
+                "https://platform.claude.com/settings/keys",
+                "https://platform.claude.com/usage/limits",
+            ),
+            openai: pages(
+                "https://platform.openai.com/api-keys",
+                "https://platform.openai.com/settings/organization/limits",
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

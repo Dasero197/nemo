@@ -3,6 +3,15 @@
 ## [Unreleased]
 ### Ajouté
 
+- `nemo config providers models` liste les modèles visibles avec une clé et ce
+  que le fournisseur en publie : fenêtre, sortie maximale, capacités (oui, non,
+  ou ? quand il ne dit rien), gratuité, arrêt annoncé. Une stratégie par type de
+  fournisseur (Gemini, Anthropic, OpenAI, compatibles OpenAI, Ollama, llama.cpp),
+  sans catalogue de modèles dans Nemo. `nemo config providers test` vérifie un
+  modèle par une requête minimale (génération JSON, embeddings, transcription),
+  annonce son coût avant tout envoi et affiche les quotas que le fournisseur
+  publie. Les deux commandes visent une connexion, un profil ou un type, et
+  n'enregistrent rien.
 - Connexions fournisseurs partagées (`nemo config providers connections`) : une
   connexion porte le type, l'adresse et la clé d'un compte ; les profils qui s'y
   rattachent (`providers add --connection`, `connections attach`) lisent sa clé,
