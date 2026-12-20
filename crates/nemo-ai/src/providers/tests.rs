@@ -2,7 +2,9 @@
 
 use std::str::FromStr;
 
-use super::credentials::{credential_inspection_from_sources, resolve_credential_sources};
+use super::credentials::{
+    credential_inspection_from_sources, profile_keyring_account, resolve_credential_sources,
+};
 use super::*;
 use crate::AiCapability;
 
@@ -70,7 +72,7 @@ fn legacy_single_default_becomes_the_text_generation_capability_default()
     let mut registry: ProviderRegistry = serde_json::from_str(raw)?;
     assert!(registry.validate().is_err(), "un registre non migré ne doit pas valider");
     registry.migrate_legacy_schema()?;
-    assert_eq!(registry.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
+    assert_eq!(registry.schema_version, ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION);
     assert!(registry.legacy_default_provider.is_none());
     assert_eq!(
         registry.default_for(AiCapability::TextGeneration).map(|profile| profile.id.as_str()),
@@ -129,7 +131,7 @@ fn schema_v2_registry_migrates_to_v3_with_the_historical_protocol_default()
     }"#;
     let mut registry: ProviderRegistry = serde_json::from_str(raw)?;
     registry.migrate_legacy_schema()?;
-    assert_eq!(registry.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
+    assert_eq!(registry.schema_version, ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION);
     let provider = registry.get("openai-main").ok_or("profile migrated but not found")?;
     assert_eq!(provider.structured_output_mode, ProviderStructuredOutputMode::ProtocolDefault,);
     assert_eq!(
@@ -280,6 +282,7 @@ fn capability_defaults_are_independent_and_resolution_is_deterministic()
     let mut registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
         legacy_default_provider: None,
+        connections: Vec::new(),
         default_providers: Default::default(),
         providers: vec![text, decision],
     };
@@ -302,6 +305,7 @@ fn explicit_and_unique_profile_resolution_respect_the_requested_capability()
     let registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
         legacy_default_provider: None,
+        connections: Vec::new(),
         default_providers: Default::default(),
         providers: vec![text, decision],
     };
@@ -328,6 +332,7 @@ fn resolution_rejects_a_programmatically_invalid_capability_default() {
     let registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
         legacy_default_provider: None,
+        connections: Vec::new(),
         default_providers: [(AiCapability::TextGeneration, "decision-main".to_owned())]
             .into_iter()
             .collect(),
@@ -351,6 +356,7 @@ fn capability_fallback_chain_skips_profiles_without_the_requested_capability()
     let registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
         legacy_default_provider: None,
+        connections: Vec::new(),
         default_providers: Default::default(),
         providers: vec![primary, decision_fallback, text_fallback],
     };
@@ -376,6 +382,7 @@ fn fallback_validation_rejects_missing_profiles_and_cycles() {
     let mut registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
         legacy_default_provider: None,
+        connections: Vec::new(),
         default_providers: Default::default(),
         providers: vec![primary],
     };
@@ -498,5 +505,141 @@ fn anthropic_profiles_refuse_a_temperature_above_one() -> Result<(), Box<dyn std
     let mut openai = profile("openai-main", ProviderKind::OpenAi);
     openai.temperature = 1.5;
     openai.validate()?;
+    Ok(())
+}
+
+fn gemini_connection(id: &str) -> ProviderConnection {
+    let mut connection = ProviderConnection::new(id.to_owned(), ProviderKind::Gemini);
+    connection.credential_env = Some("GEMINI_API_KEY".to_owned());
+    connection
+}
+
+#[test]
+fn a_registry_without_connections_keeps_the_pre_connection_schema()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    registry.upsert(profile("gemini-flash", ProviderKind::Gemini))?;
+    assert_eq!(
+        registry.required_schema_version(),
+        ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION
+    );
+    assert_eq!(registry.schema_version, ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION);
+    registry.upsert_connection(gemini_connection("google"))?;
+    assert_eq!(registry.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
+    assert_eq!(registry.required_schema_version(), ProviderRegistry::CURRENT_SCHEMA_VERSION);
+    Ok(())
+}
+
+#[test]
+fn a_registry_with_connections_cannot_claim_the_pre_connection_schema()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    registry.upsert_connection(gemini_connection("google"))?;
+    registry.schema_version = ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION;
+    assert!(registry.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn attaching_a_profile_copies_the_connection_target_and_key_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut connection =
+        ProviderConnection::new("router".to_owned(), ProviderKind::OpenAiCompatible);
+    connection.base_url = Some("https://router.example/v1".to_owned());
+    connection.credential_env = Some("ROUTER_KEY".to_owned());
+    registry.upsert_connection(connection)?;
+    let mut router_best = profile("router-best", ProviderKind::OpenAiCompatible);
+    router_best.base_url = Some("https://elsewhere.example/v1".to_owned());
+    registry.upsert(router_best)?;
+    registry.attach_connection("router-best", "router")?;
+    let attached = registry.get("router-best").ok_or("profil absent")?;
+    assert_eq!(attached.connection.as_deref(), Some("router"));
+    assert_eq!(attached.effective_base_url(), "https://router.example/v1");
+    assert_eq!(attached.credential_env.as_deref(), Some("ROUTER_KEY"));
+    assert_eq!(registry.profiles_using("router").len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_profile_cannot_use_a_connection_of_another_kind() -> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    registry.upsert_connection(gemini_connection("google"))?;
+    registry.upsert(profile("claude", ProviderKind::Anthropic))?;
+    assert!(registry.attach_connection("claude", "google").is_err());
+    assert!(registry.get("claude").ok_or("profil absent")?.connection.is_none());
+    Ok(())
+}
+
+#[test]
+fn an_attached_profile_that_diverges_from_its_connection_is_rejected()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    registry.upsert_connection(gemini_connection("google"))?;
+    registry.upsert(profile("gemini-flash", ProviderKind::Gemini))?;
+    registry.attach_connection("gemini-flash", "google")?;
+    let mut diverging = registry.get("gemini-flash").ok_or("profil absent")?.clone();
+    diverging.credential_env = Some("OTHER_KEY".to_owned());
+    assert!(registry.upsert(diverging).is_err());
+    let mut unknown = profile("gemini-pro", ProviderKind::Gemini);
+    unknown.connection = Some("missing".to_owned());
+    assert!(registry.upsert(unknown).is_err());
+    Ok(())
+}
+
+#[test]
+fn updating_a_connection_retargets_its_profiles_but_never_changes_its_kind()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut local = ProviderConnection::new("local".to_owned(), ProviderKind::Ollama);
+    local.base_url = Some("http://127.0.0.1:11434".to_owned());
+    registry.upsert_connection(local.clone())?;
+    registry.upsert(profile("qwen", ProviderKind::Ollama))?;
+    registry.attach_connection("qwen", "local")?;
+
+    local.base_url = Some("http://127.0.0.1:11500".to_owned());
+    let retargeted = registry.upsert_connection(local)?;
+    assert_eq!(retargeted, vec!["qwen".to_owned()]);
+    assert_eq!(
+        registry.get("qwen").ok_or("profil absent")?.effective_base_url(),
+        "http://127.0.0.1:11500"
+    );
+
+    let other_kind = ProviderConnection::new("local".to_owned(), ProviderKind::LlamaCpp);
+    assert!(registry.upsert_connection(other_kind).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_used_connection_cannot_be_removed_and_detaching_keeps_the_target()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    registry.upsert_connection(gemini_connection("google"))?;
+    registry.upsert(profile("gemini-flash", ProviderKind::Gemini))?;
+    registry.attach_connection("gemini-flash", "google")?;
+    assert!(registry.remove_connection("google").is_err());
+
+    assert_eq!(registry.detach_connection("gemini-flash")?.as_deref(), Some("google"));
+    let detached = registry.get("gemini-flash").ok_or("profil absent")?;
+    assert!(detached.connection.is_none());
+    assert_eq!(detached.credential_env.as_deref(), Some("GEMINI_API_KEY"));
+    registry.remove_connection("google")?;
+    assert!(registry.connections.is_empty());
+    Ok(())
+}
+
+#[test]
+fn openai_compatible_connections_require_an_explicit_url() {
+    let connection = ProviderConnection::new("router".to_owned(), ProviderKind::OpenAiCompatible);
+    assert!(connection.validate().is_err());
+}
+
+#[test]
+fn an_attached_profile_reads_the_connection_keyring_entry_never_its_own()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut own = profile("google", ProviderKind::Gemini);
+    assert_eq!(profile_keyring_account(&own)?, "provider:google");
+    own.connection = Some("google".to_owned());
+    assert_eq!(profile_keyring_account(&own)?, "connection:google");
     Ok(())
 }

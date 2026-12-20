@@ -226,10 +226,14 @@ pub(crate) fn provider_summary_presentation(
                 profile.id.clone(),
                 endpoint.to_owned(),
                 transport,
-                profile.credential_env.as_deref().map_or_else(
-                    || "Trousseau système".to_owned(),
-                    |variable| format!("Trousseau système, puis {variable}"),
-                ),
+                match (profile.connection.as_deref(), profile.credential_env.as_deref()) {
+                    (Some(connection), None) => format!("Connexion {connection} (trousseau)"),
+                    (Some(connection), Some(variable)) => {
+                        format!("Connexion {connection} (trousseau, puis {variable})")
+                    }
+                    (None, None) => "Trousseau système".to_owned(),
+                    (None, Some(variable)) => format!("Trousseau système, puis {variable}"),
+                },
             ]
         })
         .collect::<Vec<_>>();
@@ -395,7 +399,12 @@ pub(crate) fn list_providers(registry: &ProviderRegistry, json: bool) -> Result<
             "Aucun fournisseur configuré. Utilise `nemo config providers add --help`."
         );
     } else {
-        let model = provider_summary_presentation(&registry.providers, &registry.default_providers);
+        let mut model =
+            provider_summary_presentation(&registry.providers, &registry.default_providers);
+        if let Some(table) = connections_table(registry) {
+            model.add_heading("Connexions partagées");
+            model.add_table(table);
+        }
         emit_presentation(false, &model)?;
     }
     Ok(())

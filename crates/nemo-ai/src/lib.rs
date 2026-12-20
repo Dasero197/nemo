@@ -81,12 +81,16 @@ pub use outcome::{
 pub use providers::{
     CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource,
     EnvironmentCredentialResolver, KeyringCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS,
-    ProviderConfigError, ProviderContextAccounting, ProviderKind, ProviderModelContract,
-    ProviderOutputEstimation, ProviderPricing, ProviderProfile, ProviderProtocol, ProviderRegistry,
+    ProviderConfigError, ProviderConnection, ProviderContextAccounting,
+    ProviderCredentialInspection, ProviderKind, ProviderModelContract, ProviderOutputEstimation,
+    ProviderPricing, ProviderProfile, ProviderProtocol, ProviderRegistry,
     ProviderRequestAccounting, ProviderRuntimeConfig, ProviderStructuredOutputMode,
     ProviderTokenBudgetRatios, ProviderTokenBudgets, ProviderTokenCountingScope,
     ProviderTokenizerBackend, ProviderTokenizerConfig, ResolvedDefault, ResolvedProvider,
-    delete_provider_credential, inspect_provider_credential, store_provider_credential,
+    copy_connection_credential_to_provider, copy_provider_credential_to_connection,
+    delete_connection_credential, delete_provider_credential, inspect_connection_credential,
+    inspect_provider_credential, provider_has_own_credential, resolve_connection_credential,
+    store_connection_credential, store_provider_credential,
 };
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
 pub use runtime::{

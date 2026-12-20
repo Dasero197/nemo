@@ -1,7 +1,7 @@
 //! Validation des URL de base des fournisseurs.
 use super::*;
 
-pub(super) fn validate_base_url(
+pub(in crate::providers) fn validate_base_url(
     value: &str,
     allow_insecure_http: bool,
 ) -> Result<(), ProviderConfigError> {

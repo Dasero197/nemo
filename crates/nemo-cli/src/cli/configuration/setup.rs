@@ -598,7 +598,8 @@ pub(crate) fn setup_should_offer_credential_prompt(
         ) || profile.credential_env.is_some())
 }
 
-pub(crate) fn prompt_and_store_provider_credential(profile_id: &str) -> Result<()> {
+/// Saisit une clé API deux fois, sans écho, et retourne la valeur confirmée.
+pub(crate) fn prompt_masked_credential() -> Result<String> {
     let credential = rpassword::prompt_password("Clé API (saisie masquée) : ")
         .context("impossible de lire la clé API de façon masquée")?;
     let confirmation = rpassword::prompt_password("Confirme la clé API : ")
@@ -608,6 +609,11 @@ pub(crate) fn prompt_and_store_provider_credential(profile_id: &str) -> Result<(
     if credential.trim() != confirmation.trim() {
         bail!("les deux saisies ne correspondent pas ; aucun identifiant n'a été enregistré");
     }
+    Ok(credential)
+}
+
+pub(crate) fn prompt_and_store_provider_credential(profile_id: &str) -> Result<()> {
+    let credential = prompt_masked_credential()?;
     store_provider_credential(profile_id, &credential).with_context(|| {
         format!(
             "impossible d'enregistrer l'identifiant dans le trousseau ; le profil `{profile_id}` reste configuré, réessaie avec `nemo config providers set-credential {profile_id}`"

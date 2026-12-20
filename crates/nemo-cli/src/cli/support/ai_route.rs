@@ -109,15 +109,39 @@ pub(crate) fn missing_credential_profiles(error: &anyhow::Error) -> Vec<String> 
 /// Ligne d'aide affichée après une erreur d'identifiant manquant.
 pub(crate) fn missing_credential_hint(error: &anyhow::Error) -> Option<String> {
     let profiles = missing_credential_profiles(error);
-    (!profiles.is_empty())
-        .then(|| {
-            profiles
-                .iter()
-                .map(|profile_id| format!("nemo config providers set-credential {profile_id}"))
-                .collect::<Vec<_>>()
-                .join(" ; ")
-        })
-        .map(|commands| format!("aide : configure l'identifiant manquant avec `{commands}`"))
+    if profiles.is_empty() {
+        return None;
+    }
+    // Un profil rattaché lit la clé de sa connexion : c'est elle qu'il faut enregistrer.
+    let registry = crate::cli::provider_config_store()
+        .ok()
+        .and_then(|store| crate::cli::load_provider_registry(&store).ok());
+    Some(format!(
+        "aide : configure l'identifiant manquant avec `{}`",
+        credential_commands(&profiles, registry.as_ref()).join(" ; ")
+    ))
+}
+
+fn credential_commands(
+    profiles: &[String],
+    registry: Option<&nemo_ai::ProviderRegistry>,
+) -> Vec<String> {
+    let mut commands = Vec::with_capacity(profiles.len());
+    for profile_id in profiles {
+        let connection = registry
+            .and_then(|registry| registry.get(profile_id))
+            .and_then(|profile| profile.connection.clone());
+        let command = match connection {
+            Some(connection) => {
+                format!("nemo config providers connections set-credential {connection}")
+            }
+            None => format!("nemo config providers set-credential {profile_id}"),
+        };
+        if !commands.contains(&command) {
+            commands.push(command);
+        }
+    }
+    commands
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ mod pricing;
 pub use kind::{ProviderKind, ProviderProtocol, ProviderStructuredOutputMode};
 pub use pricing::ProviderPricing;
 
-use base_url::validate_base_url;
+pub(super) use base_url::validate_base_url;
 
 const MAX_PROVIDER_ID_CHARS: usize = 64;
 const MAX_MODEL_ID_CHARS: usize = 256;
@@ -36,6 +36,10 @@ pub struct ProviderProfile {
     pub id: String,
     pub kind: ProviderKind,
     pub model: String,
+    /// Connexion partagée dont le profil reprend l'adresse et la clé ; sans elle,
+    /// le profil porte sa propre clé (`provider:<id>` dans le trousseau).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
     /// Fonctions métier que ce profil est déclaré capable de remplir.
     #[serde(default = "crate::capability::default_capabilities")]
     pub capabilities: Vec<AiCapability>,
@@ -99,6 +103,7 @@ impl ProviderProfile {
             id,
             kind,
             model,
+            connection: None,
             capabilities: crate::capability::default_capabilities(),
             structured_output_mode: ProviderStructuredOutputMode::ProtocolDefault,
             base_url: None,
@@ -288,7 +293,7 @@ pub(super) fn valid_provider_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn valid_environment_name(value: &str) -> bool {
+pub(super) fn valid_environment_name(value: &str) -> bool {
     let mut bytes = value.bytes();
     matches!(bytes.next(), Some(first) if first.is_ascii_uppercase() || first == b'_')
         && bytes.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')

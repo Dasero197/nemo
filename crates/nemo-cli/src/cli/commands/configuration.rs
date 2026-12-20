@@ -404,6 +404,61 @@ pub(crate) enum ProviderDefaultsCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub(crate) enum ProviderConnectionCommand {
+    /// Liste les connexions, l'état de leur clé et les profils qui les utilisent.
+    List,
+    /// Ajoute ou met à jour une connexion ; ses profils reprennent sa nouvelle adresse.
+    Add {
+        /// Identifiant local stable (par exemple google ou ollama-local).
+        id: String,
+        /// Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp.
+        #[arg(long)]
+        kind: String,
+        /// URL racine ; obligatoire pour openai-compatible, sinon l'URL du type.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Autorise HTTP non chiffré pour cet endpoint distant de confiance.
+        #[arg(long, visible_alias = "force-http")]
+        allow_insecure_http: bool,
+        /// Nom de variable d'environnement contenant la clé API, jamais la clé elle-même.
+        #[arg(long)]
+        api_key_env: Option<String>,
+    },
+    /// Supprime une connexion qu'aucun profil n'utilise, avec sa clé du trousseau.
+    Remove {
+        /// Identifiant de la connexion
+        id: String,
+    },
+    /// Enregistre la clé de la connexion dans le trousseau, par saisie masquée.
+    SetCredential {
+        /// Identifiant de la connexion
+        id: String,
+        /// Reprend la clé déjà enregistrée pour ce profil, sans la ressaisir.
+        #[arg(long)]
+        from_profile: Option<String>,
+    },
+    /// Supprime la clé de la connexion du trousseau.
+    RemoveCredential {
+        /// Identifiant de la connexion
+        id: String,
+    },
+    /// Rattache des profils à la connexion : ils utilisent son adresse et sa clé.
+    Attach {
+        /// Identifiant de la connexion
+        id: String,
+        /// Profils à rattacher, du même type que la connexion
+        #[arg(required = true)]
+        profiles: Vec<String>,
+    },
+    /// Détache des profils de leur connexion ; chacun reprend une clé propre.
+    Detach {
+        /// Profils à détacher
+        #[arg(required = true)]
+        profiles: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub(crate) enum ProviderConfigCommand {
     /// Liste les profils sans tester leur connectivité.
     List,
@@ -416,12 +471,17 @@ pub(crate) enum ProviderConfigCommand {
     Add {
         /// Identifiant local stable (par exemple openai-main ou ollama-local).
         id: String,
-        /// Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp.
-        #[arg(long)]
-        kind: String,
+        /// Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp ;
+        /// facultatif avec --connection, qui le fixe.
+        #[arg(long, required_unless_present = "connection")]
+        kind: Option<String>,
         /// Identifiant exact du modèle sur le fournisseur choisi.
         #[arg(long)]
         model: String,
+        /// Connexion partagée dont le profil reprend l'adresse et la clé
+        /// (voir `nemo config providers connections`).
+        #[arg(long, conflicts_with_all = ["base_url", "allow_insecure_http", "api_key_env"])]
+        connection: Option<String>,
         /// URL racine facultative ; utile pour les API compatibles OpenAI et les serveurs locaux.
         #[arg(long)]
         base_url: Option<String>,
@@ -457,6 +517,11 @@ pub(crate) enum ProviderConfigCommand {
     Remove {
         /// Identifiant du profil fournisseur
         id: String,
+    },
+    /// Connexions partagées : une adresse et une clé communes à plusieurs profils.
+    Connections {
+        #[command(subcommand)]
+        command: ProviderConnectionCommand,
     },
     /// Consulte et choisit le profil par défaut de chaque capacité.
     Defaults {
