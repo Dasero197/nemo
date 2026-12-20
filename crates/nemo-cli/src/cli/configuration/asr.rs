@@ -16,7 +16,9 @@
 //! depuis sa révision épinglée, et chaque fichier est vérifié avant publication.
 
 use super::*;
-use nemo_asr::{AsrModelLock, TranscribeSetStore, artifact_for, logical_models};
+use nemo_asr::{
+    AsrModelLock, LegacySetUpgradeReport, TranscribeSetStore, artifact_for, logical_models,
+};
 use nemo_core::{AsrEngineId, AsrModelId, AsrPreferences};
 use std::{
     fs,
@@ -41,12 +43,14 @@ pub(crate) fn run_asr_config(command: AsrConfigCommand, json: bool) -> Result<()
     }
 }
 
+mod auxiliary;
 mod engine;
 mod local;
 mod models;
 mod remote;
 mod transcribe_sets;
 
+pub(crate) use auxiliary::{AsrArtifact, asr_auxiliaries_overview, parse_asr_artifact};
 pub(crate) use engine::apply_asr_engine;
 use engine::*;
 use local::*;
@@ -92,8 +96,92 @@ fn resolved_preferences(defaults: &DefaultsRegistry) -> Result<AsrPreferences> {
         .context("résolution des préférences ASR effectives")
 }
 
+/// Sort du prompt et du lexique de ce profil de cours avec le moteur et le
+/// Transcribe Set par défaut ; `None` si rien n'est à signaler ou si la
+/// configuration ASR ne se résout pas (la transcription le dira alors).
+pub(crate) fn course_prompt_note(
+    profile: &nemo_domain::CourseTranscriptionProfile,
+) -> Option<nemo_asr::PromptNote> {
+    let preferences = resolved_preferences(&defaults_registry().ok()?).ok()?;
+    let engine = preferences.default_engine;
+    let set = transcribe_set_store().ok()?.load(&preferences.default_transcribe_set).ok()?;
+    let engine_options = set.engine_options(engine).ok()?;
+    let options = nemo_core::TranscriptionOptions::default().resolve_for_course(profile).ok()?;
+    let prompt = options.effective_prompt();
+    let delivery = nemo_asr::prompt_delivery(engine, &engine_options, prompt.as_deref());
+    nemo_asr::prompt_delivery_note(engine, &set.id, delivery, &options)
+}
+
+/// Magasin des Transcribe Sets ; l'ouvrir met à niveau les anciens sets, sans
+/// jamais faire échouer la commande, et l'annonce sur la sortie d'erreur.
 fn transcribe_set_store() -> Result<TranscribeSetStore> {
-    Ok(TranscribeSetStore::new(nemo_config::user_config_directory()?.join("transcribe-sets")))
+    Ok(opened_transcribe_sets(true)?.0)
+}
+
+/// Magasin des Transcribe Sets et bilan de sa mise à niveau, ouverts une fois
+/// par processus et par répertoire de configuration : la mise à niveau et son
+/// annonce n'ont lieu qu'une fois, même quand la commande relit les sets.
+/// `announce` est faux pour `nemo doctor`, qui en fait un contrôle.
+pub(crate) fn opened_transcribe_sets(
+    announce: bool,
+) -> Result<(TranscribeSetStore, LegacySetUpgradeReport)> {
+    type Opened = (PathBuf, TranscribeSetStore, LegacySetUpgradeReport);
+    static OPENED: std::sync::Mutex<Option<Opened>> = std::sync::Mutex::new(None);
+    let directory = nemo_config::user_config_directory()?;
+    let mut opened = OPENED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((known, store, report)) = opened.as_ref()
+        && *known == directory
+    {
+        return Ok((store.clone(), report.clone()));
+    }
+    let (store, report) = TranscribeSetStore::open(&directory);
+    if announce {
+        for notice in set_upgrade_notices(&store, &report) {
+            crate::nemo_eprintln!("{notice}");
+        }
+    }
+    *opened = Some((directory, store.clone(), report.clone()));
+    Ok((store, report))
+}
+
+/// Annonces de la mise à niveau. Un set aligné qui exige désormais un artefact
+/// absent pour le moteur local en usage (le moteur par défaut, ou le moteur
+/// local préféré quand le défaut est distant) le dit aussi : sans lui, la
+/// prochaine transcription locale échouerait.
+pub(crate) fn set_upgrade_notices(
+    store: &TranscribeSetStore,
+    report: &LegacySetUpgradeReport,
+) -> Vec<String> {
+    let engine = defaults_registry()
+        .and_then(|defaults| resolved_preferences(&defaults))
+        .map(|preferences| {
+            if preferences.default_engine.uses_local_model() {
+                preferences.default_engine
+            } else {
+                preferences.local_engine
+            }
+        })
+        .ok();
+    let mut notices = report
+        .upgraded
+        .iter()
+        .map(|upgraded| {
+            let requirement = engine
+                .zip(store.load(&upgraded.id).ok())
+                .and_then(|(engine, set)| {
+                    auxiliary::required_auxiliaries_warning(&set, engine).ok()
+                })
+                .flatten();
+            match requirement {
+                Some(requirement) => format!("{} Attention : {requirement}.", upgraded.notice()),
+                None => upgraded.notice(),
+            }
+        })
+        .collect::<Vec<_>>();
+    notices.extend(
+        report.skipped.iter().map(|skipped| format!("Avertissement : {}", skipped.notice())),
+    );
+    notices
 }
 
 fn asr_cache_root() -> Result<PathBuf> {
@@ -177,9 +265,9 @@ mod tests {
     #[test]
     fn model_removal_requires_explicit_confirmation_in_noninteractive_modes() {
         let path = Path::new("/cache/asr/whisper.cpp/small/model.bin");
-        assert!(confirm_model_removal(path, false, true, false, false).is_err());
-        assert!(confirm_model_removal(path, false, false, true, false).is_err());
-        assert!(confirm_model_removal(path, false, true, false, true).is_ok());
+        assert!(confirm_model_removal(path, false, &[], true, false, false).is_err());
+        assert!(confirm_model_removal(path, false, &[], false, true, false).is_err());
+        assert!(confirm_model_removal(path, false, &[], true, false, true).is_ok());
     }
 
     #[test]

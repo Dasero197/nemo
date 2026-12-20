@@ -555,6 +555,11 @@ pub(crate) fn asr_local_set_model(model: &str) -> NemoCommand {
     NemoCommand::new(&["config", "asr", "local", "set-model"]).value("modèle", model)
 }
 
+/// `nemo config asr local transcribe-set set-default`.
+pub(crate) fn asr_local_transcribe_set_default(set: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "asr", "local", "transcribe-set", "set-default"]).value("set", set)
+}
+
 /// `nemo config asr remote set-provider`.
 pub(crate) fn asr_remote_set_provider(profile: &str) -> NemoCommand {
     NemoCommand::new(&["config", "asr", "remote", "set-provider"]).value("profil", profile)
@@ -738,6 +743,16 @@ pub(crate) fn transcript_edit(resource: &str) -> NemoCommand {
     NemoCommand::new(&["transcript", "edit"]).value("ressource", resource)
 }
 
+/// `nemo transcript edit --quarantine`.
+pub(crate) fn transcript_quarantine_edit(resource: &str) -> NemoCommand {
+    NemoCommand::new(&["transcript", "edit"]).value("ressource", resource).flag("--quarantine")
+}
+
+/// `nemo transcript reconcile`.
+pub(crate) fn transcript_reconcile(resource: &str) -> NemoCommand {
+    NemoCommand::new(&["transcript", "reconcile"]).value("ressource", resource)
+}
+
 /// `nemo transcribe`.
 pub(crate) fn transcribe(resource: &str) -> NemoCommand {
     NemoCommand::new(&["transcribe"]).value("ressource", resource)
@@ -914,6 +929,9 @@ mod tests {
             asr_model_download("small", None, false),
             asr_model_verify("small", None),
             asr_model_remove("small", Some("faster-whisper")),
+            asr_model_download("silero-vad", None, false),
+            asr_local_transcribe_set_default("standard"),
+            asr_model_remove("silero-vad", None),
             tools_install(&["ffmpeg", "typst"], true),
             tools_install_needed(true),
             voice_enhancement_install("rnnoise", true),
@@ -946,6 +964,8 @@ mod tests {
             doc_show("a1b2c3"),
             audio_play("a1b2c3", true),
             transcript_edit("a1b2c3"),
+            transcript_quarantine_edit("a1b2c3"),
+            transcript_reconcile("a1b2c3"),
             digest_prepare("a1b2c3"),
             review("r1", ReviewStep::Approve),
             review("r1", ReviewStep::Reject),

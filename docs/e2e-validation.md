@@ -69,13 +69,17 @@ Avant une publication ASR, exécuter sur chaque cible :
 7. vérifier persistance et traitements aval : recherche, digest, quiz et export PDF ;
 8. consigner versions, empreintes, temps, mémoire et métriques WER/CER.
 
-**Blocages actuels :** aucun dépôt/release du worker faster-whisper n'est déclaré
-comme source installable par Nemo (candidat `UserProvided`). Les dix artefacts de
-modèle sont épinglés à des révisions immuables ; `model download` résout leurs
-métadonnées sur Hugging Face et vérifie les fichiers avant publication. Le dépôt
-du worker, sa CI quatre plateformes, ses archives autonomes, son SBOM et ses tests
-d'inférence réels ne sont pas inclus dans le workspace Nemo. Le critère d'installation
-propre ASR reste donc ouvert, même si les tests automatisés du workspace sont verts.
+**Blocages actuels :** le worker faster-whisper est installable par Nemo
+(`nemo deps tools install`) depuis la dernière release de
+`nemo_faster_whisper_worker`, vérifiée par son `SHA256SUMS.txt`, mais sans
+empreinte épinglée dans Nemo. Les dix artefacts de modèle sont épinglés à des
+révisions immuables ; `nemo deps asr-models download` résout leurs métadonnées
+sur Hugging Face et vérifie les fichiers avant publication. La CI quatre
+plateformes du worker, ses archives autonomes, son SBOM et ses tests
+d'inférence réels vivent dans son propre dépôt, hors du workspace Nemo. Le
+critère d'installation propre ASR reste donc ouvert tant qu'une installation
+réelle n'a pas été qualifiée sur chaque plateforme, même si les tests
+automatisés du workspace sont verts.
 
 ## Acceptation manuelle avec des ressources réelles
 

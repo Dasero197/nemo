@@ -322,8 +322,18 @@ fn transcription_summary_presentation_model(
         presentation_from_data("Transcription terminée", outcome)?
             .with_badge(PresentationBadge::success("Traitement terminé"))
     } else {
+        let cleanup = outcome.cleanup.clone().unwrap_or_default();
+        let badge = if cleanup.suspended {
+            "Nettoyage suspendu · révision requise"
+        } else if cleanup.suspect_language {
+            "Langue suspecte · révision requise"
+        } else if cleanup.pending_decision > 0 {
+            "Décisions en attente"
+        } else {
+            "Révision recommandée"
+        };
         presentation_from_data("Transcription terminée avec avertissements", outcome)?
-            .with_badge(PresentationBadge::warning("Révision recommandée"))
+            .with_badge(PresentationBadge::warning(badge))
     };
     let mut details = KeyValueGroup::with_title("Résultat");
     details
@@ -343,6 +353,9 @@ fn transcription_summary_presentation_model(
     }
     if let Some(confidence) = transcription_confidence_summary(&outcome.transcription) {
         details.add("Confiance ASR", confidence);
+    }
+    if let Some(delivery) = course_prompt_delivery(&outcome.run.options) {
+        details.add("Prompt du cours", delivery.label());
     }
     if !outcome.automatic_repairs.is_empty() {
         model.add_heading("Corrections automatiques déterministes");
@@ -380,25 +393,14 @@ fn transcription_summary_presentation_model(
         ));
     }
     model.add_key_values(details);
-    if !outcome.transcription.diagnostics.is_empty() {
-        model.add_heading("Anomalies à examiner");
-        model.add_list(PresentationList::bullet(outcome.transcription.diagnostics.iter().map(
-            |diagnostic| {
-                let location = if diagnostic.source_segment_index == 0 {
-                    "sortie globale".to_owned()
-                } else if let Some(end) = diagnostic.source_segment_end_index {
-                    format!("segments {} à {end}", diagnostic.source_segment_index)
-                } else {
-                    format!("segment {}", diagnostic.source_segment_index)
-                };
-                format!("{location} · {}", diagnostic.message)
-            },
-        )));
+    let reference = outcome.material_id.short_ref();
+    if let Some(group) = outcome.cleanup.as_ref().and_then(cleanup_group) {
+        model.add_key_values(group);
     }
+    add_diagnostic_summary(&mut model, &outcome.transcription.diagnostics, &reference);
     add_transcription_preview(&mut model, &outcome.transcription);
     model.add_heading("Validation humaine");
     model.add_paragraph("La transcription est produite mais n'est pas encore approuvée.");
-    let reference = outcome.material_id.short_ref();
     model.add_paragraph(format!(
         "Écouter : `{}` · version préparée : `{}`",
         crate::cli::hints::audio_play(&reference, false),
@@ -412,6 +414,144 @@ fn transcription_summary_presentation_model(
         "Après correction, l'action approuve la révision et la rend utilisable par les digests.",
     );
     Ok(model)
+}
+
+/// Groupe « Nettoyage automatique » : ce que la passe a raccourci, retiré ou
+/// laissé en attente, et la part de parole retirée. Absent quand elle n'a
+/// rien fait.
+fn cleanup_group(report: &nemo_core::TranscriptCleanupReport) -> Option<KeyValueGroup> {
+    if report.is_empty() {
+        return None;
+    }
+    let mut group = KeyValueGroup::with_title("Nettoyage automatique");
+    group
+        .add("Boucles raccourcies", report.loops_shortened.to_string())
+        .add("Copies retirées", report.copies_removed.to_string());
+    let pending = nemo_core::KeyValuePair::new(
+        "En attente de ta décision",
+        report.pending_decision.to_string(),
+    );
+    group.add_pair(if report.pending_decision > 0 {
+        pending.with_badge(PresentationBadge::warning("Décisions en attente"))
+    } else {
+        pending
+    });
+    let share = if report.transcribed_speech_ms == 0 {
+        0.0
+    } else {
+        report.removed_duration_ms as f64 * 100.0 / report.transcribed_speech_ms as f64
+    };
+    group.add(
+        "Durée retirée",
+        format!(
+            "{} ({share:.1} % de la parole transcrite)",
+            minutes_seconds(report.removed_duration_ms)
+        ),
+    );
+    if report.suspended {
+        group.add_pair(
+            nemo_core::KeyValuePair::new("Défauts probables laissés", report.flagged.to_string())
+                .with_badge(PresentationBadge::warning("Nettoyage suspendu")),
+        );
+    }
+    if report.suspect_language {
+        group.add_pair(
+            nemo_core::KeyValuePair::new(
+                "Langue",
+                "suspecte : aucun segment retiré pour son écriture",
+            )
+            .with_badge(PresentationBadge::warning("Langue suspecte")),
+        );
+    }
+    Some(group)
+}
+
+/// Durée en minutes et secondes : « 02:15 ».
+fn minutes_seconds(milliseconds: u64) -> String {
+    let seconds = (milliseconds + 500) / 1_000;
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Libellé d'un code de diagnostic, pour les compter par nature.
+fn diagnostic_label(code: &str) -> &str {
+    match code {
+        "repeated_segment_sequence" => "Copie retirée",
+        "repeated_phrase_in_segment" => "Boucle raccourcie",
+        "prompt_echo" => "Écho probable du prompt",
+        "unexpected_script" => "Écriture inattendue",
+        "cleanup_suspended" => "Nettoyage suspendu",
+        "suspect_detected_language" => "Langue suspecte",
+        "segment_starts_after_audio_end"
+        | "timestamp_out_of_audio_range"
+        | "empty_after_audio_bound_repair" => "Hors de la durée audio",
+        "invalid_segment_offsets" | "invalid_segment_duration" | "out_of_order_segment" => {
+            "Horodatage invalide"
+        }
+        "empty_segment_text"
+        | "missing_segment_text"
+        | "invalid_segment_text_type"
+        | "invalid_segment_text" => "Texte invalide",
+        "truncated_final_segment_discarded" | "truncated_json_containers_closed" => "JSON tronqué",
+        "segment_limit_exceeded" => "Limite de segments atteinte",
+        "unicode_repaired" => "Unicode réparé",
+        "invalid_detected_language" => "Code de langue invalide",
+        other => other,
+    }
+}
+
+/// Anomalies comptées par nature, puis au plus dix extraits, les
+/// diagnostics globaux d'abord ; la quarantaine donne la suite.
+fn add_diagnostic_summary(
+    model: &mut PresentationModel,
+    diagnostics: &[nemo_core::TranscriptionDiagnostic],
+    reference: &str,
+) {
+    const MAX_EXCERPTS: usize = 10;
+    if diagnostics.is_empty() {
+        return;
+    }
+    let mut counts = Vec::<(&str, usize)>::new();
+    for diagnostic in diagnostics {
+        let label = diagnostic_label(&diagnostic.code);
+        match counts.iter_mut().find(|(known, _)| *known == label) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((label, 1)),
+        }
+    }
+    model.add_heading("Anomalies à examiner");
+    model.add_list(PresentationList::bullet(
+        counts.iter().map(|(label, count)| format!("{label} : {count}")),
+    ));
+    let ordered = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.source_segment_index == 0)
+        .chain(diagnostics.iter().filter(|diagnostic| diagnostic.source_segment_index != 0))
+        .collect::<Vec<_>>();
+    model.add_list(PresentationList::bullet(ordered.iter().take(MAX_EXCERPTS).map(|diagnostic| {
+        let location = if diagnostic.source_segment_index == 0 {
+            "sortie globale".to_owned()
+        } else if let Some(end) = diagnostic.source_segment_end_index {
+            format!("segments {} à {end}", diagnostic.source_segment_index)
+        } else {
+            format!("segment {}", diagnostic.source_segment_index)
+        };
+        format!("{location} · {}", diagnostic.message)
+    })));
+    if ordered.len() > MAX_EXCERPTS {
+        model.add_paragraph(format!(
+            "… et {} autres : `{}`",
+            ordered.len() - MAX_EXCERPTS,
+            crate::cli::hints::transcript_quarantine_edit(reference)
+        ));
+    }
+}
+
+/// Sort du prompt du cours consigné par le run, quand un prompt existait.
+fn course_prompt_delivery(options: &serde_json::Value) -> Option<nemo_core::PromptDelivery> {
+    if options.get("effective_prompt").is_none_or(serde_json::Value::is_null) {
+        return None;
+    }
+    serde_json::from_value(options.get("prompt_delivery")?.clone()).ok()
 }
 
 fn append_transcription_next_actions(
@@ -621,9 +761,8 @@ mod presentation_tests {
         Ok(())
     }
 
-    #[test]
-    fn transcription_summary_uses_one_shared_pretty_and_json_model()
-    -> Result<(), Box<dyn std::error::Error>> {
+    /// Résultat de transcription de test, sans nettoyage ni anomalie.
+    fn sample_outcome() -> Result<nemo_app::TranscriptionOutcome, Box<dyn std::error::Error>> {
         use nemo_domain::{
             MaterialId, ProcessingJob, ProcessingJobType, ProcessingTarget, RunMetadata,
         };
@@ -639,7 +778,11 @@ mod presentation_tests {
             "whisper",
             Some("1.0".to_owned()),
             Some("model.bin".to_owned()),
-            json!({"language":"fr"}),
+            json!({
+                "language":"fr",
+                "effective_prompt":"Cours de réseaux",
+                "prompt_delivery":"not_sent",
+            }),
             None,
             "runs/transcription/input.json",
             Some("transcription-v1".to_owned()),
@@ -662,8 +805,18 @@ mod presentation_tests {
             audio_duration_ms: 6_000,
             transcription: sample_transcription(),
             automatic_repairs: Vec::new(),
+            cleanup: None,
             recovery_report: None,
         };
+        Ok(outcome)
+    }
+
+    #[test]
+    fn transcription_summary_uses_one_shared_pretty_and_json_model()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::json;
+
+        let outcome = sample_outcome()?;
         let model = super::transcription_summary_presentation_model(&outcome)?;
 
         let mut pretty = Cursor::new(Vec::new());
@@ -672,6 +825,16 @@ mod presentation_tests {
         assert!(pretty.contains("Aperçu de la transcription"));
         assert!(pretty.contains("Confiance ASR"));
         assert!(pretty.contains("Validation humaine"));
+        assert!(pretty.contains("Prompt du cours"), "{pretty}");
+        assert!(pretty.contains("non transmis au modèle"), "{pretty}");
+        // Sans prompt, pas de ligne ; un run plus ancien non plus.
+        assert_eq!(
+            super::course_prompt_delivery(
+                &json!({"effective_prompt": null, "prompt_delivery": "not_sent"})
+            ),
+            None
+        );
+        assert_eq!(super::course_prompt_delivery(&json!({"effective_prompt": "x"})), None);
 
         let mut json_output = Cursor::new(Vec::new());
         crate::cli::output::render_model_to(&mut json_output, true, &model, false)?;
@@ -679,6 +842,64 @@ mod presentation_tests {
         assert_eq!(json["title"], "Transcription terminée");
         assert_eq!(json["data"]["normalized_audio_path"], "audio/normalized.wav");
         assert!(json["sections"].as_array().is_some_and(|sections| !sections.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn the_summary_counts_the_cleanup_and_bounds_its_excerpts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{SegmentDisposition, TranscriptCleanupReport, TranscriptionDiagnostic};
+
+        let mut outcome = sample_outcome()?;
+        outcome.cleanup = Some(TranscriptCleanupReport {
+            policy: "decoding-artifacts-v2".to_owned(),
+            transcribed_speech_ms: 600_000,
+            loops_shortened: 1,
+            copies_removed: 11,
+            pending_decision: 1,
+            removed_duration_ms: 135_000,
+            ..TranscriptCleanupReport::default()
+        });
+        let diagnostic = |code: &str, index, disposition| TranscriptionDiagnostic {
+            code: code.to_owned(),
+            source_segment_index: index,
+            message: format!("{code} {index}"),
+            disposition: Some(disposition),
+            ..TranscriptionDiagnostic::default()
+        };
+        let mut diagnostics = (2..13)
+            .map(|index| {
+                diagnostic("repeated_segment_sequence", index, SegmentDisposition::RemovedArtifact)
+            })
+            .collect::<Vec<_>>();
+        diagnostics.push(diagnostic("prompt_echo", 20, SegmentDisposition::RemovedPendingReview));
+        outcome.transcription.diagnostics = diagnostics;
+        let model = super::transcription_summary_presentation_model(&outcome)?;
+
+        let mut pretty = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut pretty, false, &model, false)?;
+        let pretty = String::from_utf8(pretty.into_inner())?;
+        for expected in [
+            "Nettoyage automatique",
+            "Copies retirées",
+            "Décisions en attente",
+            "02:15 (22.5 % de la parole transcrite)",
+            "Copie retirée : 11",
+            "Écho probable du prompt : 1",
+            "… et 2 autres",
+            "--quarantine",
+        ] {
+            assert!(pretty.contains(expected), "{expected} absent :\n{pretty}");
+        }
+        // Dix extraits au plus.
+        assert!(pretty.contains("repeated_segment_sequence 11"));
+        assert!(!pretty.contains("repeated_segment_sequence 12"));
+
+        let mut json_output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut json_output, true, &model, false)?;
+        let json: serde_json::Value = serde_json::from_slice(&json_output.into_inner())?;
+        assert_eq!(json["data"]["cleanup"]["copies_removed"], 11);
+        assert_eq!(json["data"]["cleanup"]["pending_decision"], 1);
         Ok(())
     }
 

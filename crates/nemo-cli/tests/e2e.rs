@@ -1221,6 +1221,62 @@ fn the_local_engine_is_configurable_without_leaving_the_remote_default() -> Resu
     Ok(())
 }
 
+/// `course-profile set` dit tout de suite ce que deviendra le prompt du cours
+/// avec le moteur et le set par défaut.
+#[test]
+fn a_course_prompt_says_whether_it_reaches_the_model() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Réseaux"]))?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let set_prompt = |prompt: &str| -> Result<String> {
+        let vault = vault.to_string_lossy();
+        let output = run_nemo_raw(
+            &config_home,
+            &[
+                "--vault",
+                vault.as_ref(),
+                "--json",
+                "config",
+                "asr",
+                "course-profile",
+                "set",
+                &course_id,
+                "--prompt",
+                prompt,
+            ],
+        )?;
+        if !output.status.success() {
+            bail!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        Ok(String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+
+    // faster-whisper et `standard` : la première fenêtre seulement.
+    let note = set_prompt("Cours de réseaux")?;
+    assert!(note.contains("30 premières secondes"), "{note}");
+    assert!(!note.contains("Avertissement"), "{note}");
+
+    // whisper.cpp et `standard` : le prompt reste sans effet, et c'est dit.
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["config", "asr", "local", "set-engine", "whisper.cpp"]),
+    )?;
+    let note = set_prompt("Cours de réseaux, routage")?;
+    assert!(
+        note.contains(
+            "Avertissement : Le prompt et le lexique du cours ne sont pas transmis à whisper.cpp"
+        ),
+        "{note}"
+    );
+    assert!(note.contains("`standard`"), "{note}");
+    Ok(())
+}
+
 #[test]
 fn course_lifecycle_labels_and_documents_export_through_the_cli() -> Result<()> {
     let workspace = tempfile::tempdir()?;
@@ -1913,6 +1969,162 @@ fn removing_a_profile_keeps_a_copy_of_the_registry() -> Result<()> {
     Ok(())
 }
 
+/// `silero-vad` se gère comme un modèle : fiche, vérification hors ligne,
+/// retrait ; le moteur est déduit, et il n'est jamais un modèle par défaut.
+#[test]
+fn the_whisper_cpp_vad_is_managed_by_deps_asr_models() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let json = |args: &[&str]| -> Result<Value> {
+        let output = run_nemo_raw(&config_home, args)?;
+        if !output.status.success() {
+            bail!("{args:?} : {}", String::from_utf8_lossy(&output.stderr));
+        }
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let failure = |args: &[&str]| -> Result<String> {
+        let output = run_nemo_raw(&config_home, args)?;
+        if output.status.success() {
+            bail!("{args:?} devait échouer");
+        }
+        Ok(String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+
+    let shown = json(&["--json", "deps", "asr-models", "show", "silero-vad"])?;
+    assert_eq!(shown["data"]["integrity"], "missing", "{shown}");
+    assert_eq!(shown["data"]["artifact"]["engine"], "whisper.cpp");
+    assert!(
+        shown["data"]["required_by"]
+            .as_array()
+            .is_some_and(|sets| sets.iter().any(|set| set == "standard")),
+        "{shown}"
+    );
+    let path = PathBuf::from(required_string(&shown["data"], "path")?);
+
+    let listed = json(&["--json", "deps", "asr-models", "list", "--engine", "whisper.cpp"])?;
+    assert_eq!(listed["data"]["auxiliary_artifacts"][0]["id"], "silero-vad", "{listed}");
+    assert_eq!(listed["data"]["auxiliary_artifacts"][0]["state"], "missing");
+
+    let wrong_engine =
+        failure(&["deps", "asr-models", "show", "silero-vad", "--engine", "faster-whisper"])?;
+    assert!(wrong_engine.contains("sert uniquement whisper.cpp"), "{wrong_engine}");
+    let not_a_model = failure(&["config", "asr", "local", "set-model", "silero-vad"])?;
+    assert!(not_a_model.contains("silero-vad"), "{not_a_model}");
+
+    fs::create_dir_all(path.parent().context("dossier du VAD")?)?;
+    fs::write(&path, b"pas un modele silero")?;
+    let altered = failure(&["deps", "asr-models", "verify", "silero-vad"])?;
+    assert!(altered.contains("silero-vad altéré"), "{altered}");
+
+    let removed = json(&[
+        "--json",
+        "--yes",
+        "--no-interactive",
+        "deps",
+        "asr-models",
+        "remove",
+        "silero-vad",
+    ])?;
+    assert_eq!(removed["data"]["status"], "removed", "{removed}");
+    assert!(removed["data"]["warning"].as_str().is_some_and(|text| text.contains("silero-vad")));
+    assert!(!path.exists());
+    Ok(())
+}
+
+/// Copie `legacy-threads-N` telle que la migration de Nemo 0.5 l'écrivait,
+/// depuis le `standard` de cette version.
+fn legacy_standard_copy(threads: i64) -> Result<String> {
+    let mut set: toml::Table =
+        toml::from_str(include_str!("../../nemo-asr/profiles/history/standard-0.5.toml"))?;
+    set.insert("id".to_owned(), format!("legacy-threads-{threads}").into());
+    set.insert("name".to_owned(), "Standard (migré)".into());
+    set.insert(
+        "description".to_owned(),
+        format!(
+            "Copie de `standard` créée lors de la migration de l'ancienne préférence transcription.threads={threads}."
+        )
+        .into(),
+    );
+    let execution = set
+        .get_mut("common")
+        .and_then(toml::Value::as_table_mut)
+        .and_then(|common| common.get_mut("execution"))
+        .and_then(toml::Value::as_table_mut)
+        .context("common.execution absent du standard 0.5")?;
+    execution.insert("threads".to_owned(), threads.into());
+    Ok(toml::to_string(&set)?)
+}
+
+/// Un ancien Transcribe Set qui n'est pas un fichier ne bloque aucune commande :
+/// ni la lecture des préférences, ni `defaults reset <clé>`, ni une commande
+/// ASR. Seules les commandes ASR mettent à niveau une copie intacte d'un ancien
+/// `standard`.
+#[test]
+fn an_odd_legacy_set_never_blocks_a_command() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let sets = config_home.join("nemo").join("transcribe-sets");
+    let odd = sets.join("legacy-threads-4.toml");
+    fs::create_dir_all(&odd)?;
+    let untouched = sets.join("legacy-threads-8.toml");
+    fs::write(&untouched, legacy_standard_copy(8)?)?;
+    let original = fs::read(&untouched)?;
+    // whisper.cpp par défaut, sans VAD installé : l'annonce dit ce qu'il manque.
+    fs::write(
+        config_home.join("nemo").join("defaults.toml"),
+        "schema_version = 2\n\n[values]\n\"asr.default_engine\" = \"whisper.cpp\"\n",
+    )?;
+    let succeed = |args: &[&str]| -> Result<Value> {
+        let output = run_nemo_raw(&config_home, args)?;
+        if !output.status.success() {
+            bail!("{args:?} : {}", String::from_utf8_lossy(&output.stderr));
+        }
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+
+    succeed(&["--json", "config", "defaults", "show"])?;
+    succeed(&["--json", "config", "defaults", "set", "quiz.count", "12"])?;
+    succeed(&["--json", "config", "defaults", "reset", "quiz.count"])?;
+    assert_eq!(fs::read(&untouched)?, original, "hors ASR, les sets ne sont jamais écrits");
+    assert!(odd.is_dir());
+
+    // La première commande ASR aligne la copie intacte et l'annonce.
+    let shown = run_nemo_raw(&config_home, &["--json", "config", "asr", "show"])?;
+    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
+    let stderr = String::from_utf8_lossy(&shown.stderr);
+    assert_eq!(stderr.matches("aligné sur le `standard` actuel").count(), 1, "{stderr}");
+    assert!(stderr.contains("nemo deps asr-models download silero-vad"), "{stderr}");
+    assert_eq!(stderr.matches("`legacy-threads-4` laissé tel quel").count(), 1, "{stderr}");
+    let shown: Value = serde_json::from_slice(&shown.stdout)?;
+    let upgrades = &shown["data"]["legacy_set_upgrades"];
+    assert_eq!(upgrades["upgraded"][0]["id"], "legacy-threads-8", "{shown}");
+    assert_eq!(upgrades["upgraded"][0]["threads"], 8);
+    assert_eq!(upgrades["skipped"][0]["id"], "legacy-threads-4");
+    assert_ne!(fs::read(&untouched)?, original);
+    assert_eq!(fs::read(sets.join("legacy-threads-8.toml.pre-standard-update.bak"))?, original);
+    assert!(odd.is_dir(), "le set illisible reste tel quel");
+
+    // Ensuite, seul le set resté tel quel est encore signalé, par doctor aussi.
+    let again = succeed(&["--json", "config", "asr", "show"])?;
+    assert_eq!(again["data"]["legacy_set_upgrades"]["upgraded"], serde_json::json!([]));
+    let human = run_nemo_raw(&config_home, &["config", "asr", "show"])?;
+    assert!(human.status.success(), "{}", String::from_utf8_lossy(&human.stderr));
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(stderr.contains("Avertissement : Transcribe Set `legacy-threads-4` laissé tel quel"));
+    let doctor = run_nemo_raw(&config_home, &["--json", "doctor"])?;
+    let report: Value = serde_json::from_slice(&doctor.stdout)?;
+    let checks = report["data"]["checks"].as_array().context("contrôles absents")?;
+    let sets_check = checks
+        .iter()
+        .find(|check| check["name"] == "asr_transcribe_sets")
+        .context("contrôle asr_transcribe_sets absent")?;
+    assert_eq!(sets_check["status"], "warning", "{sets_check}");
+    assert!(sets_check["detail"].as_str().is_some_and(|text| text.contains("legacy-threads-4")));
+    let stderr = String::from_utf8_lossy(&doctor.stderr);
+    assert!(!stderr.contains("laissé tel quel"), "doctor le dit par son contrôle : {stderr}");
+    Ok(())
+}
+
 /// Lance Nemo sans terminal et rend sa sortie brute, succès ou échec.
 fn run_nemo_raw(config_home: &Path, args: &[&str]) -> Result<Output> {
     nemo_command(config_home, args).output().context("lancement du binaire Nemo")
@@ -2438,6 +2650,7 @@ fn doctor_reports_a_corrupt_defaults_file_as_a_check_and_runs_the_others() -> Re
     // Les autres sources restent diagnostiquées, avec les valeurs livrées.
     assert!(check("asr_engine").is_none(), "{checks:?}");
     assert!(check("asr_default_model").is_some(), "{checks:?}");
+    assert!(check("asr_transcribe_set").is_some(), "{checks:?}");
     assert!(checks.len() > 3, "{checks:?}");
     Ok(())
 }

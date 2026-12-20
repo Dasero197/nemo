@@ -284,12 +284,74 @@ impl NemoApp {
         })
     }
 
+    /// Segments retirés automatiquement dont la quarantaine attend encore une
+    /// décision (`decision: null` d'un document v2). Ils ne figureraient pas
+    /// dans une révision approuvée.
+    pub fn pending_transcription_removals(
+        &self,
+        draft: &TranscriptionEditDraft,
+    ) -> Result<PendingTranscriptionRemovals, AppError> {
+        let quarantine_relative = Path::new(&draft.transcript_path)
+            .parent()
+            .ok_or_else(|| {
+                CoreError::Conflict("chemin du transcript sans dossier parent".to_owned())
+            })?
+            .join("transcript-quarantine.json");
+        let quarantine_absolute = self.vault.resolve_relative(&quarantine_relative)?;
+        if !safe_regular_file_exists(&quarantine_absolute) {
+            return Ok(PendingTranscriptionRemovals::default());
+        }
+        let bytes =
+            read_regular_file_limited(&quarantine_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
+        let quarantine: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+            CoreError::Conflict(format!("document de quarantaine illisible : {error}"))
+        })?;
+        // En v1, `null` réintègre : rien n'y attend de décision.
+        if quarantine.get("schema_version").and_then(serde_json::Value::as_u64) != Some(2) {
+            return Ok(PendingTranscriptionRemovals::default());
+        }
+        let mut pending = PendingTranscriptionRemovals::default();
+        for entry in quarantine
+            .get("entries")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.get("decision").is_none_or(serde_json::Value::is_null))
+        {
+            let detector = entry
+                .get("proposal")
+                .and_then(|proposal| proposal.get("detector"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("other");
+            pending.total += 1;
+            *pending.by_detector.entry(detector.to_owned()).or_default() += 1;
+        }
+        Ok(pending)
+    }
+
     /// Crée une nouvelle révision approuvée sans modifier le transcript brut ni les révisions précédentes.
+    ///
+    /// Tant que des segments retirés automatiquement attendent une décision,
+    /// la révision les laisserait de côté sans le dire : elle est refusée,
+    /// sauf si l'appelant a fait confirmer qu'ils restent hors de la révision
+    /// (`leave_pending_removals_out`).
     pub fn save_transcription_revision(
         &self,
         draft: &TranscriptionEditDraft,
         edits: Vec<TranscriptionSegmentEdit>,
+        leave_pending_removals_out: bool,
     ) -> Result<TranscriptionRevisionOutcome, AppError> {
+        let pending = self.pending_transcription_removals(draft)?;
+        if pending.total > 0 && !leave_pending_removals_out {
+            return Err(CoreError::Conflict(format!(
+                "{} segment(s) retiré(s) automatiquement attendent une décision dans la \
+                 quarantaine ({}) et ne figureraient pas dans la révision approuvée ; \
+                 décide-les, ou confirme la validation sans eux",
+                pending.total,
+                pending.summary()
+            ))
+            .into());
+        }
         let _guard = nemo_shutdown::protect("enregistrement de la révision de transcription");
         // Première vérification optimiste, puis verrouillage exclusif du run.
         let initial_current =
@@ -425,7 +487,11 @@ impl NemoApp {
         &self,
         input: &crate::SaveTranscriptionRevisionInput,
     ) -> Result<ApplicationResult<TranscriptionRevisionOutcome>, AppError> {
-        self.save_transcription_revision(&input.draft, input.edits.clone())
-            .map(ApplicationResult::ok)
+        self.save_transcription_revision(
+            &input.draft,
+            input.edits.clone(),
+            input.leave_pending_removals_out,
+        )
+        .map(ApplicationResult::ok)
     }
 }

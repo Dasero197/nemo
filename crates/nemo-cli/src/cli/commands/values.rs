@@ -56,6 +56,12 @@ pub(crate) fn asr_model() -> Checked {
     Checked(|value| crate::cli::parse_asr_model(value).map(drop))
 }
 
+/// Modèle ASR logique, ou artefact partagé par les modèles d'un moteur
+/// (`silero-vad`).
+pub(crate) fn asr_artifact() -> Checked {
+    Checked(|value| crate::cli::parse_asr_artifact(value).map(drop))
+}
+
 /// Type de fournisseur IA, alias compris.
 pub(crate) fn provider_kind() -> Checked {
     Checked(|value| parse_provider_kind(value).map(drop))
@@ -89,7 +95,8 @@ mod tests {
         for (arguments, message) in [
             (&["nemo", "deps", "tools", "install", "typstt"][..], "ressource inconnue"),
             (&["nemo", "config", "asr", "engine", "set", "whisper"], "moteur ASR invalide"),
-            (&["nemo", "deps", "asr-models", "download", "huge"], "modèle ASR invalide"),
+            (&["nemo", "deps", "asr-models", "download", "huge"], "artefact ASR invalide"),
+            (&["nemo", "config", "asr", "local", "set-model", "silero-vad"], "modèle ASR invalide"),
             (
                 &["nemo", "config", "providers", "connections", "add", "x", "--kind", "openia"],
                 "type de fournisseur invalide",
@@ -114,6 +121,7 @@ mod tests {
             &["nemo", "deps", "tools", "install", "typst", "tesseract"][..],
             &["nemo", "config", "asr", "engine", "set", "whisper.cpp"],
             &["nemo", "deps", "asr-models", "download", "large-v3", "--engine", "faster-whisper"],
+            &["nemo", "deps", "asr-models", "remove", "silero-vad"],
             &["nemo", "config", "providers", "connections", "add", "g", "--kind", "google"],
             &["nemo", "config", "providers", "defaults", "clear", "text-generation"],
         ] {

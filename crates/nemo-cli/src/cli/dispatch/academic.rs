@@ -382,6 +382,16 @@ fn run_course_profile(
                 )?
                 .data;
             emit_course_change(app, cli.json, &course)?;
+            // Un prompt enregistré mais sans effet doit se voir tout de suite.
+            if let Some(note) =
+                crate::cli::configuration::course_prompt_note(&course.transcription_profile)
+            {
+                if note.warning {
+                    crate::nemo_eprintln!("Avertissement : {}", note.message);
+                } else {
+                    crate::nemo_eprintln!("{}", note.message);
+                }
+            }
         }
         CourseProfileCommand::Reset { reference } => {
             let current = app

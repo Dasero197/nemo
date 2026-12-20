@@ -61,6 +61,7 @@ pub use presentation::{
 pub use progress::{ExecutionProgress, ExecutionProgressKind, ProgressCallback};
 pub use publish::publish_file_new;
 pub use transcription::{
-    RemoteModelIdentity, TranscriptionDiagnostic, TranscriptionEngine, TranscriptionOptions,
+    AuxiliaryFile, EngineInvocation, PromptDelivery, RemoteModelIdentity, SegmentDisposition,
+    TranscriptCleanupReport, TranscriptionDiagnostic, TranscriptionEngine, TranscriptionOptions,
     TranscriptionOutput, TranscriptionSegment,
 };

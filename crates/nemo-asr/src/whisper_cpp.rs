@@ -10,8 +10,8 @@ use std::{
 };
 
 use nemo_core::{
-    CoreResult, ExecutionProgress, ProgressCallback, TranscriptionEngine, TranscriptionOptions,
-    TranscriptionOutput,
+    AsrEngineId, AuxiliaryFile, CoreResult, EngineInvocation, ExecutionProgress, ProgressCallback,
+    PromptDelivery, TranscriptionEngine, TranscriptionOptions, TranscriptionOutput,
 };
 use serde_json::Value;
 
@@ -19,7 +19,7 @@ use crate::{
     paths::{validate_output_path, validate_regular_file},
     process::{CommandOutput, external_error, run_command, run_command_with_progress},
     resources,
-    whisper_json::parse_whisper_json_with_diagnostics,
+    whisper_json::parse_whisper_json,
 };
 
 const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
@@ -82,7 +82,7 @@ impl WhisperCliEngine {
             Some(root) => root.clone(),
             None => resources::models_root()?,
         };
-        crate::vad_model::verify_whisper_cpp_vad_model(&root)
+        crate::auxiliary::verify_auxiliary(&root, &crate::model_catalog::SILERO_VAD)
     }
 
     fn execute_transcription(
@@ -99,28 +99,16 @@ impl WhisperCliEngine {
         validate_output_path(output_json)?;
 
         let output_prefix = output_json.with_extension("");
+        let vad_model = || self.vad_model_path();
+        let paths = WhisperCliPaths {
+            audio: input_audio,
+            model: model_path,
+            output_prefix: &output_prefix,
+            vad_model: &vad_model,
+        };
+        let line = whisper_cli_arguments(&paths, &options, &engine_options, progress.is_some())?;
         let mut command = Command::new(&self.program);
-        command.arg("--no-gpu").arg("--no-prints");
-        if progress.is_some() {
-            command.arg("--print-progress");
-        }
-        command
-            .arg("--output-json")
-            .arg("--output-file")
-            .arg(&output_prefix)
-            .arg("--threads")
-            .arg(options.threads.to_string())
-            .arg("--language")
-            .arg(&options.language);
-
-        if let Some(prompt) = options.effective_prompt() {
-            command.arg("--prompt").arg(prompt);
-        }
-        if append_whisper_cpp_options(&mut command, &engine_options)? {
-            command.arg("--vad-model").arg(self.vad_model_path()?);
-        }
-
-        command.arg("--model").arg(model_path).arg("--file").arg(input_audio);
+        command.args(&line.arguments);
 
         if let Some(callback) = progress.as_mut() {
             callback(ExecutionProgress::activity("Démarrage de Whisper et chargement du modèle"));
@@ -181,34 +169,26 @@ impl WhisperCliEngine {
                 format!("la sortie JSON dépasse la limite de {MAX_JSON_BYTES} octets"),
             ));
         }
-        let prompt = options.effective_prompt();
-        let submitted_prompt = crate::prompt_submitted_to_model(
-            nemo_core::AsrEngineId::WhisperCpp,
-            &engine_options,
-            prompt.as_deref(),
-        );
-        match parse_whisper_json_with_diagnostics(&bytes, submitted_prompt) {
-            Ok((output, repaired_unicode)) => {
-                if let Some(callback) = progress.as_mut() {
-                    if repaired_unicode {
-                        callback(ExecutionProgress::warning(
-                            "La sortie Whisper contenait un substitut Unicode isolé ou une séquence UTF-8 invalide ; le caractère concerné a été remplacé par U+FFFD. Le JSON brut original est conservé.",
-                        ));
-                    }
-                    if !output.diagnostics.is_empty() {
-                        callback(ExecutionProgress::warning(format!(
-                            "Whisper a produit {} anomalie(s) récupérable(s) : les segments exploitables sont conservés et les autres restent disponibles pour révision.",
-                            output.diagnostics.len(),
-                        )));
-                    }
-                    callback(ExecutionProgress::activity("Transcription Whisper validée"));
-                }
-                Ok(output)
+        // Conserver la sortie brute en cas d'échec : elle permet d'inspecter une
+        // sortie upstream malformée et de corriger le parseur sans relancer une
+        // transcription longue. Le nettoyage des défauts de décodage revient à
+        // `nemo-app`, qui relit ce JSON brut.
+        let parsed = parse_whisper_json(&bytes)?;
+        if let Some(callback) = progress.as_mut() {
+            if parsed.repaired_unicode {
+                callback(ExecutionProgress::warning(
+                    "La sortie Whisper contenait un substitut Unicode isolé ou une séquence UTF-8 invalide ; le caractère concerné a été remplacé par U+FFFD. Le JSON brut original est conservé.",
+                ));
             }
-            // Conserver la sortie brute : elle permet d'inspecter une sortie upstream
-            // malformée et de corriger le parseur sans devoir relancer une transcription longue.
-            Err(error) => Err(error),
+            if !parsed.output.diagnostics.is_empty() {
+                callback(ExecutionProgress::warning(format!(
+                    "Whisper a produit {} anomalie(s) récupérable(s) : les segments exploitables sont conservés et les autres restent disponibles pour révision.",
+                    parsed.output.diagnostics.len(),
+                )));
+            }
+            callback(ExecutionProgress::activity("Transcription Whisper validée"));
         }
+        Ok(parsed.output)
     }
 }
 
@@ -219,13 +199,46 @@ impl TranscriptionEngine for WhisperCliEngine {
         &self,
         engine_options: &Value,
         progress: &mut ProgressCallback<'_>,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<Vec<AuxiliaryFile>> {
         let vad = engine_options.get("vad_filter").and_then(Value::as_bool).unwrap_or(false);
-        if vad {
-            progress(ExecutionProgress::activity("Vérification du modèle VAD de whisper.cpp"));
-            self.vad_model_path()?;
+        if !vad {
+            return Ok(Vec::new());
         }
-        Ok(())
+        progress(ExecutionProgress::activity("Vérification du modèle VAD de whisper.cpp"));
+        let vad = crate::model_catalog::SILERO_VAD;
+        Ok(vec![AuxiliaryFile {
+            id: vad.id.to_owned(),
+            revision: vad.revision.to_owned(),
+            sha256: vad.sha256.to_owned(),
+            size_bytes: vad.size_bytes,
+            path: self.vad_model_path()?,
+        }])
+    }
+
+    /// La ligne de commande exacte du run, avec des repères à la place des
+    /// chemins, et le sort du prompt.
+    fn invocation(
+        &self,
+        options: &TranscriptionOptions,
+        engine_options: &Value,
+    ) -> CoreResult<EngineInvocation> {
+        let vad_model = || Ok(PathBuf::from("<modèle-vad>"));
+        let paths = WhisperCliPaths {
+            audio: Path::new("<audio>"),
+            model: Path::new("<modèle>"),
+            output_prefix: Path::new("<sortie>"),
+            vad_model: &vad_model,
+        };
+        let line = whisper_cli_arguments(&paths, options, engine_options, true)?;
+        Ok(EngineInvocation {
+            prompt_delivery: line.prompt_delivery,
+            arguments: Some(
+                line.arguments
+                    .iter()
+                    .map(|argument| argument.to_string_lossy().into_owned())
+                    .collect(),
+            ),
+        })
     }
 
     fn version(&self) -> CoreResult<String> {
@@ -320,9 +333,62 @@ impl TranscriptionEngine for WhisperCliEngine {
     }
 }
 
+/// Chemins d'une invocation de `whisper-cli`. Le modèle VAD n'est résolu que
+/// si le Transcribe Set active le VAD.
+pub(crate) struct WhisperCliPaths<'a> {
+    pub(crate) audio: &'a Path,
+    pub(crate) model: &'a Path,
+    pub(crate) output_prefix: &'a Path,
+    pub(crate) vad_model: &'a dyn Fn() -> CoreResult<PathBuf>,
+}
+
+/// Ligne de commande `whisper-cli` et sort du prompt du cours.
+pub(crate) struct WhisperCliLine {
+    pub(crate) arguments: Vec<OsString>,
+    pub(crate) prompt_delivery: PromptDelivery,
+}
+
+/// Seul constructeur de la ligne de commande `whisper-cli` : la transcription
+/// exécute exactement cette liste, le run la consigne (chemins remplacés par
+/// des repères), et le test des options épinglées la contrôle en entier.
+/// `--prompt` n'est passé que si le modèle le reçoit vraiment.
+pub(crate) fn whisper_cli_arguments(
+    paths: &WhisperCliPaths<'_>,
+    options: &TranscriptionOptions,
+    engine_options: &Value,
+    print_progress: bool,
+) -> CoreResult<WhisperCliLine> {
+    let mut arguments = vec![OsString::from("--no-gpu"), OsString::from("--no-prints")];
+    if print_progress {
+        arguments.push("--print-progress".into());
+    }
+    arguments.push("--output-json".into());
+    push_pair(&mut arguments, "--output-file", paths.output_prefix);
+    push_pair(&mut arguments, "--threads", options.threads.to_string());
+    push_pair(&mut arguments, "--language", options.language.as_str());
+    let prompt = options.effective_prompt();
+    let prompt_delivery =
+        crate::prompt_delivery(AsrEngineId::WhisperCpp, engine_options, prompt.as_deref());
+    if let Some(prompt) = prompt_delivery.submitted(prompt.as_deref()) {
+        push_pair(&mut arguments, "--prompt", prompt);
+    }
+    if append_whisper_cpp_options(&mut arguments, engine_options)? {
+        push_pair(&mut arguments, "--vad-model", (paths.vad_model)()?);
+    }
+    push_pair(&mut arguments, "--model", paths.model);
+    push_pair(&mut arguments, "--file", paths.audio);
+    Ok(WhisperCliLine { arguments, prompt_delivery })
+}
+
+/// Ajoute une option et sa valeur.
+fn push_pair(arguments: &mut Vec<OsString>, flag: &str, value: impl Into<OsString>) {
+    arguments.push(flag.into());
+    arguments.push(value.into());
+}
+
 /// Traduit les options du Transcribe Set en arguments `whisper-cli`. Retourne
 /// vrai si le VAD est demandé : l'appelant ajoute alors `--vad-model`.
-fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreResult<bool> {
+fn append_whisper_cpp_options(arguments: &mut Vec<OsString>, options: &Value) -> CoreResult<bool> {
     if options.is_null() {
         return Ok(false);
     }
@@ -355,7 +421,7 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
         .ok_or_else(|| {
             external_error("validate_options", "beam_size whisper.cpp absent ou invalide")
         })?;
-    command.arg("--beam-size").arg(beam_size.to_string());
+    push_pair(arguments, "--beam-size", beam_size.to_string());
 
     let condition_on_previous_text =
         object.get("condition_on_previous_text").and_then(Value::as_bool).ok_or_else(|| {
@@ -366,7 +432,7 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
         // conservé, le texte précédent ne conditionne plus la fenêtre suivante.
         // Le prompt initial passe par ce même contexte et cesse donc aussi de
         // s'appliquer (comportement de whisper-cli 1.9.6, documenté).
-        command.arg("--max-context").arg("0");
+        push_pair(arguments, "--max-context", "0");
     }
 
     for (key, flag) in [
@@ -381,7 +447,7 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
             .ok_or_else(|| {
                 external_error("validate_options", format!("{key} absent ou invalide"))
             })?;
-        command.arg(flag).arg(number.to_string());
+        push_pair(arguments, flag, number.to_string());
     }
 
     // Options facultatives : absentes, `whisper-cli` garde sa valeur par défaut.
@@ -390,7 +456,7 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
             .as_u64()
             .filter(|value| (1..=10).contains(value))
             .ok_or_else(|| external_error("validate_options", "best_of whisper.cpp invalide"))?;
-        command.arg("--best-of").arg(best_of.to_string());
+        push_pair(arguments, "--best-of", best_of.to_string());
     }
     for (key, flag, bounds) in [
         ("entropy_threshold", "--entropy-thold", 0.0..=10.0),
@@ -401,17 +467,17 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
                 .as_f64()
                 .filter(|value| value.is_finite() && bounds.contains(value))
                 .ok_or_else(|| external_error("validate_options", format!("{key} invalide")))?;
-            command.arg(flag).arg(number.to_string());
+            push_pair(arguments, flag, number.to_string());
         }
     }
     if optional_flag(object, "suppress_non_speech_tokens")? {
-        command.arg("--suppress-nst");
+        arguments.push("--suppress-nst".into());
     }
     let vad = optional_flag(object, "vad_filter")?;
     if vad {
-        command.arg("--vad");
+        arguments.push("--vad".into());
         if let Some(parameters) = object.get("vad_parameters") {
-            append_vad_parameters(command, parameters)?;
+            append_vad_parameters(arguments, parameters)?;
         }
     } else if object.contains_key("vad_parameters") {
         return Err(external_error(
@@ -432,7 +498,7 @@ fn optional_flag(object: &serde_json::Map<String, Value>, key: &str) -> CoreResu
 }
 
 /// Réglages Silero VAD de `whisper-cli`, mêmes noms que ceux de faster-whisper.
-fn append_vad_parameters(command: &mut Command, parameters: &Value) -> CoreResult<()> {
+fn append_vad_parameters(arguments: &mut Vec<OsString>, parameters: &Value) -> CoreResult<()> {
     let object = parameters.as_object().ok_or_else(|| {
         external_error("validate_options", "vad_parameters whisper.cpp doit être un objet")
     })?;
@@ -441,7 +507,7 @@ fn append_vad_parameters(command: &mut Command, parameters: &Value) -> CoreResul
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
         .ok_or_else(|| external_error("validate_options", "vad_parameters.threshold invalide"))?;
-    command.arg("--vad-threshold").arg(threshold.to_string());
+    push_pair(arguments, "--vad-threshold", threshold.to_string());
     for (key, flag) in [
         ("min_speech_duration_ms", "--vad-min-speech-duration-ms"),
         ("min_silence_duration_ms", "--vad-min-silence-duration-ms"),
@@ -451,7 +517,7 @@ fn append_vad_parameters(command: &mut Command, parameters: &Value) -> CoreResul
             object.get(key).and_then(Value::as_u64).filter(|value| *value <= 60_000).ok_or_else(
                 || external_error("validate_options", format!("vad_parameters.{key} invalide")),
             )?;
-        command.arg(flag).arg(value.to_string());
+        push_pair(arguments, flag, value.to_string());
     }
     if let Some(value) = object.get("max_speech_duration_s") {
         let seconds = value
@@ -460,7 +526,7 @@ fn append_vad_parameters(command: &mut Command, parameters: &Value) -> CoreResul
             .ok_or_else(|| {
                 external_error("validate_options", "vad_parameters.max_speech_duration_s invalide")
             })?;
-        command.arg("--vad-max-speech-duration-s").arg(seconds.to_string());
+        push_pair(arguments, "--vad-max-speech-duration-s", seconds.to_string());
     }
     if let Some(unknown) = object.keys().find(|key| {
         ![

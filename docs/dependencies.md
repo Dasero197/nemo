@@ -150,6 +150,7 @@ sous le répertoire de données de Nemo (sous Windows, dans les données locales
 <données Nemo>/resources/<ressource>/<version>/      contenu installé + .nemo-receipt.json
 <données Nemo>/resources/<ressource>/current.json    version courante
 <données Nemo>/resources/asr-models/<moteur>/<modèle>/<révision>/
+<données Nemo>/resources/asr-models/whisper.cpp/silero-vad/<révision>/
 ```
 
 Chaque version est préparée dans un dossier temporaire voisin, contrôlée (le
@@ -312,6 +313,20 @@ catalogue `nemo-asr`. Les commandes `nemo deps asr-models
 list|show|verify|download|remove` les gèrent ; leurs fichiers sont des
 ressources du magasin (`resources/asr-models`), téléchargés et publiés avec les
 mêmes primitives que les autres ressources.
+
+Le catalogue décrit aussi les artefacts qu'un moteur partage entre ses modèles :
+aujourd'hui `silero-vad`, le modèle Silero VAD que whisper.cpp lit à part
+(`ggml-org/whisper-vad`, `ggml-silero-v6.2.0.bin`, licence MIT, révision, taille
+et SHA-256 figés dans Nemo). Les mêmes commandes le gèrent
+(`nemo deps asr-models show|download|verify|remove silero-vad`) ; il est installé
+avec chaque modèle whisper.cpp et retiré avec le dernier. Contrairement à un
+modèle, qui n'est jamais remplacé en place parce qu'il a pu être copié à la main,
+un artefact altéré est réparé par `download` : la même révision est téléchargée,
+vérifiée, puis publiée à la place de la copie abîmée. La réparation attend la fin
+des transcriptions qui s'en servent. `nemo deps verify` donne cette commande
+pour un artefact altéré. `nemo deps list`
+l'affiche dès que whisper.cpp est le moteur local préféré ou qu'un de ses
+modèles est installé.
 
 Les cinq dépôts Systran faster-whisper et les cinq poids quantifiés du dépôt
 `ggerganov/whisper.cpp` sont épinglés à des révisions immuables. Au

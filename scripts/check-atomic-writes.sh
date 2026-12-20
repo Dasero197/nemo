@@ -43,7 +43,7 @@ ALLOWED = {
     "crates/nemo-asr/src/resources.rs": (1, "migration du dossier des ressources ASR vers son emplacement actuel"),
     "crates/nemo-asr/src/migration.rs": (1, "restaure le fichier qu'une version précédente a laissé de côté pendant une migration interrompue (Windows)"),
     "crates/nemo-asr/src/model_download.rs": (1, MOVE_DOWNLOAD),
-    "crates/nemo-asr/src/vad_model.rs": (1, MOVE_DOWNLOAD),
+    "crates/nemo-asr/src/auxiliary.rs": (1, MOVE_DOWNLOAD),
     "crates/nemo-media/src/voice_enhancement.rs": (1, MOVE_DOWNLOAD),
     # Fixtures de test.
     "crates/nemo-asr/src/faster_whisper.rs": (1, FIXTURE),

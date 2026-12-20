@@ -9,6 +9,9 @@ pub(super) fn is_supported_asr_engine(engine: &str) -> bool {
         || engine.eq_ignore_ascii_case(AsrEngineId::Remote.as_str())
 }
 
+/// Set, options et version du moteur, et fichiers auxiliaires vérifiés.
+type PreflightEngine = (TranscribeSet, serde_json::Value, String, Vec<nemo_core::AuxiliaryFile>);
+
 /// Provenance du modèle d'un run de transcription.
 pub(super) struct RunModel {
     /// Nom d'artefact local, ou nom du modèle distant.
@@ -198,7 +201,7 @@ impl NemoApp {
 
     /// Chemin interne réservé aux workflows applicatifs et tests qui injectent un artefact local.
     /// La CLI publique n'accepte que des IDs logiques du catalogue.
-    pub(super) fn preflight_transcription_with_explicit_path(
+    pub(in crate::service) fn preflight_transcription_with_explicit_path(
         &self,
         path: &Path,
         progress: &mut ProgressCallback<'_>,
@@ -221,7 +224,8 @@ impl NemoApp {
         model_path: PathBuf,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<AsrPreflight, AppError> {
-        let (transcribe_set, engine_options, engine_version) = self.preflight_engine(progress)?;
+        let (transcribe_set, engine_options, engine_version, auxiliary_files) =
+            self.preflight_engine(progress)?;
         progress(ExecutionProgress::activity("Calcul de l'empreinte du modèle ASR local"));
         let model_fingerprint = fingerprint_model_artifact(&model_path)?;
         progress(ExecutionProgress::activity(format!(
@@ -242,6 +246,7 @@ impl NemoApp {
                 size_bytes: model_fingerprint.size_bytes,
             },
             engine_version,
+            auxiliary_files,
             preflight_token: self.asr_preflight_token,
         })
     }
@@ -252,7 +257,8 @@ impl NemoApp {
         &self,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<AsrPreflight, AppError> {
-        let (transcribe_set, engine_options, engine_version) = self.preflight_engine(progress)?;
+        let (transcribe_set, engine_options, engine_version, auxiliary_files) =
+            self.preflight_engine(progress)?;
         let engine = self.engine_for(self.asr()?.preferences.default_engine)?;
         let identity = engine.remote_model()?.ok_or_else(|| {
             CoreError::Conflict("le moteur distant n'a pas de profil fournisseur résolu".to_owned())
@@ -271,16 +277,19 @@ impl NemoApp {
             engine_options,
             model: AsrModelRequirement::Remote { identity },
             engine_version,
+            auxiliary_files,
             preflight_token: self.asr_preflight_token,
         })
     }
 
-    /// Transcribe Set compatible, options du moteur et version du moteur.
+    /// Transcribe Set compatible, options du moteur, version du moteur et
+    /// fichiers auxiliaires vérifiés.
     fn preflight_engine(
         &self,
         progress: &mut ProgressCallback<'_>,
-    ) -> Result<(TranscribeSet, serde_json::Value, String), AppError> {
+    ) -> Result<PreflightEngine, AppError> {
         progress(ExecutionProgress::activity("Validation de la configuration ASR"));
+        self.announce_set_upgrades(progress)?;
         let transcribe_set = self.default_transcribe_set()?;
         transcribe_set
             .validate_for_engine(self.asr()?.preferences.default_engine)
@@ -292,8 +301,24 @@ impl NemoApp {
         let engine_version = engine.version_with_progress(progress)?;
         // Exigences propres aux options du moteur (modèle VAD de whisper.cpp) :
         // vérifiées avant toute normalisation audio.
-        engine.preflight_engine_options(&engine_options, progress)?;
-        Ok((transcribe_set, engine_options, engine_version))
+        let auxiliary_files = engine.preflight_engine_options(&engine_options, progress)?;
+        Ok((transcribe_set, engine_options, engine_version, auxiliary_files))
+    }
+
+    /// Annonce une fois, au premier préflight de l'instance, ce que l'ouverture
+    /// du magasin des sets a fait : ancien set mis à niveau, ou laissé tel quel.
+    fn announce_set_upgrades(&self, progress: &mut ProgressCallback<'_>) -> Result<(), AppError> {
+        let runtime = self.asr()?;
+        if runtime.set_upgrades_announced.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        for upgraded in &runtime.set_upgrades.upgraded {
+            progress(ExecutionProgress::warning(upgraded.notice()));
+        }
+        for skipped in &runtime.set_upgrades.skipped {
+            progress(ExecutionProgress::warning(skipped.notice()));
+        }
+        Ok(())
     }
 }
 

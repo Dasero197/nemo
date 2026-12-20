@@ -15,7 +15,7 @@ use nemo_deps::{
 use crate::FasterWhisperEngine;
 
 /// Dossier des modèles ASR dans le magasin de ressources.
-const MODELS_DIRECTORY: &str = "asr-models";
+pub const MODELS_DIRECTORY: &str = "asr-models";
 
 /// Délai maximal des sondes du worker pendant un diagnostic.
 const WORKER_PROBE_TIMEOUT: Duration = Duration::from_secs(15);

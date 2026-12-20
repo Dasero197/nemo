@@ -55,13 +55,14 @@ pub use service::{
     ExportDocumentsInput, ExportDocumentsReport, ExportPackageInput, ExportPackageReport,
     ImportConflict, ImportOutcome, ImportPackageOptions, ImportPlanReport, ImportTargetInput,
     IngestOutcome, NemoApp, PackageInspection, PackageOutlineNode, PdfExtractionOutcome,
-    PreviousImport, ProcessingJobDetails, QuestionDetails, QuestionDraftGenerationOutcome,
-    QuestionListEntry, QuizStatistics, SearchContext, SearchKind, SearchResultItem, SearchResults,
-    SearchSelection, SourceCompactionEntry, SourceCompactionOutcome, SourceCompactionStatus,
-    TodaySummary, TopicSuggestionRunOutcome, TranscriptionAutomaticRepair, TranscriptionEditDraft,
-    TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
-    TranscriptionRecoveryReport, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
-    default_timezone, documents_by_folder, human_bytes,
+    PendingTranscriptionRemovals, PreviousImport, ProcessingJobDetails, QuestionDetails,
+    QuestionDraftGenerationOutcome, QuestionListEntry, QuizStatistics, SearchContext, SearchKind,
+    SearchResultItem, SearchResults, SearchSelection, SourceCompactionEntry,
+    SourceCompactionOutcome, SourceCompactionStatus, TodaySummary, TopicSuggestionRunOutcome,
+    TranscriptionAutomaticRepair, TranscriptionEditDraft, TranscriptionOutcome,
+    TranscriptionQuarantineReconciliationOutcome, TranscriptionRecoveryReport,
+    TranscriptionRevisionOutcome, TranscriptionSegmentEdit, default_timezone, documents_by_folder,
+    human_bytes,
 };
 pub use use_cases::{
     // Quiz — mutations

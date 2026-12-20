@@ -80,7 +80,10 @@ pub(crate) enum CourseProfileCommand {
         /// Efface la langue du cours et rétablit l'héritage global.
         #[arg(long, conflicts_with = "language")]
         clear_language: bool,
-        /// Contexte permanent envoyé au prompt initial de Whisper.
+        /// Contexte permanent du prompt initial de Whisper. Avec le set
+        /// `standard`, faster-whisper ne l'applique qu'aux 30 premières
+        /// secondes de parole, whisper.cpp ne le reçoit pas, et le moteur
+        /// distant ne reçoit que le lexique.
         #[arg(long)]
         prompt: Option<String>,
         /// Efface le prompt permanent.
@@ -254,7 +257,7 @@ pub(crate) enum AsrRemoteCommand {
 #[derive(Debug, Subcommand)]
 #[command(rename_all = "kebab-case")]
 pub(crate) enum AsrModelCommand {
-    /// Liste les modèles logiques et l'état de leurs artefacts pour un moteur.
+    /// Liste les modèles logiques d'un moteur, l'état de leurs artefacts et ceux qu'ils partagent.
     List {
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long, value_parser = super::values::asr_engine())]
@@ -262,8 +265,9 @@ pub(crate) enum AsrModelCommand {
     },
     /// Affiche les métadonnées et le chemin résolu d'un modèle.
     Show {
-        /// Modèle logique : tiny, base, small, medium ou large-v3
-        #[arg(value_parser = super::values::asr_model())]
+        /// Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD
+        /// partagé des modèles whisper.cpp
+        #[arg(value_parser = super::values::asr_artifact())]
         model: String,
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long, value_parser = super::values::asr_engine())]
@@ -271,26 +275,29 @@ pub(crate) enum AsrModelCommand {
     },
     /// Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier.
     Download {
-        /// Modèle logique : tiny, base, small, medium ou large-v3
-        #[arg(value_parser = super::values::asr_model())]
+        /// Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD
+        /// partagé des modèles whisper.cpp
+        #[arg(value_parser = super::values::asr_artifact())]
         model: String,
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long, value_parser = super::values::asr_engine())]
         engine: Option<String>,
     },
-    /// Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu.
+    /// Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu. silero-vad est vérifié hors ligne contre l'empreinte épinglée dans Nemo.
     Verify {
-        /// Modèle logique : tiny, base, small, medium ou large-v3
-        #[arg(value_parser = super::values::asr_model())]
+        /// Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD
+        /// partagé des modèles whisper.cpp
+        #[arg(value_parser = super::values::asr_artifact())]
         model: String,
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long, value_parser = super::values::asr_engine())]
         engine: Option<String>,
     },
-    /// Supprime un modèle ASR installé, après confirmation.
+    /// Supprime un modèle ASR installé, après confirmation ; le dernier modèle whisper.cpp emmène silero-vad.
     Remove {
-        /// Modèle logique : tiny, base, small, medium ou large-v3
-        #[arg(value_parser = super::values::asr_model())]
+        /// Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD
+        /// partagé des modèles whisper.cpp
+        #[arg(value_parser = super::values::asr_artifact())]
         model: String,
         /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long, value_parser = super::values::asr_engine())]

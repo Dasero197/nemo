@@ -48,13 +48,20 @@ normalisation FFmpeg.
 
 - La normalisation FFmpeg des sept extraits passe de 64 à 82 s (chaînes v1 à
   48 kHz stéréo, `loudnorm` en deux passes) à 6,5 s (chaînes v2 à 16 kHz mono).
-- Medium : les échos du prompt passent de 11 à 1, les phrases parasites
-  connues (« Merci d'avoir regardé cette vidéo », sous-titres Amara) de 2 à 0,
-  les segments répétés de 7 à 0.
+- Medium : les échos du prompt passent de 11 à 1, les segments répétés de 7
+  à 0, et les génériques de fin de vidéo inventés sur des silences, relevés à
+  la relecture, de 2 à 0 : le VAD ne soumet plus ces silences à Whisper. Nemo
+  ne filtre aucune phrase par liste.
 - 8 threads sur ce processeur à 4 cœurs physiques ralentissent medium : 0,70x
   et 0,79x au lieu de 1,22x et 1,60x sur les deux mêmes extraits.
 - Seuil VAD 0,35 au lieu de 0,5 (small) : 5,27x au lieu de 6,48x sur les cours
   en salle, sans gain mesurable.
+- Seul le seuil du VAD a été mesuré. Ses durées reprennent les défauts des
+  moteurs sans comparaison sur ce jeu d'essai : parole d'au moins 250 ms
+  (défaut de whisper-cli 1.9.6), marge de 400 ms (défaut de faster-whisper
+  1.2.1), coupure après 1 000 ms de silence, entre les défauts des deux moteurs
+  (100 ms pour whisper-cli, 2 000 ms pour faster-whisper), et aucune durée
+  maximale de passage.
 - `beam_size = 2` n'accélère pas davantage que les replis courts et ajoute des
   phrases parasites ; `hallucination_silence_threshold = 2` ralentit à 3,23x
   sans gain mesurable. Ni l'un ni l'autre n'entre dans `standard`.
@@ -94,8 +101,8 @@ n'est pas un WER, le medium se trompe lui aussi.
 
 - Les débruiteurs à pleine force produisent des défauts que la chaîne `afftdn`
   ne produit pas sur ces extraits : passages en chinois et en cyrillique,
-  crédit de sous-titres Amara, boucles sur un mot du lexique (« SGBD, SGBD,
-  … »), et jusqu'à la moitié des mots perdus.
+  génériques de sous-titrage inventés, boucles sur un mot du lexique (« SGBD,
+  SGBD, … »), et jusqu'à la moitié des mots perdus.
 - Les variantes douces évitent ces défauts, mais aucune ne se rapproche du
   medium davantage que la chaîne actuelle, et toutes ralentissent la
   transcription.

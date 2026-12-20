@@ -3,7 +3,9 @@ id = "standard"
 name = "Standard"
 description = "Profil polyvalent livré avec Nemo"
 
-# Réglages mesurés sur des cours enregistrés en salle (docs/asr-benchmarks.md).
+# Threads, faisceau, replis et seuil du VAD mesurés sur des cours enregistrés
+# en salle ; les durées du VAD reprennent les défauts des moteurs, sans mesure
+# (docs/asr-benchmarks.md).
 # 4 threads : au-delà du nombre de cœurs physiques, l'ASR ralentit.
 [common.execution]
 threads = 4
@@ -25,6 +27,10 @@ log_prob_threshold = -1.0
 no_speech_threshold = 0.6
 vad_filter = true
 
+# Seuil mesuré : 0,35 ralentit sans gain. Durées non mesurées : 250 ms de
+# parole minimale (défaut de whisper-cli), 400 ms de marge (défaut de
+# faster-whisper), 1 s de silence entre les défauts des deux moteurs (100 ms
+# et 2 s).
 [engines.faster_whisper.vad_parameters]
 threshold = 0.5
 min_speech_duration_ms = 250
@@ -42,6 +48,7 @@ best_of = 2
 suppress_non_speech_tokens = true
 vad_filter = true
 
+# Mêmes valeurs et même provenance que pour faster-whisper.
 [engines.whisper_cpp.vad_parameters]
 threshold = 0.5
 min_speech_duration_ms = 250

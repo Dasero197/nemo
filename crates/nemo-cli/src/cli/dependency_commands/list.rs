@@ -23,6 +23,7 @@ pub(super) fn list_dependencies(json: bool) -> Result<()> {
 pub(super) fn list_overview(json: bool) -> Result<()> {
     let plan = tools_plan()?;
     let asr_models = super::configuration::asr_models_overview()?;
+    let asr_auxiliaries = super::configuration::asr_auxiliaries_overview()?;
     let voice_enhancement = nemo_app::voice_enhancement::voice_enhancement_status()
         .context("état des débruiteurs vocaux")?;
     if json {
@@ -32,6 +33,7 @@ pub(super) fn list_overview(json: bool) -> Result<()> {
                 "target": plan.target.to_string(),
                 "resources": &plan.nodes,
                 "asr_models": asr_models,
+                "asr_auxiliary_artifacts": asr_auxiliaries,
                 "voice_enhancement": voice_enhancement,
             }),
         );
@@ -54,6 +56,17 @@ pub(super) fn list_overview(json: bool) -> Result<()> {
             (false, _) => "absent (par défaut)",
         };
         table.add_row([text("model"), text("engine"), status.to_owned()]);
+    }
+    for entry in &asr_auxiliaries {
+        let text = |key: &str| {
+            entry.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+        };
+        let status = match text("state").as_str() {
+            "verified" => "installé (partagé)",
+            "altered" => "altéré (partagé)",
+            _ => "absent (partagé)",
+        };
+        table.add_row([text("id"), text("engine"), status.to_owned()]);
     }
     model.add_table(table);
     model.add_paragraph(

@@ -3,6 +3,8 @@
 //! La migration est exécutée avant le chargement des préférences par la CLI et NemoApp.
 //! Elle conserve une copie du fichier source, ne modifie jamais le set intégré `standard`
 //! et publie la nouvelle configuration seulement après avoir préparé le set personnalisé.
+//! Elle ne met pas à niveau les sets existants : c'est le rôle de
+//! [`crate::TranscribeSetStore::open`], réservé aux commandes ASR.
 
 use std::{
     collections::BTreeMap,
@@ -23,11 +25,7 @@ const LEGACY_DEFAULTS_SCHEMA_VERSION: u32 = 1;
 const CURRENT_DEFAULTS_SCHEMA_VERSION: u32 = 2;
 const MAX_DEFAULTS_BYTES: u64 = 1024 * 1024;
 const MAX_DEFAULT_VALUES: usize = 256;
-const LEGACY_THREADS_SET_PREFIX: &str = "legacy-threads-";
-/// Versions précédentes du set intégré `standard`, la plus ancienne d'abord.
-/// Une copie `legacy-threads-N` identique à l'une d'elles n'a jamais été
-/// modifiée par l'utilisateur : elle suit alors le `standard` courant.
-const PREVIOUS_STANDARD_TOML: &[&str] = &[include_str!("../profiles/history/standard-0.5.toml")];
+pub(crate) const LEGACY_THREADS_SET_PREFIX: &str = "legacy-threads-";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AsrMigrationReport {
@@ -71,20 +69,14 @@ pub fn migrate_legacy_configuration(
     config_directory: &Path,
     defaults_path: &Path,
 ) -> Result<AsrMigrationReport, AsrMigrationError> {
-    let directory_metadata = match fs::symlink_metadata(config_directory) {
-        Ok(metadata) => metadata,
+    match fs::symlink_metadata(config_directory) {
+        Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // Un répertoire de configuration absent ne peut contenir ni fichier source
             // ni swap de reprise : c'est le cas normal d'une première installation.
             return Ok(AsrMigrationReport::default());
         }
         Err(source) => return Err(io_error(config_directory, source)),
-    };
-    if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
-        return Err(AsrMigrationError::Invalid(format!(
-            "le répertoire de configuration doit être un dossier réel, non symbolique : {}",
-            config_directory.display()
-        )));
     }
     if defaults_path.parent() != Some(config_directory)
         || defaults_path.file_name().and_then(|name| name.to_str()) != Some("defaults.toml")
@@ -95,31 +87,53 @@ pub fn migrate_legacy_configuration(
         ));
     }
 
-    let lock_path = config_directory.join(".asr-config-migration.lock");
-    reject_symlink_or_non_file_if_present(&lock_path)?;
-    let mut lock_options = OpenOptions::new();
-    lock_options.create(true).read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        lock_options.mode(0o600);
-    }
-    let lock = lock_options.open(&lock_path).map_err(|source| io_error(&lock_path, source))?;
-    lock.lock_exclusive().map_err(|source| io_error(&lock_path, source))?;
-
-    let result = upgrade_untouched_legacy_thread_sets(config_directory).and_then(|upgraded| {
-        let mut report = migrate_locked(config_directory, defaults_path)?;
-        if !upgraded.is_empty() {
-            report.migrated = true;
-            report.migrated_fields.extend(upgraded);
-        }
-        Ok(report)
-    });
-    let unlock_result = FileExt::unlock(&lock).map_err(|source| io_error(&lock_path, source));
+    let lock = lock_configuration(config_directory)?;
+    let result = migrate_locked(config_directory, defaults_path);
+    let unlock_result = lock.release();
     result.and_then(|report| {
         unlock_result?;
         Ok(report)
     })
+}
+
+/// Verrou exclusif des migrations du répertoire de configuration : la
+/// migration de `defaults.toml` et la mise à niveau des sets ne
+/// s'entrecroisent jamais, même entre deux processus.
+pub(crate) struct ConfigurationLock {
+    file: fs::File,
+    path: PathBuf,
+}
+
+impl ConfigurationLock {
+    pub(crate) fn release(self) -> Result<(), AsrMigrationError> {
+        FileExt::unlock(&self.file).map_err(|source| io_error(&self.path, source))
+    }
+}
+
+/// Prend [`ConfigurationLock`] ; le répertoire doit être un dossier réel.
+pub(crate) fn lock_configuration(
+    config_directory: &Path,
+) -> Result<ConfigurationLock, AsrMigrationError> {
+    let directory_metadata = fs::symlink_metadata(config_directory)
+        .map_err(|source| io_error(config_directory, source))?;
+    if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
+        return Err(AsrMigrationError::Invalid(format!(
+            "le répertoire de configuration doit être un dossier réel, non symbolique : {}",
+            config_directory.display()
+        )));
+    }
+    let path = config_directory.join(".asr-config-migration.lock");
+    reject_symlink_or_non_file_if_present(&path)?;
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).map_err(|source| io_error(&path, source))?;
+    file.lock_exclusive().map_err(|source| io_error(&path, source))?;
+    Ok(ConfigurationLock { file, path })
 }
 
 fn migrate_locked(
@@ -420,7 +434,7 @@ fn prepare_migrated_thread_set(
 }
 
 /// Copie de `base` créée pour une ancienne préférence `transcription.threads`.
-fn legacy_thread_copy(base: &TranscribeSet, threads: usize) -> TranscribeSet {
+pub(crate) fn legacy_thread_copy(base: &TranscribeSet, threads: usize) -> TranscribeSet {
     let mut copy = base.clone();
     copy.id = format!("{LEGACY_THREADS_SET_PREFIX}{threads}");
     copy.name = truncate_chars(&format!("{} (migré)", base.name), 80);
@@ -433,76 +447,6 @@ fn legacy_thread_copy(base: &TranscribeSet, threads: usize) -> TranscribeSet {
     );
     copy.common.execution.threads = threads;
     copy
-}
-
-/// Aligne sur le `standard` courant chaque copie `legacy-threads-N` restée
-/// identique à une version précédente de `standard` ; ses threads sont
-/// conservés. Une copie modifiée par l'utilisateur, ou illisible, n'est jamais
-/// touchée. L'ancien fichier est sauvegardé à côté (`.pre-standard-update.bak`).
-fn upgrade_untouched_legacy_thread_sets(
-    config_directory: &Path,
-) -> Result<Vec<String>, AsrMigrationError> {
-    let root = config_directory.join("transcribe-sets");
-    let metadata = match fs::symlink_metadata(&root) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => return Err(io_error(&root, source)),
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        // Le magasin refusera ce répertoire avec un message explicite.
-        return Ok(Vec::new());
-    }
-    let current = TranscribeSet::builtin_standard()?;
-    let previous = PREVIOUS_STANDARD_TOML
-        .iter()
-        .map(|source| TranscribeSet::parse(source))
-        .collect::<Result<Vec<_>, _>>()?;
-    let store = TranscribeSetStore::new(&root);
-    let mut ids = Vec::new();
-    for entry in fs::read_dir(&root).map_err(|source| io_error(&root, source))? {
-        let name = entry.map_err(|source| io_error(&root, source))?.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        // Un remplacement interrompu laisse `.<id>.toml.asr-migrate.swap`.
-        let file = name
-            .strip_prefix('.')
-            .and_then(|rest| rest.strip_suffix(".asr-migrate.swap"))
-            .unwrap_or(name);
-        if let Some(id) = file.strip_suffix(".toml")
-            && id.starts_with(LEGACY_THREADS_SET_PREFIX)
-            && !ids.iter().any(|known| known == id)
-        {
-            ids.push(id.to_owned());
-        }
-    }
-    ids.sort();
-
-    let mut upgraded = Vec::new();
-    for id in ids {
-        recover_interrupted_replace(&root.join(format!("{id}.toml")))?;
-        let Ok(existing) = store.load(&id) else {
-            continue;
-        };
-        let threads = existing.common.execution.threads;
-        if !previous.iter().any(|base| legacy_thread_copy(base, threads) == existing) {
-            continue;
-        }
-        let next = legacy_thread_copy(&current, threads);
-        if next == existing {
-            continue;
-        }
-        next.validate()?;
-        let path = root.join(format!("{id}.toml"));
-        reject_symlink_or_non_file_if_present(&path)?;
-        let original = fs::read(&path).map_err(|source| io_error(&path, source))?;
-        write_backup(&path, &original, "pre-standard-update")?;
-        atomic_replace(&path, next.to_toml()?.as_bytes())?;
-        upgraded.push(format!(
-            "Transcribe Set `{id}` aligné sur le `standard` actuel ({threads} threads conservés)"
-        ));
-    }
-    Ok(upgraded)
 }
 
 fn validate_legacy_values(values: &BTreeMap<String, String>) -> Result<(), AsrMigrationError> {
@@ -552,7 +496,7 @@ fn reject_symlink_or_non_file_if_present(path: &Path) -> Result<(), AsrMigration
 
 /// Termine un remplacement interrompu entre ses deux renommages par une version
 /// précédente (Windows), qui passait par un fichier `.swap`.
-fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigrationError> {
+pub(crate) fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigrationError> {
     let file_name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
         AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.display()))
     })?;
@@ -588,12 +532,17 @@ fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigrationError> {
 }
 
 fn create_backup(path: &Path, original: &[u8]) -> Result<(), AsrMigrationError> {
-    write_backup(path, original, "pre-asr-v2")
+    write_backup(path, original, "pre-asr-v2").map(|_| ())
 }
 
 /// Sauvegarde `original` à côté de `path`, sous `<fichier>.<suffixe>.bak`, ou
-/// sous un nom horodaté si une autre sauvegarde occupe déjà ce nom.
-fn write_backup(path: &Path, original: &[u8], suffix: &str) -> Result<(), AsrMigrationError> {
+/// sous un nom horodaté si une autre sauvegarde occupe déjà ce nom. Retourne
+/// le chemin de la sauvegarde.
+pub(crate) fn write_backup(
+    path: &Path,
+    original: &[u8],
+    suffix: &str,
+) -> Result<PathBuf, AsrMigrationError> {
     let file_name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
         AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.display()))
     })?;
@@ -630,7 +579,7 @@ fn write_backup(path: &Path, original: &[u8], suffix: &str) -> Result<(), AsrMig
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(source) => return Err(io_error(&backup, source)),
     }
-    Ok(())
+    Ok(backup)
 }
 
 fn atomic_replace_defaults(path: &Path, contents: &[u8]) -> Result<(), AsrMigrationError> {
@@ -639,7 +588,7 @@ fn atomic_replace_defaults(path: &Path, contents: &[u8]) -> Result<(), AsrMigrat
 
 /// Remplace `path` sans jamais laisser de fichier tronqué : écriture complète
 /// d'un fichier temporaire voisin, puis renommage.
-fn atomic_replace(path: &Path, contents: &[u8]) -> Result<(), AsrMigrationError> {
+pub(crate) fn atomic_replace(path: &Path, contents: &[u8]) -> Result<(), AsrMigrationError> {
     // `rename` remplace aussi un fichier existant sous Windows : plus besoin du
     // fichier `.swap` des versions précédentes, que `recover_interrupted_replace` sait encore
     // restaurer après une migration interrompue.
@@ -675,20 +624,6 @@ mod tests {
         Ok(path)
     }
 
-    /// Copie `legacy-threads-N` telle qu'une migration 0.5.x l'a écrite.
-    fn write_untouched_legacy_copy(
-        directory: &Path,
-        threads: usize,
-    ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-        let base = crate::TranscribeSet::parse(super::PREVIOUS_STANDARD_TOML[0])?;
-        let copy = super::legacy_thread_copy(&base, threads);
-        let sets = directory.join("transcribe-sets");
-        fs::create_dir_all(&sets)?;
-        let path = sets.join(format!("legacy-threads-{threads}.toml"));
-        fs::write(&path, copy.to_toml()?)?;
-        Ok(path)
-    }
-
     fn write_current_defaults(directory: &Path, set: &str) -> std::io::Result<std::path::PathBuf> {
         let path = directory.join("defaults.toml");
         fs::write(
@@ -698,48 +633,21 @@ mod tests {
         Ok(path)
     }
 
+    /// Lire `defaults.toml` ne touche jamais aux sets, même à une copie d'un
+    /// ancien `standard` : seule l'ouverture du magasin la met à niveau.
     #[test]
-    fn an_untouched_legacy_copy_follows_the_current_standard_and_keeps_its_threads()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn reading_the_defaults_never_writes_a_set() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
-        let legacy_path = write_untouched_legacy_copy(directory.path(), 8)?;
+        let legacy_path =
+            crate::legacy_sets::tests::write_untouched_legacy_copy(directory.path(), 8)?;
         let original = fs::read(&legacy_path)?;
-        let defaults_path = write_current_defaults(directory.path(), "legacy-threads-8")?;
-
-        let report = migrate_legacy_configuration(directory.path(), &defaults_path)?;
-        assert!(report.migrated);
-        assert!(report.migrated_fields.iter().any(|field| field.contains("legacy-threads-8")));
-
-        let store = TranscribeSetStore::new(directory.path().join("transcribe-sets"));
-        let upgraded = store.load("legacy-threads-8")?;
-        let expected = super::legacy_thread_copy(&crate::TranscribeSet::builtin_standard()?, 8);
-        assert_eq!(upgraded, expected);
-        assert_eq!(upgraded.common.execution.threads, 8);
-        assert!(upgraded.engine_options(AsrEngineId::FasterWhisper)?["vad_filter"] == true);
-        // L'ancienne copie reste disponible, hors de la liste des sets.
-        let backup = legacy_path.with_file_name("legacy-threads-8.toml.pre-standard-update.bak");
-        assert_eq!(fs::read(backup)?, original);
-        assert_eq!(store.list()?.len(), 2);
-
-        // Deuxième passage : rien à faire, rien à signaler.
-        let again = migrate_legacy_configuration(directory.path(), &defaults_path)?;
-        assert!(!again.migrated);
-        assert_eq!(store.load("legacy-threads-8")?, expected);
-        Ok(())
-    }
-
-    #[test]
-    fn a_legacy_copy_edited_by_the_user_is_never_upgraded() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let directory = tempdir()?;
-        let legacy_path = write_untouched_legacy_copy(directory.path(), 8)?;
-        let edited = fs::read_to_string(&legacy_path)?.replace("beam_size = 5", "beam_size = 3");
-        fs::write(&legacy_path, &edited)?;
+        // Un set qui n'est pas un fichier ne gêne pas non plus.
+        fs::create_dir(legacy_path.with_file_name("legacy-threads-4.toml"))?;
         let defaults_path = write_current_defaults(directory.path(), "legacy-threads-8")?;
 
         let report = migrate_legacy_configuration(directory.path(), &defaults_path)?;
         assert!(!report.migrated);
-        assert_eq!(fs::read_to_string(&legacy_path)?, edited);
+        assert_eq!(fs::read(&legacy_path)?, original);
         assert!(
             !legacy_path.with_file_name("legacy-threads-8.toml.pre-standard-update.bak").exists()
         );

@@ -181,9 +181,7 @@ impl NemoApp {
         let store = Arc::new(SqliteStore::open(vault.database_path())?);
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
-        let (config_directory, user_cache_directory) = user_directories(vault.root())?;
-        let transcribe_set_store =
-            TranscribeSetStore::new(config_directory.join("transcribe-sets"));
+        let (user_config_directory, user_cache_directory) = user_directories(vault.root())?;
         let asr_preflight_token = Uuid::now_v7();
         let app = Self {
             vault,
@@ -194,7 +192,7 @@ impl NemoApp {
             audio_capture_engine,
             asr_runtime: std::sync::OnceLock::new(),
             user_cache_directory,
-            transcribe_set_store,
+            user_config_directory,
             asr_preflight_token,
             context_usage: std::sync::Mutex::default(),
             context_observer: std::sync::Mutex::new(None),
@@ -219,7 +217,15 @@ impl NemoApp {
             let remote_work_root = self.vault.root().join(".nemo").join("asr-remote");
             AsrEngineFactory::create(&preferences, &remote_work_root, &model_cache_root)
         });
-        Ok(AsrRuntime { preferences, engine, model_cache_root })
+        let (transcribe_sets, set_upgrades) = TranscribeSetStore::open(&self.user_config_directory);
+        Ok(AsrRuntime {
+            preferences,
+            engine,
+            model_cache_root,
+            transcribe_sets,
+            set_upgrades,
+            set_upgrades_announced: std::sync::atomic::AtomicBool::new(false),
+        })
     }
 
     /// Runtime ASR de l'instance. Les préférences sont lues, migrées et validées au
@@ -271,8 +277,10 @@ impl NemoApp {
 
     /// Charge le Transcribe Set par défaut et valide sa compatibilité moteur.
     pub fn default_transcribe_set(&self) -> Result<TranscribeSet, AppError> {
-        self.transcribe_set_store
-            .load(&self.asr()?.preferences.default_transcribe_set)
+        let runtime = self.asr()?;
+        runtime
+            .transcribe_sets
+            .load(&runtime.preferences.default_transcribe_set)
             .map_err(|error| CoreError::Conflict(error.to_string()).into())
     }
 

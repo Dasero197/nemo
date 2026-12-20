@@ -279,6 +279,7 @@ Les options globales `--json` et `--no-interactive` exigent `--yes` pour exécut
 - `nemo deps asr-models list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local ; `show` indique aussi l'intégrité connue (`verified`, `altered`, `unverified` ou `missing`).
 - `nemo deps asr-models verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier du modèle. Un modèle complet que Nemo n'avait pas encore enregistré (copie manuelle, installation antérieure) l'est alors avec l'empreinte de son manifeste (`status` `recorded`, sinon `verified`) ; `nemo doctor` le reconnaît ensuite comme vérifié.
 - `nemo deps asr-models remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
+- `silero-vad`, le modèle Silero VAD que whisper.cpp lit à part quand le Transcribe Set active le VAD, se gère avec les mêmes commandes : `list --engine whisper.cpp` l'affiche sous les modèles (`auxiliary_artifacts` en JSON), `show silero-vad` donne son état (`verified`, `altered` ou `missing`) et les sets qui l'exigent (`required_by`), `download silero-vad` l'installe, ou le répare s'il est altéré (il appartient à Nemo et son empreinte est figée ; un modèle Whisper, lui, n'est jamais remplacé en place), `verify silero-vad` le contrôle hors ligne contre la taille et le SHA-256 épinglés dans Nemo, et `remove silero-vad` le retire en prévenant que les transcriptions whisper.cpp avec VAD échoueront jusqu'à sa réinstallation. Son moteur est déduit ; un `--engine` différent est refusé, et `nemo config asr local set-model` ne l'accepte pas. Retirer le dernier modèle whisper.cpp installé retire aussi `silero-vad` (`companions_removed`), et la question de confirmation le dit. `verify <modèle> --engine whisper.cpp` contrôle aussi les artefacts qu'exige le set par défaut : un artefact altéré fait échouer la commande, un absent donne un avertissement.
 - `nemo deps asr-models download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
 
 ### Débruiteurs vocaux : `nemo deps voice-enhancement`
@@ -448,7 +449,14 @@ système de s'exécuter. En JSON, l'absence de vault est représentée par le st
 Le modèle ASR par défaut est sain lorsqu'il a été téléchargé ou vérifié par Nemo
 et que ses fichiers ont gardé la taille enregistrée ; un modèle jamais vérifié
 ou modifié reste un avertissement qui indique la commande
-`nemo deps asr-models verify <model>`.
+`nemo deps asr-models verify <model>`. Le Transcribe Set par défaut
+(`asr_transcribe_set`) et les artefacts qu'il exige pour le moteur par défaut
+(`asr_auxiliary_silero_vad` avec whisper.cpp) sont contrôlés comme au préflight :
+un set illisible ou incompatible, un artefact altéré, ou absent alors que le
+modèle est installé, sont des erreurs. `asr_transcribe_sets` n'apparaît que si
+la mise à niveau des anciens sets `legacy-threads-N` a eu quelque chose à faire :
+un avertissement pour un set laissé tel quel, une information pour un set
+aligné sur le `standard` courant.
 Un outil absent est présenté selon son importance et la résolution possible pour
 la plateforme : un outil optionnel n'est pas une erreur
 bloquante, et les prérequis de build ne sont affichés que lorsqu'ils sont
@@ -562,17 +570,17 @@ Modèles de transcription des moteurs locaux (faster-whisper, whisper.cpp)
 Usage: nemo deps asr-models [OPTIONS] <COMMAND>
 
 Commands:
-  list      Liste les modèles logiques et l'état de leurs artefacts pour un moteur
+  list      Liste les modèles logiques d'un moteur, l'état de leurs artefacts et ceux qu'ils partagent
   show      Affiche les métadonnées et le chemin résolu d'un modèle
   download  Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
-  verify    Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu
-  remove    Supprime un modèle ASR installé, après confirmation
+  verify    Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu. silero-vad est vérifié hors ligne contre l'empreinte épinglée dans Nemo
+  remove    Supprime un modèle ASR installé, après confirmation ; le dernier modèle whisper.cpp emmène silero-vad
 ```
 
 ## `nemo deps asr-models list`
 
 ```text
-Liste les modèles logiques et l'état de leurs artefacts pour un moteur
+Liste les modèles logiques d'un moteur, l'état de leurs artefacts et ceux qu'ils partagent
 
 Usage: nemo deps asr-models list [OPTIONS]
 
@@ -588,7 +596,7 @@ Affiche les métadonnées et le chemin résolu d'un modèle
 Usage: nemo deps asr-models show [OPTIONS] <MODEL>
 
 Arguments:
-  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+  <MODEL>  Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD partagé des modèles whisper.cpp
 
 Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
@@ -602,7 +610,7 @@ Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie 
 Usage: nemo deps asr-models download [OPTIONS] <MODEL>
 
 Arguments:
-  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+  <MODEL>  Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD partagé des modèles whisper.cpp
 
 Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
@@ -611,12 +619,12 @@ Options:
 ## `nemo deps asr-models verify`
 
 ```text
-Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu
+Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu. silero-vad est vérifié hors ligne contre l'empreinte épinglée dans Nemo
 
 Usage: nemo deps asr-models verify [OPTIONS] <MODEL>
 
 Arguments:
-  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+  <MODEL>  Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD partagé des modèles whisper.cpp
 
 Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
@@ -625,12 +633,12 @@ Options:
 ## `nemo deps asr-models remove`
 
 ```text
-Supprime un modèle ASR installé, après confirmation
+Supprime un modèle ASR installé, après confirmation ; le dernier modèle whisper.cpp emmène silero-vad
 
 Usage: nemo deps asr-models remove [OPTIONS] <MODEL>
 
 Arguments:
-  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+  <MODEL>  Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD partagé des modèles whisper.cpp
 
 Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
@@ -2634,6 +2642,10 @@ Options:
 
 La commande relit le document depuis le disque, vérifie sa provenance et les
 invariants de transcription. Seule cette opération crée une révision approuvée.
+Si des segments retirés par le nettoyage automatique attendent encore une
+décision dans la quarantaine, elle donne leur nombre par détecteur et les
+commandes pour les décider, puis demande s'il faut valider sans eux ; hors
+terminal, `--yes` confirme. En JSON, `pending_removals` les compte.
 
 ## `nemo transcript reconcile`
 
@@ -2648,10 +2660,13 @@ Arguments:
 ```
 
 La commande utilise le document de quarantaine persistant fourni par
-`nemo transcript path <RESOURCE> --quarantine`. Les corrections valides
-rejoignent le document principal, les corrections invalides restent en
-quarantaine. Une commande `validate` séparée est nécessaire pour approuver le
-résultat principal.
+`nemo transcript path <RESOURCE> --quarantine`. Les entrées `reintegrate`
+valides rejoignent le document principal à leur place, les entrées `discard`
+sont retirées pour de bon, les corrections invalides restent en quarantaine
+(« À corriger », `segments_to_correct` en JSON) et les entrées sans décision y
+restent aussi (« En attente de ta décision », `pending_decision_segments`).
+Une commande `validate` séparée est nécessaire pour approuver le résultat
+principal.
 
 ## `nemo extract`
 

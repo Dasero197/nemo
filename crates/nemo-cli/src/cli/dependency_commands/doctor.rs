@@ -48,9 +48,9 @@ pub(crate) fn doctor_checks() -> Vec<nemo_app::DoctorCheck> {
     if let Some(model) = record_failure(&mut checks, "asr_default_model", model) {
         checks.push(model);
     }
-    let vad = whisper_cpp_vad_doctor_check(&defaults);
-    if let Some(Some(vad)) = record_failure(&mut checks, "asr_vad_model", vad) {
-        checks.push(vad);
+    let set = asr_set_doctor_checks(&defaults);
+    if let Some(set) = record_failure(&mut checks, "asr_transcribe_set", set) {
+        checks.extend(set);
     }
     let voice = voice_enhancement_doctor_checks(&defaults);
     if let Some(voice) = record_failure(&mut checks, "voice_enhancement", voice) {
@@ -118,34 +118,127 @@ fn voice_enhancement_doctor_checks(
         .collect())
 }
 
-/// Modèle VAD de whisper.cpp, diagnostiqué seulement quand le moteur par défaut
-/// est whisper.cpp et que son Transcribe Set active le VAD. Lecture seule.
-fn whisper_cpp_vad_doctor_check(
-    defaults: &DefaultsRegistry,
-) -> Result<Option<nemo_app::DoctorCheck>> {
+/// Transcribe Set par défaut, puis artefacts qu'il exige pour le moteur par
+/// défaut, lus dans le même graphe que le préflight. Comme toute commande ASR,
+/// l'ouverture du magasin met à niveau les anciens sets ; le diagnostic, lui,
+/// n'écrit rien.
+///
+/// Un set illisible ou incompatible et un artefact exigé mais altéré, ou absent
+/// alors que le modèle est installé, sont des erreurs : chaque transcription
+/// échouerait. Un artefact absent avant toute installation ASR reste un
+/// avertissement, comme le modèle lui-même.
+fn asr_set_doctor_checks(defaults: &DefaultsRegistry) -> Result<Vec<nemo_app::DoctorCheck>> {
     let preferences =
         AsrPreferences::from_layers(&nemo_config::defaults().user_defaults, &defaults.values)
             .context("résolution des préférences ASR pour le diagnostic")?;
-    if preferences.default_engine != nemo_core::AsrEngineId::WhisperCpp {
-        return Ok(None);
-    }
-    let store = nemo_asr::TranscribeSetStore::new(
-        nemo_config::user_config_directory()?.join("transcribe-sets"),
+    let (store, set_upgrades) = super::configuration::opened_transcribe_sets(false)?;
+    let root = nemo_asr::models_root()?;
+    let model_installed = artifact_for(preferences.default_engine, preferences.default_model)
+        .is_some_and(|descriptor| descriptor.validate_local_structure(&root).is_ok());
+    let mut checks = set_diagnosis(
+        store.load(&preferences.default_transcribe_set),
+        &preferences,
+        model_installed,
+        &root,
     );
-    let requires_vad = store
-        .load(&preferences.default_transcribe_set)
-        .is_ok_and(|set| set.requires_vad_model(preferences.default_engine));
-    if !requires_vad {
-        return Ok(None);
+    checks.extend(set_upgrade_check(
+        &super::configuration::set_upgrade_notices(&store, &set_upgrades),
+        &set_upgrades,
+    ));
+    Ok(checks)
+}
+
+/// Ce que l'ouverture du magasin a fait des anciens sets : un avertissement si
+/// un set est resté tel quel, une information si un set a été aligné. Rien
+/// quand il n'y avait rien à faire.
+fn set_upgrade_check(
+    notices: &[String],
+    report: &nemo_asr::LegacySetUpgradeReport,
+) -> Option<nemo_app::DoctorCheck> {
+    if report.is_empty() {
+        return None;
     }
-    let (status, detail) = match nemo_asr::verify_whisper_cpp_vad_model(&nemo_asr::models_root()?) {
-        Ok(path) => (
-            nemo_app::CheckStatus::Ok,
-            format!("modèle VAD de whisper.cpp vérifié : {}", path.display()),
-        ),
-        Err(error) => (nemo_app::CheckStatus::Warning, error.to_string()),
+    Some(nemo_app::DoctorCheck {
+        name: "asr_transcribe_sets".to_owned(),
+        status: if report.skipped.is_empty() {
+            nemo_app::CheckStatus::Ok
+        } else {
+            nemo_app::CheckStatus::Warning
+        },
+        detail: notices.join(" "),
+    })
+}
+
+/// Diagnostic du set par défaut et des artefacts qu'il exige, sans accès à la
+/// configuration : le set lu, les préférences et l'état du modèle sont fournis.
+fn set_diagnosis(
+    set: Result<nemo_asr::TranscribeSet, nemo_asr::TranscribeSetError>,
+    preferences: &AsrPreferences,
+    model_installed: bool,
+    root: &Path,
+) -> Vec<nemo_app::DoctorCheck> {
+    use crate::cli::hints::{asr_local_transcribe_set_default, asr_model_download};
+    use nemo_app::CheckStatus;
+    use nemo_asr::AuxiliaryState;
+    let engine = preferences.default_engine;
+    let id = &preferences.default_transcribe_set;
+    let check = |name: String, status, detail| nemo_app::DoctorCheck { name, status, detail };
+    let set = match set.and_then(|set| set.validate_for_engine(engine).map(|()| set)) {
+        Ok(set) => set,
+        Err(error) => {
+            return vec![check(
+                "asr_transcribe_set".to_owned(),
+                CheckStatus::Error,
+                format!(
+                    "Transcribe Set par défaut `{id}` illisible ou incompatible avec {engine} : {error} ; chaque transcription échouera ; corrige-le ou reviens au set livré avec `{}`",
+                    asr_local_transcribe_set_default(nemo_asr::BUILTIN_STANDARD_ID)
+                ),
+            )];
+        }
     };
-    Ok(Some(nemo_app::DoctorCheck { name: "asr_vad_model".to_owned(), status, detail }))
+    let mut checks = vec![check(
+        "asr_transcribe_set".to_owned(),
+        CheckStatus::Ok,
+        format!("Transcribe Set par défaut `{id}` lisible et compatible avec {engine}"),
+    )];
+    for artifact in set.required_auxiliaries(engine) {
+        let repair = asr_model_download(artifact.id, None, false);
+        let (status, detail) = match nemo_asr::inspect_auxiliary(root, &artifact) {
+            AuxiliaryState::Verified { path } => (
+                CheckStatus::Ok,
+                format!("{} ({}) vérifié : {}", artifact.id, artifact.description, path.display()),
+            ),
+            AuxiliaryState::Altered { problem } => (
+                CheckStatus::Error,
+                format!(
+                    "{} ({}) altéré ({problem}) : chaque transcription {engine} échouera ; répare-le avec `{repair}`",
+                    artifact.id, artifact.description
+                ),
+            ),
+            AuxiliaryState::Missing if model_installed => (
+                CheckStatus::Error,
+                format!(
+                    "{} ({}) absent alors que le set `{id}` l'exige : chaque transcription {engine} échouera ; installe-le avec `{repair}`",
+                    artifact.id, artifact.description
+                ),
+            ),
+            AuxiliaryState::Missing => (
+                CheckStatus::Warning,
+                format!(
+                    "{} ({}) absent, comme le modèle par défaut : `{}` installe les deux",
+                    artifact.id,
+                    artifact.description,
+                    asr_model_download(&preferences.default_model.to_string(), None, false)
+                ),
+            ),
+        };
+        checks.push(check(
+            format!("asr_auxiliary_{}", artifact.id.replace('-', "_")),
+            status,
+            detail,
+        ));
+    }
+    checks
 }
 
 /// Langues OCR utilisées par `nemo pdf extract` sans option explicite.
@@ -337,6 +430,73 @@ mod tests {
     use super::*;
     use nemo_app::CheckStatus;
     use nemo_asr::InstalledModelState;
+
+    fn preferences(engine: &str) -> AsrPreferences {
+        let overrides = std::collections::BTreeMap::from([(
+            "asr.default_engine".to_owned(),
+            engine.to_owned(),
+        )]);
+        AsrPreferences::from_layers(&nemo_config::defaults().user_defaults, &overrides)
+            .unwrap_or_else(|error| panic!("préférences de test : {error}"))
+    }
+
+    fn statuses(checks: &[nemo_app::DoctorCheck]) -> Vec<(&str, CheckStatus)> {
+        checks.iter().map(|check| (check.name.as_str(), check.status)).collect()
+    }
+
+    /// Un set illisible n'est plus passé sous silence : chaque transcription
+    /// échouerait.
+    #[test]
+    fn an_unreadable_default_set_is_an_error() {
+        let checks = set_diagnosis(
+            nemo_asr::TranscribeSet::parse("pas du toml ["),
+            &preferences("whisper.cpp"),
+            true,
+            Path::new("/modeles"),
+        );
+        assert_eq!(statuses(&checks), [("asr_transcribe_set", CheckStatus::Error)]);
+        assert!(checks[0].detail.contains("chaque transcription échouera"));
+        assert!(
+            checks[0].detail.contains("nemo config asr local transcribe-set set-default standard")
+        );
+    }
+
+    /// Le VAD exigé : absent avec un modèle installé ou altéré, c'est une
+    /// erreur ; absent avant toute installation, un avertissement.
+    #[test]
+    fn the_vad_severity_follows_what_is_installed() -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("asr-models");
+        std::fs::create_dir_all(&root)?;
+        let whisper = preferences("whisper.cpp");
+        let standard = || nemo_asr::TranscribeSet::builtin_standard();
+
+        let missing_with_model = set_diagnosis(standard(), &whisper, true, &root);
+        assert_eq!(
+            statuses(&missing_with_model),
+            [
+                ("asr_transcribe_set", CheckStatus::Ok),
+                ("asr_auxiliary_silero_vad", CheckStatus::Error)
+            ]
+        );
+        assert!(
+            missing_with_model[1].detail.contains("`nemo deps asr-models download silero-vad`")
+        );
+
+        let nothing_installed = set_diagnosis(standard(), &whisper, false, &root);
+        assert_eq!(nothing_installed[1].status, CheckStatus::Warning);
+
+        let path = nemo_asr::SILERO_VAD.path(&root);
+        std::fs::create_dir_all(path.parent().ok_or("parent")?)?;
+        std::fs::write(&path, b"abime")?;
+        let altered = set_diagnosis(standard(), &whisper, false, &root);
+        assert_eq!(altered[1].status, CheckStatus::Error);
+        assert!(altered[1].detail.contains("altéré"));
+
+        let faster = set_diagnosis(standard(), &preferences("faster-whisper"), true, &root);
+        assert_eq!(statuses(&faster), [("asr_transcribe_set", CheckStatus::Ok)]);
+        Ok(())
+    }
 
     fn diagnose(state: InstalledModelState) -> (CheckStatus, String) {
         asr_model_diagnosis(Ok(state), "faster-whisper / medium", "medium", Path::new("/modeles"))

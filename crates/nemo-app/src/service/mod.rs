@@ -180,9 +180,10 @@ pub use question_types::{
 };
 pub use topic_types::{AccumulatedTopicEntry, AccumulatedTopicsOutcome, TopicSuggestionRunOutcome};
 pub use transcription_types::{
-    AsrModelRequirement, AsrPreflight, ExistingTranscription, TranscriptionAutomaticRepair,
-    TranscriptionEditDraft, TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
-    TranscriptionRecoveryReport, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
+    AsrModelRequirement, AsrPreflight, ExistingTranscription, PendingTranscriptionRemovals,
+    TranscriptionAutomaticRepair, TranscriptionEditDraft, TranscriptionOutcome,
+    TranscriptionQuarantineReconciliationOutcome, TranscriptionRecoveryReport,
+    TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
 };
 use transcription_types::{
     MAX_TRANSCRIPTION_ARTIFACT_BYTES, MAX_TRANSCRIPTION_REVISION_BYTES, StoredTranscriptionRevision,
@@ -193,10 +194,10 @@ pub use workspace_types::{
 };
 
 use audio_recovery::{
-    apply_transcription_audio_bounds, build_transcription_quarantine_artifact,
-    build_transcription_recovery_report, capture_process_is_running_nemo,
-    find_matching_audio_capture_run, inspect_recovery_pcm16_wav, parse_asr_output_for_recovery,
-    safe_regular_file_exists, validate_pcm_capture_wav,
+    RecordedCleanupContext, apply_transcription_audio_bounds,
+    build_transcription_quarantine_artifact, build_transcription_recovery_report,
+    capture_process_is_running_nemo, find_matching_audio_capture_run, inspect_recovery_pcm16_wav,
+    parse_asr_output_for_recovery, safe_regular_file_exists, validate_pcm_capture_wav,
 };
 use diagnostic_helpers::{error_check, ok_check};
 #[cfg(test)]
@@ -245,7 +246,8 @@ pub struct NemoApp {
     asr_runtime: std::sync::OnceLock<AsrRuntime>,
     /// Cache utilisateur, d'où dérive la racine des modèles ASR.
     user_cache_directory: PathBuf,
-    transcribe_set_store: TranscribeSetStore,
+    /// Configuration utilisateur, où vivent les Transcribe Sets.
+    user_config_directory: PathBuf,
     /// Empêche le rejeu ou la fabrication d'un snapshot ASR depuis une autre instance.
     asr_preflight_token: Uuid,
     /// Emplois du contexte annoncés et cible déduite pendant la commande.
@@ -272,6 +274,12 @@ struct AsrRuntime {
     /// chemin d'exécutable ; les tests peuvent injecter un faux moteur.
     engine: Arc<dyn TranscriptionEngine>,
     model_cache_root: PathBuf,
+    /// Magasin des Transcribe Sets, ouvert avec le runtime : seules les
+    /// commandes ASR mettent à niveau les anciens sets.
+    transcribe_sets: TranscribeSetStore,
+    /// Bilan de cette mise à niveau, annoncé une fois par le premier préflight.
+    set_upgrades: nemo_asr::LegacySetUpgradeReport,
+    set_upgrades_announced: std::sync::atomic::AtomicBool,
 }
 
 /// Toute génération IA de l'application passe par une route nemo-ai

@@ -97,21 +97,8 @@ impl NemoApp {
         progress(ExecutionProgress::activity(
             "Récupération des segments exploitables depuis le JSON brut",
         ));
-        // Le prompt que le modèle a reçu lors du run source : ses échos sont retirés.
-        let source_engine = source_run
-            .options
-            .get("engine_id")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|value| value.parse::<nemo_core::AsrEngineId>().ok());
-        let source_prompt = source_engine.and_then(|engine| {
-            nemo_asr::prompt_submitted_to_model(
-                engine,
-                source_run.options.get("engine_options").unwrap_or(&serde_json::Value::Null),
-                source_run.options.get("effective_prompt").and_then(serde_json::Value::as_str),
-            )
-        });
-        let (mut transcription, source_json_truncated, discarded_terminal_segment_index) =
-            parse_asr_output_for_recovery(&raw_bytes, source_prompt)?;
+        let (mut parsed, source_json_truncated, discarded_terminal_segment_index) =
+            parse_asr_output_for_recovery(&raw_bytes)?;
 
         let normalization_run_reference = source_run
             .options
@@ -135,11 +122,13 @@ impl NemoApp {
             )
             .into());
         }
-        let automatic_repairs = apply_transcription_audio_bounds(
-            &mut transcription,
-            &raw_bytes,
-            normalized.audio.duration_ms,
-        );
+        let automatic_repairs =
+            apply_transcription_audio_bounds(&mut parsed, normalized.audio.duration_ms);
+        // La passe courante, avec le contexte que le run source a consigné :
+        // prompt réellement reçu, langue fixée, lexique.
+        let recorded_context = RecordedCleanupContext::from_run_options(&source_run.options);
+        let cleanup = nemo_asr::transcript_cleanup::apply(&mut parsed, &recorded_context.context());
+        let transcription = parsed.output;
         transcription.validate()?;
         let recovery_report = build_transcription_recovery_report(
             &transcription,
@@ -201,6 +190,12 @@ impl NemoApp {
             "recovery_policy": "app-layer-safe-prefix-recovery-v2",
             "recovery_report": recovery_report.clone(),
             "automatic_repairs": automatic_repairs,
+            "transcript_cleanup": nemo_asr::transcript_cleanup::cleanup_policy_record(),
+            // Le prompt du run source, tel que le modèle l'a reçu : le résumé
+            // de la récupération le montre comme celui de la transcription.
+            "effective_prompt": source_run.options.get("effective_prompt"),
+            "prompt_delivery": source_run.options.get("prompt_delivery"),
+            "submitted_prompt": source_run.options.get("submitted_prompt"),
         });
         let metadata = RunMetadata::new(
             "nemo-asr-recovery",
@@ -293,6 +288,7 @@ impl NemoApp {
                 "recovery_report": recovery_report.clone(),
                 "quarantine_path": quarantine_path,
                 "automatic_repairs": automatic_repairs,
+                "transcript_cleanup": cleanup,
                 "detected_language": transcription.detected_language,
                 "review_state": "needs_review",
                 "diagnostics": transcription.diagnostics,
@@ -386,6 +382,7 @@ impl NemoApp {
             audio_duration_ms: normalized.audio.duration_ms,
             transcription,
             automatic_repairs,
+            cleanup: Some(cleanup),
             recovery_report: Some(recovery_report),
         })
     }

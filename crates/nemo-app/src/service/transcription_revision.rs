@@ -430,6 +430,7 @@ mod tests {
             end_ms: None,
             text: None,
             message: "nouveau diagnostic".to_owned(),
+            disposition: None,
         });
         assert!(ensure_transcription_edit_draft_is_current(&draft, &current).is_err());
         Ok(())

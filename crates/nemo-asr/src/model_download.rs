@@ -123,6 +123,7 @@ pub fn download_model_with_progress(
     ensure_directory_tree(cache_root, &downloads)?;
 
     let download_context = DownloadContext {
+        base_url: HUGGING_FACE,
         http: &http,
         repository,
         revision,
@@ -426,7 +427,11 @@ pub fn remove_model(descriptor: ModelArtifactDescriptor, models_root: &Path) -> 
     store.remove(&key).map(|removed| removed.is_some()).map_err(deps_error)
 }
 
+/// Origine des téléchargements ; les tests la remplacent par un serveur local.
+pub(crate) const HUGGING_FACE: &str = "https://huggingface.co";
+
 pub(crate) struct DownloadContext<'a> {
+    pub(crate) base_url: &'a str,
     pub(crate) http: &'a HttpClient,
     pub(crate) repository: &'a str,
     pub(crate) revision: &'a str,
@@ -466,8 +471,8 @@ pub(crate) fn download_one(
     }
 
     let url = format!(
-        "https://huggingface.co/{}/resolve/{}/{}",
-        context.repository, context.revision, expected.name
+        "{}/{}/resolve/{}/{}",
+        context.base_url, context.repository, context.revision, expected.name
     );
     let digest = expected_digest(expected)?;
     let request = DownloadRequest {

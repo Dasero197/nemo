@@ -181,7 +181,10 @@ pub(crate) struct TranscribeArgs {
     /// Langue prioritaire de cette exécution ; remplace celle du cours.
     #[arg(long)]
     pub(crate) language: Option<String>,
-    /// Contexte additionnel transmis au moteur ASR (400 caractères max après composition).
+    /// Contexte additionnel du prompt Whisper (400 caractères max après
+    /// composition). Avec le set `standard`, faster-whisper ne l'applique
+    /// qu'aux 30 premières secondes de parole et whisper.cpp ne le reçoit pas ;
+    /// le résultat indique ce qu'il en a été.
     #[arg(long)]
     pub(crate) prompt: Option<String>,
     /// Fichier UTF-8 contenant un terme du lexique par ligne.

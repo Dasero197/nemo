@@ -169,9 +169,9 @@ impl FasterWhisperEngine {
         if let Some(completed) = run.completed_payload.as_ref() {
             validate_completed_payload(completed, output_json, &bytes, run.observed_segment_count)?;
         }
-        // faster-whisper soumet le prompt à la première fenêtre : un écho y est possible.
-        let prompt = options.effective_prompt();
-        let output = crate::parse_whisper_json_for_recovery(&bytes, prompt.as_deref())?;
+        // Le nettoyage des défauts de décodage revient à `nemo-app`, qui relit
+        // ce JSON brut.
+        let output = crate::parse_whisper_json(&bytes)?.output;
         if let Some(callback) = progress.as_mut() {
             callback(ExecutionProgress::activity("Transcription faster-whisper validée"));
         }
@@ -262,6 +262,24 @@ impl FasterWhisperEngine {
 }
 
 impl TranscriptionEngine for FasterWhisperEngine {
+    /// Le worker reçoit une requête JSON, pas d'arguments : seul le sort du
+    /// prompt est consigné.
+    fn invocation(
+        &self,
+        options: &TranscriptionOptions,
+        engine_options: &Value,
+    ) -> CoreResult<nemo_core::EngineInvocation> {
+        let prompt = options.effective_prompt();
+        Ok(nemo_core::EngineInvocation {
+            prompt_delivery: crate::prompt_delivery(
+                nemo_core::AsrEngineId::FasterWhisper,
+                engine_options,
+                prompt.as_deref(),
+            ),
+            arguments: None,
+        })
+    }
+
     fn version(&self) -> CoreResult<String> {
         let mut command = Command::new(&self.program);
         command.arg("--version");

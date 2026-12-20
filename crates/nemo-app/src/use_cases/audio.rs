@@ -93,6 +93,10 @@ pub struct LoadTranscriptionEditDraftInput {
 pub struct SaveTranscriptionRevisionInput {
     pub draft: crate::TranscriptionEditDraft,
     pub edits: Vec<crate::TranscriptionSegmentEdit>,
+    /// L'utilisateur a confirmé que les segments retirés en attente de
+    /// décision restent hors de la révision.
+    #[serde(default)]
+    pub leave_pending_removals_out: bool,
 }
 
 /// Entrée de réconciliation d'un document de quarantaine de transcription édité.

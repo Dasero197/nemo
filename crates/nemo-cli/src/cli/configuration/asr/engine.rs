@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn show_asr_configuration(json: bool) -> Result<()> {
     let defaults = defaults_registry()?;
     let preferences = resolved_preferences(&defaults)?;
-    let set_store = transcribe_set_store()?;
+    let (set_store, set_upgrades) = opened_transcribe_sets(true)?;
     let set_state = match set_store.load(&preferences.default_transcribe_set) {
         Ok(set) => match set.validate_for_engine(preferences.default_engine) {
             Ok(()) => serde_json::json!({
@@ -37,6 +37,7 @@ pub(super) fn show_asr_configuration(json: bool) -> Result<()> {
             "local":local,
             "remote":remote,
             "legacy_model_reference":legacy_model_reference,
+            "legacy_set_upgrades":set_upgrades,
             "migration_guidance":legacy_model_reference.as_ref().map(|_| "ancienne référence inactive : choisis un ID du catalogue avec `nemo config asr local set-model`"),
             "configuration_file":defaults_config_path()?,
         }),
@@ -109,12 +110,14 @@ pub(crate) fn apply_asr_engine(engine: AsrEngineId) -> Result<serde_json::Value>
         defaults.values.insert("asr.local.engine".to_owned(), engine.to_string());
     }
     save_defaults(&path, &defaults)?;
+    let warning = super::auxiliary::required_auxiliaries_warning(&set, engine)?;
     Ok(serde_json::json!({
         "status":"updated",
         "default_engine":engine,
         "default_model":preferences.default_model,
         "remote_model":remote,
         "default_transcribe_set":preferences.default_transcribe_set,
+        "warning":warning,
         "note":"le moteur sera utilisé à la prochaine ouverture d'une instance NemoApp",
     }))
 }

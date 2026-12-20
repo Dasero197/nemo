@@ -81,7 +81,19 @@
 - Modèle Silero VAD de whisper.cpp (`ggml-org/whisper-vad`,
   `ggml-silero-v6.2.0.bin`, révision et SHA-256 épinglés) : installé par
   `nemo deps asr-models download <modèle> --engine whisper.cpp`, vérifié
-  au préflight et par `nemo doctor` quand le set active le VAD.
+  au préflight et par `nemo doctor` quand le set active le VAD. Il se gère
+  aussi seul sous le nom `silero-vad` (`nemo deps asr-models
+  list|show|download|verify|remove`), apparaît dans `nemo deps list`, et part
+  avec le dernier modèle whisper.cpp retiré. Altéré, il est réparé par
+  `nemo deps asr-models download silero-vad`, que donnent ses messages
+  d'erreur et `nemo deps verify`. `nemo doctor` contrôle le Transcribe Set par
+  défaut (`asr_transcribe_set`) et ce qu'il exige (`asr_auxiliary_silero_vad`) :
+  un set illisible, ou un VAD altéré ou absent alors que le modèle est installé,
+  est une erreur. `engine set`, `transcribe-set set-default` et
+  `transcribe-set validate` préviennent par un `warning` quand le VAD exigé
+  manque. Un run verrouille le VAD jusqu'à la fin, revérifie son empreinte
+  après la transcription et note sa révision, son SHA-256 et sa taille sous
+  `auxiliary_artifacts` ; un VAD modifié en cours de route fait échouer le run.
 - `nemo config audio` : profil de normalisation (`set-profile
   minimal|speech|lecture-room`) et débruitage vocal appliqués quand une commande
   ne les précise pas. `voice-enhancement set none|rnnoise|deep-filter` choisit
@@ -158,21 +170,51 @@
   les filtres, passe-haut à 100 Hz, passe-bas à 7,6 kHz, réduction de bruit
   `afftdn` puis limiteur ; plus de `loudnorm`, `dynaudnorm` ni compresseur. Une
   normalisation produite par les anciennes chaînes n'est plus réutilisée.
-- Les boucles de décodage avérées sont retirées du transcript au lieu d'être
-  seulement signalées : segments consécutifs identiques au-delà du premier
-  (cinq occurrences, ou trois dès quatre mots) et segments bouclant sur une
-  courte séquence. Ils rejoignent la quarantaine avec la décision `discard`
-  proposée ; `transcript reconcile` peut les réintégrer.
-- Les segments qui recopient le prompt du cours au lieu de transcrire l'audio
-  (`prompt_echo`) sont retirés de la même façon. Seul le prompt que le modèle a
-  réellement reçu est comparé.
-- Deux autres défauts de décodage sont retirés et signalés de la même façon :
-  un mot seul répété au moins six fois d'affilée dans un segment, et les
-  segments écrits pour l'essentiel hors de l'alphabet latin dans une
-  transcription en alphabet latin (`unexpected_script` : chinois ou cyrillique
-  au milieu d'un cours en français).
+- Les boucles de décodage avérées sont traitées au lieu d'être seulement
+  signalées. Les copies consécutives d'un segment (cinq occurrences, ou trois
+  dès quatre mots) sont retirées ; la première reste. Une courte séquence
+  répétée en boucle dans un segment (deux à cinq mots au moins cinq fois, un
+  mot seul au moins six fois) est ramenée à une occurrence : le segment reste,
+  avec son horodatage, et un passage qui boucle ne disparaît plus. Copies et
+  répétitions rejoignent la quarantaine avec la décision `discard` proposée ;
+  `transcript reconcile` peut les réintégrer, à leur place.
+- Deux défauts probables quittent aussi le transcript, mais attendent ta
+  décision au lieu d'être rejetés d'office. Un segment qui recopie le prompt
+  du cours (`prompt_echo`) est cherché seulement là où le modèle a reçu ce
+  prompt : les 30 premières secondes de parole quand il ne s'applique qu'à la
+  première fenêtre (faster-whisper sans contexte), toute la transcription
+  sinon. Un segment écrit hors de l'alphabet latin dans une transcription en
+  alphabet latin (`unexpected_script` : chinois ou cyrillique au milieu d'un
+  cours en français) est retenu s'il compte plus de lettres étrangères que
+  latines ; une écriture présente dans le lexique ou le prompt du cours est
+  attendue. L'entrée de quarantaine porte la proposition du détecteur
+  (`proposal`) et `"decision": null`.
+- Le nettoyage ne retire jamais une grande part d'un cours : au-delà de 20 %
+  de la parole transcrite et de trois segments, les défauts probables restent
+  dans le transcript, signalés (`cleanup_suspended`). Quand la moitié au moins
+  des lettres sont hors de l'alphabet de la langue retenue, c'est la langue
+  qui est suspecte (`suspect_detected_language`) : aucun segment n'est retiré
+  pour son écriture, et le diagnostic dit comment fixer la langue du cours.
+- `nemo transcript validate` ne laisse plus de côté, sans le dire, les
+  segments retirés qui attendent une décision : il donne leur nombre et la
+  commande pour les décider, demande en terminal s'il faut valider sans eux, et
+  exige `--yes` sinon. Le résultat JSON les compte (`pending_removals`).
+- Le résultat de `nemo transcribe` et de `nemo transcript recover` résume le
+  nettoyage automatique : boucles raccourcies, copies retirées, segments en
+  attente de décision et durée retirée (avec sa part de la parole transcrite),
+  avec un badge « Décisions en attente », « Nettoyage suspendu » ou « Langue
+  suspecte ». Les anomalies sont comptées par nature, avec dix extraits au
+  plus ; la quarantaine donne la suite. Le JSON porte le bilan dans
+  `data.cleanup`, et chaque run consigne sa politique (`transcript_cleanup`).
 - Les sets `legacy-threads-N` jamais modifiés suivent désormais le `standard`
   courant, threads conservés ; l'ancienne version est sauvegardée à côté.
+  Seules les commandes ASR font cette mise à niveau, et elle ne bloque aucune
+  commande : un set qu'elle ne peut pas traiter reste tel quel, sans empêcher
+  `nemo config`, `nemo deps`, `nemo doctor` ou la lecture des préférences.
+  Elle est annoncée une fois (sortie d'erreur, progression de
+  `nemo transcribe`), avec la commande qui installe le VAD de whisper.cpp s'il
+  manque ; `nemo doctor` la signale (`asr_transcribe_sets`) et
+  `nemo config asr show --json` la détaille (`legacy_set_upgrades`).
 - Dépendances mises à jour (`keyring` 4, `rusqlite` 0.44, `rand` 0.10, `sha2`
   et `sha1` 0.11, `toml` 1, `age` 0.13, `clap` 4.6 et versions correctives).
   `keyring` 4 relit les identifiants enregistrés par la version 3.
@@ -197,6 +239,12 @@
 
 ### Compatibilité et migration
 
+- La quarantaine d'une transcription passe en version 2 : `decision` vaut
+  `reintegrate`, `discard` ou `null`, qui signifie désormais « en attente de
+  décision ». `nemo transcript reconcile` laisse une entrée en attente en
+  quarantaine et sépare « À corriger » de « En attente de ta décision »
+  (`segments_to_correct`, `pending_decision_segments` en JSON). Un document de
+  version 1 garde son sens : `null` y réintègre la correction.
 - **Changement de comportement (Ollama)** : Nemo envoie désormais la fenêtre du
   profil (`max_context_tokens`) dans `options.num_ctx`. Avant, Ollama appliquait
   sa propre valeur (souvent 2 048 à 4 096 jetons, ou `OLLAMA_CONTEXT_LENGTH`) et
@@ -491,6 +539,17 @@
 - L'aide de `nemo config providers add --timeout-seconds` annonçait 1 à 600
   secondes, alors qu'un profil en accepte jusqu'à 1 800. Elle donne la vraie
   borne, et une valeur hors bornes est refusée dès la lecture des arguments.
+- Le prompt du cours n'est plus annoncé comme appliqué quand le modèle ne le
+  reçoit pas. Avec whisper.cpp et un set sans contexte textuel (dont
+  `standard`), `whisper-cli` 1.9.6 l'ignore : Nemo ne le passe plus, le dit au
+  lancement de la transcription et dans `nemo config asr course-profile set`,
+  et l'aide de `--prompt` le précise. Chaque run consigne `prompt_delivery`,
+  `submitted_prompt` et, pour whisper.cpp, `engine_arguments` ; la
+  récupération et la détection des échos lisent ces valeurs au lieu de les
+  redéduire. Le résultat d'une transcription affiche « Prompt du cours ».
+- Un segment réintégré depuis la quarantaine gardait l'espace de tête du JSON
+  brut. Le texte proposé en correction est maintenant celui de l'objet brut
+  sans ses espaces de bord, comme le texte de chaque segment transcrit.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

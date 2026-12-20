@@ -48,11 +48,13 @@ pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bo
                 Some(engine) => vec![parse_asr_engine(&engine)?],
                 None => vec![preferences.default_engine],
             };
+            let mut warnings = Vec::new();
             for engine in &engines {
                 set.validate_for_engine(*engine).with_context(|| {
                     format!("validation du Transcribe Set `{id}` pour {engine}")
                 })?;
                 let _validated_options = set.engine_options(*engine)?;
+                warnings.extend(super::auxiliary::required_auxiliaries_warning(&set, *engine)?);
             }
             emit(
                 json,
@@ -62,6 +64,7 @@ pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bo
                     "engines_validated":engines,
                     "supports_faster_whisper":set.engines.faster_whisper.is_some(),
                     "supports_whisper_cpp":set.engines.whisper_cpp.is_some(),
+                    "warning":(!warnings.is_empty()).then(|| warnings.join(" ; ")),
                 }),
             )
         }
@@ -80,12 +83,15 @@ pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bo
             defaults.values.insert("asr.default_transcribe_set".to_owned(), id.clone());
             let updated = resolved_preferences(&defaults)?;
             save_defaults(&defaults_path, &defaults)?;
+            let warning =
+                super::auxiliary::required_auxiliaries_warning(&set, updated.default_engine)?;
             emit(
                 json,
                 &serde_json::json!({
                     "status":"updated",
                     "default_transcribe_set":updated.default_transcribe_set,
                     "engine":updated.default_engine,
+                    "warning":warning,
                 }),
             )
         }

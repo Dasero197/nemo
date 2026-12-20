@@ -202,8 +202,9 @@ impl RemoteAsrEngine {
         drop(lock);
         // Le verrou n'a plus d'objet ; un échec de suppression est sans effet.
         let _removed = fs::remove_file(&lock_path);
-        // Le moteur distant ne reçoit pas de prompt Whisper : aucun écho à retirer.
-        crate::parse_whisper_json_for_recovery(&bytes, None)
+        // Le nettoyage des défauts de décodage revient à `nemo-app`, qui relit
+        // ce JSON brut.
+        crate::parse_whisper_json(&bytes).map(|parsed| parsed.output)
     }
 }
 

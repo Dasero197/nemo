@@ -57,7 +57,7 @@ leurs invariants et leur correction, et les ports de `nemo-core` les exposent co
 - `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs ; stratégies métier exécutées par `nemo-ai`.
 - `nemo-cli` : parsing, affichage et codes de sortie.
 
-Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. Les crates `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-ai`, `nemo-export` et `nemo-web` portent les intégrations spécialisées livrées : capture/traitement audio, transcription locale, extraction/OCR, fournisseurs IA, export Typst/PDF et quiz web. Le débruitage dédié et les autres intégrations non présentes restent hors du périmètre livré.
+Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. Les crates `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-ai`, `nemo-export` et `nemo-web` portent les intégrations spécialisées livrées : capture/traitement audio, débruitage vocal facultatif (RNNoise par `arnndn`, DeepFilterNet3 par `deep-filter`), transcription locale, extraction/OCR, fournisseurs IA, export Typst/PDF et quiz web. Les intégrations non présentes restent hors du périmètre livré.
 
 ## Contrat unique de sortie CLI
 
@@ -92,7 +92,7 @@ Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les l
 
 `nemo-app::doctor` reste responsable des contrôles du vault et de la persistance (SQLite, intégrité, espace et permissions). À la frontière CLI, `nemo doctor` compose ces contrôles avec ceux construits depuis `DEPENDENCY_CATALOG`. Les contrôles de dépendances système sont exécutés même lorsqu'aucun vault n'est initialisé ; les contrôles `nemo-app` ne sont ajoutés que lorsqu'un vault existe et peut être ouvert. Un vault absent produit un statut informatif, tandis qu'un vault existant mais invalide produit une erreur sans interrompre les contrôles système. Les entrées `Required` et `Optional` forment les racines ; les entrées `Conditional` sont dérivées des prérequis du candidat retenu par la résolution courante. Cette composition maintient `nemo-app` indépendant des gestionnaires de paquets et évite un second catalogue dans le code de Doctor.
 
-`nemo deps list` expose les informations du même catalogue. `nemo deps tools install` utilise les candidats résolus, affiche le plan avant confirmation et n'exécute pas une source `Guided`/`UserOnly` comme s'il s'agissait d'une installation automatique. Les détections spécifiques (compilateur, outils natifs, plusieurs exécutables Poppler et exécutable whisper.cpp) sont implémentées exhaustivement à la frontière CLI selon les variantes de `VerificationProbe`. Le worker faster-whisper est validé par son manifeste de capacités ; les modèles restent gérés par `nemo-asr` (`nemo deps asr-models`), téléchargés depuis des révisions épinglées et vérifiés par empreintes, hors du catalogue `nemo-deps`.
+`nemo deps list` expose les informations du même catalogue. `nemo deps tools install` utilise les candidats résolus, affiche le plan avant confirmation et n'exécute pas une source `Guided`/`UserOnly` comme s'il s'agissait d'une installation automatique. Les détections spécifiques (compilateur, outils natifs, plusieurs exécutables Poppler et exécutable whisper.cpp) sont implémentées exhaustivement à la frontière CLI selon les variantes de `VerificationProbe`. Le worker faster-whisper est une ressource du catalogue (`nemo deps tools install`) : bundle de la dernière release de `nemo_faster_whisper_worker`, vérifié par le `SHA256SUMS.txt` de cette release, puis par son manifeste de capacités. Les modèles restent gérés par `nemo-asr` (`nemo deps asr-models`, modèle par défaut choisi avec `nemo config asr local set-model`), y compris le modèle Silero VAD partagé par les modèles whisper.cpp, téléchargés depuis des révisions épinglées et vérifiés par empreintes, hors du catalogue `nemo-deps`.
 
 ## Pipeline audio et transcription résiliente
 
@@ -112,9 +112,19 @@ Le parseur ASR conserve les segments valides et place les anomalies locales
 (horodatage absent, durée nulle ou négative, ordre invalide, texte absent ou
 malformé, caractères de contrôle, langue détectée invalide) dans les diagnostics.
 Les textes de segments mis en quarantaine restent consultables et récupérables
-manuellement. Les séquences répétées ne sont que signalées ; elles ne sont jamais
-supprimées automatiquement. La sortie adoptée est bornée à 250 000 segments ;
-les segments supplémentaires sont signalés et le JSON brut reste immuable.
+manuellement. La sortie adoptée est bornée à 250 000 segments ; les segments
+supplémentaires sont signalés.
+
+Après cette analyse, `nemo-app` applique le nettoyage déterministe et versionné
+de `nemo-asr` (`transcript_cleanup`) : les copies consécutives d'un segment sont
+retirées (la première reste) ; une séquence répétée en boucle dans un segment
+est ramenée à une occurrence ; les défauts probables (écho du prompt réellement
+soumis, écriture étrangère à la langue) quittent le transcript mais attendent
+une décision. Aucun détecteur ne repose sur une liste de mots. Au-delà de 20 %
+de la parole transcrite, ou si la langue paraît mal détectée, rien n'est retiré
+pour ces défauts probables et un diagnostic global le signale. Tout texte
+retiré reste en quarantaine ; le JSON brut reste immuable. La politique et ses
+seuils sont consignés dans le run, le bilan dans le transcript.
 
 `nemo transcript recover` peut créer un nouveau run de récupération à partir
 d'une sortie brute vérifiable, sans relancer Whisper. L'éditeur accepte la
@@ -290,7 +300,7 @@ Le registre `ai/providers.toml` de `nemo-ai` (configuration utilisateur, hors va
 
 ## Décisions non figées
 
-Le débruitage dédié, les embeddings et la gestion académique (devoirs, notes et échéances) ne font pas partie des fonctions livrées. Les fonctionnalités présentes doivent encore être validées sur des environnements réels : qualité ASR, capture microphone, diversité des PDF, rendu Typst, transfert depuis téléphone, coffre système et restauration déplacée. Les versions, licences, features et coûts des intégrations ajoutées doivent être vérifiés avant chaque release ; les performances ne sont jamais extrapolées à partir d'une autre machine.
+Les embeddings et la gestion académique (devoirs, notes et échéances) ne font pas partie des fonctions livrées. Le débruitage vocal neuronal est livré, désactivé par défaut ; son intérêt dépend de l'enregistrement. Les fonctionnalités présentes doivent encore être validées sur des environnements réels : qualité ASR, capture microphone, diversité des PDF, rendu Typst, transfert depuis téléphone, coffre système et restauration déplacée. Les versions, licences, features et coûts des intégrations ajoutées doivent être vérifiés avant chaque release ; les performances ne sont jamais extrapolées à partir d'une autre machine.
 
 
 ## Recherche documentaire
@@ -349,11 +359,12 @@ mesuré au début du flux puis conservé dans le WAV ; aucun découpage temporel
 n'est appliqué. En terminal interactif, la CLI permet d'écouter l'original et
 la dérivation puis de refaire une passe depuis l'original avant l'inférence.
 
-Le parseur ASR met en quarantaine les segments individuellement incohérents et
-signale les répétitions suspectes sans les supprimer. Le JSON brut est conservé
-et les segments exploitables sont écrits dans le transcript. `nemo transcript
+Le parseur ASR met en quarantaine les segments individuellement incohérents ;
+le nettoyage décrit plus haut raccourcit les boucles, retire les copies et met
+les défauts probables en attente de décision. Le JSON brut est conservé et les
+segments exploitables sont écrits dans le transcript. `nemo transcript
 edit` permet de corriger, supprimer, fusionner et diviser des blocs, puis crée
-une révision approuvée, immuable et chaînée. Les options effectives, profils et empreintes restent conservés avec les artefacts. Le catalogue de modèles ne télécharge que des révisions immuables épinglées et vérifie tailles et empreintes avant de publier un modèle dans le cache. Le worker faster-whisper reste pour le moment une dépendance fournie par l'utilisateur ; son bundle et sa CI multiplateforme ne sont pas publiés dans ce dépôt.
+une révision approuvée, immuable et chaînée. Les options effectives, profils et empreintes restent conservés avec les artefacts. Le catalogue de modèles ne télécharge que des révisions immuables épinglées et vérifie tailles et empreintes avant de publier un modèle dans le cache. Le worker faster-whisper est une ressource du catalogue `nemo-deps` (`nemo deps tools install`) : bundle de la dernière release de `nemo_faster_whisper_worker`, publié par la CI de son propre dépôt, vérifié par le `SHA256SUMS.txt` de cette release puis par son manifeste de capacités.
 
 
 ## Présentation commune et événements d'opération

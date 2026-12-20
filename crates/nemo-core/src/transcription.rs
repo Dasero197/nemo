@@ -1,4 +1,7 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -229,6 +232,67 @@ pub struct TranscriptionDiagnostic {
     pub text: Option<String>,
     /// Explication lisible de l'anomalie.
     pub message: String,
+    /// Sort du segment ; absent pour un diagnostic global et dans les
+    /// transcripts antérieurs au nettoyage versionné.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<SegmentDisposition>,
+}
+
+/// Sort d'un segment signalé par un diagnostic : il décide de l'entrée de
+/// quarantaine et de sa décision proposée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SegmentDisposition {
+    /// Segment incohérent en lui-même (texte, horodatage, ordre) : hors du
+    /// transcript, réintégrable une fois corrigé.
+    Isolated,
+    /// Défaut avéré retiré du transcript : son rejet est proposé.
+    RemovedArtifact,
+    /// Défaut probable retiré du transcript : il attend une décision.
+    RemovedPendingReview,
+    /// Répétitions retirées d'un segment conservé : positions, en caractères,
+    /// du texte retiré dans le texte source du segment sans ses espaces de bord.
+    TrimmedRepetition { start_char: usize, end_char: usize },
+    /// Défaut probable laissé dans le transcript, seulement signalé.
+    Flagged,
+}
+
+/// Bilan du nettoyage automatique d'une transcription.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TranscriptCleanupReport {
+    /// Politique appliquée, consignée avec chaque run.
+    pub policy: String,
+    /// Parole transcrite avant nettoyage : somme des durées des segments.
+    pub transcribed_speech_ms: u64,
+    /// Boucles ramenées à une occurrence dans un segment conservé.
+    pub loops_shortened: usize,
+    /// Copies consécutives d'un segment retirées (la première reste).
+    pub copies_removed: usize,
+    /// Segments retirés qui attendent une décision.
+    pub pending_decision: usize,
+    /// Défauts probables laissés dans le transcript et seulement signalés.
+    pub flagged: usize,
+    /// Durée des segments retirés du transcript.
+    pub removed_duration_ms: u64,
+    /// Trop de défauts probables : aucun n'a été retiré.
+    pub suspended: bool,
+    /// La langue retenue paraît fausse : aucun segment n'a été retiré pour
+    /// son écriture.
+    pub suspect_language: bool,
+}
+
+impl TranscriptCleanupReport {
+    /// Vrai quand le nettoyage n'a rien changé ni rien signalé.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.loops_shortened == 0
+            && self.copies_removed == 0
+            && self.pending_decision == 0
+            && self.flagged == 0
+            && !self.suspended
+            && !self.suspect_language
+    }
 }
 
 /// Résultat ASR indépendant du format de sortie de Whisper.cpp.
@@ -327,6 +391,63 @@ pub struct RemoteModelIdentity {
     pub model: String,
 }
 
+/// Fichier épinglé qu'un moteur lit à côté de son modèle Whisper (le modèle VAD
+/// de whisper.cpp), vérifié au préflight puis consigné avec chaque run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuxiliaryFile {
+    /// Identifiant du catalogue ASR (`silero-vad`).
+    pub id: String,
+    pub revision: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub path: PathBuf,
+}
+
+/// Comment le prompt du cours (contexte libre et lexique) atteint le modèle
+/// pendant un run. Consigné avec chaque run : la récupération et la détection
+/// des échos du prompt lisent cette valeur au lieu de la redéduire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptDelivery {
+    /// Le modèle ne le reçoit pas : pas de prompt, moteur distant (qui ne
+    /// reçoit que le lexique, comme vocabulaire), ou whisper.cpp sans contexte
+    /// textuel.
+    NotSent,
+    /// Seule la première fenêtre de 30 secondes de parole le reçoit.
+    FirstWindowOnly,
+    /// Les premières fenêtres le reçoivent, jusqu'à ce que le texte déjà
+    /// transcrit prenne sa place dans le contexte du modèle.
+    UntilDisplaced,
+}
+
+impl PromptDelivery {
+    /// Prompt que le modèle a reçu, seul à pouvoir être recopié par lui.
+    #[must_use]
+    pub fn submitted(self, prompt: Option<&str>) -> Option<&str> {
+        prompt.filter(|_| self != Self::NotSent)
+    }
+
+    /// Libellé court pour l'utilisateur.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotSent => "non transmis au modèle",
+            Self::FirstWindowOnly => "appliqué à la première fenêtre de 30 s",
+            Self::UntilDisplaced => "appliqué aux premières fenêtres",
+        }
+    }
+}
+
+/// Ce qu'un moteur fera de ces options : comment le prompt atteint le modèle
+/// et, pour un moteur en ligne de commande, les arguments exacts, chemins
+/// remplacés par des repères (`<audio>`, `<modèle>`…).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineInvocation {
+    pub prompt_delivery: PromptDelivery,
+    pub arguments: Option<Vec<String>>,
+}
+
 /// Port ASR ; aucun type, chemin de modèle ou format JSON Whisper ne fuit dans le domaine.
 pub trait TranscriptionEngine: Send + Sync {
     /// Version du moteur effectivement exécuté.
@@ -350,13 +471,26 @@ pub trait TranscriptionEngine: Send + Sync {
 
     /// Vérifie, avant toute transformation audio, ce que les options propres au
     /// moteur exigent en plus du modèle Whisper (par exemple un modèle VAD
-    /// installé à part). Sans exigence de ce type, rien n'est vérifié.
+    /// installé à part), et retourne ces fichiers vérifiés : l'application les
+    /// verrouille, les consigne dans le run et les revérifie après lui. Sans
+    /// exigence de ce type, la liste est vide.
     fn preflight_engine_options(
         &self,
         _engine_options: &serde_json::Value,
         _progress: &mut ProgressCallback<'_>,
-    ) -> CoreResult<()> {
-        Ok(())
+    ) -> CoreResult<Vec<AuxiliaryFile>> {
+        Ok(Vec::new())
+    }
+
+    /// Ce que le moteur fera de ces options, sans rien exécuter ; consigné
+    /// dans le run avant la transcription. Par défaut, aucun prompt n'est
+    /// transmis et aucun argument n'est connu.
+    fn invocation(
+        &self,
+        _options: &TranscriptionOptions,
+        _engine_options: &serde_json::Value,
+    ) -> CoreResult<EngineInvocation> {
+        Ok(EngineInvocation { prompt_delivery: PromptDelivery::NotSent, arguments: None })
     }
 
     /// Transcrit un WAV PCM normalisé et écrit la sortie brute du moteur dans `output_json`.

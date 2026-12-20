@@ -15,6 +15,8 @@ use nemo_core::{AsrEngineId, AsrIdentifierError, validate_profile_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::model_catalog::{AuxiliaryArtifact, AuxiliaryPurpose, auxiliary_for};
+
 pub const TRANSCRIBE_SET_SCHEMA_VERSION: u32 = 1;
 pub const MAX_TRANSCRIBE_SET_BYTES: u64 = 256 * 1024;
 pub const BUILTIN_STANDARD_ID: &str = "standard";
@@ -339,12 +341,18 @@ impl TranscribeSet {
         Self::parse(BUILTIN_STANDARD_TOML)
     }
 
-    /// Vrai si le moteur exige un modèle auxiliaire installé à part : seul
-    /// whisper.cpp avec VAD en a besoin (faster-whisper embarque Silero VAD).
+    /// Artefacts auxiliaires que ce set exige pour le moteur, à installer à côté
+    /// du modèle : seul whisper.cpp avec VAD en a besoin (faster-whisper embarque
+    /// Silero VAD). Source unique du graphe de dépendances ASR.
     #[must_use]
-    pub fn requires_vad_model(&self, engine: AsrEngineId) -> bool {
-        engine == AsrEngineId::WhisperCpp
-            && self.engines.whisper_cpp.as_ref().is_some_and(|options| options.vad_filter)
+    pub fn required_auxiliaries(&self, engine: AsrEngineId) -> Vec<AuxiliaryArtifact> {
+        let vad = match engine {
+            AsrEngineId::WhisperCpp => {
+                self.engines.whisper_cpp.as_ref().is_some_and(|options| options.vad_filter)
+            }
+            AsrEngineId::FasterWhisper | AsrEngineId::Remote => false,
+        };
+        auxiliary_for(engine, AuxiliaryPurpose::Vad).filter(|_| vad).into_iter().collect()
     }
 }
 
@@ -490,8 +498,10 @@ pub struct TranscribeSetStore {
 }
 
 impl TranscribeSetStore {
+    /// Magasin brut, sans mise à niveau : hors de ce crate, passer par
+    /// [`TranscribeSetStore::open`].
     #[must_use]
-    pub fn new(root: impl Into<PathBuf>) -> Self {
+    pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
     }
 
@@ -829,6 +839,7 @@ mod tests {
     use nemo_core::AsrEngineId;
 
     use super::{BUILTIN_STANDARD_ID, TranscribeSet, TranscribeSetStore};
+    use crate::model_catalog::SILERO_VAD;
 
     #[test]
     fn builtin_standard_is_valid_for_both_engines() -> Result<(), Box<dyn std::error::Error>> {
@@ -882,8 +893,8 @@ mod tests {
         assert_eq!(whisper_cpp["suppress_non_speech_tokens"].as_bool(), Some(true));
         assert_eq!(whisper_cpp["vad_filter"].as_bool(), Some(true));
         assert_eq!(whisper_cpp["vad_parameters"]["speech_pad_ms"].as_u64(), Some(400));
-        assert!(set.requires_vad_model(AsrEngineId::WhisperCpp));
-        assert!(!set.requires_vad_model(AsrEngineId::FasterWhisper));
+        assert_eq!(set.required_auxiliaries(AsrEngineId::WhisperCpp), vec![SILERO_VAD]);
+        assert!(set.required_auxiliaries(AsrEngineId::FasterWhisper).is_empty());
         assert!(
             whisper_cpp["no_speech_threshold"]
                 .as_f64()
@@ -939,7 +950,7 @@ no_speech_threshold = 0.6
         );
         let whisper_cpp = set.engine_options(AsrEngineId::WhisperCpp)?;
         assert_eq!(whisper_cpp.as_object().map(serde_json::Map::len), Some(5));
-        assert!(!set.requires_vad_model(AsrEngineId::WhisperCpp));
+        assert!(set.required_auxiliaries(AsrEngineId::WhisperCpp).is_empty());
         // Le TOML réécrit ne gagne aucun champ facultatif.
         assert!(!set.to_toml()?.contains("vad_parameters"));
         Ok(())
@@ -981,8 +992,8 @@ no_speech_threshold = 0.6
         let whisper_cpp = set.engine_options(AsrEngineId::WhisperCpp)?;
         assert_eq!(whisper_cpp["suppress_non_speech_tokens"].as_bool(), Some(true));
         assert_eq!(whisper_cpp["vad_parameters"]["speech_pad_ms"].as_u64(), Some(400));
-        assert!(set.requires_vad_model(AsrEngineId::WhisperCpp));
-        assert!(!set.requires_vad_model(AsrEngineId::FasterWhisper));
+        assert_eq!(set.required_auxiliaries(AsrEngineId::WhisperCpp), vec![SILERO_VAD]);
+        assert!(set.required_auxiliaries(AsrEngineId::FasterWhisper).is_empty());
         // Aller-retour TOML sans perte.
         assert_eq!(TranscribeSet::parse(&set.to_toml()?)?, set);
         Ok(())

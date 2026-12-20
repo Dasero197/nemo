@@ -68,19 +68,34 @@ pub(crate) fn run_asr_model_command(
                 };
                 table.add_row([text("model"), status.to_owned(), text("format")]);
             }
-            let data = serde_json::json!({"engine":engine,"models":models});
+            let (auxiliaries, auxiliary_table) =
+                super::auxiliary::auxiliary_listing(engine, &cache_root)?;
+            let data = serde_json::json!({
+                "engine":engine,
+                "models":models,
+                "auxiliary_artifacts":auxiliaries,
+            });
             let mut model = presentation_from_data(format!("Modèles ASR de {engine}"), &data)?;
             model.add_table(table);
+            if let Some(auxiliary_table) = auxiliary_table {
+                model.add_heading("Artefacts partagés par les modèles");
+                model.add_table(auxiliary_table);
+            }
             model.add_paragraph(
                 "Télécharge un modèle avec `nemo deps asr-models download <modèle>` ; choisis celui par défaut avec `nemo config asr local set-model <modèle>`.",
             );
             emit_presentation(json, &model)
         }
         AsrModelCommand::Show { model, engine } => {
+            let model = match parse_asr_artifact(&model)? {
+                AsrArtifact::Auxiliary(artifact) => {
+                    return super::auxiliary::show(artifact, engine.as_deref(), json);
+                }
+                AsrArtifact::Model(model) => model,
+            };
             let defaults = defaults_registry()?;
             let preferences = resolved_preferences(&defaults)?;
             let engine = selected_engine(engine.as_deref(), &defaults)?;
-            let model = parse_asr_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
             let path = artifact_path(descriptor, &cache_root);
@@ -105,9 +120,14 @@ pub(crate) fn run_asr_model_command(
             )
         }
         AsrModelCommand::Download { model, engine } => {
+            let model = match parse_asr_artifact(&model)? {
+                AsrArtifact::Auxiliary(artifact) => {
+                    return super::auxiliary::download(artifact, engine.as_deref(), json);
+                }
+                AsrArtifact::Model(model) => model,
+            };
             let defaults = defaults_registry()?;
             let engine = selected_engine(engine.as_deref(), &defaults)?;
-            let model = parse_asr_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
             descriptor.require_download_ready().with_context(|| {
                 format!(
@@ -136,28 +156,17 @@ pub(crate) fn run_asr_model_command(
                 .with_context(|| format!("téléchargement et vérification de {engine} / {model}"))?;
             // whisper.cpp lit Silero VAD dans un fichier à part, installé avec ses
             // modèles ; faster-whisper l'embarque dans son runtime.
-            let vad_model = if engine == AsrEngineId::WhisperCpp {
-                let vad_result = nemo_asr::download_whisper_cpp_vad_model_with_progress(
+            let mut auxiliaries = Vec::new();
+            for artifact in
+                nemo_asr::AUXILIARY_ARTIFACTS.iter().filter(|artifact| artifact.engine == engine)
+            {
+                auxiliaries.push(super::auxiliary::install_with_progress(
+                    artifact,
                     &cache_root,
-                    &mut |event| {
-                        super::super::support::render_progress_event(
-                            event,
-                            &mut progress_tick,
-                            json,
-                            stderr_is_terminal,
-                        );
-                    },
-                );
-                if vad_result.is_err() {
-                    super::super::support::finish_progress_line(stderr_is_terminal, json);
-                }
-                Some(
-                    vad_result
-                        .context("téléchargement et vérification du modèle VAD de whisper.cpp")?,
-                )
-            } else {
-                None
-            };
+                    json,
+                )?);
+            }
+            let vad_model = auxiliaries.first();
             emit(
                 json,
                 &serde_json::json!({
@@ -176,15 +185,23 @@ pub(crate) fn run_asr_model_command(
             )
         }
         AsrModelCommand::Verify { model, engine } => {
+            let model = match parse_asr_artifact(&model)? {
+                AsrArtifact::Auxiliary(artifact) => {
+                    return super::auxiliary::verify(artifact, engine.as_deref(), json);
+                }
+                AsrArtifact::Model(model) => model,
+            };
             let defaults = defaults_registry()?;
             let preferences = resolved_preferences(&defaults)?;
             let engine = selected_engine(engine.as_deref(), &defaults)?;
-            let model = parse_asr_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
             let report = nemo_asr::verify_model(descriptor, &cache_root).with_context(|| {
                 format!("vérification d'intégrité du modèle {engine} / {model}")
             })?;
+            // Le modèle seul ne suffit pas : le set par défaut peut exiger un
+            // artefact partagé du moteur.
+            let (auxiliaries, warning) = super::auxiliary::verify_required(engine, &cache_root)?;
             emit(
                 json,
                 &serde_json::json!({
@@ -202,14 +219,27 @@ pub(crate) fn run_asr_model_command(
                     "revision":report.revision,
                     "size_bytes":report.total_size_bytes,
                     "files":report.files,
+                    "auxiliary_artifacts":auxiliaries,
+                    "warning":warning,
                 }),
             )
         }
         AsrModelCommand::Remove { model, engine } => {
+            let model = match parse_asr_artifact(&model)? {
+                AsrArtifact::Auxiliary(artifact) => {
+                    return super::auxiliary::remove(
+                        artifact,
+                        engine.as_deref(),
+                        json,
+                        no_interactive,
+                        yes,
+                    );
+                }
+                AsrArtifact::Model(model) => model,
+            };
             let defaults = defaults_registry()?;
             let preferences = resolved_preferences(&defaults)?;
             let engine = selected_engine(engine.as_deref(), &defaults)?;
-            let model = parse_asr_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
             let path = artifact_path(descriptor, &cache_root);
@@ -224,13 +254,26 @@ pub(crate) fn run_asr_model_command(
             }
             let is_default =
                 engine == preferences.default_engine && model == preferences.default_model;
-            confirm_model_removal(&path, is_default, json, no_interactive, yes)?;
-            // Le verrou exclusif échoue immédiatement si une transcription utilise encore ce modèle.
+            // Le dernier modèle d'un moteur emmène les artefacts qu'il partageait.
+            let companions = super::auxiliary::companions_of_last_model(engine, model, &cache_root);
+            confirm_model_removal(&path, is_default, &companions, json, no_interactive, yes)?;
+            // Les verrous exclusifs échouent immédiatement si une transcription
+            // utilise encore ce modèle ou un artefact emmené.
             let _model_lock = AsrModelLock::try_lock_exclusive(&cache_root, engine, model)?;
+            let _companion_locks = companions
+                .iter()
+                .map(|artifact| AsrModelLock::try_lock_exclusive_auxiliary(&cache_root, artifact))
+                .collect::<nemo_core::CoreResult<Vec<_>>>()?;
             // Un modèle publié dans le magasin est retiré avec son reçu ; un
             // modèle antérieur au magasin est supprimé fichier par fichier.
             let removed = nemo_asr::remove_model(descriptor, &cache_root)?
                 || remove_model_artifact_safely(&cache_root, &path)?;
+            let mut companions_removed = Vec::new();
+            for artifact in &companions {
+                if nemo_asr::remove_auxiliary(&cache_root, artifact)? {
+                    companions_removed.push(artifact.id);
+                }
+            }
             emit(
                 json,
                 &serde_json::json!({
@@ -239,6 +282,7 @@ pub(crate) fn run_asr_model_command(
                     "model":model,
                     "was_default":is_default,
                     "path":path,
+                    "companions_removed":companions_removed,
                     "warning":if is_default {Some("le modèle par défaut a été retiré ; sélectionne un autre modèle ou restaure son artefact avant une transcription")} else {None},
                 }),
             )
@@ -351,6 +395,7 @@ pub(super) fn model_artifact_exists(cache_root: &Path, target: &Path) -> Result<
 pub(super) fn confirm_model_removal(
     path: &Path,
     is_default: bool,
+    companions: &[nemo_asr::AuxiliaryArtifact],
     json: bool,
     no_interactive: bool,
     yes: bool,
@@ -369,8 +414,12 @@ pub(super) fn confirm_model_removal(
     } else {
         ""
     };
-    let question =
-        format!("Supprimer définitivement l'artefact ASR {} ?{}", path.display(), default_warning,);
+    let question = format!(
+        "Supprimer définitivement l'artefact ASR {} ?{}{}",
+        path.display(),
+        default_warning,
+        super::auxiliary::companions_sentence(companions)
+    );
     if prompt_yes_no(&question)? {
         Ok(())
     } else {

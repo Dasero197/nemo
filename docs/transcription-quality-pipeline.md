@@ -231,39 +231,91 @@ caractère de contrôle interdit) sont placés dans les diagnostics avec leur te
 d'origine lorsqu'il est disponible, sans bloquer les segments voisins. Les
 segments au-delà de 250 000 sont signalés et ne sont pas adoptés.
 
-Les défauts de décodage avérés sont retirés du transcript et signalés :
+Nemo applique ensuite un nettoyage déterministe et versionné
+(`decoding-artifacts-v2`), consigné avec ses seuils dans les options du run et,
+avec son bilan, dans `transcript.json` (`transcript_cleanup`). Aucun détecteur
+ne repose sur une liste de mots ou de phrases : chacun compare le texte à
+lui-même, au prompt réellement reçu par le modèle ou à l'écriture de la langue.
+
+Les défauts certains sont traités d'office :
+
+- une même phrase dans des segments consécutifs, au moins cinq fois, ou trois
+  fois dès quatre mots : la première occurrence reste, les copies suivantes
+  sont retirées (`repeated_segment_sequence`) ;
+- une courte séquence de deux à cinq mots répétée au moins cinq fois d'affilée
+  dans un même segment, ou un mot seul répété au moins six fois
+  (« SGBD, SGBD, … ») : la séquence est ramenée à une occurrence ; le reste du
+  segment et son horodatage restent (`repeated_phrase_in_segment`). Un mot seul
+  doit contenir une lettre : une suite de chiffres dictée reste.
+
+Les défauts probables quittent le transcript mais attendent une décision :
 
 - un segment qui recopie le prompt du cours au lieu de transcrire l'audio
   (`prompt_echo`) : au moins trois mots, et la moitié de ses mots, appartiennent
   à une suite d'au moins trois mots consécutifs du prompt. Une phrase qui cite
   seulement un terme ou un groupe court du prompt reste. Seul le prompt que le
-  modèle a réellement reçu compte : faster-whisper le reçoit pour la première
-  fenêtre, whisper.cpp seulement avec `condition_on_previous_text = true`, le
-  moteur distant jamais ;
-- une même phrase dans des segments consécutifs, au moins cinq fois, ou trois
-  fois dès quatre mots : la première occurrence reste, les suivantes sont
-  retirées (`repeated_segment_sequence`) ;
-- une courte séquence de deux à cinq mots répétée au moins cinq fois dans un
-  même segment, ou un mot seul répété au moins six fois d'affilée
-  (« SGBD, SGBD, … ») : le segment est retiré (`repeated_phrase_in_segment`).
-  Un mot seul doit contenir une lettre : une suite de chiffres dictée reste ;
+  modèle a réellement reçu compte, et seulement là où il l'a reçu : les
+  30 premières secondes de parole quand il ne vaut que pour la première fenêtre
+  (faster-whisper sans contexte), toute la transcription quand le contexte est
+  conservé, jamais quand le prompt n'est pas transmis (whisper.cpp sans
+  contexte, moteur distant) ;
 - un segment écrit pour l'essentiel hors de l'alphabet latin alors que la
   langue de la transcription s'écrit en alphabet latin (`unexpected_script`) :
-  au moins deux lettres étrangères, et autant que de lettres latines. Le modèle
+  au moins deux lettres étrangères, et plus que de lettres latines. Le modèle
   part alors en chinois ou en cyrillique sur un passage qu'il n'entend pas. Les
-  lettres grecques et mathématiques de notation (σ, π, ℝ) ne comptent pas, et
-  un mot étranger isolé dans une phrase française reste.
+  lettres grecques et mathématiques de notation (σ, π, ℝ) ne comptent pas, un
+  mot étranger isolé dans une phrase française reste, et une écriture présente
+  dans le lexique ou le prompt du cours est attendue.
 
-Chaque segment retiré rejoint la quarantaine avec son objet source et la
-décision `discard` déjà proposée : `nemo transcript reconcile` confirme le
-retrait, sauf si l'utilisateur retire cette décision pour réintégrer le
-segment, éventuellement corrigé. Le texte d'un segment conservé n'est jamais
-réécrit.
+Deux garde-fous bornent ces retraits. Quand plus de trois défauts probables
+couvrent plus de 20 % de la parole transcrite, aucun n'est retiré : ils restent
+dans le transcript, signalés, sous le diagnostic global `cleanup_suspended`.
+Quand la moitié au moins des lettres de la transcription sont hors de
+l'alphabet de la langue retenue, c'est la langue qui paraît mal choisie ou mal
+détectée : aucun segment n'est retiré pour son écriture, et le diagnostic
+global `suspect_detected_language` donne la commande qui fixe la langue du
+cours.
+
+Tout texte retiré rejoint la quarantaine avec son objet source. Une copie ou la
+partie retirée d'une boucle arrive avec la décision `discard` ; un défaut
+probable arrive avec `"decision": null` et la proposition du détecteur
+(`proposal`). `nemo transcript reconcile` confirme les retraits décidés,
+réintègre à sa place ce que l'utilisateur passe à `reintegrate`, corrigé au
+besoin, et laisse en attente ce qui n'a pas de décision. Une boucle est le seul
+cas où Nemo réécrit le texte d'un segment conservé ; le texte retiré reste en
+quarantaine et `whisper-output.json` reste immuable.
 Nemo vérifie aussi les bornes temporelles par rapport à la durée du WAV
 normalisé : un dépassement de fin d'au plus 1 ms est ramené à la durée exacte
 comme correction d'arrondi déterministe et consigné dans `automatic_repairs` ;
 un dépassement plus important, ou un début situé après la fin de l'audio, est
 isolé en quarantaine sans troncature automatique.
+
+Chaque diagnostic porte un code stable, repris dans le JSON du résultat, le
+transcript et la quarantaine :
+
+| Code | Cause | Sort du texte |
+|---|---|---|
+| `missing_segment_text` | texte absent | isolé en quarantaine |
+| `invalid_segment_text_type` | champ texte qui n'est pas une chaîne | isolé en quarantaine |
+| `empty_segment_text` | texte vide après suppression des espaces | isolé en quarantaine |
+| `invalid_segment_text` | caractère de contrôle interdit | isolé en quarantaine |
+| `invalid_segment_offsets` | horodatage absent ou invalide | isolé en quarantaine |
+| `invalid_segment_duration` | fin qui ne suit pas le début | isolé en quarantaine |
+| `out_of_order_segment` | début antérieur au segment précédent | isolé en quarantaine |
+| `segment_starts_after_audio_end` | début après la fin de l'audio | isolé en quarantaine |
+| `timestamp_out_of_audio_range` | fin au-delà de l'audio de plus de 1 ms | isolé en quarantaine |
+| `empty_after_audio_bound_repair` | plus de durée positive après bornage | isolé en quarantaine |
+| `segment_limit_exceeded` | segments au-delà de 250 000 | non chargés ; JSON brut conservé |
+| `truncated_final_segment_discarded` | JSON tronqué au milieu d'un segment (récupération) | dernier objet incomplet abandonné |
+| `truncated_json_containers_closed` | JSON tronqué après des segments complets (récupération) | rien n'est perdu ; fermetures ajoutées |
+| `invalid_detected_language` | code de langue invalide | diagnostic global ; langue indéterminée |
+| `unicode_repaired` | séquences Unicode invalides remplacées par U+FFFD | diagnostic global |
+| `repeated_segment_sequence` | copie consécutive d'un segment | retirée, décision `discard` |
+| `repeated_phrase_in_segment` | séquence répétée en boucle | répétitions retirées, décision `discard` |
+| `prompt_echo` | écho probable du prompt | retiré, en attente de décision |
+| `unexpected_script` | écriture étrangère à la langue | retiré, en attente de décision |
+| `cleanup_suspended` | défauts probables au-delà de la limite | diagnostic global ; rien n'est retiré |
+| `suspect_detected_language` | langue probablement mal détectée | diagnostic global ; rien n'est retiré pour l'écriture |
 
 Le fichier `whisper-output.json` reste la sortie brute du moteur. Le fichier
 `transcript.json` contient uniquement les segments structurellement exploitables
@@ -273,7 +325,7 @@ source, l'objet brut d'origine lorsqu'il est encore lisible (sinon `null`, jamai
 reconstruit à partir d'un diagnostic), tous les motifs associés, son statut et un
 emplacement réservé à la correction. Les anomalies globales restent dans
 `global_issues`. Les identifiants, objets d'origine et diagnostics sont en lecture
-seule ; seules les corrections, décisions de rejet et suppressions d'entrées sont
+seule ; seules les corrections, décisions et suppressions d'entrées sont
 éditables. Le chemin de quarantaine est référencé
 depuis `transcript.json` et dans le résultat CLI. Un fichier de quarantaine n'est
 pas créé lorsqu'aucun segment n'a été isolé. Les corrections automatiques

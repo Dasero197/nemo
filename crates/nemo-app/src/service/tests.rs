@@ -425,6 +425,7 @@ impl TranscriptionEngine for FakeTranscriptionEngine {
                     "texte conservé pour révision"
                 )
                 .to_owned(),
+                disposition: Some(nemo_core::SegmentDisposition::Isolated),
             }],
             segments: vec![TranscriptionSegment {
                 start_ms: 250,
@@ -1881,6 +1882,304 @@ fn an_unavailable_voice_enhancement_stops_before_any_job() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Moteur qui déclare un fichier VAD lu à côté du modèle, comme whisper.cpp ;
+/// `tamper` le modifie pendant la transcription.
+#[derive(Debug)]
+struct VadReadingEngine {
+    vad: nemo_core::AuxiliaryFile,
+    tamper: bool,
+}
+
+impl TranscriptionEngine for VadReadingEngine {
+    fn version(&self) -> CoreResult<String> {
+        FakeTranscriptionEngine.version()
+    }
+
+    fn preflight_engine_options(
+        &self,
+        _engine_options: &serde_json::Value,
+        _progress: &mut nemo_core::ProgressCallback<'_>,
+    ) -> CoreResult<Vec<nemo_core::AuxiliaryFile>> {
+        Ok(vec![self.vad.clone()])
+    }
+
+    fn transcribe(
+        &self,
+        input_audio: &Path,
+        model_path: &Path,
+        output_json: &Path,
+        options: TranscriptionOptions,
+    ) -> CoreResult<TranscriptionOutput> {
+        if self.tamper {
+            std::fs::write(&self.vad.path, b"vad remplace").map_err(|error| {
+                CoreError::Persistence(format!("modification du VAD de test : {error}"))
+            })?;
+        }
+        FakeTranscriptionEngine.transcribe(input_audio, model_path, output_json, options)
+    }
+}
+
+/// Résultat d'une transcription de test : dossier temporaire, application et
+/// issue du run.
+type VadRun = (tempfile::TempDir, NemoApp, Result<TranscriptionOutcome, AppError>);
+
+/// Transcrit un enregistrement de test avec un moteur qui lit un VAD.
+fn transcribe_with_vad(tamper: bool) -> Result<VadRun, Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir()?;
+    let vad_bytes = b"poids du vad".to_vec();
+    let vad_path = dir.path().join("ggml-silero-test.bin");
+    std::fs::write(&vad_path, &vad_bytes)?;
+    let vad = nemo_core::AuxiliaryFile {
+        id: "silero-vad".to_owned(),
+        revision: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        sha256: hex::encode(Sha256::digest(&vad_bytes)),
+        size_bytes: vad_bytes.len() as u64,
+        path: vad_path,
+    };
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(VadReadingEngine { vad, tamper }),
+    )?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Transcription", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A \0\0\0\0 immutable source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let model = dir.path().join("ggml-test.bin");
+    std::fs::write(&model, b"test model bytes")?;
+    let outcome = app.transcribe_audio_with_progress(
+        &imported.material.id.short_ref(),
+        &model,
+        TranscriptionOptions::default(),
+        &mut |_| {},
+    );
+    Ok((dir, app, outcome))
+}
+
+/// Moteur qui annonce un sort du prompt, écrit un écho du prompt puis échoue :
+/// la récupération lit ce que le run a consigné.
+struct PromptEchoEngine {
+    delivery: nemo_core::PromptDelivery,
+}
+
+impl TranscriptionEngine for PromptEchoEngine {
+    fn version(&self) -> CoreResult<String> {
+        Ok("whisper-cli test 1.0".to_owned())
+    }
+
+    fn invocation(
+        &self,
+        _options: &TranscriptionOptions,
+        _engine_options: &serde_json::Value,
+    ) -> CoreResult<nemo_core::EngineInvocation> {
+        Ok(nemo_core::EngineInvocation {
+            prompt_delivery: self.delivery,
+            arguments: Some(vec!["--fake".to_owned()]),
+        })
+    }
+
+    fn transcribe(
+        &self,
+        _input_audio: &Path,
+        _model_path: &Path,
+        output_json: &Path,
+        _options: TranscriptionOptions,
+    ) -> CoreResult<TranscriptionOutput> {
+        std::fs::write(
+            output_json,
+            concat!(
+                r#"{"result":{"language":"fr"},"transcription":["#,
+                r#"{"offsets":{"from":0,"to":3000},"text":" Cours de bases de données "#,
+                r#"distribuées en français. Conserver les termes anglais, sigles et noms propres."},"#,
+                r#"{"offsets":{"from":3000,"to":6000},"text":" La fragmentation, c'est "#,
+                r#"découper une table."}]}"#,
+            )
+            .as_bytes(),
+        )
+        .map_err(|error| CoreError::External {
+            component: "fake-whisper",
+            operation: "write_output",
+            message: error.to_string(),
+        })?;
+        Err(CoreError::External {
+            component: "fake-whisper",
+            operation: "validate_output",
+            message: "échec simulé après conservation du JSON brut".to_owned(),
+        })
+    }
+}
+
+/// Transcrit avec un prompt de cours et un moteur qui annonce `delivery` ;
+/// rend le résultat récupéré, le run d'origine et la progression.
+fn transcribe_with_prompt_delivery(
+    delivery: nemo_core::PromptDelivery,
+) -> Result<
+    (TranscriptionOutcome, nemo_domain::ProcessingRun, Vec<ExecutionProgress>),
+    Box<dyn std::error::Error>,
+> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(PromptEchoEngine { delivery }),
+    )?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Bases de données", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A immutable source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let model = dir.path().join("ggml-test.bin");
+    std::fs::write(&model, b"test model bytes")?;
+    let options = TranscriptionOptions {
+        initial_prompt: Some(
+            "Cours de bases de données distribuées en français. Conserver les termes anglais, \
+             sigles et noms propres tels que prononcés ; ne pas inventer ni reformuler."
+                .to_owned(),
+        ),
+        lexicon_terms: vec!["fragmentation".to_owned(), "NoSQL".to_owned()],
+        ..TranscriptionOptions::default()
+    };
+    let mut events = Vec::new();
+    let recovered = app.transcribe_audio_with_progress(
+        &imported.material.id.short_ref(),
+        &model,
+        options,
+        &mut |event| events.push(event),
+    )?;
+    let failed = app
+        .list_processing_jobs(Some(nemo_domain::JobState::Failed), 20)?
+        .into_iter()
+        .find(|job| job.job_type == nemo_domain::ProcessingJobType::Transcription)
+        .ok_or("job ASR d'origine introuvable")?;
+    let run = app
+        .show_processing_job(&failed.id.short_ref())?
+        .runs
+        .into_iter()
+        .find(|run| run.engine == "whisper.cpp")
+        .ok_or("run ASR d'origine introuvable")?;
+    Ok((recovered, run, events))
+}
+
+/// Le run consigne ce que le modèle reçoit ; la récupération retire les échos
+/// du prompt seulement s'il a été transmis.
+#[test]
+fn a_run_records_how_the_prompt_reaches_the_model() -> Result<(), Box<dyn std::error::Error>> {
+    use nemo_core::PromptDelivery;
+    let (recovered, run, events) =
+        transcribe_with_prompt_delivery(PromptDelivery::FirstWindowOnly)?;
+    assert_eq!(run.options["prompt_delivery"], "first_window_only");
+    assert_eq!(run.options["submitted_prompt"], run.options["effective_prompt"]);
+    assert_eq!(run.options["engine_arguments"], serde_json::json!(["--fake"]));
+    // La politique de nettoyage et ses constantes sont consignées par le run
+    // et par la récupération, qui applique la passe courante.
+    let policy = nemo_asr::transcript_cleanup::TRANSCRIPT_CLEANUP_POLICY;
+    assert_eq!(run.options["transcript_cleanup"]["policy"], policy);
+    assert_eq!(recovered.run.options["transcript_cleanup"]["policy"], policy);
+    assert_eq!(recovered.cleanup.as_ref().map(|report| report.policy.as_str()), Some(policy));
+    // La récupération reprend le sort du prompt du run source.
+    assert_eq!(recovered.run.options["prompt_delivery"], "first_window_only");
+    assert_eq!(recovered.run.options["effective_prompt"], run.options["effective_prompt"]);
+    let texts: Vec<_> =
+        recovered.transcription.segments.iter().map(|segment| segment.text.as_str()).collect();
+    assert_eq!(texts, ["La fragmentation, c'est découper une table."]);
+    assert!(
+        events.iter().any(|event| event.kind == nemo_core::ExecutionProgressKind::Informational
+            && event.message.contains("30 premières secondes")),
+        "{events:?}"
+    );
+
+    // Non transmis : le passage ressemblant au prompt est de la parole réelle.
+    let (recovered, run, events) = transcribe_with_prompt_delivery(PromptDelivery::NotSent)?;
+    assert_eq!(run.options["prompt_delivery"], "not_sent");
+    assert!(run.options["submitted_prompt"].is_null());
+    assert_eq!(recovered.transcription.segments.len(), 2);
+    assert!(
+        events.iter().any(|event| event.kind == nemo_core::ExecutionProgressKind::Warning
+            && event.message.contains("ne sont pas transmis à whisper.cpp")
+            && event.message.contains("`standard`")),
+        "{events:?}"
+    );
+    Ok(())
+}
+
+/// Le premier préflight annonce la mise à niveau d'un ancien set, une seule
+/// fois par instance.
+#[test]
+fn the_first_preflight_announces_a_set_upgrade_once() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let sets = dir.path().join("vault.test-user").join("config").join("transcribe-sets");
+    std::fs::create_dir_all(&sets)?;
+    // Copie `legacy-threads-8` telle que la migration de Nemo 0.5 l'écrivait.
+    let mut copy = nemo_asr::TranscribeSet::parse(include_str!(
+        "../../../nemo-asr/profiles/history/standard-0.5.toml"
+    ))?;
+    copy.id = "legacy-threads-8".to_owned();
+    copy.name = "Standard (migré)".to_owned();
+    copy.description = "Copie de `standard` créée lors de la migration de l'ancienne préférence transcription.threads=8.".to_owned();
+    copy.common.execution.threads = 8;
+    std::fs::write(sets.join("legacy-threads-8.toml"), copy.to_toml()?)?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(FakeTranscriptionEngine),
+    )?;
+    let model = dir.path().join("ggml-test.bin");
+    std::fs::write(&model, b"test model bytes")?;
+    let mut warnings = Vec::new();
+    let mut collect = |event: ExecutionProgress| {
+        if event.kind == nemo_core::ExecutionProgressKind::Warning {
+            warnings.push(event.message);
+        }
+    };
+    app.preflight_transcription_with_explicit_path(&model, &mut collect)?;
+    app.preflight_transcription_with_explicit_path(&model, &mut collect)?;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("`legacy-threads-8` aligné sur le `standard` actuel"));
+    assert!(warnings[0].contains("8 threads conservés"));
+    assert!(sets.join("legacy-threads-8.toml.pre-standard-update.bak").is_file());
+    Ok(())
+}
+
+/// Le VAD vérifié au préflight est consigné dans le run, comme le modèle.
+#[test]
+fn a_run_records_the_vad_it_used() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, _app, outcome) = transcribe_with_vad(false)?;
+    let outcome = outcome?;
+    let recorded = &outcome.run.options["auxiliary_artifacts"];
+    assert_eq!(recorded[0]["id"], "silero-vad", "{recorded}");
+    assert_eq!(recorded[0]["size_bytes"], 12);
+    assert_eq!(recorded[0]["sha256"].as_str().map(str::len), Some(64));
+    Ok(())
+}
+
+/// Un VAD modifié pendant la transcription fait échouer le run, comme un
+/// modèle modifié : le job garde la raison, et seule la récupération du JSON
+/// brut produit un résultat, marqué comme tel.
+#[test]
+fn a_vad_changed_during_the_run_fails_it() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, app, outcome) = transcribe_with_vad(true)?;
+    let recovered = outcome?;
+    assert_eq!(recovered.run.engine, "nemo-asr-recovery");
+    let failed = app
+        .list_processing_jobs(Some(nemo_domain::JobState::Failed), 20)?
+        .into_iter()
+        .find(|job| job.job_type == nemo_domain::ProcessingJobType::Transcription)
+        .ok_or("le job ASR d'origine doit être en échec")?;
+    let failure = failed.failure.map(|failure| failure.message).unwrap_or_default();
+    assert!(failure.contains("silero-vad a été modifié pendant la transcription"), "{failure}");
+    assert!(failure.contains("nemo deps asr-models download silero-vad"), "{failure}");
+    Ok(())
+}
+
 #[test]
 fn transcription_is_traced_and_keeps_original_and_normalized_sources()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1976,7 +2275,7 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
         speaker_label: Some("Professeur".to_owned()),
         confidence: None,
     });
-    let first_revision = app.save_transcription_revision(&first_draft, first_edits)?;
+    let first_revision = app.save_transcription_revision(&first_draft, first_edits, false)?;
     assert_eq!(first_revision.review_state, "approved");
     assert_eq!(first_revision.parent_revision_id, None);
     assert_eq!(
@@ -2017,7 +2316,7 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
     let mut invalid_edits = reloaded_draft.segments.clone();
     invalid_edits[1].start_ms = 200;
     invalid_edits[1].end_ms = 400;
-    assert!(app.save_transcription_revision(&reloaded_draft, invalid_edits).is_err());
+    assert!(app.save_transcription_revision(&reloaded_draft, invalid_edits, false).is_err());
     assert_eq!(std::fs::read(&first_revision_path)?, first_revision_bytes);
 
     // La seconde révision corrige le texte et supprime le bloc récupéré par omission.
@@ -2028,7 +2327,7 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
         speaker_label: None,
         confidence: None,
     }];
-    let second_revision = app.save_transcription_revision(&reloaded_draft, second_edits)?;
+    let second_revision = app.save_transcription_revision(&reloaded_draft, second_edits, false)?;
     assert_eq!(
         second_revision.parent_revision_id.as_deref(),
         Some(first_revision.revision_id.as_str())
@@ -2043,7 +2342,8 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
             .any(|hit| { hit.target_type == "transcript" && hit.id == outcome.run.id.to_string() })
     );
 
-    let stale_result = app.save_transcription_revision(&stale_draft, stale_draft.segments.clone());
+    let stale_result =
+        app.save_transcription_revision(&stale_draft, stale_draft.segments.clone(), false);
     assert!(stale_result.is_err(), "un brouillon basé sur une ancienne révision doit être refusé");
     let latest_draft = app
         .load_transcription_edit_draft(&outcome.job.id.short_ref(), &outcome.run.id.short_ref())?;
@@ -2057,7 +2357,7 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
     assert_eq!(latest_draft.diagnostics.len(), 1);
 
     // Une liste vide est une décision utilisateur valide : tous les blocs sont retirés.
-    let empty_revision = app.save_transcription_revision(&latest_draft, Vec::new())?;
+    let empty_revision = app.save_transcription_revision(&latest_draft, Vec::new(), false)?;
     assert_eq!(empty_revision.segment_count, 0);
     let empty_draft = app
         .load_transcription_edit_draft(&outcome.job.id.short_ref(), &outcome.run.id.short_ref())?;
@@ -2155,6 +2455,7 @@ fn faster_whisper_uses_the_same_transcription_and_revision_workflow()
             speaker_label: Some("Professeur".to_owned()),
             confidence: None,
         }],
+        false,
     )?;
     assert_eq!(revision.review_state, "approved");
     let reloaded = app
@@ -3389,3 +3690,5 @@ fn archived_year_is_reactivated_by_year_use() -> Result<(), Box<dyn std::error::
     assert!(app.use_year(&year.label)?.is_active);
     Ok(())
 }
+
+mod cleanup;
