@@ -9,6 +9,7 @@ use super::*;
 pub struct CpalAudioCaptureEngine;
 
 impl CpalAudioCaptureEngine {
+    /// Moteur de capture sur les périphériques audio du système (cpal).
     #[must_use]
     pub const fn new() -> Self {
         Self

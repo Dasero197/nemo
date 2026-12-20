@@ -292,7 +292,7 @@ fn finish_guided_setup(session: &SetupSession, system_checks: SystemChecks) -> R
         // Rien à télécharger : le diagnostic se lance tout de suite.
         if let Some(app) = session.open_vault()? {
             let mut report = app.doctor_use_case(&DoctorInput { full: false }).data;
-            report.checks.extend(system_checks()?);
+            report.checks.extend(system_checks());
             emit_doctor_report(false, &report)?;
         }
     } else {

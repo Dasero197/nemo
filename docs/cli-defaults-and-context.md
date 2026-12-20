@@ -20,8 +20,18 @@ nemo config defaults set extract.ocr true
 nemo config defaults set extract.ocr_languages fra+eng
 nemo config defaults set update.check false
 nemo config defaults reset extract.ocr
-nemo config defaults reset                 # efface tous les defaults
+nemo config defaults reset                 # efface tous les defaults (copie gardée)
 ```
+
+Le reset complet garde une copie de l'ancien fichier, `defaults.toml.<date>.bak`,
+dont il affiche le chemin. Si `defaults.toml` est illisible (faute de syntaxe,
+valeur refusée, format d'une version plus récente), une commande qui en a besoin
+s'arrête sur un message d'une ligne qui nomme le fichier et la réparation ; elle
+ne retombe jamais sur les valeurs livrées, qui pourraient désigner un autre
+vault. `nemo doctor`, `nemo guide`, `nemo discover`, `nemo upgrade` et
+`nemo config defaults list|reset` restent utilisables pour diagnostiquer et
+réparer : `nemo doctor` signale le fichier dans un contrôle `user_defaults` et
+mène les autres contrôles avec les valeurs livrées.
 
 Clés actuellement appliquées :
 
@@ -35,7 +45,7 @@ Clés actuellement appliquées :
 | `digest.timeout_seconds` | Timeout HTTP du digest (1 à 600 secondes, sinon profil fournisseur) |
 | `question_generation.max_questions` | Plafond de questions candidates par `nemo questions generate` (1 à 500 ; défaut livré : `50`) |
 | `quiz.count` | Nombre de questions d'un nouveau quiz, sauf `--count` (1 à 100 ; défaut livré : `5`) |
-| `quiz.repeat_after_days` | Délai anti-répétition d'un nouveau quiz, sauf `--repeat-after-days` (défaut livré : `0`) |
+| `quiz.repeat_after_days` | Délai anti-répétition d'un nouveau quiz, sauf `--repeat-after-days` (0 à 365 ; défaut livré : `0`) |
 | `extract.ocr` | Active/désactive l'OCR par défaut de `extract` et `digest prepare` (défaut intégré : `false`) |
 | `extract.ocr_languages` | Langues Tesseract (défaut intégré : `fra+eng`) |
 | `update.check` | Active/désactive la vérification des nouvelles releases au démarrage (défaut : `true`) |
@@ -46,6 +56,11 @@ Clés actuellement appliquées :
 | `notifications.when_focus_unknown` | `notify` ou `skip` quand le terminal ne rapporte pas son focus (défaut : `notify`) |
 | `notifications.backend` | `auto`, `terminal` ou `system` (défaut : `auto`) |
 | `notifications.focus_detection` | Active le *focus reporting* du terminal pendant les opérations longues (défaut : `true`) |
+
+`nemo config defaults list` affiche ces clés et leurs valeurs acceptées. Elles
+sont déclarées une seule fois dans `nemo-config` (`KEY_SPECS`) : la validation
+de `config defaults set`, celle du fichier au chargement et cette liste en
+viennent.
 
 Les préférences ASR (`asr.*`) sont stockées dans le même fichier mais ne se
 règlent pas ici : `nemo config defaults set asr.…` est refusé et indique la

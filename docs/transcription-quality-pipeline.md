@@ -77,7 +77,10 @@ Les profils disponibles sont :
 - `lecture-room` : réduction de bruit plus forte pour une salle difficile.
 
 `--enhance` choisit le profil d'une commande ; sans cette option, Nemo applique
-celui de `nemo config audio set-profile minimal|speech|lecture-room`.
+celui de `nemo config audio set-profile minimal|speech|lecture-room`. Un profil
+choisi avant 0.5 dans `defaults.json` (`audio.normalization.enhancement` ou
+`cli.audio_enhancement`) est repris une fois dans cette préférence ; les anciens
+noms `passthrough` et `broadcast` deviennent `minimal` et `lecture-room`.
 
 Les deux profils améliorés suivent la même chaîne FFmpeg :
 

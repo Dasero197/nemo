@@ -39,7 +39,7 @@ pub use audio_capture::{
 pub use audio_preferences::{
     AUDIO_DEEP_FILTER_ATTENUATION_KEY, AUDIO_DEEP_FILTER_POST_FILTER_KEY, AUDIO_PROFILE_KEY,
     AUDIO_RNNOISE_MIX_PERCENT_KEY, AUDIO_RNNOISE_MODEL_KEY, AUDIO_VOICE_ENHANCEMENT_KEY,
-    AudioPreferences, audio_profile_name, voice_enhancement_name,
+    AudioPreferences, audio_profile_name, parse_audio_profile, voice_enhancement_name,
 };
 pub use error::{CoreError, CoreResult};
 pub use exchange::{

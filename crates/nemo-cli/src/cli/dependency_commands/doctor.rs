@@ -3,40 +3,91 @@
 use super::*;
 
 /// Contrôles `doctor` des dépendances, en lecture seule.
-pub(crate) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
-    let engine = configured_asr_engine()?;
-    let mut checks = match ResourceContext::detect() {
+///
+/// Ne peut pas échouer : `doctor` sert justement à diagnostiquer une
+/// configuration cassée. Chaque source qui échoue devient un contrôle en erreur
+/// et les autres contrôles continuent.
+pub(crate) fn doctor_checks() -> Vec<nemo_app::DoctorCheck> {
+    let mut checks = Vec::new();
+    // Préférences lues une seule fois. Illisibles, elles deviennent un contrôle en
+    // erreur et les contrôles suivants portent sur les valeurs livrées, ce que le
+    // détail annonce.
+    let defaults = match defaults_config_path().and_then(|path| load_defaults(&path)) {
+        Ok(defaults) => defaults,
+        Err(error) => {
+            checks.push(failed_check(
+                "user_defaults",
+                format!(
+                    "{error:#} Les contrôles suivants portent sur les valeurs livrées avec Nemo."
+                ),
+            ));
+            DefaultsRegistry::default()
+        }
+    };
+    let engine = record_failure(&mut checks, "asr_engine", configured_asr_engine_in(&defaults));
+    match ResourceContext::detect() {
         Ok(context) => {
-            let mut checks = dependency_doctor_checks(&context, engine);
+            if let Some(engine) = engine {
+                checks.extend(dependency_doctor_checks(&context, engine));
+            }
             checks.extend(nemo_app::external_resources::tesseract_language_check(
                 &context,
-                &configured_ocr_languages()?,
+                &configured_ocr_languages(&defaults),
             ));
-            checks
         }
-        Err(error) => vec![nemo_app::DoctorCheck {
+        Err(error) => checks.push(nemo_app::DoctorCheck {
             name: "dependency_target".to_owned(),
             status: nemo_app::CheckStatus::Warning,
             detail: format!(
                 "{error} ; les dépendances absentes demandent une installation manuelle"
             ),
-        }],
-    };
+        }),
+    }
     // Les modèles sont diagnostiqués séparément des dépendances système.
-    checks.push(asr_model_doctor_check()?);
-    checks.extend(whisper_cpp_vad_doctor_check()?);
-    checks.extend(voice_enhancement_doctor_checks()?);
+    let model = asr_model_doctor_check(&defaults);
+    if let Some(model) = record_failure(&mut checks, "asr_default_model", model) {
+        checks.push(model);
+    }
+    let vad = whisper_cpp_vad_doctor_check(&defaults);
+    if let Some(Some(vad)) = record_failure(&mut checks, "asr_vad_model", vad) {
+        checks.push(vad);
+    }
+    let voice = voice_enhancement_doctor_checks(&defaults);
+    if let Some(voice) = record_failure(&mut checks, "voice_enhancement", voice) {
+        checks.extend(voice);
+    }
     // Fournisseurs IA : configuration et clés seulement, aucun appel réseau.
     checks.extend(super::configuration::provider_doctor_checks());
-    Ok(checks)
+    checks
+}
+
+fn failed_check(name: &str, detail: String) -> nemo_app::DoctorCheck {
+    nemo_app::DoctorCheck { name: name.to_owned(), status: nemo_app::CheckStatus::Error, detail }
+}
+
+/// Une source en échec devient un contrôle en erreur nommé `name`, avec sa cause.
+fn record_failure<T>(
+    checks: &mut Vec<nemo_app::DoctorCheck>,
+    name: &str,
+    result: Result<T>,
+) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            checks.push(failed_check(name, format!("{error:#}")));
+            None
+        }
+    }
 }
 
 /// Ressources des débruiteurs vocaux, en lecture seule. Le débruiteur par
 /// défaut de `nemo config audio` est toujours diagnostiqué : sans ses
 /// ressources, chaque normalisation échoue. Les autres, facultatifs, ne le
 /// sont qu'une fois installés.
-fn voice_enhancement_doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
-    let default = super::configuration::audio_preferences()?.voice_enhancement;
+fn voice_enhancement_doctor_checks(
+    defaults: &DefaultsRegistry,
+) -> Result<Vec<nemo_app::DoctorCheck>> {
+    let default = super::configuration::resolved_audio_preferences(defaults)?.voice_enhancement;
     let statuses = nemo_app::voice_enhancement::voice_enhancement_status()
         .context("état des débruiteurs vocaux")?;
     Ok(statuses
@@ -69,8 +120,9 @@ fn voice_enhancement_doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
 
 /// Modèle VAD de whisper.cpp, diagnostiqué seulement quand le moteur par défaut
 /// est whisper.cpp et que son Transcribe Set active le VAD. Lecture seule.
-fn whisper_cpp_vad_doctor_check() -> Result<Option<nemo_app::DoctorCheck>> {
-    let defaults = load_defaults(&defaults_config_path()?)?;
+fn whisper_cpp_vad_doctor_check(
+    defaults: &DefaultsRegistry,
+) -> Result<Option<nemo_app::DoctorCheck>> {
     let preferences =
         AsrPreferences::from_layers(&nemo_config::defaults().user_defaults, &defaults.values)
             .context("résolution des préférences ASR pour le diagnostic")?;
@@ -97,17 +149,15 @@ fn whisper_cpp_vad_doctor_check() -> Result<Option<nemo_app::DoctorCheck>> {
 }
 
 /// Langues OCR utilisées par `nemo pdf extract` sans option explicite.
-fn configured_ocr_languages() -> Result<String> {
-    let defaults = load_defaults(&defaults_config_path()?)?;
-    Ok(defaults
+fn configured_ocr_languages(defaults: &DefaultsRegistry) -> String {
+    defaults
         .values
         .get("extract.ocr_languages")
         .cloned()
-        .unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone()))
+        .unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone())
 }
 
-fn asr_model_doctor_check() -> Result<nemo_app::DoctorCheck> {
-    let defaults = load_defaults(&defaults_config_path()?)?;
+fn asr_model_doctor_check(defaults: &DefaultsRegistry) -> Result<nemo_app::DoctorCheck> {
     let preferences =
         AsrPreferences::from_layers(&nemo_config::defaults().user_defaults, &defaults.values)
             .context("résolution des préférences ASR pour le diagnostic")?;

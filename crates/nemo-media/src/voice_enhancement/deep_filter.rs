@@ -23,9 +23,11 @@ pub const DEEP_FILTER_SAMPLE_RATE_HZ: u32 = 48_000;
 /// `deep-filter` vérifié : chemin, version annoncée et empreinte.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeepFilterProgram {
+    /// Chemin de l'exécutable.
     pub program: PathBuf,
     /// Première ligne de `deep-filter --version`, par exemple `deep_filter 0.5.6`.
     pub version: String,
+    /// Empreinte SHA-256 de l'exécutable, en hexadécimal.
     pub sha256: String,
 }
 
@@ -40,6 +42,7 @@ impl DeepFilterProgram {
 /// État de `deep-filter` sur cette machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeepFilterState {
+    /// Trouvé et vérifié.
     Ready(DeepFilterProgram),
     /// Introuvable : ni variable d'override, ni version gérée, ni `PATH`.
     Missing,

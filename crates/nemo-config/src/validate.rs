@@ -94,32 +94,13 @@ impl DefaultsFile {
                 return Err(invalid(&format!("user_defaults doit contenir `{key}`")));
             }
         }
-        let detail =
-            self.user_defaults.get("digest.detail_level").map(String::as_str).unwrap_or_default();
-        if !matches!(detail, "concise" | "standard" | "detailed") {
-            return Err(invalid("user_defaults.digest.detail_level est invalide"));
-        }
-        // Clé facultative : un fichier installé antérieur ne la contient pas (désactivé).
-        if !matches!(
-            self.user_defaults.get("digest.enrichment").map(String::as_str),
-            None | Some("true" | "false")
-        ) {
-            return Err(invalid("user_defaults.digest.enrichment doit valoir true ou false"));
-        }
-        // Clés `audio.*` facultatives ici : un fichier installé antérieur ne les
-        // contient pas, la fusion avec les defaults embarqués les ajoute.
+        // Mêmes règles que `defaults.toml` : une seule déclaration par clé.
         for (key, value) in &self.user_defaults {
-            if key.starts_with("audio.") {
-                crate::user_defaults::validate_audio_value(key, value)
-                    .map_err(|error| DefaultsError::Invalid(format!("user_defaults : {error}")))?;
-            }
-        }
-        let max_questions = self
-            .user_defaults
-            .get("question_generation.max_questions")
-            .and_then(|value| value.parse::<usize>().ok());
-        if !max_questions.is_some_and(|value| (1..=500).contains(&value)) {
-            return Err(invalid("user_defaults.question_generation.max_questions est invalide"));
+            let spec = crate::key_spec(key).ok_or_else(|| {
+                invalid(&format!("user_defaults.{key} n'est pas une clé de defaults.toml"))
+            })?;
+            spec.check(value)
+                .map_err(|error| DefaultsError::Invalid(format!("user_defaults : {error}")))?;
         }
         let quiz_count =
             self.user_defaults.get("quiz.count").and_then(|value| value.parse::<usize>().ok());

@@ -42,7 +42,7 @@ pub(crate) fn run_setup(
 }
 
 /// Diagnostic des dépendances système ; les tests en fournissent un sans effet de bord.
-pub(crate) type SystemChecks = fn() -> Result<Vec<nemo_app::DoctorCheck>>;
+pub(crate) type SystemChecks = fn() -> Vec<nemo_app::DoctorCheck>;
 
 pub(crate) fn run_setup_with_config_directory(
     args: SetupArgs,
@@ -228,7 +228,7 @@ pub(crate) fn run_setup_with_config_directory(
     }
 
     let mut doctor = app.doctor_use_case(&DoctorInput { full: false }).data;
-    doctor.checks.extend(system_checks()?);
+    doctor.checks.extend(system_checks());
     if doctor.has_errors() {
         bail!(
             "la configuration du vault a été créée, mais `doctor` a détecté une erreur bloquante ; exécute `nemo doctor` pour le détail"

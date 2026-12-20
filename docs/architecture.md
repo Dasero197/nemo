@@ -106,7 +106,7 @@ L'ingestion peut enregistrer dans les métadonnées la durée d'un préambule de
 présent au début du fichier. Ce préambule reste intégralement dans l'original et
 la dérivation normalisée ; FFmpeg apprend son profil de bruit au début du flux puis
 traite l'audio complet, sans découpe temporelle. Les profils `minimal`, `speech`
-et `lecture_room` produisent chacun une dérivation indépendante depuis l'original.
+et `lecture-room` produisent chacun une dérivation indépendante depuis l'original.
 
 Le parseur ASR conserve les segments valides et place les anomalies locales
 (horodatage absent, durée nulle ou négative, ordre invalide, texte absent ou
@@ -344,7 +344,7 @@ code de langue est transmis au moteur sélectionné selon ses capacités ; les o
 spécifiques à chaque backend sont validées par le Transcribe Set.
 
 La normalisation FFmpeg propose les profils `minimal`, `speech` et
-`lecture_room`. Un préambule facultatif de bruit (5, 10, 15 ou 20 secondes) est
+`lecture-room`. Un préambule facultatif de bruit (5, 10, 15 ou 20 secondes) est
 mesuré au début du flux puis conservé dans le WAV ; aucun découpage temporel
 n'est appliqué. En terminal interactif, la CLI permet d'écouter l'original et
 la dérivation puis de refaire une passe depuis l'original avant l'inférence.

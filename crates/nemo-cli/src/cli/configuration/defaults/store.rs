@@ -1,29 +1,45 @@
 //! Lecture, validation et écriture atomique de `defaults.toml`.
 use super::*;
 
+/// Lit et valide `defaults.toml` avec le chargeur de `nemo-config`. En cas
+/// d'échec, le message nomme le fichier et la commande qui le répare.
 pub(crate) fn load_defaults(path: &Path) -> Result<DefaultsRegistry> {
-    let defaults = read_defaults_unvalidated(path)?;
-    defaults.validate().with_context(|| {
-        format!(
-            "validation des defaults {} ; corrige le fichier, retire la clé fautive avec `nemo config defaults reset <clé>` ou repars des valeurs livrées avec `nemo config defaults reset`",
-            path.display()
-        )
-    })?;
-    Ok(defaults)
+    prepare_defaults(path)?;
+    Ok(nemo_config::load_user_defaults(path)?)
 }
 
-/// Lit `defaults.toml` sans le valider : `defaults reset` doit pouvoir réparer un fichier
-/// qui ne passe plus la validation (clé inconnue, valeur hors bornes).
+/// Erreur de `defaults.toml` portée par `error`, s'il s'agit de cela : ce message
+/// est déjà complet et ne doit apparaître qu'une fois.
+pub(crate) fn user_defaults_file_error(
+    error: &anyhow::Error,
+) -> Option<&nemo_config::UserDefaultsFileError> {
+    error.chain().find_map(|cause| cause.downcast_ref::<nemo_config::UserDefaultsFileError>())
+}
+
+/// Lit `defaults.toml` sans le valider : `defaults reset <clé>` doit pouvoir réparer un
+/// fichier qui ne passe plus la validation (clé inconnue, valeur hors bornes).
 pub(super) fn read_defaults_unvalidated(path: &Path) -> Result<DefaultsRegistry> {
+    prepare_defaults(path)?;
+    Ok(nemo_config::read_user_defaults(path)?)
+}
+
+/// La syntaxe est vérifiée avant la migration ASR, qui relit le fichier à sa façon :
+/// une simple faute de frappe reçoit ainsi le message du chargeur.
+fn prepare_defaults(path: &Path) -> Result<()> {
+    nemo_config::check_user_defaults_syntax(path)?;
     if let Some(config_directory) = path.parent() {
         nemo_asr::migrate_legacy_configuration(config_directory, path)
             .with_context(|| format!("migration ASR du fichier {}", path.display()))?;
     }
+    Ok(())
+}
+
+/// Copie `defaults.toml` avant un reset complet, sans jamais écraser une copie
+/// existante ; `None` si le fichier n'existe pas.
+pub(super) fn backup_defaults(path: &Path) -> Result<Option<PathBuf>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(DefaultsRegistry::default());
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("lecture de {}", path.display())),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -32,17 +48,40 @@ pub(super) fn read_defaults_unvalidated(path: &Path) -> Result<DefaultsRegistry>
             path.display()
         );
     }
-    if metadata.len() > MAX_PROVIDER_CONFIG_BYTES {
-        bail!("le fichier defaults dépasse {MAX_PROVIDER_CONFIG_BYTES} octets");
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .context("nom du fichier de defaults absent")?;
+    let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+    for attempt in 0..100_u32 {
+        let candidate = path.with_file_name(if attempt == 0 {
+            format!("{name}.{stamp}.bak")
+        } else {
+            format!("{name}.{stamp}-{attempt}.bak")
+        });
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut backup = match options.open(&candidate) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("création de la copie {}", candidate.display()));
+            }
+        };
+        let mut source =
+            fs::File::open(path).with_context(|| format!("lecture de {}", path.display()))?;
+        io::copy(&mut source, &mut backup)
+            .and_then(|_| backup.sync_all())
+            .with_context(|| format!("copie de {} vers {}", path.display(), candidate.display()))?;
+        return Ok(Some(candidate));
     }
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("lecture UTF-8 des defaults {}", path.display()))?;
-    toml::from_str(&raw).with_context(|| {
-        format!(
-            "analyse des defaults {} ; corrige le fichier ou repars des valeurs livrées avec `nemo config defaults reset`",
-            path.display()
-        )
-    })
+    bail!("trop de copies de {} existent déjà pour ce même instant", path.display())
 }
 
 pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<()> {
@@ -71,6 +110,58 @@ pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<
     }
     nemo_fs::write_atomic(path, serialized.as_bytes(), nemo_fs::Mode::Private)
         .with_context(|| format!("publication des defaults {}", path.display()))
+}
+
+/// Reprend une seule fois, dans `audio.profile`, le profil audio que l'utilisateur
+/// avait choisi dans un ancien `defaults.json` (clés retirées
+/// `audio.normalization.enhancement` et `cli.audio_enhancement`).
+pub(crate) fn migrate_retired_audio_profile(config_directory: &Path) -> Result<Vec<String>> {
+    migrate_retired_audio_profile_from(
+        config_directory,
+        &nemo_config::defaults().retired_audio_profile,
+    )
+}
+
+/// `audio.profile` présent dans `defaults.toml` marque la reprise faite : un
+/// choix plus récent n'est jamais remplacé. Si les deux anciennes clés
+/// divergent, celle de la transcription l'emporte et la note nomme l'autre. Un
+/// fichier qui ne valide pas n'est pas touché.
+pub(crate) fn migrate_retired_audio_profile_from(
+    config_directory: &Path,
+    retired: &nemo_config::RetiredAudioProfile,
+) -> Result<Vec<String>> {
+    use nemo_config::RetiredAudioProfile as Retired;
+    let candidates = [
+        (Retired::TRANSCRIPTION_KEY, retired.transcription.as_deref()),
+        (Retired::NORMALIZE_KEY, retired.normalize.as_deref()),
+    ];
+    let mut chosen = candidates.iter().filter_map(|(key, value)| Some((*key, (*value)?)));
+    let Some((key, raw)) = chosen.next() else {
+        return Ok(Vec::new());
+    };
+    let defaults_path = config_directory.join("defaults.toml");
+    let mut defaults = read_defaults_unvalidated(&defaults_path)?;
+    if defaults.values.contains_key(nemo_core::AUDIO_PROFILE_KEY) || defaults.validate().is_err() {
+        return Ok(Vec::new());
+    }
+    // Les alias de `AudioEnhancementPreset` sont le vocabulaire de 0.5.2.
+    let Ok(profile) = serde_json::from_value::<nemo_core::AudioEnhancementPreset>(
+        serde_json::Value::String(raw.to_owned()),
+    ) else {
+        return Ok(vec![format!(
+            "Ancien réglage audio `{key}` = `{raw}` inconnu, ignoré : retire-le de defaults.json, puis choisis un profil avec `nemo config audio set-profile`."
+        )]);
+    };
+    let name = nemo_core::audio_profile_name(profile);
+    defaults.values.insert(nemo_core::AUDIO_PROFILE_KEY.to_owned(), name.to_owned());
+    save_defaults(&defaults_path, &defaults)?;
+    let ignored = match chosen.next() {
+        Some((other, value)) if value != raw => format!(" ; `{other}` valait `{value}`, ignoré"),
+        _ => String::new(),
+    };
+    Ok(vec![format!(
+        "Ancien réglage audio repris : audio.profile = {name} (depuis `{key}`{ignored}). Modifie-le avec `nemo config audio set-profile`."
+    )])
 }
 
 /// Migre une seule fois les anciens choix de profil par fonctionnalité vers les

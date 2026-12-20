@@ -7,15 +7,26 @@
 //! la durée du processus.
 #![forbid(unsafe_code)]
 
+mod keys;
 mod legacy;
 mod load;
 mod model;
 mod paths;
 #[cfg(test)]
+mod schema_tests;
+#[cfg(test)]
 mod tests;
 mod user_defaults;
+mod user_defaults_file;
 mod validate;
 
+pub use keys::{
+    ASR_MODELS, AUDIO_DEEP_FILTER_ATTENUATION_KEY, AUDIO_DEEP_FILTER_POST_FILTER_KEY,
+    AUDIO_PROFILE_KEY, AUDIO_PROFILES, AUDIO_RNNOISE_MIX_PERCENT_KEY, AUDIO_RNNOISE_MODEL_KEY,
+    AUDIO_VOICE_ENHANCEMENT_KEY, DIGEST_COMPACTIONS, KEY_SPECS, KeyOwner, KeySpec,
+    NOTIFICATION_EVENTS, RNNOISE_MODELS, VOICE_ENHANCEMENT_METHODS, ValueRule, key_spec,
+};
+pub use legacy::RetiredAudioProfile;
 pub use load::{defaults, initialize, load_from_path, load_user_default_overrides};
 pub use model::{
     AiDefaults, AppDefaults, AudioDefaults, AudioNormalizationDefaults, CliDefaults, DefaultsError,
@@ -31,3 +42,7 @@ pub use paths::{
     user_cache_directory, user_config_directory, user_data_directory, user_resources_directory,
 };
 pub use user_defaults::{DefaultsRegistry, MAX_QUESTION_GENERATION_COUNT, UserDefaultsError};
+pub use user_defaults_file::{
+    MAX_USER_DEFAULTS_BYTES, UserDefaultsFileError, check_user_defaults_syntax, load_user_defaults,
+    read_user_defaults,
+};

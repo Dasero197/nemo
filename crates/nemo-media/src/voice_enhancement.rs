@@ -89,9 +89,13 @@ pub const RNNOISE_INSTALL_COMMAND: &str = "nemo deps voice-enhancement install r
 /// Résultat de l'installation des modèles RNNoise.
 #[derive(Debug, Clone, Serialize)]
 pub struct RnnoiseModelsReport {
+    /// Dépôt d'origine des modèles.
     pub repository: &'static str,
+    /// Révision épinglée du dépôt.
     pub revision: &'static str,
+    /// Dossier où les modèles sont installés.
     pub directory: PathBuf,
+    /// Noms des modèles installés.
     pub models: Vec<&'static str>,
     /// `downloaded` ou `already_installed`.
     pub status: &'static str,

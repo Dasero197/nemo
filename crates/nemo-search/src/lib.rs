@@ -14,6 +14,7 @@
 //! - tous les termes doivent correspondre, mais chacun peut porter sur un champ différent,
 //!   par exemple le nom d'un cours et le libellé de son année.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod matching;
 mod normalize;

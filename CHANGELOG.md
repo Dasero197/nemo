@@ -131,9 +131,12 @@
   l'aide et de `nemo discover`, et échouent en nommant la nouvelle commande.
 - `--enhance` n'a plus de valeur figée dans l'aide : sans l'option, le profil
   vient de `nemo config audio` (livré : `speech`, comme avant). Les champs
-  `cli.audio_enhancement` et `audio.normalization.enhancement` du
-  `defaults.json` livré sont retirés ; un fichier installé qui les contient
-  encore reste lisible.
+  `cli.audio_enhancement` et `audio.normalization.enhancement` sont retirés du
+  `defaults.json` livré et de son schéma ; un fichier installé qui les contient
+  encore reste lisible. Un profil qu'ils personnalisaient est repris une fois
+  dans `audio.profile` (`defaults.toml`), avec une note ; si les deux divergent,
+  celui de la transcription l'emporte. Un `audio.profile` déjà choisi n'est
+  jamais remplacé.
 - `nemo deps list --json` ajoute `asr_models` et `voice_enhancement` à côté de
   `target` et `resources`, inchangés.
 - `nemo deps asr-models list` affiche un tableau (modèle, statut, format) au
@@ -194,6 +197,36 @@
   de la version épinglée.
 - `cargo` signalait le champ `authors` du workspace comme inutilisé : chaque
   crate en hérite désormais.
+- `schemas/defaults.schema.json` décrit exactement le `defaults.json` livré : il
+  ne déclare plus les réglages fournisseur retirés (`multimodal_accounting`,
+  `map_overlap_*`, `output_escalation_multiplier` du budget, l'ancien nom
+  `reduce_output_group_balance_divisor`) et exige chaque clé livrée. Les limites
+  journalières du bloc historique `llm.runtime` sont livrées (`null`) comme
+  celles de `ai.runtime`. Un test valide le fichier livré contre le schéma.
+- Un `defaults.json` installé par une version antérieure est complété, à toute
+  profondeur, par les clés du fichier embarqué qu'il ne contient pas ; seules
+  les valeurs `user_defaults` l'étaient. Les copies Rust de certaines valeurs
+  (pages des consoles fournisseurs, réglages `ai`) sont supprimées : elles
+  divergeaient du fichier livré (`ai.runtime.max_quota_wait_seconds` valait
+  « sans limite » au lieu de 900 s quand la clé manquait).
+- Les clés de `defaults.toml` sont déclarées une seule fois, avec leurs valeurs
+  acceptées : `config defaults set`, la lecture du fichier et
+  `config defaults list` en dérivent. `quiz.repeat_after_days` est bornée à
+  0–365 partout (la lecture acceptait n'importe quel entier, `set` refusait
+  au-delà de 365) ; un message d'erreur nomme la clé, les valeurs acceptées et
+  la valeur reçue.
+- Un `defaults.toml` illisible était signalé comme une erreur de « migration
+  ASR » et bloquait presque toutes les commandes sans dire comment le réparer.
+  Le message tient sur une ligne, nomme le fichier et la réparation ;
+  `nemo guide`, `nemo discover`, `nemo upgrade` et
+  `nemo config defaults list|reset` restent utilisables, et le reset complet
+  garde une copie horodatée de l'ancien fichier. La CLI et l'application lisent
+  le fichier avec le même chargeur.
+- `nemo doctor` s'arrêtait à la première source illisible (préférences, moteur
+  ASR, ressources des débruiteurs) sans rendre de rapport. Chaque source en échec
+  devient un contrôle en erreur et les autres contrôles continuent ; avec un
+  `defaults.toml` illisible, ils portent sur les valeurs livrées, ce que le
+  rapport précise, et l'erreur n'est affichée qu'une fois.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

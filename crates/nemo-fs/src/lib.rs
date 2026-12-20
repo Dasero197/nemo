@@ -10,6 +10,7 @@
 //! Les erreurs restent des [`std::io::Error`] au message en français : chaque crate
 //! appelant les enveloppe dans son propre type, avec son contexte.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod atomic;
 pub mod lock;

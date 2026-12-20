@@ -1585,6 +1585,7 @@ fn run_nemo_raw(config_home: &Path, args: &[&str]) -> Result<Output> {
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}", config_home.join("no-bus").display()),
         )
+        .env_remove("NEMO_VAULT")
         .env_remove("RUST_LOG")
         .env_remove("NEMO_LOG_DIR")
         .output()
@@ -1711,5 +1712,67 @@ fn doctor_reports_provider_gaps_without_contacting_them() -> Result<()> {
     assert!(detail.contains("refresh --profile gem --no-probe"), "{detail}");
     let defaults = required_string(find("ai_defaults")?, "detail")?;
     assert!(defaults.contains("text_generation → local"), "{defaults}");
+    Ok(())
+}
+
+#[test]
+fn a_corrupt_defaults_file_is_named_and_repaired_by_a_full_reset() -> Result<()> {
+    let config_home = tempfile::tempdir()?;
+    let defaults = config_home.path().join("nemo").join("defaults.toml");
+    fs::create_dir_all(defaults.parent().context("dossier de configuration")?)?;
+    let corrupt = "schema_version = 2\n[values\n\"quiz.count\" = \"5\"\n";
+    fs::write(&defaults, corrupt)?;
+
+    // Une commande qui a besoin des préférences échoue sur une seule ligne qui
+    // nomme le fichier et la réparation.
+    let failed = run_nemo_raw(config_home.path(), &["year", "list"])?;
+    assert_eq!(failed.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(stderr.matches("illisible").count(), 1, "{stderr}");
+    assert!(stderr.contains(&defaults.display().to_string()), "{stderr}");
+    assert!(stderr.contains("nemo config defaults reset"), "{stderr}");
+    assert!(!stderr.contains("migration ASR"), "{stderr}");
+
+    // L'aide et la liste des clés restent disponibles.
+    assert!(run_nemo_raw(config_home.path(), &["--help"])?.status.success());
+    assert!(run_nemo_raw(config_home.path(), &["config", "defaults", "list"])?.status.success());
+
+    // Le reset complet répare et garde une copie de l'ancien fichier.
+    let reset = run_nemo_raw(config_home.path(), &["--json", "config", "defaults", "reset"])?;
+    assert!(reset.status.success(), "{}", String::from_utf8_lossy(&reset.stderr));
+    let envelope: Value = serde_json::from_slice(&reset.stdout)?;
+    let backup = PathBuf::from(required_string(&envelope["data"], "backup")?);
+    assert_eq!(fs::read_to_string(&backup)?, corrupt);
+    assert!(run_nemo_raw(config_home.path(), &["config", "defaults", "show"])?.status.success());
+    Ok(())
+}
+
+#[test]
+fn doctor_reports_a_corrupt_defaults_file_as_a_check_and_runs_the_others() -> Result<()> {
+    let config_home = tempfile::tempdir()?;
+    let defaults = config_home.path().join("nemo").join("defaults.toml");
+    fs::create_dir_all(defaults.parent().context("dossier de configuration")?)?;
+    fs::write(&defaults, "schema_version = 2\n[values\n")?;
+
+    // Le diagnostic échoue, mais rend un rapport complet au lieu de s'arrêter.
+    let doctor = run_nemo_raw(config_home.path(), &["--json", "doctor"])?;
+    assert!(!doctor.status.success());
+    let envelope: Value = serde_json::from_slice(&doctor.stdout)?;
+    let checks = envelope["data"]["checks"].as_array().context("contrôles absents")?;
+    let check = |name: &str| checks.iter().find(|check| check["name"] == name);
+    let user_defaults = check("user_defaults").context("contrôle user_defaults absent")?;
+    assert_eq!(user_defaults["status"], "error");
+    let detail = required_string(user_defaults, "detail")?;
+    assert!(detail.contains(&defaults.display().to_string()), "{detail}");
+    assert!(detail.contains("nemo config defaults reset"), "{detail}");
+    // Le vault, dont le chemin vient de ce fichier, ne répète pas l'erreur.
+    let vault = check("vault_configuration").context("contrôle du vault absent")?;
+    assert_eq!(vault["status"], "warning");
+    assert!(!required_string(vault, "detail")?.contains("illisible ("), "{vault}");
+    assert!(!String::from_utf8_lossy(&doctor.stderr).contains("migration des profils"));
+    // Les autres sources restent diagnostiquées, avec les valeurs livrées.
+    assert!(check("asr_engine").is_none(), "{checks:?}");
+    assert!(check("asr_default_model").is_some(), "{checks:?}");
+    assert!(checks.len() > 3, "{checks:?}");
     Ok(())
 }

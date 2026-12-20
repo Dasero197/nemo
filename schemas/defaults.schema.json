@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Nemo application defaults",
-  "description": "Versioned application defaults loaded once at process startup.",
+  "description": "Versioned application defaults loaded once at process startup. Describes the shipped format exactly: every key is required and no other key is allowed. The loader also accepts files installed by older versions (retired keys ignored, old key names renamed, legacy `llm` block migrated, missing keys filled from the embedded file).",
   "type": "object",
   "properties": {
     "ai": {
@@ -124,7 +124,10 @@
             "max_tokens_per_minute",
             "max_concurrent_requests",
             "cooldown_base_seconds",
-            "cooldown_max_seconds"
+            "cooldown_max_seconds",
+            "max_requests_per_day",
+            "max_tokens_per_day",
+            "max_quota_wait_seconds"
           ]
         },
         "tokenizer": {
@@ -206,14 +209,6 @@
             "per_tool_overhead_tokens": {
               "type": "integer",
               "minimum": 0
-            },
-            "multimodal_accounting": {
-              "enum": [
-                "unsupported",
-                "provider_reported",
-                "configured_estimate"
-              ],
-              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             }
           },
           "additionalProperties": false,
@@ -245,12 +240,6 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 100
-            },
-            "map_overlap_percent": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 100,
-              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             },
             "reduce_group_shrink_percent": {
               "type": "integer",
@@ -377,11 +366,6 @@
               "type": "integer",
               "minimum": 1
             },
-            "map_overlap_divisor": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
-            },
             "map_output_capacity_divisor": {
               "type": "integer",
               "minimum": 1
@@ -394,11 +378,6 @@
               "type": "integer",
               "minimum": 1
             },
-            "reduce_output_group_balance_divisor": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Ancien nom de `reduce_fan_in_multiplier`, encore accepté."
-            },
             "reduce_fan_in_divisor": {
               "type": "integer",
               "minimum": 1
@@ -410,11 +389,6 @@
             "tokens_per_byte_denominator": {
               "type": "integer",
               "minimum": 1
-            },
-            "output_escalation_multiplier": {
-              "type": "integer",
-              "minimum": 2,
-              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             },
             "reduce_fan_in_multiplier": {
               "type": "integer",
@@ -508,7 +482,8 @@
         "output_estimation",
         "model_contract",
         "token_budget",
-        "retry"
+        "retry",
+        "provider_pages"
       ]
     },
     "schema_version": {
@@ -564,15 +539,6 @@
           "minimum": 1,
           "maximum": 100
         },
-        "audio_enhancement": {
-          "enum": [
-            "minimal",
-            "passthrough",
-            "speech",
-            "lecture_room",
-            "broadcast"
-          ]
-        },
         "pdf_build_format": {
           "enum": [
             "pdf",
@@ -616,7 +582,6 @@
         "quiz_sessions_limit",
         "question_list_limit",
         "review_history_limit",
-        "audio_enhancement",
         "pdf_build_format",
         "pdf_build_profile",
         "pdf_detail_level",
@@ -668,22 +633,12 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 8
-            },
-            "enhancement": {
-              "enum": [
-                "minimal",
-                "passthrough",
-                "speech",
-                "lecture_room",
-                "broadcast"
-              ]
             }
           },
           "additionalProperties": false,
           "required": [
             "sample_rate_hz",
-            "channels",
-            "enhancement"
+            "channels"
           ]
         },
         "probe_timeout_seconds": {
@@ -904,7 +859,10 @@
             "max_tokens_per_minute",
             "max_concurrent_requests",
             "cooldown_base_seconds",
-            "cooldown_max_seconds"
+            "cooldown_max_seconds",
+            "max_requests_per_day",
+            "max_tokens_per_day",
+            "max_quota_wait_seconds"
           ]
         },
         "tokenizer": {
@@ -986,14 +944,6 @@
             "per_tool_overhead_tokens": {
               "type": "integer",
               "minimum": 0
-            },
-            "multimodal_accounting": {
-              "enum": [
-                "unsupported",
-                "provider_reported",
-                "configured_estimate"
-              ],
-              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             }
           },
           "additionalProperties": false,
@@ -1025,12 +975,6 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 100
-            },
-            "map_overlap_percent": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 100,
-              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             },
             "reduce_group_shrink_percent": {
               "type": "integer",
@@ -1122,11 +1066,6 @@
               "type": "integer",
               "minimum": 1
             },
-            "map_overlap_divisor": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
-            },
             "map_output_capacity_divisor": {
               "type": "integer",
               "minimum": 1
@@ -1139,11 +1078,6 @@
               "type": "integer",
               "minimum": 1
             },
-            "reduce_output_group_balance_divisor": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Ancien nom de `reduce_fan_in_multiplier`, encore accepté."
-            },
             "reduce_fan_in_divisor": {
               "type": "integer",
               "minimum": 1
@@ -1155,11 +1089,6 @@
             "tokens_per_byte_denominator": {
               "type": "integer",
               "minimum": 1
-            },
-            "output_escalation_multiplier": {
-              "type": "integer",
-              "minimum": 2,
-              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             },
             "reduce_fan_in_multiplier": {
               "type": "integer",

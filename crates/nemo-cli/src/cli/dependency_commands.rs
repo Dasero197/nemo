@@ -42,7 +42,11 @@ use verify::verify_dependencies;
 
 /// Moteur ASR configuré : la valeur persistée prime sur le default livré.
 fn configured_asr_engine() -> Result<AsrEngineId> {
-    let defaults = load_defaults(&defaults_config_path()?)?;
+    configured_asr_engine_in(&load_defaults(&defaults_config_path()?)?)
+}
+
+/// Moteur ASR configuré dans des préférences déjà lues.
+fn configured_asr_engine_in(defaults: &DefaultsRegistry) -> Result<AsrEngineId> {
     let configured = defaults
         .values
         .get("asr.default_engine")

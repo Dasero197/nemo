@@ -2527,8 +2527,11 @@ version = "0.5.2"
 dependencies = [
  "chrono-tz",
  "directories",
+ "nemo-fs",
+ "regex",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
 ]

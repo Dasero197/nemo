@@ -15,69 +15,9 @@ use nemo_notify::{Backend, Notice, NoticeKind, NotifyPolicy, WhenFocusUnknown};
 /// Libellé de la commande en cours (« digest run »).
 static COMMAND_LABEL: OnceLock<String> = OnceLock::new();
 
-/// Clés `notifications.*` acceptées par `nemo config defaults set`.
-pub(crate) const KEYS: [&str; 7] = [
-    "notifications.enabled",
-    "notifications.events",
-    "notifications.min_task_seconds",
-    "notifications.input_wait_seconds",
-    "notifications.when_focus_unknown",
-    "notifications.backend",
-    "notifications.focus_detection",
-];
-
 /// Valeur effective d'un réglage : default utilisateur, sinon valeur livrée.
 fn setting(values: &std::collections::BTreeMap<String, String>, key: &str) -> Option<String> {
     values.get(key).or_else(|| nemo_config::defaults().user_defaults.get(key)).cloned()
-}
-
-/// Valide une valeur `notifications.*` avant enregistrement.
-pub(crate) fn validate(key: &str, value: &str) -> Result<()> {
-    let value = value.trim();
-    match key {
-        "notifications.enabled" | "notifications.focus_detection" => {
-            if !matches!(value, "true" | "false") {
-                anyhow::bail!("{key} doit valoir true ou false");
-            }
-        }
-        "notifications.events" => {
-            let kinds = value.split(',').filter(|kind| !kind.trim().is_empty());
-            for kind in kinds {
-                if NoticeKind::parse(kind).is_none() {
-                    anyhow::bail!(
-                        "{key} : `{}` inconnu (attendu task_completed, task_failed, input_required, séparés par des virgules)",
-                        kind.trim()
-                    );
-                }
-            }
-        }
-        "notifications.min_task_seconds" => {
-            let seconds: u64 =
-                value.parse().map_err(|_| anyhow::anyhow!("{key} doit être un entier"))?;
-            if seconds > 86_400 {
-                anyhow::bail!("{key} doit être compris entre 0 et 86400");
-            }
-        }
-        "notifications.input_wait_seconds" => {
-            let seconds: u64 =
-                value.parse().map_err(|_| anyhow::anyhow!("{key} doit être un entier"))?;
-            if seconds > 3_600 {
-                anyhow::bail!("{key} doit être compris entre 0 et 3600");
-            }
-        }
-        "notifications.when_focus_unknown" => {
-            if !matches!(value, "notify" | "skip") {
-                anyhow::bail!("{key} doit valoir notify ou skip");
-            }
-        }
-        "notifications.backend" => {
-            if !matches!(value, "auto" | "terminal" | "system") {
-                anyhow::bail!("{key} doit valoir auto, terminal ou system");
-            }
-        }
-        _ => anyhow::bail!("clé de notification inconnue : {key}"),
-    }
-    Ok(())
 }
 
 /// Politique effective d'après les defaults ; une valeur illisible garde le
@@ -139,10 +79,16 @@ pub(super) fn install(interactive: bool) {
     if !interactive {
         return;
     }
-    let values = super::defaults_config_path()
-        .and_then(|path| super::load_defaults(&path))
-        .map(|defaults| defaults.values)
-        .unwrap_or_default();
+    // Les notifications sont un confort : des préférences illisibles ne bloquent
+    // pas la commande (qui signale elle-même le fichier si elle en a besoin), et
+    // les réglages livrés s'appliquent. La cause reste dans le journal.
+    let values = match super::defaults_config_path().and_then(|path| super::load_defaults(&path)) {
+        Ok(defaults) => defaults.values,
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "préférences de notification illisibles ; réglages livrés appliqués");
+            std::collections::BTreeMap::new()
+        }
+    };
     let (policy, focus_detection) = policy(&values);
     if !policy.enabled {
         return;
@@ -191,14 +137,25 @@ pub(super) fn command_finished(result: &Result<ExitCode>) {
 mod tests {
     use super::*;
 
+    /// Les événements que la configuration accepte sont exactement ceux que
+    /// `nemo-notify` sait envoyer.
+    #[test]
+    fn configured_events_are_the_notice_kinds() {
+        let kinds: Vec<&str> = NoticeKind::ALL.into_iter().map(NoticeKind::as_str).collect();
+        assert_eq!(kinds, nemo_config::NOTIFICATION_EVENTS);
+    }
+
     #[test]
     fn notification_settings_are_validated_and_read() -> Result<()> {
-        validate("notifications.enabled", "false")?;
-        validate("notifications.events", "task_failed,input_required")?;
-        validate("notifications.min_task_seconds", "0")?;
-        assert!(validate("notifications.events", "task_failed,boom").is_err());
-        assert!(validate("notifications.backend", "pigeon").is_err());
-        assert!(validate("notifications.input_wait_seconds", "7200").is_err());
+        let check = |key: &str, value: &str| {
+            super::super::configuration::validate_default_value(key, value)
+        };
+        check("notifications.enabled", "false")?;
+        check("notifications.events", "task_failed,input_required")?;
+        check("notifications.min_task_seconds", "0")?;
+        assert!(check("notifications.events", "task_failed,boom").is_err());
+        assert!(check("notifications.backend", "pigeon").is_err());
+        assert!(check("notifications.input_wait_seconds", "7200").is_err());
 
         let mut values = std::collections::BTreeMap::new();
         values.insert("notifications.events".to_owned(), "task_failed".to_owned());

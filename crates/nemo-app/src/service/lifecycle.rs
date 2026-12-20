@@ -52,6 +52,9 @@ fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
 fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
     let config_directory = nemo_config::user_config_directory()?;
     let defaults_path = config_directory.join("defaults.toml");
+    // Syntaxe d'abord : la migration relit le fichier et nommerait mal une faute.
+    nemo_config::check_user_defaults_syntax(&defaults_path)
+        .map_err(nemo_config::DefaultsError::from)?;
     let migration = nemo_asr::migrate_legacy_configuration(&config_directory, &defaults_path)
         .map_err(|error| CoreError::Persistence(format!("migration ASR : {error}")))?;
     for field in migration.migrated_fields {

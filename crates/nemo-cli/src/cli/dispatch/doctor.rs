@@ -8,15 +8,26 @@ pub(super) fn run(
     args: DoctorArgs,
     json: bool,
     vault_path: Option<&Path>,
-    vault_resolution_error: Option<&str>,
+    vault_resolution_error: Option<&anyhow::Error>,
 ) -> Result<()> {
     let mut report = if let Some(error) = vault_resolution_error {
-        report_with_vault_check(
-            args.full,
-            nemo_app::CheckStatus::Error,
-            "vault_configuration",
-            format!("impossible de résoudre la configuration du vault : {error}"),
-        )
+        // Le chemin du vault vient de `defaults.toml` : son erreur figure déjà dans
+        // le contrôle `user_defaults`, inutile de la répéter ici.
+        if crate::cli::configuration::user_defaults_file_error(error).is_some() {
+            report_with_vault_check(
+                args.full,
+                nemo_app::CheckStatus::Warning,
+                "vault_configuration",
+                "vault non vérifié : son chemin se lit dans les préférences, illisibles (voir `user_defaults`)".to_owned(),
+            )
+        } else {
+            report_with_vault_check(
+                args.full,
+                nemo_app::CheckStatus::Error,
+                "vault_configuration",
+                format!("impossible de résoudre la configuration du vault : {error:#}"),
+            )
+        }
     } else if let Some(path) = vault_path {
         inspect_vault_path(path, args.full)
     } else {
@@ -30,7 +41,7 @@ pub(super) fn run(
 
     // Toujours exécuter les contrôles système, même si le vault est absent,
     // inaccessible ou invalide. Cela rend `doctor` utile dès le premier lancement.
-    report.checks.extend(crate::cli::dependency_commands::doctor_checks()?);
+    report.checks.extend(crate::cli::dependency_commands::doctor_checks());
 
     emit_doctor_report(json, &report)?;
     if report.has_errors() {

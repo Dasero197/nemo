@@ -3,6 +3,7 @@
 //! La capture CPAL et le traitement FFmpeg/FFprobe sont des adaptateurs distincts
 //! du port `nemo-core`.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod audio_capture;
 mod ffmpeg;

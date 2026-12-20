@@ -54,6 +54,11 @@ pub enum VoiceEnhancementMethod {
 }
 
 impl VoiceEnhancementMethod {
+    /// Tous les débruiteurs, dans l'ordre de la configuration.
+    pub const ALL: [Self; 2] = [Self::Rnnoise, Self::DeepFilter];
+
+    /// Nom interne, sérialisé dans les options persistées (`deep_filter`) ; la
+    /// configuration et la CLI emploient `voice_enhancement_name`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -240,6 +245,11 @@ pub enum AudioEnhancementPreset {
     LectureRoom,
 }
 
+impl AudioEnhancementPreset {
+    /// Tous les profils, du plus léger au plus poussé.
+    pub const ALL: [Self; 3] = [Self::Minimal, Self::Speech, Self::LectureRoom];
+}
+
 impl AudioNormalizationOptions {
     /// Format d'interopérabilité retenu pour le premier adaptateur Whisper.
     #[must_use]
@@ -283,17 +293,14 @@ impl AudioNormalizationOptions {
 impl Default for AudioNormalizationOptions {
     fn default() -> Self {
         let defaults = nemo_config::defaults();
-        // Profil livré avec Nemo (`audio.profile`), déjà validé au chargement des
-        // defaults ; les commandes appliquent celui de l'utilisateur.
-        let enhancement = match defaults
+        // Profil livré avec Nemo (`audio.profile`) ; les commandes appliquent celui
+        // de l'utilisateur. Le chargement des defaults complète puis valide cette
+        // clé avec le même analyseur : le repli `minimal` n'est jamais atteint.
+        let enhancement = defaults
             .user_defaults
             .get(crate::audio_preferences::AUDIO_PROFILE_KEY)
-            .map(String::as_str)
-        {
-            Some("speech") => AudioEnhancementPreset::Speech,
-            Some("lecture-room") => AudioEnhancementPreset::LectureRoom,
-            _ => AudioEnhancementPreset::Minimal,
-        };
+            .and_then(|name| crate::audio_preferences::parse_audio_profile(name).ok())
+            .unwrap_or_default();
         let defaults = &defaults.audio.normalization;
         Self {
             sample_rate_hz: defaults.sample_rate_hz,

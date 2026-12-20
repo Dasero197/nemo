@@ -18,7 +18,7 @@ pub(crate) fn audio_preferences() -> Result<AudioPreferences> {
     resolved_audio_preferences(&load_defaults(&defaults_config_path()?)?)
 }
 
-fn resolved_audio_preferences(defaults: &DefaultsRegistry) -> Result<AudioPreferences> {
+pub(crate) fn resolved_audio_preferences(defaults: &DefaultsRegistry) -> Result<AudioPreferences> {
     AudioPreferences::from_layers(&nemo_config::defaults().user_defaults, &defaults.values)
         .context("résolution des préférences audio")
 }

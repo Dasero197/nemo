@@ -64,37 +64,14 @@ pub(super) fn run() -> Result<ExitCode> {
     };
     super::output::initialize(super::output::RendererOptions { quiet: cli.quiet });
     nemo_config::initialize().context("chargement des valeurs par défaut de Nemo")?;
-    // Les anciens profils par fonctionnalité deviennent des défauts par capacité
-    // avant toute commande ; un échec n'empêche pas la commande de s'exécuter.
-    match nemo_config::user_config_directory()
-        .map_err(anyhow::Error::from)
-        .and_then(|directory| super::configuration::migrate_retired_provider_defaults(&directory))
-    {
-        Ok(notes) => {
-            for note in notes {
-                crate::nemo_eprintln!("{note}");
-            }
-        }
-        Err(error) => crate::nemo_eprintln!(
-            "Avertissement : migration des profils par défaut impossible ({error:#})."
-        ),
-    }
+    run_retired_settings_migrations();
     // `doctor` doit rester utilisable avant l'initialisation du premier vault.
     // Une erreur de résolution du chemin ne doit donc pas empêcher les contrôles
     // système issus de `nemo-deps` ; elle sera ajoutée au rapport de diagnostic.
     let (vault_path, vault_resolution_error) = match resolve_vault_path(cli.vault.clone()) {
         Ok(path) => (path, None),
-        // `config defaults` doit rester utilisable pour réparer un `defaults.toml` invalide.
-        Err(error)
-            if matches!(
-                &cli.command,
-                Command::Doctor(_)
-                    | Command::Upgrade
-                    | Command::Config { command: ConfigCommand::Defaults { .. } }
-            ) =>
-        {
-            (None, Some(format!("{error:#}")))
-        }
+        // Diagnostiquer et réparer un `defaults.toml` invalide doit rester possible.
+        Err(error) if runs_without_preferences(&cli.command) => (None, Some(error)),
         Err(error) => return Err(error),
     };
     // Doctor doit pouvoir s'exécuter même si le chemin du vault est invalide ou
@@ -232,7 +209,7 @@ pub(super) fn run() -> Result<ExitCode> {
             )?;
         }
         Command::Doctor(args) => {
-            doctor::run(args, cli.json, vault_path.as_deref(), vault_resolution_error.as_deref())?;
+            doctor::run(args, cli.json, vault_path.as_deref(), vault_resolution_error.as_ref())?;
         }
         Command::Deps(args) => {
             return super::dependency_commands::run(
@@ -428,5 +405,94 @@ fn finish_context(
             "Contexte mis à jour",
             nemo_core::BadgeTone::Muted,
         );
+    }
+}
+
+/// Reprend une fois, avant toute commande, les réglages retirés : anciens profils
+/// par fonctionnalité devenus défauts par capacité, ancien profil audio devenu
+/// `audio.profile`. Un échec n'empêche pas la commande de s'exécuter ; un
+/// `defaults.toml` illisible est signalé une seule fois, par la commande qui en a
+/// besoin ou par `doctor`.
+/// Migration lancée au démarrage : reçoit le dossier de configuration et rend
+/// les notes à afficher.
+type RetiredSettingsMigration = fn(&Path) -> Result<Vec<String>>;
+
+fn run_retired_settings_migrations() {
+    let directory = match nemo_config::user_config_directory() {
+        Ok(directory) => directory,
+        Err(error) => {
+            crate::nemo_eprintln!(
+                "Avertissement : reprise des réglages retirés impossible ({error:#})."
+            );
+            return;
+        }
+    };
+    let migrations: [(&str, RetiredSettingsMigration); 2] = [
+        ("des profils par défaut", super::configuration::migrate_retired_provider_defaults),
+        ("du profil audio", super::configuration::migrate_retired_audio_profile),
+    ];
+    for (what, migrate) in migrations {
+        match migrate(&directory) {
+            Ok(notes) => {
+                for note in notes {
+                    crate::nemo_eprintln!("{note}");
+                }
+            }
+            Err(error) if super::configuration::user_defaults_file_error(&error).is_some() => {}
+            Err(error) => {
+                crate::nemo_eprintln!("Avertissement : migration {what} impossible ({error:#}).");
+            }
+        }
+    }
+}
+
+/// Commandes qui s'exécutent quand `defaults.toml` est illisible : elles
+/// diagnostiquent, réparent ou n'en lisent rien. Les autres échouent avec le
+/// message du chargeur, qui dit comment réparer le fichier, plutôt que de
+/// retomber sur les valeurs livrées (un autre vault pourrait être ouvert). Le
+/// `match` est exhaustif : une nouvelle commande doit choisir.
+fn runs_without_preferences(command: &Command) -> bool {
+    match command {
+        Command::Doctor(_) | Command::Upgrade | Command::Guide(_) | Command::Discover(_) => true,
+        Command::Config { command: ConfigCommand::Defaults { command } } => {
+            matches!(command, DefaultsCommand::List | DefaultsCommand::Reset { .. })
+        }
+        Command::Onboarding(_)
+        | Command::Setup(_)
+        | Command::Init(_)
+        | Command::Deps(_)
+        | Command::Config { .. }
+        | Command::Year { .. }
+        | Command::Course { .. }
+        | Command::Session { .. }
+        | Command::Context { .. }
+        | Command::Today
+        | Command::Ingest { .. }
+        | Command::Doc { .. }
+        | Command::Audio { .. }
+        | Command::Transcribe(_)
+        | Command::Transcript { .. }
+        | Command::Extract(_)
+        | Command::Compact { .. }
+        | Command::Digest { .. }
+        | Command::Review(_)
+        | Command::Runs { .. }
+        | Command::Topics { .. }
+        | Command::Questions { .. }
+        | Command::Iter { .. }
+        | Command::Quiz(_)
+        | Command::Stats(_)
+        | Command::Ai { .. }
+        | Command::Search(_)
+        | Command::Index { .. }
+        | Command::Open { .. }
+        | Command::Build { .. }
+        | Command::Pdf(_)
+        | Command::Jobs { .. }
+        | Command::Backup(_)
+        | Command::Restore(_)
+        | Command::Export(_)
+        | Command::Import(_)
+        | Command::History(_) => false,
     }
 }

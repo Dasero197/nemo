@@ -1313,6 +1313,55 @@ fn configured_boolean_defaults_respect_explicit_cli_overrides()
     Ok(())
 }
 
+/// Les valeurs que la CLI propose et celles que `defaults.toml` accepte viennent
+/// de la même déclaration (`nemo_config::KEY_SPECS`).
+#[test]
+fn cli_values_match_the_configuration_vocabulary() {
+    use clap::ValueEnum;
+    fn names<T: ValueEnum>() -> Vec<String> {
+        T::value_variants()
+            .iter()
+            .filter_map(|variant| variant.to_possible_value())
+            .map(|value| value.get_name().to_owned())
+            .collect()
+    }
+    assert_eq!(names::<super::AudioEnhancementArg>(), nemo_config::AUDIO_PROFILES);
+    assert_eq!(names::<super::VoiceEnhancementChoice>(), nemo_config::VOICE_ENHANCEMENT_METHODS);
+    for mode in nemo_config::DIGEST_COMPACTIONS {
+        assert_eq!(
+            nemo_app::CompactionSelection::parse(mode).map(|parsed| parsed.as_str()),
+            Some(*mode)
+        );
+    }
+}
+
+/// `config defaults list` présente chaque clé réglable puis les clés obsolètes,
+/// avec les valeurs de leur déclaration.
+#[test]
+fn the_defaults_listing_comes_from_the_key_declarations() -> Result<(), Box<dyn std::error::Error>>
+{
+    let listing = super::defaults_catalogue();
+    let rows = listing.as_array().ok_or("liste")?;
+    let keys: Vec<&str> = rows.iter().filter_map(|row| row["key"].as_str()).collect();
+    let expected: Vec<&str> = nemo_config::KEY_SPECS
+        .iter()
+        .filter(|spec| spec.owner == nemo_config::KeyOwner::Defaults)
+        .chain(
+            nemo_config::KEY_SPECS
+                .iter()
+                .filter(|spec| spec.owner == nemo_config::KeyOwner::Obsolete),
+        )
+        .map(|spec| spec.key)
+        .collect();
+    assert_eq!(keys, expected);
+    let repeat = rows.iter().find(|row| row["key"] == "quiz.repeat_after_days").ok_or("quiz")?;
+    assert_eq!(repeat["type"], "entier");
+    assert_eq!(repeat["accepted"], "entier de 0 à 365");
+    let level = rows.iter().find(|row| row["key"] == "digest.detail_level").ok_or("niveau")?;
+    assert_eq!(level["accepted"], serde_json::json!(["concise", "standard", "detailed"]));
+    Ok(())
+}
+
 #[test]
 fn defaults_validate_known_option_values() -> Result<(), Box<dyn std::error::Error>> {
     assert!(super::validate_default_value("digest.detail_level", "concise").is_ok());
@@ -3588,8 +3637,8 @@ fn export_and_import_commands_parse_scopes_targets_and_shortcut()
 }
 
 /// Diagnostic système vide : les tests ne lancent aucun outil du système.
-fn no_system_checks() -> anyhow::Result<Vec<nemo_app::DoctorCheck>> {
-    Ok(Vec::new())
+fn no_system_checks() -> Vec<nemo_app::DoctorCheck> {
+    Vec::new()
 }
 
 #[test]
@@ -3629,6 +3678,54 @@ fn retired_feature_provider_keys_migrate_to_capability_defaults()
 
     // Une seconde ouverture ne trouve plus rien à migrer.
     assert!(super::migrate_retired_provider_defaults(config_directory)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_customised_retired_audio_profile_is_kept_once_in_audio_profile()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = config_tempdir()?;
+    let config_directory = directory.path();
+    let defaults_path = config_directory.join("defaults.toml");
+    let profile = |path: &std::path::Path| -> Result<Option<String>, Box<dyn std::error::Error>> {
+        Ok(super::load_defaults(path)?.values.get("audio.profile").cloned())
+    };
+
+    // Rien de personnalisé : rien à reprendre, aucun fichier créé.
+    let nothing = nemo_config::RetiredAudioProfile::default();
+    assert!(super::migrate_retired_audio_profile_from(config_directory, &nothing)?.is_empty());
+    assert!(!defaults_path.exists());
+
+    // Un ancien nom de 0.5.2 est repris sous son nom actuel, une seule fois.
+    let broadcast = nemo_config::RetiredAudioProfile {
+        transcription: None,
+        normalize: Some("broadcast".to_owned()),
+    };
+    let notes = super::migrate_retired_audio_profile_from(config_directory, &broadcast)?;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("lecture-room") && notes[0].contains("cli.audio_enhancement"));
+    assert_eq!(profile(&defaults_path)?.as_deref(), Some("lecture-room"));
+    assert!(super::migrate_retired_audio_profile_from(config_directory, &broadcast)?.is_empty());
+
+    // Un choix déjà présent n'est jamais remplacé.
+    let minimal = nemo_config::RetiredAudioProfile {
+        transcription: Some("passthrough".to_owned()),
+        normalize: None,
+    };
+    assert!(super::migrate_retired_audio_profile_from(config_directory, &minimal)?.is_empty());
+    assert_eq!(profile(&defaults_path)?.as_deref(), Some("lecture-room"));
+
+    // Deux anciennes valeurs divergentes : la transcription l'emporte, la note
+    // nomme l'autre.
+    std::fs::remove_file(&defaults_path)?;
+    let conflict = nemo_config::RetiredAudioProfile {
+        transcription: Some("passthrough".to_owned()),
+        normalize: Some("lecture_room".to_owned()),
+    };
+    let notes = super::migrate_retired_audio_profile_from(config_directory, &conflict)?;
+    assert_eq!(profile(&defaults_path)?.as_deref(), Some("minimal"));
+    assert!(notes[0].contains("audio.normalization.enhancement"), "{notes:?}");
+    assert!(notes[0].contains("`cli.audio_enhancement` valait `lecture_room`"), "{notes:?}");
     Ok(())
 }
 

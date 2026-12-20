@@ -46,6 +46,7 @@
 //! [`ShutdownUi`], fournie par l'application. SIGKILL et une coupure de courant ne
 //! peuvent pas être interceptés : la reprise de chaque domaine reste le dernier recours.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod controller;
 pub mod process;

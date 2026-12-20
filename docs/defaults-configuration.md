@@ -21,6 +21,8 @@ embarquées tant qu'aucun fichier externe n'est présent.
 
 Un chemin explicitement fourni mais introuvable, non régulier, symbolique, trop grand, mal formé ou incompatible avec le schéma fait échouer l'initialisation. Nemo ne remplace pas silencieusement une configuration choisie par un autre fichier. Le fichier est borné à 1 Mio et sa version est indiquée par `schema_version`.
 
+Un fichier installé par une version antérieure reste lisible : les réglages retirés sont ignorés, les anciens noms de clés (`find_limit`, `reduce_output_group_balance_divisor`) sont renommés, une section `llm` seule est migrée vers `ai`, puis chaque clé absente est prise dans la copie embarquée, à toute profondeur. Une valeur présente n'est jamais remplacée. Le code Rust ne recopie aucune valeur par défaut : le fichier livré est leur seule source, et `schemas/defaults.schema.json` le décrit exactement (un test le vérifie).
+
 Les builds non installés conservent une copie compilée dans l'exécutable, de sorte que le développement et les distributions autonomes disposent du même jeu de valeurs.
 
 ## Organisation

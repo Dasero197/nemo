@@ -92,13 +92,13 @@ fn automatic_check_enabled() -> bool {
     let defaults = match super::load_defaults(&match super::defaults_config_path() {
         Ok(path) => path,
         Err(error) => {
-            tracing::debug!(%error, "lecture des préférences de mise à jour impossible");
+            tracing::warn!(%error, "préférences de mise à jour illisibles ; vérification désactivée");
             return false;
         }
     }) {
         Ok(defaults) => defaults,
         Err(error) => {
-            tracing::debug!(%error, "lecture des préférences de mise à jour impossible");
+            tracing::warn!(error = %format!("{error:#}"), "préférences de mise à jour illisibles ; vérification désactivée");
             return false;
         }
     };
@@ -110,7 +110,7 @@ fn configured_check_enabled(value: Option<&str>) -> bool {
         Some("false") => false,
         Some("true") | None => true,
         Some(value) => {
-            tracing::debug!(value, "valeur update.check invalide");
+            tracing::warn!(value, "valeur update.check invalide ; vérification désactivée");
             false
         }
     }

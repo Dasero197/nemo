@@ -10,14 +10,12 @@ use crate::{
     RnnoiseSettings, VoiceEnhancement, VoiceEnhancementMethod,
 };
 
-/// Profil de normalisation : `minimal`, `speech` ou `lecture-room`.
-pub const AUDIO_PROFILE_KEY: &str = "audio.profile";
-/// Débruitage vocal par défaut : `none`, `rnnoise` ou `deep-filter`.
-pub const AUDIO_VOICE_ENHANCEMENT_KEY: &str = "audio.voice_enhancement";
-pub const AUDIO_RNNOISE_MODEL_KEY: &str = "audio.rnnoise.model";
-pub const AUDIO_RNNOISE_MIX_PERCENT_KEY: &str = "audio.rnnoise.mix_percent";
-pub const AUDIO_DEEP_FILTER_ATTENUATION_KEY: &str = "audio.deep_filter.attenuation_limit_db";
-pub const AUDIO_DEEP_FILTER_POST_FILTER_KEY: &str = "audio.deep_filter.post_filter";
+// Noms des clés et valeurs acceptées : déclarés une seule fois par `nemo-config`.
+pub use nemo_config::{
+    AUDIO_DEEP_FILTER_ATTENUATION_KEY, AUDIO_DEEP_FILTER_POST_FILTER_KEY, AUDIO_PROFILE_KEY,
+    AUDIO_RNNOISE_MIX_PERCENT_KEY, AUDIO_RNNOISE_MODEL_KEY, AUDIO_VOICE_ENHANCEMENT_KEY,
+};
+use nemo_config::{AUDIO_PROFILES, RNNOISE_MODELS, VOICE_ENHANCEMENT_METHODS};
 
 /// Préférences audio résolues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +49,7 @@ impl AudioPreferences {
                 .map_err(|_| CoreError::Conflict(format!("{key} doit être un entier de 1 à 100")))
         };
         let preferences = Self {
-            profile: parse_profile(value(AUDIO_PROFILE_KEY)?)?,
+            profile: parse_audio_profile(value(AUDIO_PROFILE_KEY)?)?,
             voice_enhancement: parse_voice_enhancement(value(AUDIO_VOICE_ENHANCEMENT_KEY)?)?,
             rnnoise: RnnoiseSettings {
                 model: parse_rnnoise_model(value(AUDIO_RNNOISE_MODEL_KEY)?)?,
@@ -111,38 +109,33 @@ pub const fn voice_enhancement_name(method: Option<VoiceEnhancementMethod>) -> &
     }
 }
 
-fn parse_profile(value: &str) -> CoreResult<AudioEnhancementPreset> {
-    [
-        AudioEnhancementPreset::Minimal,
-        AudioEnhancementPreset::Speech,
-        AudioEnhancementPreset::LectureRoom,
-    ]
-    .into_iter()
-    .find(|profile| audio_profile_name(*profile) == value)
-    .ok_or_else(|| {
-        CoreError::Conflict(format!(
-            "{AUDIO_PROFILE_KEY} doit valoir minimal, speech ou lecture-room (reçu `{value}`)"
-        ))
-    })
+/// Profil de normalisation nommé `value` dans la configuration ou la CLI.
+pub fn parse_audio_profile(value: &str) -> CoreResult<AudioEnhancementPreset> {
+    AudioEnhancementPreset::ALL
+        .into_iter()
+        .find(|profile| audio_profile_name(*profile) == value)
+        .ok_or_else(|| unknown_value(AUDIO_PROFILE_KEY, AUDIO_PROFILES, value))
 }
 
 fn parse_voice_enhancement(value: &str) -> CoreResult<Option<VoiceEnhancementMethod>> {
-    [None, Some(VoiceEnhancementMethod::Rnnoise), Some(VoiceEnhancementMethod::DeepFilter)]
-        .into_iter()
+    std::iter::once(None)
+        .chain(VoiceEnhancementMethod::ALL.into_iter().map(Some))
         .find(|method| voice_enhancement_name(*method) == value)
-        .ok_or_else(|| {
-            CoreError::Conflict(format!(
-                "{AUDIO_VOICE_ENHANCEMENT_KEY} doit valoir none, rnnoise ou deep-filter (reçu `{value}`)"
-            ))
-        })
+        .ok_or_else(|| unknown_value(AUDIO_VOICE_ENHANCEMENT_KEY, VOICE_ENHANCEMENT_METHODS, value))
 }
 
 fn parse_rnnoise_model(value: &str) -> CoreResult<RnnoiseModel> {
-    RnnoiseModel::ALL.into_iter().find(|model| model.as_str() == value).ok_or_else(|| {
-        CoreError::Conflict(format!(
-            "{AUDIO_RNNOISE_MODEL_KEY} doit valoir std, sh, bd, cb, lq ou mp (reçu `{value}`)"
-        ))
-    })
+    RnnoiseModel::ALL
+        .into_iter()
+        .find(|model| model.as_str() == value)
+        .ok_or_else(|| unknown_value(AUDIO_RNNOISE_MODEL_KEY, RNNOISE_MODELS, value))
+}
+
+fn unknown_value(key: &str, accepted: &'static [&'static str], value: &str) -> CoreError {
+    CoreError::Conflict(format!(
+        "{key} doit valoir {} (reçu `{value}`)",
+        nemo_config::ValueRule::OneOf(accepted).describe()
+    ))
 }
 
 #[cfg(test)]
@@ -150,6 +143,25 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    /// Les noms des types de `nemo-core` sont exactement les valeurs que
+    /// `nemo-config` accepte, dans le même ordre.
+    #[test]
+    fn audio_names_match_the_values_the_configuration_accepts() {
+        let profiles: Vec<&str> =
+            AudioEnhancementPreset::ALL.into_iter().map(audio_profile_name).collect();
+        assert_eq!(profiles, AUDIO_PROFILES);
+        let methods: Vec<&str> = std::iter::once(None)
+            .chain(VoiceEnhancementMethod::ALL.into_iter().map(Some))
+            .map(voice_enhancement_name)
+            .collect();
+        assert_eq!(methods, VOICE_ENHANCEMENT_METHODS);
+        let models: Vec<&str> = RnnoiseModel::ALL.into_iter().map(RnnoiseModel::as_str).collect();
+        assert_eq!(models, RNNOISE_MODELS);
+        let asr_models: Vec<&str> =
+            crate::AsrModelId::ALL.into_iter().map(crate::AsrModelId::as_str).collect();
+        assert_eq!(asr_models, nemo_config::ASR_MODELS);
+    }
 
     fn shipped() -> &'static BTreeMap<String, String> {
         &nemo_config::defaults().user_defaults
@@ -213,7 +225,7 @@ mod tests {
             AudioEnhancementPreset::Speech,
             AudioEnhancementPreset::LectureRoom,
         ] {
-            assert_eq!(parse_profile(audio_profile_name(profile))?, profile);
+            assert_eq!(parse_audio_profile(audio_profile_name(profile))?, profile);
         }
         for method in
             [None, Some(VoiceEnhancementMethod::Rnnoise), Some(VoiceEnhancementMethod::DeepFilter)]

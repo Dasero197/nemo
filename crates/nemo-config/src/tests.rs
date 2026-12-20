@@ -1,9 +1,7 @@
 //! Tests du chargement, de la migration et de la validation des defaults.
 
 use crate::{
-    DefaultsFile, defaults, initialize,
-    load::{EMBEDDED_DEFAULTS, merge_embedded_user_defaults},
-    validate::CURRENT_SCHEMA_VERSION,
+    DefaultsFile, defaults, initialize, load::EMBEDDED_DEFAULTS, validate::CURRENT_SCHEMA_VERSION,
 };
 
 #[test]
@@ -158,27 +156,23 @@ fn invalid_default_limits_are_rejected() {
 #[test]
 fn older_installed_defaults_receive_new_asr_keys_without_overwriting_existing_values()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut older_source = EMBEDDED_DEFAULTS.to_owned();
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    let user_defaults = value
+        .get_mut("user_defaults")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("user_defaults")?;
     for key in [
         "asr.default_engine",
-        "asr.default_model",
         "asr.default_transcribe_set",
         "asr.language",
         "asr.timeout_seconds",
         "asr.whisper_cpp_program",
     ] {
-        let line = older_source
-            .lines()
-            .find(|line| line.trim_start().starts_with(&format!("\"{key}\"")))
-            .map(str::to_owned);
-        if let Some(line) = line {
-            older_source = older_source.replace(&format!("{line}\n"), "");
-        }
+        user_defaults.remove(key);
     }
-    older_source = older_source.replace(",\n  }", "\n  }");
-    let mut older = DefaultsFile::parse(&older_source)?;
-    older.user_defaults.insert("asr.default_model".to_owned(), "tiny".to_owned());
-    merge_embedded_user_defaults(&mut older).map_err(std::io::Error::other)?;
+    user_defaults.insert("asr.default_model".to_owned(), "tiny".into());
+
+    let older = DefaultsFile::parse(&serde_json::to_string(&value)?)?;
     assert_eq!(
         older.user_defaults.get("asr.default_engine").map(String::as_str),
         Some("faster-whisper")
@@ -193,6 +187,54 @@ fn older_installed_defaults_receive_new_asr_keys_without_overwriting_existing_va
         Some("whisper-cli")
     );
     Ok(())
+}
+
+/// Le fichier livré est la seule source des valeurs : une clé absente d'un
+/// fichier installé plus ancien vient du fichier embarqué, à toute profondeur,
+/// et une valeur présente n'est jamais remplacée.
+#[test]
+fn older_installed_defaults_are_completed_from_the_embedded_file_at_any_depth()
+-> Result<(), Box<dyn std::error::Error>> {
+    let shipped = DefaultsFile::parse(EMBEDDED_DEFAULTS)?;
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    let ai = value.get_mut("ai").and_then(serde_json::Value::as_object_mut).ok_or("ai")?;
+    ai.remove("provider_pages");
+    let runtime =
+        ai.get_mut("runtime").and_then(serde_json::Value::as_object_mut).ok_or("runtime")?;
+    runtime.remove("max_quota_wait_seconds");
+    runtime.insert("cooldown_base_seconds".to_owned(), 45.into());
+
+    let older = DefaultsFile::parse(&serde_json::to_string(&value)?)?;
+    assert_eq!(older.ai.provider_pages.gemini.api_keys, shipped.ai.provider_pages.gemini.api_keys);
+    assert_eq!(older.ai.runtime.max_quota_wait_seconds, shipped.ai.runtime.max_quota_wait_seconds);
+    assert_eq!(older.ai.runtime.cooldown_base_seconds, 45);
+    Ok(())
+}
+
+#[test]
+fn an_old_key_name_beside_its_new_name_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    value
+        .get_mut("cli")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("cli")?
+        .insert("find_limit".to_owned(), 7.into());
+    assert!(DefaultsFile::parse(&serde_json::to_string(&value)?).is_err());
+
+    let cli = value.get_mut("cli").and_then(serde_json::Value::as_object_mut).ok_or("cli")?;
+    cli.remove("search_limit");
+    assert_eq!(DefaultsFile::parse(&serde_json::to_string(&value)?)?.cli.search_limit, 7);
+    Ok(())
+}
+
+/// Aucune valeur par défaut n'est recopiée en Rust : elle divergerait du fichier
+/// livré sans que rien ne le signale.
+#[test]
+fn the_defaults_model_holds_no_rust_copy_of_a_value() {
+    let model = include_str!("model.rs");
+    for forbidden in ["impl Default for", "serde(default", "serde(alias"] {
+        assert!(!model.contains(forbidden), "`{forbidden}` dans model.rs");
+    }
 }
 
 #[test]
@@ -215,15 +257,28 @@ fn an_installed_file_from_before_the_audio_preferences_still_loads()
         .ok_or("user_defaults")?;
     user_defaults.retain(|key, _| !key.starts_with("audio."));
 
-    let mut older = DefaultsFile::parse(&serde_json::to_string(&value)?)?;
-    assert!(!older.user_defaults.contains_key("audio.profile"));
-    merge_embedded_user_defaults(&mut older).map_err(std::io::Error::other)?;
+    let older = DefaultsFile::parse(&serde_json::to_string(&value)?)?;
     assert_eq!(older.user_defaults.get("audio.profile").map(String::as_str), Some("speech"));
     assert_eq!(
         older.user_defaults.get("audio.voice_enhancement").map(String::as_str),
         Some("none")
     );
+    // Le profil personnalisé est gardé pour être repris ; `speech`, la valeur que
+    // 0.5.2 livrait, ne l'est pas.
+    assert_eq!(
+        older.retired_audio_profile,
+        crate::RetiredAudioProfile {
+            transcription: Some("lecture_room".to_owned()),
+            normalize: None
+        }
+    );
     Ok(())
+}
+
+#[test]
+fn the_shipped_file_carries_no_retired_audio_profile() {
+    let shipped = DefaultsFile::parse(EMBEDDED_DEFAULTS).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(shipped.retired_audio_profile, crate::RetiredAudioProfile::default());
 }
 
 #[test]

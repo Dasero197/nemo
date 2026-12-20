@@ -16,6 +16,9 @@ pub enum DefaultsError {
         #[source]
         source: std::io::Error,
     },
+    /// `defaults.toml` de l'utilisateur inutilisable ; le message dit comment le réparer.
+    #[error(transparent)]
+    UserDefaults(#[from] crate::UserDefaultsFileError),
 }
 
 /// Structure racine immuable des paramètres livrés avec Nemo.
@@ -34,10 +37,14 @@ pub struct DefaultsFile {
     pub processing: ProcessingDefaults,
     /// Defaults du moteur IA générique. `llm` reste disponible pendant la migration
     /// des consommateurs historiques vers `nemo-ai`.
-    #[serde(default)]
     pub ai: AiDefaults,
     pub llm: LlmDefaults,
     pub pdf: PdfDefaults,
+    /// Profil audio choisi par les clés retirées d'un ancien fichier, à reprendre
+    /// une fois dans `audio.profile` ; vide pour le fichier livré. Jamais lu
+    /// depuis le JSON : le chargeur le renseigne.
+    #[serde(skip)]
+    pub retired_audio_profile: crate::RetiredAudioProfile,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,8 +56,8 @@ pub struct AppDefaults {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CliDefaults {
-    /// Résultats par page de `nemo search` ; l'ancienne clé `find_limit` reste lue.
-    #[serde(alias = "find_limit")]
+    /// Résultats par page de `nemo search` ; l'ancienne clé `find_limit` reste lue
+    /// (renommée au chargement).
     pub search_limit: usize,
     pub history_log_limit: u8,
     pub jobs_list_limit: usize,
@@ -124,7 +131,6 @@ pub struct AiDefaults {
     pub generation: ProviderGenerationDefaults,
     pub base_urls: ProviderBaseUrlsDefaults,
     /// Pages console où l'utilisateur crée une clé et consulte ses quotas.
-    #[serde(default)]
     pub provider_pages: ProviderPagesDefaults,
     pub runtime: ProviderRuntimeDefaults,
     pub tokenizer: ProviderTokenizerDefaults,
@@ -133,86 +139,6 @@ pub struct AiDefaults {
     pub model_contract: ProviderModelContractDefaults,
     pub token_budget: ProviderTokenBudgetDefaults,
     pub retry: RetryDefaults,
-}
-
-impl Default for AiDefaults {
-    fn default() -> Self {
-        Self {
-            generation: ProviderGenerationDefaults { timeout_seconds: 120, temperature: 0.2 },
-            base_urls: ProviderBaseUrlsDefaults {
-                anthropic: "https://api.anthropic.com".to_owned(),
-                gemini: "https://generativelanguage.googleapis.com/v1beta".to_owned(),
-                openai: "https://api.openai.com/v1".to_owned(),
-                openai_compatible: "https://api.openai.com/v1".to_owned(),
-                ollama: "http://127.0.0.1:11434".to_owned(),
-                llama_cpp: "http://127.0.0.1:8080".to_owned(),
-            },
-            provider_pages: ProviderPagesDefaults::default(),
-            runtime: ProviderRuntimeDefaults {
-                max_requests_per_minute: None,
-                max_tokens_per_minute: None,
-                max_concurrent_requests: 1,
-                cooldown_base_seconds: 30,
-                cooldown_max_seconds: 300,
-                max_requests_per_day: None,
-                max_tokens_per_day: None,
-                max_quota_wait_seconds: None,
-            },
-            tokenizer: ProviderTokenizerDefaults {
-                backend: "provider_estimate".to_owned(),
-                encoding: None,
-                tokenizer_file: None,
-                revision: None,
-                sha256: None,
-                counting_scope: "text_only".to_owned(),
-                allow_estimator_fallback: true,
-                uncertainty_percent: 20,
-            },
-            request_accounting: ProviderRequestAccountingDefaults {
-                fixed_overhead_tokens: 0,
-                per_message_overhead_tokens: 0,
-                per_tool_overhead_tokens: 0,
-            },
-            output_estimation: ProviderOutputEstimationDefaults {
-                single_shot_output_percent: 50,
-                map_output_percent: 20,
-                reduce_output_percent: 35,
-                expected_output_percent_of_input: 25,
-                output_escalation_multiplier: 2,
-                reduce_group_shrink_percent: 25,
-            },
-            model_contract: ProviderModelContractDefaults {
-                schema_version: 1,
-                context_accounting: "shared_window".to_owned(),
-                context_utilization_percent: 85,
-                output_utilization_percent: 85,
-                max_estimation_error_percent: 20,
-                context_safety_reserve_tokens: 0,
-                output_safety_reserve_tokens: 0,
-            },
-            token_budget: ProviderTokenBudgetDefaults {
-                context_overhead_divisor: 256,
-                single_shot_input_context_divisor: 8,
-                single_shot_output_capacity_divisor: 2,
-                single_shot_output_compression_divisor: 4,
-                map_input_context_divisor: 32,
-                map_output_capacity_divisor: 16,
-                reduce_input_context_divisor: 4,
-                reduce_output_capacity_divisor: 4,
-                reduce_fan_in_multiplier: 2,
-                reduce_fan_in_divisor: 2,
-                tokens_per_byte_numerator: 1,
-                tokens_per_byte_denominator: 3,
-            },
-            retry: RetryDefaults {
-                max_attempts: 3,
-                base_delay_ms: 500,
-                max_delay_ms: 8_000,
-                max_retry_after_seconds: 60,
-                jitter_percent: 20,
-            },
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -256,29 +182,6 @@ pub struct ProviderPagesDefaults {
     pub openai: ProviderPages,
 }
 
-impl Default for ProviderPagesDefaults {
-    fn default() -> Self {
-        let pages = |api_keys: &str, rate_limits: &str| ProviderPages {
-            api_keys: api_keys.to_owned(),
-            rate_limits: rate_limits.to_owned(),
-        };
-        Self {
-            gemini: pages(
-                "https://aistudio.google.com/apikey",
-                "https://aistudio.google.com/usage?tab=rate-limit",
-            ),
-            anthropic: pages(
-                "https://platform.claude.com/settings/keys",
-                "https://platform.claude.com/usage/limits",
-            ),
-            openai: pages(
-                "https://platform.openai.com/api-keys",
-                "https://platform.openai.com/settings/organization/limits",
-            ),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderBaseUrlsDefaults {
@@ -299,14 +202,11 @@ pub struct ProviderRuntimeDefaults {
     pub cooldown_base_seconds: u64,
     pub cooldown_max_seconds: u64,
     /// Limite journalière de requêtes (fenêtre glissante de 24 h), inconnue par défaut.
-    #[serde(default)]
     pub max_requests_per_day: Option<u32>,
     /// Limite journalière de tokens (fenêtre glissante de 24 h), inconnue par défaut.
-    #[serde(default)]
     pub max_tokens_per_day: Option<u64>,
     /// Attente maximale acceptée pour une limite locale avant d'abandonner la route.
     /// `None` : attendre aussi longtemps que nécessaire.
-    #[serde(default)]
     pub max_quota_wait_seconds: Option<u64>,
 }
 
@@ -365,9 +265,8 @@ pub struct ProviderTokenBudgetDefaults {
     pub map_output_capacity_divisor: u32,
     pub reduce_input_context_divisor: u32,
     pub reduce_output_capacity_divisor: u32,
-    /// Multiplie le fan-in Reduce théorique ; ancien nom :
-    /// `reduce_output_group_balance_divisor`.
-    #[serde(alias = "reduce_output_group_balance_divisor")]
+    /// Multiplie le fan-in Reduce théorique ; l'ancien nom
+    /// `reduce_output_group_balance_divisor` est renommé au chargement.
     pub reduce_fan_in_multiplier: u32,
     pub reduce_fan_in_divisor: u32,
     pub tokens_per_byte_numerator: u32,
