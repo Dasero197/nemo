@@ -26,7 +26,7 @@ d'un même niveau, une dépendance reste possible quand elle suit le sens des co
 | --- | --- | --- |
 | Primitives | `nemo-config`, `nemo-redact`, `nemo-search`, `nemo-shutdown`, `nemo-notify`, `nemo-package`, `nemo-vault`, `nemo-deps` | Aucune connaissance du métier ; réutilisables telles quelles. |
 | Modèle métier | `nemo-domain`, `nemo-quiz` | Entités, invariants et règles pures (sélection et correction des QCM), sans stockage ni IA. |
-| Ports et moteurs | `nemo-core` (ports), `nemo-ai`, `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-export`, `nemo-store` | Contrats et intégrations spécialisées. |
+| Ports et moteurs | `nemo-core` (ports), `nemo-ai`, `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-export`, `nemo-store`, `nemo-onboarding` | Contrats et intégrations spécialisées. |
 | Adaptateurs d'entrée | `nemo-app` (composition), `nemo-cli`, `nemo-web` | Cas d'usage, terminal, serveur local. |
 
 `nemo-quiz` est au niveau du modèle métier : ses types (`QuizPlan`, `QuizSession`…) portent
@@ -50,6 +50,7 @@ leurs invariants et leur correction, et les ports de `nemo-core` les exposent co
 - `nemo-notify` : notifications quand le terminal n'a pas le focus (fin ou échec d'une tâche longue, question en attente). Politique (`NotifyPolicy` : événements, durée minimale, focus inconnu, canal), détection du protocole du terminal (`OSC 9`, `OSC 777`, `OSC 99`), commande système en repli, suivi du focus par *focus reporting* (`CSI ? 1004 h`) et décompte du temps passé à répondre. Crate primitive sans aucune dépendance ; seul `nemo-cli` l'utilise et l'installe.
 - `nemo-redact` : masquage des secrets (clés d'API, jetons Bearer, identifiants dans les URL, en-têtes et JSON) avant journalisation ou affichage. Crate primitive sans aucune dépendance, partagée par `nemo-core` (journaux) et `nemo-ai` (événements et erreurs fournisseur) : une seule règle de masquage.
 - `nemo-package` : format d'échange `.nemo-pack` (tar + zstd) : manifeste versionné, enregistrements génériques, blobs adressés par SHA-256, écriture atomique avec profils de compression, lecture défensive (chemins prévisibles, empreintes, limites) et extraction. Crate primitive sans dépendance Nemo ; `nemo-app` y traduit les lignes SQLite et les fichiers du vault (`service/exchange`), `nemo-store` applique un import en une transaction (`sqlite/exchange.rs`, migration 0013 : `imported_packages`, `import_entity_origins`).
+- `nemo-onboarding` : parcours d'accueil, sans rien exécuter : pages du guide (`nemo guide`), étapes de la configuration guidée, état de reprise (`onboarding.toml` dans le dossier de configuration : reprise après Ctrl+C, « Plus tard », « Ne plus demander »), règle de proposition au premier lancement et commande finale de téléchargements écrite pour chaque shell (PowerShell 5 n'a pas `&&`). Aucune dépendance Nemo ; rangée parmi les moteurs car son contenu parle du métier. `nemo-cli` pose les questions et lance les commandes existantes : l'accueil n'enchaîne que des commandes utilisables à la main.
 - `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs ; stratégies métier exécutées par `nemo-ai`.
 - `nemo-cli` : parsing, affichage et codes de sortie.
 

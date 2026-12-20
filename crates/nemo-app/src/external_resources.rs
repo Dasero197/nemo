@@ -135,6 +135,17 @@ pub fn dependency_plan(
     plan(&dependency_roots(engine, selection), inspector)
 }
 
+/// Plan des outils nommés par l'utilisateur : chacun devient une racine requise,
+/// puisqu'il l'a demandé, avec ses prérequis.
+pub fn named_resources_plan(
+    inspector: &Inspector<'_>,
+    ids: &[ResourceId],
+) -> Result<InstallPlan, DepsError> {
+    let roots: Vec<Root> =
+        ids.iter().map(|id| Root { id: *id, importance: Importance::Required }).collect();
+    plan(&roots, inspector)
+}
+
 /// Contrôles `doctor` des ressources externes, en lecture seule.
 #[must_use]
 pub fn dependency_doctor_checks(

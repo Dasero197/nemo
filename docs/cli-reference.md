@@ -101,7 +101,7 @@ Exemple : `nemo config defaults set notifications.events task_failed,input_requi
 
 | Groupe | Commandes | Rôle |
 |---|---|---|
-| Démarrage et configuration | `setup`, `init`, `doctor`, `deps`, `config`, `upgrade` | Créer le vault et vérifier l'environnement. `config` configure (ASR, audio, PDF, fournisseurs IA, defaults) ; `deps` télécharge (outils, modèles ASR, débruiteurs vocaux) ; `upgrade` met à jour le binaire Nemo. |
+| Démarrage et configuration | `onboarding`, `guide`, `setup`, `init`, `doctor`, `deps`, `config`, `upgrade` | Découvrir Nemo (`onboarding` enchaîne `guide`, `setup` et les téléchargements), créer le vault et vérifier l'environnement. `config` configure (ASR, audio, PDF, fournisseurs IA, defaults) ; `deps` télécharge (outils, modèles ASR, débruiteurs vocaux) ; `upgrade` met à jour le binaire Nemo. |
 | Organisation académique | `year`, `course`, `session`, `context`, `today` | Structurer années, cours et séances ; choisir le contexte courant. |
 | Sources | `ingest`, `doc`, `audio`, `transcribe`, `transcript`, `extract` | Importer ou enregistrer, préparer l'audio, transcrire et valider, extraire le texte des PDF. |
 | Étude assistée par IA et revue | `digest`, `review`, `runs`, `topics`, `questions`, `iter`, `quiz`, `stats`, `ai` | Générer le digest, le relire, organiser les notions, produire des questions, réviser, suivre les opérations IA. |
@@ -254,6 +254,8 @@ résolution sur la plateforme courante. Il reste en lecture seule.
 - `nemo deps tools install --needed` propose les entrées `Required` absentes et leurs
   prérequis conditionnels.
 - `nemo deps tools install --all` inclut aussi les entrées `Optional`.
+- `nemo deps tools install <outil>…` installe les outils nommés (par exemple
+  `tesseract typst`) et leurs prérequis, qu'ils soient requis ou optionnels.
 - `nemo deps tools remove <ressource>` retire un outil installé par Nemo, et
   `nemo deps tools remove --all` les retire tous (modèles ASR et débruiteurs restent).
 - `nemo deps tools upgrade [ressource…]` installe la version que le catalogue
@@ -301,7 +303,9 @@ Assistant académique local-first
 Usage: nemo [OPTIONS] <COMMAND>
 
 Commands:
-  setup       Configure Nemo pas à pas (vault, fuseau horaire et fournisseur IA facultatif)
+  onboarding  Accueil pas à pas : le guide, la configuration de chaque fonction, puis les téléchargements
+  guide       Guide court de Nemo : le vault, l'organisation, chaque fonction et les commandes du quotidien
+  setup       Configure Nemo pas à pas : vault, IA, transcription, audio, documents et premier cours
   init        Initialise un nouveau vault
   doctor      Diagnostique l'environnement et, s'il existe, le vault
   deps        Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux
@@ -341,22 +345,70 @@ Commands:
   discover    Découvre récursivement toutes les commandes, options et contraintes
 ```
 
+## `nemo onboarding`
+
+```text
+Accueil pas à pas : le guide, la configuration de chaque fonction, puis les téléchargements
+
+Usage: nemo onboarding [OPTIONS]
+
+Options:
+      --restart         Recommence l'accueil depuis le guide, même s'il a déjà été suivi ou interrompu
+```
+
+## `nemo guide`
+
+```text
+Guide court de Nemo : le vault, l'organisation, chaque fonction et les commandes du quotidien
+
+Usage: nemo guide [OPTIONS] [PAGE]
+
+Arguments:
+  [PAGE]  Page à afficher seule : bienvenue, vault, organisation, fonctions, quotidien ou aide
+```
+
 ## `nemo setup`
 
 ```text
-Configure Nemo pas à pas (vault, fuseau horaire et fournisseur IA facultatif)
+Configure Nemo pas à pas : vault, IA, transcription, audio, documents et premier cours
 
 Usage: nemo setup [OPTIONS]
 
 Options:
-      --timezone <TIMEZONE>        Fuseau horaire IANA du nouveau vault ; les vaults existants conservent le leur
-      --provider <PROVIDER>        Type de fournisseur IA à configurer (anthropic, gemini, openai, openai-compatible, ollama, llama-cpp)
-      --model <MODEL>              Identifiant exact du modèle à utiliser
-      --provider-id <PROVIDER_ID>  Identifiant local du profil ; défaut : `<provider>-main`
-      --base-url <BASE_URL>        URL racine personnalisée ; sinon l'URL recommandée du type choisi
-      --api-key-env <API_KEY_ENV>  Nom de la variable d'environnement contenant la clé API, jamais la clé elle-même
-      --default-provider           Fait du profil configuré le défaut de chacune de ses capacités
-      --skip-provider              Ignore l'étape facultative de configuration d'un fournisseur IA
+      --timezone <TIMEZONE>
+          Fuseau horaire IANA du nouveau vault ; les vaults existants conservent le leur
+
+      --provider <PROVIDER>
+          Type de fournisseur IA à configurer (anthropic, gemini, openai, openai-compatible, ollama, llama-cpp)
+
+      --model <MODEL>
+          Identifiant exact du modèle à utiliser
+
+      --provider-id <PROVIDER_ID>
+          Identifiant local du profil ; défaut : `<provider>-main`
+
+      --base-url <BASE_URL>
+          URL racine personnalisée ; sinon l'URL recommandée du type choisi
+
+      --api-key-env <API_KEY_ENV>
+          Nom de la variable d'environnement contenant la clé API, jamais la clé elle-même
+
+      --default-provider
+          Fait du profil configuré le défaut de chacune de ses capacités
+
+      --skip-provider
+          Ignore l'étape facultative de configuration d'un fournisseur IA
+
+      --section <SECTIONS>
+          Section à configurer, option répétable ; sans elle, toutes les sections. Hors terminal, seules vault et ai s'appliquent, avec les options ci-dessus
+
+          Possible values:
+          - vault:         Emplacement du vault et fuseau horaire
+          - ai:            Fournisseur IA : connexion, clé, modèles et profil par défaut
+          - transcription: Transcription : moteur, langue et modèle
+          - audio:         Préparation audio : débruitage vocal
+          - documents:     Documents : OCR des PDF scannés et création de PDF
+          - first-course:  Première année et premier cours
 ```
 
 ## `nemo init`
@@ -457,7 +509,10 @@ Usage: nemo deps tools list [OPTIONS]
 ```text
 Installe les outils manquants après affichage du plan
 
-Usage: nemo deps tools install [OPTIONS]
+Usage: nemo deps tools install [OPTIONS] [OUTIL]...
+
+Arguments:
+  [OUTIL]...  Outils à installer, avec leurs prérequis (identifiants de `nemo deps tools list --json`, par exemple typst ou tesseract)
 
 Options:
       --needed          Installe les outils requis par les fonctionnalités disponibles

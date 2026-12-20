@@ -14,7 +14,6 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use clap::Parser;
 use nemo_ai::{
     AiCapability, AiConfig, AiConfigStore, AiEngine, AiProfileAdjustment, AiProfileSelection,
     AiRouteOverrides, AiRouteRequest, AiStructuredRoute,
@@ -86,6 +85,7 @@ mod interactions;
 mod logging;
 mod moved;
 mod notifications;
+mod onboarding;
 pub(crate) mod output;
 mod shutdown;
 mod support;

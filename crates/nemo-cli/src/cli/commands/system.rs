@@ -28,6 +28,51 @@ pub(crate) struct SetupArgs {
     /// Ignore l'étape facultative de configuration d'un fournisseur IA.
     #[arg(long, conflicts_with_all = ["provider", "model", "provider_id", "base_url", "api_key_env", "default_provider"])]
     pub(crate) skip_provider: bool,
+    /// Section à configurer, option répétable ; sans elle, toutes les sections.
+    /// Hors terminal, seules vault et ai s'appliquent, avec les options ci-dessus.
+    #[arg(long = "section", value_enum, action = clap::ArgAction::Append)]
+    pub(crate) sections: Vec<SetupSectionArg>,
+}
+
+/// Section de `nemo setup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum SetupSectionArg {
+    /// Emplacement du vault et fuseau horaire.
+    Vault,
+    /// Fournisseur IA : connexion, clé, modèles et profil par défaut.
+    Ai,
+    /// Transcription : moteur, langue et modèle.
+    Transcription,
+    /// Préparation audio : débruitage vocal.
+    Audio,
+    /// Documents : OCR des PDF scannés et création de PDF.
+    Documents,
+    /// Première année et premier cours.
+    FirstCourse,
+}
+
+impl SetupSectionArg {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Vault,
+        Self::Ai,
+        Self::Transcription,
+        Self::Audio,
+        Self::Documents,
+        Self::FirstCourse,
+    ];
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct GuideArgs {
+    /// Page à afficher seule : bienvenue, vault, organisation, fonctions, quotidien ou aide.
+    pub(crate) page: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct OnboardingArgs {
+    /// Recommence l'accueil depuis le guide, même s'il a déjà été suivi ou interrompu.
+    #[arg(long)]
+    pub(crate) restart: bool,
 }
 
 #[derive(Debug, Args)]
@@ -96,8 +141,12 @@ pub(crate) enum DepsToolsCommand {
     List,
     /// Installe les outils manquants après affichage du plan.
     Install {
+        /// Outils à installer, avec leurs prérequis (identifiants de `nemo deps tools list --json`,
+        /// par exemple typst ou tesseract).
+        #[arg(value_name = "OUTIL", conflicts_with_all = ["needed", "all"])]
+        resources: Vec<String>,
         /// Installe les outils requis par les fonctionnalités disponibles.
-        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        #[arg(long, required_unless_present_any = ["all", "resources"], conflicts_with = "all")]
         needed: bool,
         /// Installe aussi les outils optionnels.
         #[arg(long)]

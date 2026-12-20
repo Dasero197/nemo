@@ -1549,3 +1549,72 @@ fn provider_refresh_fills_empty_values_keeps_manual_ones_and_removes_only_on_req
     );
     Ok(())
 }
+
+/// Lance Nemo sans terminal et rend sa sortie brute, succès ou échec.
+fn run_nemo_raw(config_home: &Path, args: &[&str]) -> Result<Output> {
+    Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(args)
+        .env("XDG_CONFIG_HOME", config_home)
+        .env("HOME", config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env("NEMO_NO_NOTIFY", "1")
+        .env("NEMO_NO_UPDATE_CHECK", "1")
+        .env_remove("RUST_LOG")
+        .env_remove("NEMO_LOG_DIR")
+        .output()
+        .context("lancement du binaire Nemo")
+}
+
+#[test]
+fn guide_lists_its_pages_and_reads_one_page_without_a_terminal() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+
+    let guide = run_nemo(&vault, &config_home, string_args(&["guide"]))?;
+    let pages = guide["pages"].as_array().context("pages du guide absentes")?;
+    let ids: Vec<&str> = pages.iter().filter_map(|page| page["id"].as_str()).collect();
+    assert_eq!(ids, ["bienvenue", "vault", "organisation", "fonctions", "quotidien", "aide"]);
+    assert!(pages.iter().all(|page| page["blocks"].as_array().is_some_and(|b| !b.is_empty())));
+
+    let one = run_nemo(&vault, &config_home, string_args(&["guide", "aide"]))?;
+    assert_eq!(one["pages"].as_array().map(Vec::len), Some(1), "{one}");
+
+    let page = run_nemo_human(&vault, &config_home, string_args(&["guide", "quotidien"]))?;
+    assert!(page.contains("Les commandes du quotidien"), "{page}");
+    assert!(page.contains("nemo today"), "{page}");
+    assert!(!page.contains("Le vault : ton dossier Nemo"), "une seule page demandée : {page}");
+
+    let unknown = run_nemo_raw(&config_home, &["guide", "inconnue"])?;
+    assert!(!unknown.status.success());
+    let error = String::from_utf8_lossy(&unknown.stderr);
+    assert!(error.contains("page de guide inconnue"), "{error}");
+    assert!(error.contains("quotidien"), "la liste des pages guide la correction : {error}");
+    assert!(!config_home.join("nemo").join("onboarding.toml").exists());
+    Ok(())
+}
+
+#[test]
+fn onboarding_and_guided_sections_refuse_to_run_without_a_terminal() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+
+    let onboarding = run_nemo_raw(&config_home, &["onboarding"])?;
+    assert!(!onboarding.status.success());
+    let error = String::from_utf8_lossy(&onboarding.stderr);
+    assert!(error.contains("nemo guide"), "l'erreur indique la voie sans terminal : {error}");
+
+    let section =
+        run_nemo_raw(&config_home, &["--no-interactive", "setup", "--section", "transcription"])?;
+    assert!(!section.status.success());
+    let error = String::from_utf8_lossy(&section.stderr);
+    assert!(error.contains("nemo config asr engine set"), "{error}");
+
+    // Sans terminal, une commande ordinaire ne propose pas l'accueil et n'écrit aucun état.
+    let ordinary = run_nemo_raw(&config_home, &["config", "asr", "show"])?;
+    assert!(ordinary.status.success(), "{}", String::from_utf8_lossy(&ordinary.stderr));
+    assert!(!config_home.join("nemo").join("onboarding.toml").exists());
+    Ok(())
+}

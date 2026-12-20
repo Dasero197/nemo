@@ -32,7 +32,11 @@ pub(crate) struct Cli {
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     // ─── Démarrage et configuration ───
-    /// Configure Nemo pas à pas (vault, fuseau horaire et fournisseur IA facultatif).
+    /// Accueil pas à pas : le guide, la configuration de chaque fonction, puis les téléchargements.
+    Onboarding(OnboardingArgs),
+    /// Guide court de Nemo : le vault, l'organisation, chaque fonction et les commandes du quotidien.
+    Guide(GuideArgs),
+    /// Configure Nemo pas à pas : vault, IA, transcription, audio, documents et premier cours.
     Setup(SetupArgs),
     /// Initialise un nouveau vault.
     Init(InitArgs),
