@@ -34,6 +34,11 @@
 - Les segments qui recopient le prompt du cours au lieu de transcrire l'audio
   (`prompt_echo`) sont retirés de la même façon. Seul le prompt que le modèle a
   réellement reçu est comparé.
+- Deux autres défauts de décodage sont retirés et signalés de la même façon :
+  un mot seul répété au moins six fois d'affilée dans un segment, et les
+  segments écrits pour l'essentiel hors de l'alphabet latin dans une
+  transcription en alphabet latin (`unexpected_script` : chinois ou cyrillique
+  au milieu d'un cours en français).
 - Les sets `legacy-threads-N` jamais modifiés suivent désormais le `standard`
   courant, threads conservés ; l'ancienne version est sauvegardée à côté.
 - Dépendances mises à jour (`keyring` 4, `rusqlite` 0.44, `rand` 0.10, `sha2`

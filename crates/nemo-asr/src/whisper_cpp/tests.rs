@@ -457,6 +457,73 @@ fn a_segment_looping_on_a_short_phrase_is_removed_and_reported()
 }
 
 #[test]
+fn a_segment_looping_on_a_single_word_is_removed_but_a_short_insistence_stays()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Sorties réelles d'un cours enregistré en salle, plus deux témoins.
+    let raw = serde_json::json!({"transcription": [
+        {"offsets": {"from": 0, "to": 2000}, "text": " SGBD, SGBD, SGBD, SGBD, SGBD, SGBD,"},
+        {"offsets": {"from": 2000, "to": 4000},
+         "text": " Gros chutes, sénat, Sénat, sénat, sénat, sénat, sénat, sénat,..."},
+        {"offsets": {"from": 4000, "to": 6000}, "text": " SGBD, SGBD, SGBD, c'est le système."},
+        {"offsets": {"from": 6000, "to": 8000}, "text": " La clé vaut 0 0 0 0 0 0 0 1."}
+    ]});
+    let output = parse_whisper_json(&serde_json::to_vec(&raw)?)?;
+    let texts = output.segments.iter().map(|segment| segment.text.as_str()).collect::<Vec<_>>();
+    assert_eq!(texts, ["SGBD, SGBD, SGBD, c'est le système.", "La clé vaut 0 0 0 0 0 0 0 1."]);
+    let loops = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "repeated_phrase_in_segment")
+        .map(|diagnostic| (diagnostic.source_segment_index, diagnostic.message.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(loops.len(), 2);
+    assert_eq!(loops[0].0, 1);
+    assert!(loops[0].1.contains("« sgbd » est répétée 6 fois"));
+    assert_eq!(loops[1].0, 2);
+    assert!(loops[1].1.contains("« sénat » est répétée 7 fois"));
+    Ok(())
+}
+
+#[test]
+fn segments_in_another_script_are_removed_only_from_a_latin_script_transcript()
+-> Result<(), Box<dyn std::error::Error>> {
+    let segments = serde_json::json!([
+        {"offsets": {"from": 0, "to": 2000},
+         "text": " Présent 的領域, 最多, 最多, 可下, 寨蘭的環境"},
+        {"offsets": {"from": 2000, "to": 4000}, "text": " B-tree,точно."},
+        {"offsets": {"from": 4000, "to": 7000},
+         "text": " La sélection σ et la projection π de l'algèbre relationnelle."},
+        {"offsets": {"from": 7000, "to": 10000},
+         "text": " Le mot привет signifie bonjour, retenez-le pour la suite du cours."}
+    ]);
+    let french = serde_json::json!({"result": {"language": "fr"}, "transcription": segments});
+    let output = parse_whisper_json(&serde_json::to_vec(&french)?)?;
+    let texts = output.segments.iter().map(|segment| segment.text.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+        texts,
+        [
+            "La sélection σ et la projection π de l'algèbre relationnelle.",
+            "Le mot привет signifie bonjour, retenez-le pour la suite du cours."
+        ]
+    );
+    let removed = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "unexpected_script")
+        .map(|diagnostic| diagnostic.source_segment_index)
+        .collect::<Vec<_>>();
+    assert_eq!(removed, [1, 2]);
+    assert!(crate::is_removed_decoding_artifact("unexpected_script"));
+
+    // Langue écrite dans un autre alphabet, ou langue inconnue : rien n'est retiré.
+    for result in [serde_json::json!({"language": "ru"}), serde_json::json!({})] {
+        let other = serde_json::json!({"result": result, "transcription": segments});
+        assert_eq!(parse_whisper_json(&serde_json::to_vec(&other)?)?.segments.len(), 4);
+    }
+    Ok(())
+}
+
+#[test]
 fn invokes_whisper_without_a_shell_and_persists_raw_json() -> Result<(), Box<dyn std::error::Error>>
 {
     let dir = tempfile::tempdir()?;

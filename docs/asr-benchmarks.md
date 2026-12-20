@@ -68,6 +68,46 @@ défauts visibles, pas un WER. Sur la voix lointaine du professeur, toutes les
 configurations restent peu fidèles ; le gain porte sur le temps et sur le texte
 inventé, pas sur l'intelligibilité.
 
+## Débruitage neuronal avant l'ASR (décembre 2026)
+
+Mêmes extraits, small et set `standard` actuel. Chaque débruiteur remplace la
+réduction de bruit `afftdn` du profil v2 ; la conversion en 16 kHz mono, le
+passe-bande et le limiteur restent. Candidats : RNNoise par le filtre FFmpeg
+`arnndn` (modèles `sh` et `bd` de `richardpl/arnndn-models`), GTCRN
+(`gtcrn_simple.onnx`) par sherpa-onnx 2.0.4, DeepFilterNet3 par `deep-filter`
+0.5.6. Les variantes douces réinjectent la moitié du signal d'origine ou
+limitent l'atténuation à 6 dB. Le temps total inclut le débruitage. L'écart au
+medium compare les mots de chaque transcription à celle du medium v2 : ce
+n'est pas un WER, le medium se trompe lui aussi.
+
+| Cours en salle (15 min) | Débruitage | Vitesse totale | Mots | Écart au medium |
+|---|---:|---:|---:|---:|
+| `afftdn`, profil `lecture-room` v2 (actuel) | inclus | 6,48x | 1 063 | 70 % |
+| RNNoise `sh` | 14 s | 3,07x | 646 | 83 % |
+| RNNoise `bd` | 13 s | 5,08x | 535 | 84 % |
+| GTCRN | 78 s | 3,06x | 819 | 91 % |
+| DeepFilterNet3 | 145 s | 2,42x | 901 | 132 % |
+| DeepFilterNet3, atténuation 18 dB | 171 s | 2,33x | 1 374 | 128 % |
+| RNNoise `sh`, moitié d'original | 14 s | 5,56x | 1 114 | 78 % |
+| GTCRN, moitié d'original | 79 s | 3,57x | 1 059 | 81 % |
+| DeepFilterNet3, atténuation 6 dB | 144 s | 2,78x | 1 058 | 80 % |
+
+- Les débruiteurs à pleine force produisent des défauts que la chaîne `afftdn`
+  ne produit pas sur ces extraits : passages en chinois et en cyrillique,
+  crédit de sous-titres Amara, boucles sur un mot du lexique (« SGBD, SGBD,
+  … »), et jusqu'à la moitié des mots perdus.
+- Les variantes douces évitent ces défauts, mais aucune ne se rapproche du
+  medium davantage que la chaîne actuelle, et toutes ralentissent la
+  transcription.
+- Sur les notes claires, l'écart au medium reste entre 14 et 24 % pour toutes
+  les variantes : le débruitage n'apporte rien et coûte jusqu'à 38 s.
+
+Aucun débruiteur neuronal n'entre dans Nemo. Whisper est entraîné sur de
+l'audio bruité ; les artefacts du débruitage le gênent davantage que le bruit
+de salle. Sur la voix lointaine du professeur, le levier mesuré reste la
+taille du modèle : medium transcrit des passages entiers que small et tous
+les débruiteurs perdent.
+
 ## Limites de qualité
 
 Le laboratoire initial a relevé des répétitions, mais n'a pas calculé de WER,

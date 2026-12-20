@@ -292,7 +292,8 @@ conservées dans l'historique `resolved_entries`. Nemo ne considère pas la
 sauvegarde de ce JSON comme une réconciliation.
 
 Un segment retiré du transcript comme défaut de décodage (`prompt_echo`,
-`repeated_segment_sequence`, `repeated_phrase_in_segment`) arrive avec
+`repeated_segment_sequence`, `repeated_phrase_in_segment`, `unexpected_script`)
+arrive avec
 `"decision": "discard"` déjà renseigné : la réconciliation confirme son retrait.
 Pour le réintégrer, remettre la décision à `null`, en corrigeant au besoin son
 texte.
