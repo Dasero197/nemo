@@ -285,6 +285,18 @@ impl AudioNormalizationOptions {
                         .to_owned(),
                 ));
             }
+            // DeepFilterNet3 n'a été vérifié que sur une piste mono : une sortie
+            // multicanal ne serait pas garantie.
+            if voice_enhancement.method() == VoiceEnhancementMethod::DeepFilter
+                && self.channels != 1
+            {
+                return Err(crate::CoreError::Conflict(format!(
+                    "le débruitage DeepFilterNet3 ne traite qu'une piste mono, et la normalisation \
+                     en demande {} (`audio.normalization.channels` des réglages installés) : \
+                     remets-la à 1 ou choisis le débruitage RNNoise",
+                    self.channels
+                )));
+            }
         }
         Ok(self)
     }
@@ -321,6 +333,11 @@ pub struct AudioNormalizationResult {
     pub codec_name: String,
     pub sample_rate_hz: u32,
     pub channels: u16,
+    /// Outil de débruitage vocal réellement exécuté, relevé sous le bail de la
+    /// ressource ; `None` sans débruitage vocal. L'appelant le compare à
+    /// celui vérifié avant le job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_enhancement_tool: Option<VoiceEnhancementTool>,
 }
 
 /// Versions effectivement interrogées des outils de la chaîne audio.
@@ -451,8 +468,19 @@ mod tests {
                 codec_name: "pcm_s16le".to_owned(),
                 sample_rate_hz: options.sample_rate_hz,
                 channels: options.channels,
+                voice_enhancement_tool: None,
             })
         }
+    }
+
+    #[test]
+    fn a_result_without_a_voice_tool_reads_and_writes_without_the_field()
+    -> Result<(), serde_json::Error> {
+        let json = r#"{"format_name":"wav","duration_ms":1,"size_bytes":2,"codec_name":"pcm_s16le","sample_rate_hz":16000,"channels":1}"#;
+        let result: AudioNormalizationResult = serde_json::from_str(json)?;
+        assert_eq!(result.voice_enhancement_tool, None);
+        assert!(!serde_json::to_string(&result)?.contains("voice_enhancement_tool"));
+        Ok(())
     }
 
     #[test]
@@ -589,6 +617,22 @@ mod tests {
             };
             assert!(both.validate().is_err());
         }
+    }
+
+    #[test]
+    fn deep_filter_requires_a_mono_normalization() {
+        let stereo = |enhancement| AudioNormalizationOptions {
+            channels: 2,
+            voice_enhancement: Some(enhancement),
+            ..AudioNormalizationOptions::default()
+        };
+        let error = stereo(VoiceEnhancement::DeepFilter(DeepFilterSettings::default()))
+            .validate()
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("mono") && error.contains("en demande 2"), "{error}");
+        assert!(stereo(VoiceEnhancement::Rnnoise(RnnoiseSettings::default())).validate().is_ok());
     }
 
     #[test]

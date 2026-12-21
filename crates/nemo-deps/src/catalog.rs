@@ -7,7 +7,7 @@ use crate::model::{
     Guidance, Importance, Layout, Locate, Probe, Release, ResourceId, ResourceSpec, Source,
     SourceBuild,
 };
-use crate::target::{Abi, Arch, Os, TargetSelector};
+use crate::target::{Abi, Arch, Os, Target, TargetSelector};
 
 const fn package(os: Os, manager: PackageManager, packages: &'static [&'static str]) -> Candidate {
     Candidate {
@@ -689,6 +689,38 @@ pub fn find(id: ResourceId) -> Option<&'static ResourceSpec> {
     RESOURCE_CATALOG.iter().find(|spec| spec.id == id)
 }
 
+/// Téléchargement épinglé d'une ressource pour une cible : la version et
+/// l'empreinte que Nemo installe, source unique de leur vérification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinnedDownload {
+    pub version: &'static str,
+    pub sha256: &'static str,
+    pub format: ArchiveFormat,
+    pub layout: Layout,
+}
+
+/// Premier téléchargement direct qui s'applique à `target`, s'il en existe un :
+/// les sources par paquet ou guidées ne sont jamais épinglées. Sélection
+/// partagée par l'installation et par la vérification de l'empreinte.
+#[must_use]
+pub(crate) fn direct_download(id: ResourceId, target: Target) -> Option<DirectDownload> {
+    find(id)?.candidates.iter().find_map(|candidate| match candidate.source {
+        Source::Download(download) if candidate.target.matches(target) => Some(download),
+        _ => None,
+    })
+}
+
+/// Téléchargement direct épinglé de `id` pour `target`, s'il en existe un.
+#[must_use]
+pub fn pinned_download(id: ResourceId, target: Target) -> Option<PinnedDownload> {
+    direct_download(id, target).map(|download| PinnedDownload {
+        version: download.version,
+        sha256: download.sha256,
+        format: download.format,
+        layout: download.layout,
+    })
+}
+
 /// Ressource dont la sonde contrôle cet exécutable.
 #[must_use]
 pub fn find_by_executable(executable: &str) -> Option<&'static ResourceSpec> {
@@ -791,6 +823,46 @@ mod tests {
     }
 
     #[test]
+    fn docs_dependencies_mentions_every_pinned_version() -> Result<(), Box<dyn std::error::Error>> {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/dependencies.md");
+        let doc = std::fs::read_to_string(&path)?;
+        let mut missing = Vec::new();
+        // La version doit figurer sur une ligne qui nomme la ressource : un numéro
+        // court (`0.5.6`, `1.8`) apparaît ailleurs et masquerait une ligne périmée.
+        let mut require = |id: ResourceId, needle: &str| {
+            let name = id.as_str().replace('_', "-");
+            let cited = doc.lines().any(|line| {
+                let line = line.to_lowercase();
+                line.contains(&name) && line.contains(&needle.to_lowercase())
+            });
+            if !cited {
+                missing.push(format!("{id:?} : `{needle}`"));
+            }
+        };
+        for spec in RESOURCE_CATALOG {
+            for candidate in spec.candidates {
+                match candidate.source {
+                    Source::Download(download) => require(spec.id, download.version),
+                    Source::Build(build) => {
+                        require(spec.id, build.version);
+                        require(spec.id, &build.commit[..8]);
+                    }
+                    Source::GithubRelease(GithubRelease { release: Release::Tag(tag), .. }) => {
+                        require(spec.id, tag)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "docs/dependencies.md doit citer les versions épinglées du catalogue : {missing:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn worker_follows_the_latest_release_on_each_published_target() -> Result<(), String> {
         let worker = find(ResourceId::FasterWhisperWorker).ok_or("worker absent du catalogue")?;
         let linux = Target::new(Os::Linux, Arch::X86_64, Abi::Gnu);
@@ -809,6 +881,46 @@ mod tests {
         // Le bundle Linux est construit pour glibc : musl n'a pas de candidat automatique.
         assert!(release_for(musl).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn pinned_download_matches_the_catalog_for_every_deep_filter_target() -> Result<(), String> {
+        let spec = find(ResourceId::DeepFilter).ok_or("deep-filter absent du catalogue")?;
+        for target in RELEASE_TARGETS {
+            let declared = spec
+                .candidates
+                .iter()
+                .find_map(|candidate| match candidate.source {
+                    Source::Download(download) if candidate.target.matches(*target) => {
+                        Some(download)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| format!("aucun téléchargement épinglé sur {target}"))?;
+            let pin = pinned_download(ResourceId::DeepFilter, *target)
+                .ok_or_else(|| format!("épingle absente sur {target}"))?;
+            assert_eq!((pin.version, pin.sha256), (declared.version, declared.sha256));
+            assert_eq!(Some(pin.version), spec.minimum_version);
+            assert_eq!(pin.format, ArchiveFormat::Raw);
+            assert!(
+                pin.sha256.len() == 64
+                    && pin
+                        .sha256
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_download_is_none_without_a_download_for_the_target() {
+        // Windows arm64 n'a pas de binaire deep-filter publié.
+        let unsupported = Target::new(Os::Windows, Arch::Aarch64, Abi::Msvc);
+        assert_eq!(pinned_download(ResourceId::DeepFilter, unsupported), None);
+        // Un paquet système n'est jamais une épingle.
+        let linux = Target::new(Os::Linux, Arch::X86_64, Abi::Gnu);
+        assert_eq!(pinned_download(ResourceId::Ffmpeg, linux), None);
     }
 
     #[test]

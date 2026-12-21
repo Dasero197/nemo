@@ -109,6 +109,13 @@
   `richardpl/arnndn-models` (révision et SHA-256 épinglés) s'installent avec
   `nemo deps voice-enhancement install rnnoise`. Un filtre ou un modèle
   manquant arrête la commande avant toute normalisation, sans repli silencieux.
+  `nemo deps voice-enhancement list`, `nemo config audio` et `nemo doctor`
+  sondent aussi FFmpeg : sans le filtre `arnndn`, RNNoise est « inutilisable »
+  (`unusable` en JSON) et l'installation guidée ne propose plus de modèles qui
+  ne suffiraient pas. Les modèles s'installent avec un `NOTICE.txt` qui donne
+  leur provenance (dépôt, commit, empreintes) et renvoie aux licences
+  d'origine ; `docs/dependencies.md` décrit leur origine et celle de
+  DeepFilterNet.
   La méthode, ses réglages et la version du modèle entrent dans les options du
   run : une normalisation n'est réutilisée qu'avec le même débruitage.
 - Débruitage vocal DeepFilterNet3 : `--voice-enhancement deep-filter`, ou
@@ -119,6 +126,46 @@
   officielle est téléchargée avec un SHA-256 épinglé par plateforme par
   `nemo deps voice-enhancement install deep-filter`. La version et l'empreinte
   de l'exécutable sont consignées dans la trace de la normalisation.
+  Le `deep-filter` installé par Nemo est vérifié à chaque usage contre
+  l'empreinte SHA-256 et la version épinglées : une copie remplacée ou
+  modifiée est signalée « altérée », refusée avant toute normalisation, et
+  `install deep-filter` la remplace. Un `deep-filter` fourni par le système ou
+  par `NEMO_DEEP_FILTER_BIN` reste accepté (version 0.5.6 ou plus récente),
+  mais il est présenté comme non épinglé et cette origine est consignée avec
+  son empreinte ; `install deep-filter` répond alors `system_provided` (code 0)
+  au lieu de `already_installed`, et `--managed` installe la copie épinglée de
+  Nemo. Les normalisations faites avec un `deep-filter` qui n'est pas la copie
+  de Nemo ne sont pas réutilisées par une exécution qui utilise la copie
+  épinglée, et inversement. L'installation de `deep-filter` se termine par un
+  test de fonctionnement : une seconde de silence à 48 kHz traverse l'exécutable
+  publié et la sortie est relue avec FFprobe. En cas d'échec (modèle intégré
+  illisible, instruction processeur absente), l'installation est annulée, la
+  version précédente reste en place et l'erreur cite la fin du stderr de
+  `deep-filter`. Sans FFmpeg utilisable, le test est ignoré et signalé par
+  `smoke_test` dans la sortie JSON.
+  DeepFilterNet3 ne traite qu'une piste mono : une normalisation multicanal
+  est refusée avant de commencer. Un `deep-filter` qui termine sans écrire son
+  fichier est signalé comme tel, avec la fin de son stderr. Pendant une
+  normalisation, `deep-filter` est verrouillé en lecture dans le magasin :
+  `install` et `remove` refusent alors de le modifier, et la normalisation
+  échoue si l'outil exécuté n'est pas celui vérifié avant le job.
+  Les fichiers de travail de la normalisation (WAV partiel, dossier de
+  DeepFilterNet3) vivent sous `.nemo/work/audio/`, dans un dossier verrouillé
+  par exécution : une exécution tuée en laisse un, que la normalisation
+  suivante retire, et `nemo doctor` signale les dossiers orphelins sans y
+  toucher. Ils n'apparaissent jamais dans une sauvegarde ni dans un export
+  `.nemo-pack`.
+  Avant de commencer, Nemo vérifie l'espace libre du volume de ce dossier
+  (environ 0,8 Go par heure d'audio mono) et refuse la commande s'il manque,
+  en disant combien et en proposant RNNoise. Le délai de l'étape de débruitage
+  suit la durée de l'enregistrement : le plus grand de
+  `audio.normalization_timeout_seconds` et de la durée multipliée par
+  `audio.deep_filter_timeout_realtime_factor`, plafonné à 24 h. Le facteur livré
+  (2) est une borne prudente, non mesurée : aucune vitesse de `deep-filter` n'a
+  été mesurée. La progression est répartie entre les trois étapes
+  (conversion 0-15 %, débruitage, fin de chaîne 85-99 %) et n'atteint 100 %
+  qu'une fois la sortie vérifiée ; les autres modes de normalisation suivent la
+  même règle.
 - `nemo deps voice-enhancement list|install|remove` : état, installation et
   retrait des ressources des débruiteurs vocaux.
 - `nemo config asr local set-model <modèle>` choisit le modèle par défaut des
@@ -136,7 +183,16 @@
   domaine : `tools list|install|upgrade|remove` (outils du catalogue),
   `asr-models list|show|download|verify|remove` (modèles des moteurs locaux)
   et `voice-enhancement list|install|remove` ; `deps list` donne la vue
-  d'ensemble des trois et `deps verify` revérifie tout le magasin.
+  d'ensemble des trois et `deps verify` revérifie hors ligne tout ce que Nemo a
+  installé, domaine par domaine : outils et modèles à partir de leurs reçus,
+  VAD et modèles RNNoise contre les empreintes figées dans Nemo, `deep-filter`
+  par son reçu et son épingle. Un modèle ASR jamais vérifié donne un
+  avertissement qui nomme `nemo deps asr-models verify <modèle>` (en ligne) ;
+  le code de sortie n'est non nul que si une ressource est altérée. Avec
+  `--json`, `resources` reste la liste des reçus et `domains` donne le détail
+  par domaine. Pour les débruiteurs, `install` installe ou ramène à la version
+  épinglée et `list` donne l'état vérifié : pas de `verify` ni d'`upgrade`
+  séparés.
   `nemo setup`, `nemo init` et `nemo upgrade` (le binaire Nemo) restent au
   premier niveau.
 - Commandes déplacées : `nemo deps install|remove|upgrade` devient
@@ -160,7 +216,11 @@
 - `nemo deps list --json` ajoute `asr_models` et `voice_enhancement` à côté de
   `target` et `resources`, inchangés.
 - `nemo deps asr-models list` affiche un tableau (modèle, statut, format) au
-  lieu de la liste brute des champs ; la sortie `--json` ne change pas.
+  lieu de la liste brute des champs ; `data` ne change pas, `title` et
+  `sections` suivent désormais l'affichage.
+- Le JSON de la CLI est une enveloppe : `data` est le contrat pour les scripts,
+  ses changements sont annoncés ici ; `title`, `badge` et `sections` sont de
+  la présentation et peuvent changer.
 - Set `standard` : Silero VAD actif sur les deux moteurs locaux (seuil 0,5,
   coupure après 1 s de silence, marge de 400 ms), replis de température
   `[0.0, 0.4, 0.8]` avec deux tirages (`best_of = 2`), `suppress_non_speech_tokens`
@@ -255,6 +315,11 @@
   pour la réduire : `nemo config providers set-context-limit <profil> --tokens
   32768`. Les profils `openai-compatible` qui visent l'API `/v1` d'Ollama ne sont
   pas concernés.
+- Les fichiers `.nemo-audio-*.partial.wav` que la 0.5.2 laisse dans
+  `derived/audio/run-*` après une normalisation interrompue sont retirés à la
+  prochaine normalisation lorsqu'ils ont plus de trois fois le délai de
+  normalisation plus une heure (7 h avec la valeur par défaut) ; ils étaient
+  jusqu'ici copiés dans les sauvegardes.
 
 ### Corrigé
 
@@ -550,6 +615,14 @@
 - Un segment réintégré depuis la quarantaine gardait l'espace de tête du JSON
   brut. Le texte proposé en correction est maintenant celui de l'objet brut
   sans ses espaces de bord, comme le texte de chaque segment transcrit.
+- `nemo config defaults show` affiche, quand aucun fournisseur n'est résolu, le
+  délai et la température qu'un nouveau profil reçoit réellement
+  (`ai.generation`), au lieu de ceux de l'ancien bloc `llm`.
+- Le fichier de valeurs par défaut est lu avec une borne de 1 Mio : un fichier
+  trop gros, irrégulier ou non UTF-8 est refusé avec un message qui nomme le
+  chemin et la limite.
+- Une sauvegarde ne copie plus les fichiers temporaires de normalisation audio
+  (`.nemo-audio-*.partial.wav`) laissés par une exécution interrompue.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

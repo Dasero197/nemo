@@ -310,3 +310,89 @@ fn shipped_audio_preferences_are_validated() {
         assert!(DefaultsFile::parse(&EMBEDDED_DEFAULTS.replace(valid, invalid)).is_err());
     }
 }
+
+#[test]
+fn load_from_path_accepts_the_repository_defaults() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/defaults.json");
+    let loaded = crate::load_from_path(&path).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(loaded.schema_version, CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn load_from_path_refuses_an_oversized_file() {
+    let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let path = directory.path().join("defaults.json");
+    let mut content = EMBEDDED_DEFAULTS.to_owned();
+    content.push_str(&" ".repeat(1024 * 1024 + 1));
+    std::fs::write(&path, content).unwrap_or_else(|error| panic!("{error}"));
+    let error =
+        crate::load_from_path(&path).err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(error.contains("dépasse la limite"), "{error}");
+    assert!(error.contains(&path.display().to_string()), "{error}");
+}
+
+#[test]
+fn load_from_path_refuses_a_directory() {
+    let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let error = crate::load_from_path(directory.path())
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("fichier régulier non symbolique"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn load_from_path_refuses_a_symlink() {
+    let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let target = directory.path().join("real.json");
+    std::fs::write(&target, EMBEDDED_DEFAULTS).unwrap_or_else(|error| panic!("{error}"));
+    let link = directory.path().join("defaults.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap_or_else(|error| panic!("{error}"));
+    let error =
+        crate::load_from_path(&link).err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(error.contains("fichier régulier non symbolique"), "{error}");
+}
+
+#[test]
+fn load_from_path_reports_a_missing_file_as_a_read_error() {
+    let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let error = crate::load_from_path(&directory.path().join("absent.json"))
+        .err()
+        .unwrap_or_else(|| panic!("erreur attendue"));
+    assert!(matches!(error, crate::DefaultsError::Read { .. }), "{error}");
+}
+
+#[test]
+fn load_from_path_refuses_a_non_utf8_file() {
+    let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let path = directory.path().join("defaults.json");
+    std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap_or_else(|error| panic!("{error}"));
+    let error = crate::load_from_path(&path).err().unwrap_or_else(|| panic!("erreur attendue"));
+    assert!(matches!(error, crate::DefaultsError::Invalid(_)), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("UTF-8"), "{message}");
+    assert!(message.contains(&path.display().to_string()), "{message}");
+}
+
+#[test]
+fn deep_filter_timeout_factor_is_bounded() {
+    for invalid in ["0", "101"] {
+        let source = EMBEDDED_DEFAULTS.replace(
+            "\"deep_filter_timeout_realtime_factor\": 2",
+            &format!("\"deep_filter_timeout_realtime_factor\": {invalid}"),
+        );
+        assert!(DefaultsFile::parse(&source).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn older_installed_defaults_receive_the_deep_filter_timeout_factor()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    let audio = value.get_mut("audio").and_then(serde_json::Value::as_object_mut).ok_or("audio")?;
+    audio.remove("deep_filter_timeout_realtime_factor");
+    let older = DefaultsFile::parse(&serde_json::to_string(&value)?)?;
+    assert_eq!(older.audio.deep_filter_timeout_realtime_factor, 2);
+    Ok(())
+}

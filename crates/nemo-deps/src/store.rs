@@ -28,6 +28,20 @@ use verify::manifest;
 pub use key::{ResourceKey, validate_version};
 pub use receipt::{Installed, Receipt, ReceiptFile, ReceiptSource, Removal, VerifyReport};
 
+/// Bail partagé sur une ressource : tant qu'il est tenu, `lock` (installation,
+/// retrait) échoue au lieu de modifier ce qu'un traitement en cours exécute.
+/// Plusieurs baux coexistent. Libéré à la destruction.
+#[derive(Debug)]
+pub struct ResourceLease {
+    file: File,
+}
+
+impl Drop for ResourceLease {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
 /// Verrou exclusif d'une ressource, libéré à la destruction.
 #[derive(Debug)]
 pub struct ResourceLock {
@@ -126,13 +140,7 @@ impl ResourceStore {
     /// Verrou exclusif ; échoue immédiatement si une autre opération le tient.
     pub fn lock(&self, key: &ResourceKey) -> Result<ResourceLock> {
         let directory = self.ensure_resource_directory(key)?;
-        let path = directory.join(LOCK_FILE);
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(|error| DepsError::io(format!("ouverture de {}", path.display()), &error))?;
+        let file = open_lock_file(&directory.join(LOCK_FILE))?;
         file.try_lock_exclusive().map_err(|_| {
             DepsError::new(
                 ErrorKind::Conflict,
@@ -140,6 +148,36 @@ impl ResourceStore {
             )
         })?;
         Ok(ResourceLock { key: key.clone(), directory, file })
+    }
+
+    /// Bail partagé pour exécuter la ressource sans qu'elle soit modifiée.
+    /// `None` quand rien n'est géré dans le magasin (le dossier est absent) :
+    /// il n'y a alors rien à protéger et rien n'est créé. Échoue
+    /// immédiatement si une installation ou un retrait tient le verrou : un
+    /// traitement ne doit pas attendre derrière un long téléchargement.
+    pub fn lease(&self, key: &ResourceKey) -> Result<Option<ResourceLease>> {
+        let directory = self.resource_directory(key);
+        match std::fs::symlink_metadata(&directory) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(DepsError::io(
+                    format!("inspection de {}", directory.display()),
+                    &error,
+                ));
+            }
+        }
+        let file = open_lock_file(&directory.join(LOCK_FILE))?;
+        file.try_lock_shared().map_err(|_| {
+            DepsError::new(
+                ErrorKind::Conflict,
+                format!(
+                    "{key} est en cours d'installation ou de retrait ; réessaie quand cette \
+                     opération est terminée"
+                ),
+            )
+        })?;
+        Ok(Some(ResourceLease { file }))
     }
 
     /// Dossier de préparation isolé, sur le même système de fichiers que la
@@ -540,6 +578,15 @@ fn write_json_synced(path: &Path, value: &impl Serialize) -> Result<()> {
         .map_err(|error| DepsError::io(format!("publication de {}", path.display()), &error))
 }
 
+fn open_lock_file(path: &Path) -> Result<File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|error| DepsError::io(format!("ouverture de {}", path.display()), &error))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,6 +604,66 @@ mod tests {
         std::fs::write(staging.path().join("bin/tool"), content)
             .map_err(|error| DepsError::io("tool", &error))?;
         Ok(staging)
+    }
+
+    fn published(store: &ResourceStore, key: &ResourceKey) -> TestResult {
+        let lock = store.lock(key)?;
+        store.publish(&lock, stage(store, &lock, b"v1")?, "v1", "t", source(), Some("bin/tool"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_lease_makes_lock_and_remove_fail_fast() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path().join("resources"));
+        let key = ResourceKey::new("typst")?;
+        published(&store, &key)?;
+        let lease = store.lease(&key)?.ok_or("bail attendu")?;
+        for error in [store.lock(&key).err(), store.remove(&key).err()] {
+            let error = error.ok_or("refus attendu")?;
+            assert_eq!(error.kind, ErrorKind::Conflict);
+            assert!(error.message.contains("modifie déjà typst"), "{}", error.message);
+        }
+        assert!(store.current(&key)?.is_some(), "la ressource reste en place");
+        drop(lease);
+        assert!(store.remove(&key)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn leases_are_shared() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path().join("resources"));
+        let key = ResourceKey::new("typst")?;
+        published(&store, &key)?;
+        let first = store.lease(&key)?;
+        let second = store.lease(&key)?;
+        assert!(first.is_some() && second.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_lease_on_an_absent_resource_is_none_and_creates_nothing() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path().join("resources"));
+        let key = ResourceKey::new("typst")?;
+        assert!(store.lease(&key)?.is_none());
+        assert!(!store.root().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_lease_fails_fast_while_an_install_holds_the_lock() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path().join("resources"));
+        let key = ResourceKey::new("typst")?;
+        let lock = store.lock(&key)?;
+        let error = store.lease(&key).err().ok_or("refus attendu")?;
+        assert_eq!(error.kind, ErrorKind::Conflict);
+        assert!(error.message.contains("en cours d'installation ou de retrait"));
+        drop(lock);
+        assert!(store.lease(&key)?.is_some());
+        Ok(())
     }
 
     #[test]

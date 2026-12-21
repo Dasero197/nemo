@@ -11,10 +11,14 @@ use nemo_deps::{
     transfer::HttpClient,
 };
 
+use super::deep_filter::{
+    DeepFilterOrigin, DeepFilterProgram, DeepFilterState, inspect_deep_filter_with, ready_or_error,
+};
 use super::{
-    PinnedModel, RNNOISE_INSTALL_COMMAND, RNNOISE_MODELS_REVISION, install_models_from,
-    rnnoise_models_directory, rnnoise_models_present, verify_model_in, verify_models_in,
-    verify_rnnoise_model,
+    PINNED_MODELS, PinnedModel, RNNOISE_INSTALL_COMMAND, RNNOISE_MODELS_REPOSITORY,
+    RNNOISE_MODELS_REVISION, VoiceEnhancementResourceState, inspect_models_in, install_models_from,
+    rnnoise_models_directory, rnnoise_models_present, rnnoise_notice, verify_model_in,
+    verify_models_in, verify_rnnoise_model,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -101,7 +105,11 @@ fn install_downloads_verifies_and_publishes_the_pinned_models() -> TestResult {
     assert_eq!(report.status, "downloaded");
     assert_eq!(report.directory, rnnoise_models_directory(root.path()));
     assert_eq!(verify_models_in(root.path(), &pins)?, report.directory);
-    assert!(report.directory.join("NOTICE.txt").is_file());
+    let notice = std::fs::read_to_string(report.directory.join("NOTICE.txt"))?;
+    for pin in &pins {
+        assert!(notice.contains(pin.model.file_name()));
+        assert!(notice.contains(pin.sha256));
+    }
     assert!(events.iter().any(|event| event.percent == Some(100)));
 
     // Déjà installés et intègres : seulement revérifiés, sans téléchargement.
@@ -145,4 +153,261 @@ fn the_model_directory_follows_the_resource_store_layout() {
         directory,
         Path::new("/data/resources/audio-models/rnnoise").join(RNNOISE_MODELS_REVISION)
     );
+}
+
+#[test]
+fn model_inspection_distinguishes_missing_installed_and_damaged() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (pins, files) = fake_models()?;
+
+    let missing = inspect_models_in(root.path(), &pins, None);
+    assert_eq!(missing.state, VoiceEnhancementResourceState::Missing);
+    assert!(missing.detail.contains(RNNOISE_INSTALL_COMMAND), "{}", missing.detail);
+
+    let (base, server) = serve(files, pins.len())?;
+    let http = HttpClient::allowing_loopback_http()?;
+    let mut no_progress = |_event: ExecutionProgress| {};
+    install_models_from(root.path(), &base, &http, &pins, &mut no_progress)?;
+    let _ = server.join();
+    let installed = inspect_models_in(root.path(), &pins, None);
+    assert_eq!(installed.state, VoiceEnhancementResourceState::Installed);
+    assert_eq!(installed.directory, rnnoise_models_directory(root.path()));
+
+    // Seul le modèle demandé est vérifié : un autre altéré ne bloque pas.
+    std::fs::write(installed.directory.join(RnnoiseModel::Sh.file_name()), b"modele SH")?;
+    let one = inspect_models_in(root.path(), &pins, Some(RnnoiseModel::Std));
+    assert_eq!(one.state, VoiceEnhancementResourceState::Installed);
+    let all = inspect_models_in(root.path(), &pins, None);
+    assert_eq!(all.state, VoiceEnhancementResourceState::Damaged);
+    assert!(all.detail.contains(RNNOISE_INSTALL_COMMAND), "{}", all.detail);
+    Ok(())
+}
+
+#[test]
+fn resource_states_keep_their_json_names() -> TestResult {
+    for (state, name) in [
+        (VoiceEnhancementResourceState::Installed, "installed"),
+        (VoiceEnhancementResourceState::Missing, "missing"),
+        (VoiceEnhancementResourceState::Damaged, "damaged"),
+        (VoiceEnhancementResourceState::Unusable, "unusable"),
+    ] {
+        assert_eq!(serde_json::to_value(state)?, name);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+mod deep_filter {
+    use std::{ffi::OsString, os::unix::fs::PermissionsExt, path::Path};
+
+    use nemo_deps::{
+        Abi, Arch, Environment, Os, ResourceId, ResourceStore, SystemRunner, Target, resource_key,
+        store::ReceiptSource,
+    };
+
+    use super::*;
+
+    fn linux() -> Environment {
+        Environment::bare(Target::new(Os::Linux, Arch::X86_64, Abi::Gnu))
+    }
+
+    fn script(path: &Path, version: &str) -> TestResult {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, format!("#!/bin/sh\necho '{version}'\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    /// Publie dans le magasin un `deep-filter` qui n'est pas l'asset épinglé.
+    fn publish_managed(root: &Path, version: &str) -> TestResult {
+        let store = ResourceStore::new(root);
+        let lock = store.lock(&resource_key(ResourceId::DeepFilter))?;
+        let staging = store.staging(&lock)?;
+        script(&staging.path().join("bin/deep-filter"), "deep_filter 0.5.6")?;
+        let source =
+            ReceiptSource { kind: "download".to_owned(), location: "x".to_owned(), digest: None };
+        store.publish(&lock, staging, version, "linux", source, Some("bin/deep-filter"))?;
+        Ok(())
+    }
+
+    fn inspect(env: &Environment, program: Option<&Path>, root: &Path) -> DeepFilterState {
+        inspect_deep_filter_with(env, &SystemRunner::default(), program, root)
+            .unwrap_or_else(|error| DeepFilterState::Unusable(error.to_string()))
+    }
+
+    #[test]
+    fn a_tampered_managed_deep_filter_is_damaged_and_refused() -> TestResult {
+        let root = tempfile::tempdir()?;
+        // Il répond `deep_filter 0.5.6`, mais ses octets ne sont pas ceux de l'asset épinglé.
+        publish_managed(root.path(), "0.5.6")?;
+        let state = inspect(&linux(), None, root.path());
+        let DeepFilterState::Damaged(reason) = &state else {
+            return Err(format!("état altéré attendu : {state:?}").into());
+        };
+        assert!(reason.contains("empreinte différente"), "{reason}");
+        let error = ready_or_error(state).err().ok_or("une copie altérée doit être refusée")?;
+        let message = error.to_string();
+        assert!(message.contains("altéré"), "{message}");
+        assert!(message.contains(super::super::DEEP_FILTER_INSTALL_COMMAND), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_managed_deep_filter_with_another_version_is_damaged() -> TestResult {
+        let root = tempfile::tempdir()?;
+        publish_managed(root.path(), "0.5.7")?;
+        let state = inspect(&linux(), None, root.path());
+        assert!(
+            matches!(&state, DeepFilterState::Damaged(reason) if reason.contains("0.5.7")),
+            "{state:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_override_deep_filter_is_accepted_unpinned_and_recorded() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let program = root.path().join("choisi/deep-filter");
+        script(&program, "deep_filter 0.5.6")?;
+        let mut env = linux();
+        env.vars.insert("NEMO_DEEP_FILTER_BIN".to_owned(), OsString::from(&program));
+        let DeepFilterState::Ready(found) = inspect(&env, None, root.path()) else {
+            return Err("un exécutable imposé doit être accepté".into());
+        };
+        assert_eq!(found.origin, DeepFilterOrigin::Override);
+        assert!(!found.origin.is_pinned());
+        let provenance = found.provenance();
+        assert!(provenance.contains("non épinglé"), "{provenance}");
+        assert!(provenance.contains(&format!("sha256:{}", found.sha256)), "{provenance}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_path_deep_filter_is_system_provided_and_an_old_one_is_unusable() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let bin = root.path().join("bin");
+        script(&bin.join("deep-filter"), "deep_filter 0.5.6")?;
+        let mut env = linux();
+        env.path_dirs = vec![bin.clone()];
+        let DeepFilterState::Ready(found) = inspect(&env, None, &root.path().join("store")) else {
+            return Err("un exécutable du PATH doit être accepté".into());
+        };
+        assert_eq!(found.origin, DeepFilterOrigin::System);
+        assert!(found.provenance().contains("fourni par le système"));
+
+        script(&bin.join("deep-filter"), "deep_filter 0.5.5")?;
+        let state = inspect(&env, None, &root.path().join("store"));
+        assert!(matches!(state, DeepFilterState::Unusable(reason) if reason.contains("0.5.6")));
+        Ok(())
+    }
+
+    #[test]
+    fn an_explicit_program_is_recorded_as_such() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let program = root.path().join("deep-filter");
+        script(&program, "deep_filter 0.5.6")?;
+        let DeepFilterState::Ready(found) = inspect(&linux(), Some(&program), root.path()) else {
+            return Err("un chemin imposé doit être accepté".into());
+        };
+        assert_eq!(found.origin, DeepFilterOrigin::Explicit);
+        assert!(found.provenance().ends_with("(non épinglé : chemin imposé)"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_managed_deep_filter_keeps_the_plain_provenance() {
+        let program = DeepFilterProgram {
+            program: "deep-filter".into(),
+            version: "deep_filter 0.5.6".to_owned(),
+            sha256: "ab".repeat(32),
+            origin: DeepFilterOrigin::Managed,
+        };
+        assert_eq!(program.provenance(), format!("deep_filter 0.5.6 sha256:{}", "ab".repeat(32)));
+        let unpinned = DeepFilterProgram { origin: DeepFilterOrigin::System, ..program };
+        assert_eq!(
+            unpinned.provenance(),
+            format!(
+                "deep_filter 0.5.6 sha256:{} (non épinglé : fourni par le système)",
+                "ab".repeat(32)
+            )
+        );
+    }
+
+    #[test]
+    fn the_deep_filter_lease_guards_the_managed_copy_only() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let store = nemo_deps::ResourceStore::new(root.path().to_path_buf());
+        let key = nemo_deps::resource_key(nemo_deps::ResourceId::DeepFilter);
+        let _lock = store.lock(&key)?;
+        let refused = crate::voice_enhancement::lease_deep_filter(None, root.path()).err();
+        assert!(matches!(refused, Some(nemo_core::CoreError::Conflict(_))), "{refused:?}");
+        let imposed = crate::voice_enhancement::lease_deep_filter(
+            Some(Path::new("deep-filter")),
+            root.path(),
+        )?;
+        assert!(imposed.is_none());
+        Ok(())
+    }
+}
+
+fn is_lower_hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[test]
+fn rnnoise_pins_have_a_valid_shape() {
+    assert!(is_lower_hex(RNNOISE_MODELS_REVISION, 40), "la révision doit être un commit complet");
+    let mut parts = RNNOISE_MODELS_REPOSITORY.split('/');
+    let (owner, repository, rest) = (parts.next(), parts.next(), parts.next());
+    assert!(owner.is_some_and(|name| !name.is_empty()));
+    assert!(repository.is_some_and(|name| !name.is_empty()));
+    assert!(rest.is_none(), "le dépôt s'écrit `propriétaire/dépôt`");
+    let mut digests = std::collections::BTreeSet::new();
+    for pin in &PINNED_MODELS {
+        assert!(pin.size > 0, "{} : taille nulle", pin.model.file_name());
+        assert!(is_lower_hex(pin.sha256, 64), "{} : SHA-256 mal formé", pin.model.file_name());
+        digests.insert(pin.sha256);
+    }
+    assert_eq!(digests.len(), PINNED_MODELS.len(), "deux modèles partagent un SHA-256");
+}
+
+#[test]
+fn every_rnnoise_model_is_pinned_exactly_once() {
+    assert_eq!(PINNED_MODELS.len(), RnnoiseModel::ALL.len());
+    for model in RnnoiseModel::ALL {
+        let count = PINNED_MODELS.iter().filter(|pin| pin.model == model).count();
+        assert_eq!(count, 1, "{} doit être épinglé une fois", model.file_name());
+    }
+}
+
+#[test]
+fn the_notice_is_provenance_only_and_matches_the_pins() {
+    let notice = rnnoise_notice(&PINNED_MODELS);
+    assert!(notice.contains(RNNOISE_MODELS_REPOSITORY));
+    assert!(notice.contains(RNNOISE_MODELS_REVISION));
+    for pin in &PINNED_MODELS {
+        let line = format!("{}  {} octets  {}", pin.model.file_name(), pin.size, pin.sha256);
+        assert!(notice.contains(&line), "ligne absente : {line}");
+    }
+    assert!(notice.contains("https://github.com/xiph/rnnoise"));
+    assert!(notice.contains("https://github.com/GregorR/rnnoise-models"));
+    for claim in ["BSD", "Copyright", "droit d'auteur", "MIT"] {
+        assert!(!notice.contains(claim), "la notice ne doit pas énoncer de licence : {claim}");
+    }
+}
+
+#[test]
+fn docs_dependencies_describes_the_rnnoise_pins() -> TestResult {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/dependencies.md");
+    let doc = std::fs::read_to_string(&path)?;
+    assert!(doc.contains(RNNOISE_MODELS_REVISION), "docs/dependencies.md : révision RNNoise");
+    assert!(doc.contains(RNNOISE_MODELS_REPOSITORY), "docs/dependencies.md : dépôt RNNoise");
+    for model in RnnoiseModel::ALL {
+        assert!(doc.contains(model.file_name()), "docs/dependencies.md : {}", model.file_name());
+    }
+    assert!(doc.contains("## Modèles RNNoise"), "docs/dependencies.md : section RNNoise");
+    assert!(doc.contains("### DeepFilterNet"), "docs/dependencies.md : section DeepFilterNet");
+    Ok(())
 }

@@ -115,7 +115,7 @@ pub(crate) struct DepsArgs {
 pub(crate) enum DepsCommand {
     /// Vue d'ensemble : outils, modèles ASR et débruiteurs vocaux, avec leur état.
     List,
-    /// Vérifie l'intégrité de tout ce que Nemo a installé dans son magasin.
+    /// Vérifie hors ligne l'intégrité de ce que Nemo a installé : outils, modèles, débruiteurs.
     Verify,
     /// Outils externes : FFmpeg, moteurs ASR, Typst, Tesseract, Node…
     Tools {
@@ -191,6 +191,9 @@ pub(crate) enum DepsVoiceEnhancementCommand {
         /// Débruiteur : rnnoise ou deep-filter
         #[arg(value_enum)]
         method: super::VoiceEnhancementArg,
+        /// Installe la copie épinglée de Nemo même si un deep-filter du système est déjà présent (deep-filter seulement)
+        #[arg(long)]
+        managed: bool,
     },
     /// Supprime les ressources d'un débruiteur installées par Nemo.
     Remove {

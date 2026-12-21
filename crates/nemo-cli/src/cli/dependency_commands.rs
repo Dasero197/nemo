@@ -30,6 +30,7 @@ mod observer;
 mod remove;
 mod upgrade;
 mod verify;
+mod verify_domains;
 mod view;
 mod voice_enhancement;
 
@@ -172,10 +173,31 @@ fn managed_resources(context: &ResourceContext) -> Vec<ResourceId> {
         .collect()
 }
 
+/// Résultat d'une suppression que l'utilisateur a refusée : une phrase pour
+/// l'humain, `{"status": "cancelled"}` pour les scripts.
+fn removal_cancelled(title: &str) -> Result<nemo_core::PresentationModel> {
+    let mut model = presentation_from_data(title, &serde_json::json!({ "status": "cancelled" }))?;
+    model.add_paragraph("Suppression annulée.");
+    Ok(model)
+}
+
 /// Demande l'accord de l'utilisateur, ou exige `--yes` hors session interactive.
 fn confirm(question: &str, refusal: &str, json: bool, no_interactive: bool) -> Result<bool> {
     if !super::interactions::can_ask(json, no_interactive) {
         bail!("confirmation requise : relance avec --yes pour {refusal}");
     }
     super::interactions::prompt_yes_no(question)
+}
+
+#[cfg(test)]
+mod cancelled_removal_tests {
+    use super::*;
+
+    #[test]
+    fn a_declined_removal_goes_through_the_presentation_model() -> Result<()> {
+        let rendered = serde_json::to_value(removal_cancelled("Suppression des ressources")?)?;
+        assert_eq!(rendered["data"]["status"], "cancelled");
+        assert!(rendered.to_string().contains("Suppression annulée."), "{rendered}");
+        Ok(())
+    }
 }

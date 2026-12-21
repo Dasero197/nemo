@@ -26,14 +26,17 @@ pub mod store;
 pub mod target;
 pub mod transfer;
 
-pub use catalog::{RESOURCE_CATALOG, find, find_by_executable};
+pub use catalog::{PinnedDownload, RESOURCE_CATALOG, find, find_by_executable, pinned_download};
 pub use detect::{
-    Environment, HealthCheck, Inspector, Located, Origin, ResourceState, resource_key,
+    Environment, HealthCheck, Inspector, Located, ManagedVerification, Origin, ResourceState,
+    resource_key,
 };
 pub use error::{Cancellation, DepsError, ErrorKind, NeverCancelled, Result, RetryPolicy};
 pub use managers::PackageManager;
 pub use model::{Feature, Importance, ResourceId, ResourceSpec, Source};
 pub use plan::{CandidateReport, CandidateStatus, Decision, InstallPlan, PlanNode, Root, plan};
 pub use process::{CommandRunner, CommandSpec, ProbeOutput, SystemRunner};
-pub use store::{Installed, Receipt, Removal, ResourceKey, ResourceStore, VerifyReport};
+pub use store::{
+    Installed, Receipt, Removal, ResourceKey, ResourceLease, ResourceStore, VerifyReport,
+};
 pub use target::{Abi, Arch, Os, Target, TargetSelector};

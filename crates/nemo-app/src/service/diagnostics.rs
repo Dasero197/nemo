@@ -33,6 +33,19 @@ impl NemoApp {
                 detail: format!("espace disponible non vérifié : {error}"),
             }),
         }
+        let orphans = self.vault.audio_scratch_inventory(super::audio::legacy_scratch_min_age());
+        if orphans.removed == 0 {
+            checks.push(ok_check("audio_scratch", "aucun dossier de travail audio orphelin"));
+        } else {
+            checks.push(DoctorCheck {
+                name: "audio_scratch".to_owned(),
+                status: CheckStatus::Warning,
+                detail: format!(
+                    "{} dossier(s) de travail audio orphelin(s) ({} octets) ; ils sont retirés à la prochaine normalisation (`nemo audio normalize`)",
+                    orphans.removed, orphans.bytes
+                ),
+            });
+        }
         match self.store.integrity_check() {
             Ok(value) if value.eq_ignore_ascii_case("ok") => {
                 checks.push(ok_check("sqlite_integrity", "PRAGMA integrity_check: ok"))

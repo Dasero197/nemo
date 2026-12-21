@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::catalog::{RESOURCE_CATALOG, find};
+use crate::catalog::{PinnedDownload, RESOURCE_CATALOG, find, pinned_download};
 use crate::managers::PackageManager;
-use crate::model::{Probe, ResourceId, ResourceSpec, check_minimum_version};
+use crate::model::{ArchiveFormat, Probe, ResourceId, ResourceSpec, check_minimum_version};
 use crate::process::{CommandRunner, CommandSpec};
 use crate::store::{ResourceKey, ResourceStore};
 use crate::target::{Os, Target, UnsupportedTarget};
@@ -73,6 +73,24 @@ impl ResourceState {
 /// connaît le contrat (par exemple le protocole du worker ASR). Il renvoie
 /// un détail lisible, ou la raison de l'échec.
 pub type HealthCheck = fn(&Path) -> Result<String, String>;
+
+/// Verdict de la vérification d'une installation gérée par Nemo contre son
+/// reçu et contre l'épingle du catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "verdict")]
+pub enum ManagedVerification {
+    /// Nemo n'a rien installé pour cette ressource (aucun magasin, aucun reçu).
+    NotManaged,
+    /// Fichiers intègres, version et empreinte conformes à l'épingle.
+    Verified {
+        version: String,
+        /// Empreinte SHA-256 de l'exécutable principal, relevée dans le reçu
+        /// après recalcul de chaque fichier.
+        sha256: Option<String>,
+    },
+    /// Reçu illisible, fichier modifié, ou copie qui n'est pas celle épinglée.
+    Mismatch { reasons: Vec<String> },
+}
 
 /// Exécutable localisé.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,6 +354,78 @@ impl<'a> Inspector<'a> {
         }
     }
 
+    /// Vérifie, hors ligne et en lecture seule, la copie installée par Nemo :
+    /// chaque fichier du reçu est recalculé, puis la version et l'empreinte de
+    /// l'exécutable sont comparées à l'épingle du catalogue pour cette cible.
+    /// Une copie qui répond à `--version` mais dont les octets ont changé est
+    /// refusée.
+    #[must_use]
+    pub fn verify_managed(&self, id: ResourceId) -> ManagedVerification {
+        self.verify_managed_against(id, pinned_download(id, self.env.target))
+    }
+
+    /// Comme [`Inspector::verify_managed`], mais contre une épingle donnée :
+    /// permet de contrôler la logique de comparaison sans dépendre des octets
+    /// réels de l'asset du catalogue.
+    #[must_use]
+    pub fn verify_managed_against(
+        &self,
+        id: ResourceId,
+        pin: Option<PinnedDownload>,
+    ) -> ManagedVerification {
+        let Some(store) = self.store else {
+            return ManagedVerification::NotManaged;
+        };
+        let key = resource_key(id);
+        let installed = match store.current(&key) {
+            Ok(Some(installed)) => installed,
+            Ok(None) => return ManagedVerification::NotManaged,
+            Err(error) => return mismatch(format!("reçu illisible : {error}")),
+        };
+        match store.verify(&key) {
+            Ok(Some(report)) if report.problems.is_empty() => {}
+            Ok(Some(report)) => return ManagedVerification::Mismatch { reasons: report.problems },
+            Ok(None) => return ManagedVerification::NotManaged,
+            Err(error) => return mismatch(format!("vérification impossible : {error}")),
+        }
+        let entry_sha256 = installed.receipt.entry_point.as_deref().and_then(|entry| {
+            installed
+                .receipt
+                .files
+                .iter()
+                .find(|file| file.path == entry)
+                .map(|file| file.sha256.clone())
+        });
+        let mut reasons = Vec::new();
+        if let Some(pin) = pin {
+            if installed.version != pin.version {
+                reasons.push(format!(
+                    "version {} au lieu de la version épinglée {}",
+                    installed.version, pin.version
+                ));
+            }
+            // Un fichier brut est installé tel quel : l'empreinte de l'exécutable
+            // est celle de l'asset épinglé. Une archive n'a pas d'empreinte propre
+            // à son contenu, seule la version est comparée.
+            if pin.format == ArchiveFormat::Raw
+                && !entry_sha256
+                    .as_deref()
+                    .is_some_and(|actual| actual.eq_ignore_ascii_case(pin.sha256))
+            {
+                reasons.push("empreinte différente de celle épinglée".to_owned());
+            }
+        } else if let Some(minimum) = find(id).and_then(|spec| spec.minimum_version)
+            && let Err(reason) = check_minimum_version(&installed.version, minimum)
+        {
+            reasons.push(reason);
+        }
+        if reasons.is_empty() {
+            ManagedVerification::Verified { version: installed.version, sha256: entry_sha256 }
+        } else {
+            ManagedVerification::Mismatch { reasons }
+        }
+    }
+
     fn probe_ok(&self, program: impl Into<OsString>, args: &[&str]) -> bool {
         self.runner
             .probe(&CommandSpec::new(program).args(args.iter().copied()))
@@ -362,6 +452,10 @@ impl<'a> Inspector<'a> {
             ResourceState::Missing
         }
     }
+}
+
+fn mismatch(reason: String) -> ManagedVerification {
+    ManagedVerification::Mismatch { reasons: vec![reason] }
 }
 
 fn regular_file(path: &Path) -> bool {
@@ -528,6 +622,137 @@ mod tests {
             inspector.inspect(ResourceId::FasterWhisperWorker),
             ResourceState::Unhealthy { .. }
         ));
+        Ok(())
+    }
+
+    /// Publie un exécutable brut `bin/deep-filter` dans le magasin.
+    fn publish_raw(store: &ResourceStore, version: &str, bytes: &[u8]) -> TestResult {
+        let lock = store.lock(&resource_key(ResourceId::DeepFilter))?;
+        let staging = store.staging(&lock)?;
+        std::fs::create_dir(staging.path().join("bin"))?;
+        std::fs::write(staging.path().join("bin/deep-filter"), bytes)?;
+        let source =
+            ReceiptSource { kind: "download".to_owned(), location: "x".to_owned(), digest: None };
+        store.publish(&lock, staging, version, "linux", source, Some("bin/deep-filter"))?;
+        Ok(())
+    }
+
+    fn sha256_of(bytes: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
+        let mut hasher =
+            crate::integrity::Hasher::new(crate::integrity::DigestAlgorithm::Sha256, None)?;
+        hasher.update(bytes);
+        Ok(hasher.finish())
+    }
+
+    fn raw_pin(version: &'static str, sha256: &str) -> PinnedDownload {
+        PinnedDownload {
+            version,
+            sha256: Box::leak(sha256.to_owned().into_boxed_str()),
+            format: crate::model::ArchiveFormat::Raw,
+            layout: crate::model::Layout::Executable { path: "", file_name: "deep-filter" },
+        }
+    }
+
+    #[test]
+    fn verify_managed_accepts_the_pinned_asset() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        publish_raw(&store, "0.5.6", b"asset epingle")?;
+        let env = linux("ID=fedora\n");
+        let runner = ScriptedRunner::new();
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let pin = raw_pin("0.5.6", &sha256_of(b"asset epingle")?.to_uppercase());
+        assert_eq!(
+            inspector.verify_managed_against(ResourceId::DeepFilter, Some(pin)),
+            ManagedVerification::Verified {
+                version: "0.5.6".to_owned(),
+                sha256: Some(sha256_of(b"asset epingle")?),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verify_managed_rejects_a_replaced_binary_with_the_same_version() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        publish_raw(&store, "0.5.6", b"asset epingle")?;
+        let installed =
+            store.current(&resource_key(ResourceId::DeepFilter))?.ok_or("non publié")?;
+        let entry = installed.entry_point.ok_or("point d'entrée absent")?;
+        // Même taille, autres octets : seul le recalcul de l'empreinte le voit.
+        std::fs::write(entry, b"asset trompeur")?;
+        let env = linux("ID=fedora\n");
+        let runner = ScriptedRunner::new();
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let pin = raw_pin("0.5.6", &sha256_of(b"asset epingle")?);
+        let verdict = inspector.verify_managed_against(ResourceId::DeepFilter, Some(pin));
+        assert!(
+            matches!(&verdict, ManagedVerification::Mismatch { reasons }
+                if reasons.iter().any(|reason| reason.contains("modifié"))),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verify_managed_rejects_a_receipt_whose_digest_is_not_the_pin() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        // Reçu et fichier cohérents entre eux, mais ce n'est pas l'asset épinglé.
+        publish_raw(&store, "0.5.6", b"autre contenu")?;
+        let env = linux("ID=fedora\n");
+        let runner = ScriptedRunner::new();
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let pin = raw_pin("0.5.6", &sha256_of(b"asset epingle")?);
+        let verdict = inspector.verify_managed_against(ResourceId::DeepFilter, Some(pin));
+        assert!(
+            matches!(&verdict, ManagedVerification::Mismatch { reasons }
+                if reasons.iter().any(|reason| reason.contains("empreinte différente"))),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verify_managed_rejects_a_different_version() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        publish_raw(&store, "0.5.5", b"asset epingle")?;
+        let env = linux("ID=fedora\n");
+        let runner = ScriptedRunner::new();
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let pin = raw_pin("0.5.6", &sha256_of(b"asset epingle")?);
+        let verdict = inspector.verify_managed_against(ResourceId::DeepFilter, Some(pin));
+        assert!(
+            matches!(&verdict, ManagedVerification::Mismatch { reasons }
+                if reasons.iter().any(|reason| reason.contains("0.5.5") && reason.contains("0.5.6"))),
+            "{verdict:?}"
+        );
+        // Sans épingle pour la cible, la version minimale du catalogue s'applique.
+        let verdict = inspector.verify_managed_against(ResourceId::DeepFilter, None);
+        assert!(
+            matches!(&verdict, ManagedVerification::Mismatch { reasons }
+                if reasons.iter().any(|reason| reason.contains("trop ancienne"))),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verify_managed_reports_not_managed_without_a_store_or_receipt() -> TestResult {
+        let env = linux("ID=fedora\n");
+        let runner = ScriptedRunner::new();
+        assert_eq!(
+            Inspector::new(&env, &runner, None).verify_managed(ResourceId::DeepFilter),
+            ManagedVerification::NotManaged
+        );
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        assert_eq!(
+            Inspector::new(&env, &runner, Some(&store)).verify_managed(ResourceId::DeepFilter),
+            ManagedVerification::NotManaged
+        );
         Ok(())
     }
 

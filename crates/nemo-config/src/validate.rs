@@ -49,6 +49,7 @@ impl DefaultsFile {
             || !valid_program_name(&self.audio.ffprobe_program)
             || !(1..=300).contains(&self.audio.probe_timeout_seconds)
             || !(1..=86_400).contains(&self.audio.normalization_timeout_seconds)
+            || !(1..=100).contains(&self.audio.deep_filter_timeout_realtime_factor)
             || !(8_000..=192_000).contains(&self.audio.normalization.sample_rate_hz)
             || !(1..=8).contains(&self.audio.normalization.channels)
         {

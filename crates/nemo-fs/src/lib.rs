@@ -6,6 +6,9 @@
 //! - [`read_bounded`] lit un fichier régulier sans dépasser une taille donnée.
 //! - [`lock`] pose un verrou consultatif sur un fichier dédié ; le système le
 //!   libère si le processus meurt.
+//! - [`scratch`] range le travail d'une exécution dans un dossier verrouillé et
+//!   retire ceux dont le propriétaire est mort.
+//! - [`available_space`] mesure l'espace libre du volume qui contient un chemin.
 //!
 //! Les erreurs restent des [`std::io::Error`] au message en français : chaque crate
 //! appelant les enveloppe dans son propre type, avec son contexte.
@@ -15,9 +18,12 @@
 mod atomic;
 pub mod lock;
 mod read;
+pub mod scratch;
+mod space;
 
 pub use atomic::{Mode, write_atomic};
 pub use read::{read_bounded, read_bounded_to_string};
+pub use space::{available_space, available_space_near};
 
 #[cfg(test)]
 mod tests;

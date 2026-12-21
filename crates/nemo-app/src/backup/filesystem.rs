@@ -126,6 +126,10 @@ pub(super) fn copy_directory(
         if name == ".env" || (name.starts_with(".env.") && name != ".env.example") {
             continue;
         }
+        // Fichiers de travail (dossiers compris) : jamais dans une sauvegarde.
+        if nemo_vault::is_scratch_path(relative) {
+            continue;
+        }
 
         let metadata =
             fs::symlink_metadata(&source_path).map_err(|source| io_error(&source_path, source))?;
@@ -186,6 +190,10 @@ pub(super) fn estimate_backup_payload(
             continue;
         }
         if name == ".env" || (name.starts_with(".env.") && name != ".env.example") {
+            continue;
+        }
+        // Fichiers de travail (dossiers compris) : jamais dans une sauvegarde.
+        if nemo_vault::is_scratch_path(relative) {
             continue;
         }
 

@@ -6,7 +6,9 @@
 //! ressources des débruiteurs s'installent avec `nemo deps voice-enhancement`.
 
 use super::*;
-use nemo_app::voice_enhancement::{VoiceEnhancementStatus, voice_enhancement_status};
+use nemo_app::voice_enhancement::{
+    VoiceEnhancementResourceState, VoiceEnhancementStatus, voice_enhancement_status,
+};
 use nemo_core::{
     AUDIO_DEEP_FILTER_ATTENUATION_KEY, AUDIO_DEEP_FILTER_POST_FILTER_KEY, AUDIO_PROFILE_KEY,
     AUDIO_RNNOISE_MIX_PERCENT_KEY, AUDIO_RNNOISE_MODEL_KEY, AUDIO_VOICE_ENHANCEMENT_KEY,
@@ -136,7 +138,7 @@ fn voice_enhancement_state(
 fn resources_state(
     statuses: &[VoiceEnhancementStatus],
     method: VoiceEnhancementMethod,
-) -> Option<&'static str> {
+) -> Option<VoiceEnhancementResourceState> {
     statuses.iter().find(|status| status.method == method).map(|status| status.state)
 }
 
@@ -147,15 +149,18 @@ fn voice_enhancement_group(
     statuses: &[VoiceEnhancementStatus],
 ) -> nemo_core::presentation::KeyValueGroup {
     let resources = |method| match resources_state(statuses, method) {
-        Some("installed") => "ressources installées",
-        Some("missing") => {
+        Some(VoiceEnhancementResourceState::Installed) => "ressources installées",
+        Some(VoiceEnhancementResourceState::Missing) => {
             if preferences.voice_enhancement == Some(method) {
                 "ressources absentes : `nemo deps voice-enhancement install`"
             } else {
                 "ressources absentes"
             }
         }
-        _ => "ressources altérées",
+        Some(VoiceEnhancementResourceState::Damaged) | None => "ressources altérées",
+        Some(VoiceEnhancementResourceState::Unusable) => {
+            "ressources inutilisables (voir `nemo doctor`)"
+        }
     };
     let mut group = nemo_core::presentation::KeyValueGroup::with_title("Débruitage vocal");
     group.add(
@@ -192,16 +197,21 @@ fn voice_enhancement_group(
 
 /// Avertissement quand les ressources du débruiteur choisi ne sont pas prêtes.
 fn missing_resources_warning(method: VoiceEnhancementMethod) -> Result<Option<String>> {
-    let statuses = voice_enhancement_status().context("état des débruiteurs vocaux")?;
-    Ok(statuses
-        .into_iter()
-        .find(|status| status.method == method)
-        .filter(|status| status.state != "installed")
+    Ok(voice_enhancement_status_of(method)?
+        .filter(|status| status.state != VoiceEnhancementResourceState::Installed)
         .map(|VoiceEnhancementStatus { detail, .. }| {
             format!(
                 "ressources du débruiteur non prêtes : {detail} ; les normalisations échoueront d'ici là"
             )
         }))
+}
+
+/// État du débruiteur `method`, tel que ce FFmpeg et ce magasin le permettent.
+pub(crate) fn voice_enhancement_status_of(
+    method: VoiceEnhancementMethod,
+) -> Result<Option<VoiceEnhancementStatus>> {
+    let statuses = voice_enhancement_status().context("état des débruiteurs vocaux")?;
+    Ok(statuses.into_iter().find(|status| status.method == method))
 }
 
 /// `nemo config audio voice-enhancement set` sans affichage. Le choix est
@@ -219,11 +229,6 @@ pub(crate) fn apply_voice_enhancement(
         voice_enhancement_name(method).to_owned(),
     )])?;
     Ok(warning)
-}
-
-/// Ressources du débruiteur installées et intactes.
-pub(crate) fn voice_enhancement_ready(method: VoiceEnhancementMethod) -> Result<bool> {
-    Ok(missing_resources_warning(method)?.is_none())
 }
 
 /// Enregistre des préférences audio après validation de chaque valeur et des

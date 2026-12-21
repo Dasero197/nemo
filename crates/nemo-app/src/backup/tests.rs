@@ -4,7 +4,7 @@ use nemo_core::{AcademicRepository, SearchRepository};
 use nemo_domain::AcademicYear;
 use nemo_store::SqliteStore;
 use nemo_vault::Vault;
-use std::fs;
+use std::{fs, path::Path};
 
 fn fixture() -> Result<(tempfile::TempDir, Vault, SqliteStore), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
@@ -62,6 +62,38 @@ fn full_backup_contains_sqlite_and_all_vault_resources() -> Result<(), Box<dyn s
 
     assert!(verification.database_present);
     assert_eq!(verification.backup_id, summary.backup_id);
+    Ok(())
+}
+
+#[test]
+fn backup_skips_scratch_directories_and_files() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let material = vault.root().join("academic-years/year/courses/course/materials/one");
+    let run = material.join("derived/audio/run-abc");
+    let relative_run = "academic-years/year/courses/course/materials/one/derived/audio/run-abc";
+    fs::create_dir_all(&run)?;
+    fs::write(run.join("normalized.wav"), b"WAV")?;
+    fs::write(material.join("notes.md"), b"Notes")?;
+    let before =
+        super::estimate_backup_payload(vault.root(), Path::new(""), BackupOptions::default())?;
+    fs::create_dir_all(run.join(".nemo-audio-2.partial.deepfilter/denoised"))?;
+    fs::write(run.join(".nemo-audio-1.partial.wav"), b"partiel")?;
+    fs::write(run.join(".nemo-audio-2.partial.deepfilter/source.wav"), b"source")?;
+    fs::write(run.join(".nemo-audio-2.partial.deepfilter/denoised/source.wav"), b"debruite")?;
+    fs::create_dir_all(vault.root().join(".nemo/work/audio/group"))?;
+    fs::write(vault.root().join(".nemo/work/audio/group/output.partial.wav"), b"travail")?;
+
+    let after =
+        super::estimate_backup_payload(vault.root(), Path::new(""), BackupOptions::default())?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+
+    let payload = summary.path.join("payload");
+    assert_eq!(fs::read(payload.join(relative_run).join("normalized.wav"))?, b"WAV");
+    assert!(!payload.join(relative_run).join(".nemo-audio-1.partial.wav").exists());
+    assert!(!payload.join(relative_run).join(".nemo-audio-2.partial.deepfilter").exists());
+    assert!(!payload.join(".nemo/work").exists());
+    assert_eq!(before, after, "l'estimation ne compte pas les fichiers de travail");
+    verify_backup(&summary.path)?;
     Ok(())
 }
 

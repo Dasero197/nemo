@@ -84,7 +84,7 @@ impl Selection {
 }
 
 /// Fichiers ordinaires d'un répertoire du vault, récursivement, hors verrous et
-/// fichiers temporaires. Les liens symboliques sont ignorés.
+/// fichiers de travail (`nemo_vault::is_scratch_path`). Les liens symboliques sont ignorés.
 fn collect_files(
     vault: &Vault,
     relative: &Path,
@@ -102,6 +102,11 @@ fn collect_files(
             continue;
         };
         let child = relative.join(&name);
+        // Fichiers de travail, dossiers compris : les fichiers d'un dossier de
+        // DeepFilterNet portent des noms ordinaires (`source.wav`).
+        if nemo_vault::is_scratch_path(&child) {
+            continue;
+        }
         if metadata.is_dir() {
             collect_files(vault, &child, output)?;
         } else if metadata.is_file()

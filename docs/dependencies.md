@@ -21,7 +21,16 @@ rangés par domaine pour ne pas mélanger des ressources de nature différente :
 | Débruiteurs vocaux | `nemo deps voice-enhancement list\|install\|remove` | Modèles RNNoise et exécutable `deep-filter` (DeepFilterNet3) |
 
 `nemo deps list` donne la vue d'ensemble des trois domaines et `nemo deps
-verify` revérifie tout ce que Nemo a installé.
+verify` revérifie hors ligne tout ce que Nemo a installé, domaine par domaine :
+les outils et les modèles à partir de leurs reçus, le VAD et les modèles RNNoise
+contre les empreintes figées dans Nemo, `deep-filter` par son reçu et l'épingle
+du catalogue. Un `deep-filter` du système n'est pas installé par Nemo : il n'est
+pas contrôlé. Un modèle ASR complet mais jamais vérifié donne un avertissement,
+sans effet sur le code de sortie, qui renvoie vers
+`nemo deps asr-models verify <modèle>` (contrôle en ligne). Le code de sortie
+n'est non nul que si une ressource est altérée. Dans le domaine des
+débruiteurs, `install` installe ou ramène à la version épinglée et `list` donne
+l'état vérifié : il n'y a ni `verify` ni `upgrade` séparés.
 
 ## Vue fonctionnelle du catalogue
 
@@ -61,7 +70,7 @@ Les choix actuels :
 | Ressource | Ordre des méthodes |
 |---|---|
 | FFmpeg / FFprobe | Paquet (APT `ffmpeg`, DNF `ffmpeg-free`, Pacman, Homebrew, WinGet `Gyan.FFmpeg`), sinon guide |
-| deep-filter | Téléchargement direct de la release `Rikorose/DeepFilterNet` `v0.5.6`, SHA-256 épinglé par cible (ces assets n'ont pas d'empreinte GitHub) : binaire musl statique sous Linux x86_64, glibc sous Linux ARM64, macOS Intel et Apple Silicon, Windows x86_64 ; sinon guide. Version minimale **0.5.6**. Variable d'override `NEMO_DEEP_FILTER_BIN` |
+| deep-filter | Téléchargement direct de la release `Rikorose/DeepFilterNet` `v0.5.6`, SHA-256 épinglé par cible (ces assets n'ont pas d'empreinte GitHub) : binaire musl statique sous Linux x86_64, glibc sous Linux ARM64, macOS Intel et Apple Silicon, Windows x86_64 ; sinon guide. Version minimale **0.5.6**. Besoin d'environ 0,8 Go libres par heure d'audio mono dans le dossier de travail (vérifié avant de commencer) ; délai de l'étape : le plus grand de `audio.normalization_timeout_seconds` et de la durée × `audio.deep_filter_timeout_realtime_factor` (borne prudente, non mesurée), plafonné à 24 h. Variable d'override `NEMO_DEEP_FILTER_BIN`. La copie installée par Nemo est revérifiée (version et SHA-256 épinglés) à chaque usage ; un exécutable du système ou de l'override est accepté mais « non épinglé », et `install deep-filter --managed` installe la copie épinglée. Après publication, un test de fonctionnement (une seconde de silence à 48 kHz traitée par `deep-filter`, sortie relue par FFprobe) précède le retrait de la version précédente ; s'il échoue, l'installation est annulée et l'ancienne version revient (ignoré sans FFmpeg, signalé par `smoke_test`) |
 | Poppler | Paquet (`poppler-utils`, `poppler`, WinGet `oschwartz10612.Poppler`), sinon guide |
 | Tesseract | Moteur et langues `fra` et `eng` ensemble : APT `tesseract-ocr` `tesseract-ocr-eng` `tesseract-ocr-fra`, DNF `tesseract` `tesseract-langpack-eng` `tesseract-langpack-fra`, Pacman `tesseract` `tesseract-data-eng` `tesseract-data-fra`, Homebrew `tesseract` `tesseract-lang`, WinGet `tesseract-ocr.tesseract` ; sinon guide |
 | Typst | Gestionnaire de paquets d'abord (Pacman, Homebrew sur Apple Silicon, WinGet) ; sinon release GitHub `typst/typst` `v0.15.1` (archives musl sous Linux ; x86_64 et ARM64 sous Windows). Version minimale **0.14.0** : un Typst plus ancien est signalé comme inutilisable (diagnostic `Unhealthy`) et `nemo deps tools install` installe la release |
@@ -341,6 +350,45 @@ Les modèles téléchargés par une version antérieure dans le cache
 utilisation par cette version. Si ce déplacement est impossible (volumes différents), Nemo
 l'indique et l'ancien dossier reste intact.
 
+## Modèles RNNoise
+
+Les modèles du filtre `arnndn` de FFmpeg ne sont pas dans le catalogue : ils
+appartiennent à `nemo-media`, qui les épingle (voir « Exception pour les
+modèles » dans [architecture.md](./architecture.md)). `nemo deps voice-enhancement`
+les installe, les vérifie et les retire.
+
+| Élément | Valeur |
+|---|---|
+| Source | `richardpl/arnndn-models@0fda24c46d78f0207d820bb970fbe85c1971b39c` (commit immuable) |
+| Fichiers | `std.rnnn`, `sh.rnnn`, `bd.rnnn`, `cb.rnnn`, `lq.rnnn`, `mp.rnnn`, épinglés par taille et SHA-256 |
+| Emplacement | `<ressources>/audio-models/rnnoise/<révision>/`, avec le reçu du magasin et un `NOTICE.txt` |
+| Commandes | `nemo deps voice-enhancement install rnnoise`, `nemo deps voice-enhancement list` |
+
+Origine de chaque fichier, d'après le README du dépôt à ce commit
+([lien](https://raw.githubusercontent.com/richardpl/arnndn-models/0fda24c46d78f0207d820bb970fbe85c1971b39c/README.md)) :
+
+| Fichier | Origine | Licence |
+|---|---|---|
+| `std.rnnn` | « originally bundled with Xiph RNNoise implementation » ([xiph/rnnoise](https://github.com/xiph/rnnoise)) | à confirmer : le dépôt `arnndn-models` ne contient ni licence ni mention de copyright à ce commit ; le fichier `COPYING` de `xiph/rnnoise` (branche `main`) est un texte de redistribution à trois conditions, sans nom de licence |
+| `sh.rnnn`, `bd.rnnn`, `cb.rnnn`, `lq.rnnn`, `mp.rnnn` | « created by Gregor Richards » ([GregorR/rnnoise-models](https://github.com/GregorR/rnnoise-models)), sans détail par fichier | à confirmer : le README de `GregorR/rnnoise-models` (branche `master`) écrit « With the exception of the tools/ directory and this file, none of this work is creative and thus none of it is subject to copyright. » ; c'est une déclaration, pas une licence, et aucun fichier de licence n'y figure |
+
+Les liens vers `xiph/rnnoise` et `GregorR/rnnoise-models` suivent la branche par
+défaut : aucun commit n'est épinglé pour eux dans Nemo. `NOTICE.txt` ne reprend
+que cette provenance et ces liens, jamais une licence écrite par Nemo ; les
+modèles ne sont pas redistribués dans les archives Nemo.
+
+### DeepFilterNet
+
+L'exécutable `deep-filter` (DeepFilterNet 0.5.6, dépôt
+[Rikorose/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet/tree/v0.5.6),
+tag `v0.5.6`) embarque les poids de DeepFilterNet3. Le README de ce tag
+déclare son code sous double licence MIT ou Apache-2.0, au choix
+(`LICENSE-MIT`, `LICENSE-APACHE`). Licence des poids DeepFilterNet3 : à
+confirmer ; ce README ne traite que du code et le dossier `models` du tag ne
+montre aucune condition d'utilisation. L'exécutable est téléchargé à la demande
+et n'est pas redistribué dans les archives Nemo ; une copie gérée n'a pas de
+fichier de licence à côté d'elle.
+
 ## Désinstallation
 
 Le désinstalleur retire le magasin de ressources (exécutables et modèles
@@ -367,8 +415,11 @@ cargo deny check licenses
 Ce contrôle ne remplace pas l'examen des licences des outils externes, des
 modèles, des données de test ou des autres ressources. Les licences et conditions
 d'utilisation de FFmpeg, Poppler, Tesseract, Typst, whisper.cpp, Ollama, llama.cpp,
-faster-whisper, CTranslate2, PyAV et des modèles restent propres à chacun de ces
-projets. Le worker et les poids ne sont pas
+faster-whisper, CTranslate2, PyAV, DeepFilterNet (exécutable `deep-filter` et
+poids DeepFilterNet3 qu'il embarque), des modèles RNNoise et des autres modèles
+restent propres à chacun de ces projets ; voir « Modèles RNNoise » plus haut.
+`deep-filter` et les modèles RNNoise sont téléchargés à la demande, jamais
+redistribués dans les archives Nemo. Le worker et les poids ne sont pas
 redistribués dans les archives Nemo actuelles. Toute future redistribution devra
 inclure les notices requises, l'inventaire SBOM et les licences transitives du
 bundle ; `cargo deny` ne couvre pas les dépendances Python ou les poids ASR.

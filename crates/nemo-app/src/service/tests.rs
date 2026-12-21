@@ -79,6 +79,12 @@ impl AudioEngine for FakeAudioEngine {
             codec_name: "pcm_s16le".to_owned(),
             sample_rate_hz: options.sample_rate_hz,
             channels: options.channels,
+            voice_enhancement_tool: options.voice_enhancement.map(|enhancement| {
+                nemo_core::VoiceEnhancementTool {
+                    name: format!("{} de test", enhancement.method()),
+                    version: "modèle de test".to_owned(),
+                }
+            }),
         })
     }
 
@@ -1880,6 +1886,109 @@ fn an_unavailable_voice_enhancement_stops_before_any_job() -> Result<(), Box<dyn
     )?;
     assert!(jobs.is_empty(), "aucun job ne doit être créé");
     Ok(())
+}
+
+/// Moteur audio dont l'exécution déclare un autre outil de débruitage que
+/// celui de la vérification, comme si le binaire avait été remplacé entre-temps.
+#[derive(Debug)]
+struct SwappedToolAudioEngine {
+    executed: Option<nemo_core::VoiceEnhancementTool>,
+}
+
+impl AudioEngine for SwappedToolAudioEngine {
+    fn versions(&self) -> CoreResult<AudioToolchainVersion> {
+        FakeAudioEngine.versions()
+    }
+
+    fn inspect(&self, input: &Path) -> CoreResult<AudioInspection> {
+        FakeAudioEngine.inspect(input)
+    }
+
+    fn normalize(
+        &self,
+        input: &Path,
+        output: &Path,
+        options: AudioNormalizationOptions,
+    ) -> CoreResult<AudioNormalizationResult> {
+        let mut result = FakeAudioEngine.normalize(input, output, options)?;
+        result.voice_enhancement_tool.clone_from(&self.executed);
+        Ok(result)
+    }
+
+    fn check_voice_enhancement(
+        &self,
+        enhancement: nemo_core::VoiceEnhancement,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<nemo_core::VoiceEnhancementTool> {
+        FakeAudioEngine.check_voice_enhancement(enhancement, progress)
+    }
+}
+
+#[test]
+fn a_voice_tool_that_changed_after_the_preflight_fails_the_job_and_removes_the_derivative()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_core::{RnnoiseSettings, VoiceEnhancement, VoiceEnhancementTool};
+    let swapped = Some(VoiceEnhancementTool {
+        name: "rnnoise de test".to_owned(),
+        version: "autre modèle".to_owned(),
+    });
+    for executed in [swapped, None] {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+        let app = NemoApp::from_vault_with_engines(
+            vault,
+            Arc::new(SwappedToolAudioEngine { executed }),
+            Arc::new(FakeTranscriptionEngine),
+        )?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Outil changé", None)?;
+        let source = dir.path().join("cours.m4a");
+        std::fs::write(&source, b"\0\0\0\x18ftypM4A swapped source")?;
+        let imported =
+            app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+        let options = AudioNormalizationOptions {
+            voice_enhancement: Some(VoiceEnhancement::Rnnoise(RnnoiseSettings::default())),
+            ..AudioNormalizationOptions::default()
+        };
+        let error = app
+            .normalize_audio_with_options(&imported.material.id.short_ref(), options)
+            .err()
+            .ok_or("un outil différent de celui vérifié doit être refusé")?;
+        assert!(
+            error
+                .to_string()
+                .contains("rnnoise de test a changé entre la vérification et l'exécution"),
+            "{error}"
+        );
+        let failed = app.list_processing_jobs(Some(nemo_domain::JobState::Failed), 20)?;
+        assert_eq!(failed.len(), 1, "le job doit échouer");
+        let material_directory = Path::new(&imported.material.stored_path)
+            .parent()
+            .ok_or("dossier de la ressource")?
+            .join("derived")
+            .join("audio");
+        let derived = app.vault().resolve_relative(&material_directory)?;
+        let published = walk_files(&derived);
+        assert!(published.is_empty(), "dérivés restants : {published:?}");
+    }
+    Ok(())
+}
+
+fn walk_files(directory: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        for entry in std::fs::read_dir(&current).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files
 }
 
 /// Moteur qui déclare un fichier VAD lu à côté du modèle, comme whisper.cpp ;
@@ -3692,3 +3801,79 @@ fn archived_year_is_reactivated_by_year_use() -> Result<(), Box<dyn std::error::
 }
 
 mod cleanup;
+
+/// Vieillit un fichier ou un dossier de `by` secondes.
+fn age_path(path: &Path, by: u64) -> std::io::Result<()> {
+    std::fs::File::open(path)?
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(by))
+}
+
+#[test]
+fn normalization_sweeps_old_legacy_scratch_and_keeps_fresh_leftovers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(FakeTranscriptionEngine),
+    )?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Restes", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A legacy scratch source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let material_directory = app.vault().resolve_relative(
+        Path::new(&imported.material.stored_path).parent().ok_or("dossier de ressource")?,
+    )?;
+    let earlier_run = material_directory.join("derived/audio/run-0001");
+    std::fs::create_dir_all(earlier_run.join(".nemo-audio-2.partial.deepfilter"))?;
+    let old_wav = earlier_run.join(".nemo-audio-1.partial.wav");
+    let old_directory = earlier_run.join(".nemo-audio-2.partial.deepfilter");
+    let fresh_wav = earlier_run.join(".nemo-audio-3.partial.wav");
+    let published = earlier_run.join("normalized.wav");
+    std::fs::write(&old_wav, b"vieux")?;
+    std::fs::write(old_directory.join("source.wav"), b"vieux")?;
+    std::fs::write(&fresh_wav, b"frais")?;
+    std::fs::write(&published, b"publie")?;
+    let week = 7 * 24 * 3600;
+    for path in [&old_wav, &old_directory.join("source.wav"), &old_directory, &published] {
+        age_path(path, week)?;
+    }
+
+    app.normalize_audio(&imported.material.id.short_ref())?;
+
+    assert!(!old_wav.exists() && !old_directory.exists(), "les restes anciens sont retirés");
+    assert!(fresh_wav.exists(), "un reste récent peut appartenir à une exécution en cours");
+    assert!(published.exists(), "un fichier publié n'est jamais touché");
+    Ok(())
+}
+
+#[test]
+fn doctor_reports_orphan_audio_scratch_without_removing_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let check = |app: &NemoApp| -> Result<crate::DoctorCheck, Box<dyn std::error::Error>> {
+        app.doctor(false)
+            .checks
+            .into_iter()
+            .find(|check| check.name == "audio_scratch")
+            .ok_or_else(|| "contrôle audio_scratch absent".into())
+    };
+    assert_eq!(check(&app)?.status, crate::CheckStatus::Ok);
+
+    let orphan = app.vault().scratch_root("audio").join("0198-orphelin");
+    std::fs::create_dir_all(&orphan)?;
+    std::fs::write(orphan.join("lock"), b"")?;
+    std::fs::write(orphan.join("output.partial.wav"), b"123456")?;
+
+    let warning = check(&app)?;
+    assert_eq!(warning.status, crate::CheckStatus::Warning);
+    assert!(warning.detail.contains("1 dossier(s)") && warning.detail.contains("6 octets"));
+    assert!(warning.detail.contains("`nemo audio normalize`"), "{}", warning.detail);
+    assert!(orphan.join("output.partial.wav").exists(), "le diagnostic ne retire rien");
+    Ok(())
+}

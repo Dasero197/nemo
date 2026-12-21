@@ -77,21 +77,24 @@ pub fn defaults() -> &'static DefaultsFile {
 
 /// Analyse un fichier externe, utile pour les commandes de diagnostic et les tests.
 pub fn load_from_path(path: &Path) -> Result<DefaultsFile, DefaultsError> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|source| DefaultsError::Read { path: path.to_path_buf(), source })?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(DefaultsError::Invalid(format!(
-            "le fichier doit être régulier et non symbolique : {}",
-            path.display()
-        )));
-    }
-    if metadata.len() > MAX_DEFAULTS_BYTES {
-        return Err(DefaultsError::Invalid(format!(
-            "le fichier dépasse {MAX_DEFAULTS_BYTES} octets"
-        )));
-    }
-    let raw = fs::read_to_string(path)
-        .map_err(|source| DefaultsError::Read { path: path.to_path_buf(), source })?;
+    let raw = match nemo_fs::read_bounded_to_string(path, MAX_DEFAULTS_BYTES) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => {
+            return Err(DefaultsError::Read {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "fichier introuvable"),
+            });
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData
+            ) =>
+        {
+            return Err(DefaultsError::Invalid(error.to_string()));
+        }
+        Err(source) => return Err(DefaultsError::Read { path: path.to_path_buf(), source }),
+    };
     DefaultsFile::parse(&raw)
 }
 

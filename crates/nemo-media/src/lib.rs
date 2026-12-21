@@ -10,4 +10,4 @@ mod ffmpeg;
 pub mod voice_enhancement;
 
 pub use audio_capture::CpalAudioCaptureEngine;
-pub use ffmpeg::FfmpegAudioEngine;
+pub use ffmpeg::{DeepFilterSmokeTest, FfmpegAudioEngine};

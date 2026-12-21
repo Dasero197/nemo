@@ -33,6 +33,23 @@ pub(crate) fn validate_default_value(key: &str, value: &str) -> Result<()> {
     }
 }
 
+/// Valeur effective d'un réglage de génération : la clé `defaults.toml` d'abord,
+/// puis la valeur du profil résolu, enfin ce qu'un nouveau profil recevrait
+/// (`ai.generation` des defaults livrés, jamais l'ancien bloc `llm`).
+fn effective_generation_setting(
+    defaults: &DefaultsRegistry,
+    key: &str,
+    profile_value: Option<String>,
+    shipped: impl std::fmt::Display,
+) -> String {
+    defaults
+        .values
+        .get(key)
+        .cloned()
+        .or(profile_value)
+        .unwrap_or_else(|| format!("{shipped} (profil)"))
+}
+
 /// Pourquoi une clé obsolète ne se règle plus, et ce qui la remplace.
 fn obsolete_key_reason(key: &str) -> &'static str {
     match key {
@@ -225,6 +242,10 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     serde_json::json!({"value": null, "source": "ambiguous_or_missing", "detail": error.to_string()})
                 }
             };
+            let effective_profile = effective_provider
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|id| registry.get(id));
             let result = serde_json::json!({
                 "config_file": defaults_path.display().to_string(),
                 "configured": defaults.values.clone(),
@@ -233,9 +254,9 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     "text_generation.provider": effective_provider.clone(),
                     "digest.model": "obsolète (ignoré) — modèle stocké dans le profil fournisseur",
                     "digest.detail_level": digest_detail_level,
-                    "digest.temperature": defaults.values.get("digest.temperature").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.temperature.to_string()).unwrap_or_else(|| format!("{} (profil)", nemo_config::defaults().llm.generation.temperature))),
+                    "digest.temperature": effective_generation_setting(&defaults, "digest.temperature", effective_profile.map(|profile| profile.temperature.to_string()), nemo_config::defaults().ai.generation.temperature),
                     "digest.max_output_tokens": "obsolète (ignoré) — budgets calculés depuis le profil fournisseur",
-                    "digest.timeout_seconds": defaults.values.get("digest.timeout_seconds").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.timeout_seconds.to_string()).unwrap_or_else(|| format!("{} (profil)", nemo_config::defaults().llm.generation.timeout_seconds))),
+                    "digest.timeout_seconds": effective_generation_setting(&defaults, "digest.timeout_seconds", effective_profile.map(|profile| profile.timeout_seconds.to_string()), nemo_config::defaults().ai.generation.timeout_seconds),
                     "digest.enrichment": resolve_digest_enrichment(None, &defaults)?.to_string(),
                     "question_generation.max_questions": question_generation_max_questions,
                     "quiz.count": quiz_count,
@@ -350,4 +371,50 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
         DefaultsCommand::Reset { .. } => bail!("le reset des defaults n'a pas été traité"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod generation_setting_tests {
+    use super::*;
+
+    fn registry_with(key: &str, value: &str) -> DefaultsRegistry {
+        let mut defaults = DefaultsRegistry::default();
+        defaults.values.insert(key.to_owned(), value.to_owned());
+        defaults
+    }
+
+    #[test]
+    fn configured_key_wins_over_profile_and_shipped() {
+        let defaults = registry_with("digest.temperature", "0.7");
+        let value = effective_generation_setting(
+            &defaults,
+            "digest.temperature",
+            Some("0.2".to_owned()),
+            0.1,
+        );
+        assert_eq!(value, "0.7");
+    }
+
+    #[test]
+    fn profile_value_wins_over_shipped() {
+        let value = effective_generation_setting(
+            &DefaultsRegistry::default(),
+            "digest.timeout_seconds",
+            Some("45".to_owned()),
+            90,
+        );
+        assert_eq!(value, "45");
+    }
+
+    #[test]
+    fn without_profile_the_new_profile_defaults_are_shown() {
+        let shipped = &nemo_config::defaults().ai.generation;
+        let value = effective_generation_setting(
+            &DefaultsRegistry::default(),
+            "digest.timeout_seconds",
+            None,
+            shipped.timeout_seconds,
+        );
+        assert_eq!(value, format!("{} (profil)", shipped.timeout_seconds));
+    }
 }

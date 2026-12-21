@@ -94,28 +94,41 @@ fn voice_enhancement_doctor_checks(
         .into_iter()
         .filter_map(|status| {
             let is_default = default == Some(status.method);
-            let (check, detail) = match (status.state, is_default) {
-                ("installed", true) => {
-                    (nemo_app::CheckStatus::Ok, format!("débruiteur par défaut ; {}", status.detail))
-                }
-                ("installed", false) => (nemo_app::CheckStatus::Ok, status.detail),
-                ("missing", false) => return None,
-                (_, true) => (
-                    nemo_app::CheckStatus::Error,
-                    format!(
-                        "débruiteur par défaut de `nemo config audio`, inutilisable : {} ; chaque normalisation échouera, ou choisis `nemo config audio voice-enhancement set none`",
-                        status.detail
-                    ),
-                ),
-                (_, false) => (nemo_app::CheckStatus::Warning, status.detail),
-            };
-            Some(nemo_app::DoctorCheck {
-                name: format!("voice_enhancement_{}", status.method),
-                status: check,
-                detail,
-            })
+            voice_enhancement_check(&status, is_default)
         })
         .collect())
+}
+
+/// Contrôle d'un débruiteur : erreur s'il est le défaut et inutilisable,
+/// avertissement s'il est facultatif et abîmé ou inutilisable, rien s'il est
+/// facultatif et absent.
+fn voice_enhancement_check(
+    status: &nemo_app::voice_enhancement::VoiceEnhancementStatus,
+    is_default: bool,
+) -> Option<nemo_app::DoctorCheck> {
+    use nemo_app::voice_enhancement::VoiceEnhancementResourceState::{
+        Damaged, Installed, Missing, Unusable,
+    };
+    let detail = status.detail.clone();
+    let (check, detail) = match (status.state, is_default) {
+        (Installed, true) => {
+            (nemo_app::CheckStatus::Ok, format!("débruiteur par défaut ; {detail}"))
+        }
+        (Installed, false) => (nemo_app::CheckStatus::Ok, detail),
+        (Missing, false) => return None,
+        (Missing | Damaged | Unusable, true) => (
+            nemo_app::CheckStatus::Error,
+            format!(
+                "débruiteur par défaut de `nemo config audio`, inutilisable : {detail} ; chaque normalisation échouera, ou choisis `nemo config audio voice-enhancement set none`"
+            ),
+        ),
+        (Damaged | Unusable, false) => (nemo_app::CheckStatus::Warning, detail),
+    };
+    Some(nemo_app::DoctorCheck {
+        name: format!("voice_enhancement_{}", status.method),
+        status: check,
+        detail,
+    })
 }
 
 /// Transcribe Set par défaut, puis artefacts qu'il exige pour le moteur par
@@ -438,6 +451,33 @@ mod tests {
         )]);
         AsrPreferences::from_layers(&nemo_config::defaults().user_defaults, &overrides)
             .unwrap_or_else(|error| panic!("préférences de test : {error}"))
+    }
+
+    fn enhancement_status(
+        state: nemo_app::voice_enhancement::VoiceEnhancementResourceState,
+    ) -> nemo_app::voice_enhancement::VoiceEnhancementStatus {
+        nemo_app::voice_enhancement::VoiceEnhancementStatus {
+            method: nemo_core::VoiceEnhancementMethod::Rnnoise,
+            state,
+            source: "test".to_owned(),
+            directory: std::path::PathBuf::new(),
+            detail: "sans arnndn".to_owned(),
+            pinned: true,
+        }
+    }
+
+    #[test]
+    fn an_unusable_default_enhancer_is_an_error_and_an_optional_one_a_warning() {
+        use nemo_app::voice_enhancement::VoiceEnhancementResourceState::{Missing, Unusable};
+        let status = enhancement_status(Unusable);
+        let default = voice_enhancement_check(&status, true)
+            .unwrap_or_else(|| panic!("le débruiteur par défaut est toujours diagnostiqué"));
+        assert_eq!(default.status, CheckStatus::Error);
+        assert!(default.detail.contains("sans arnndn"));
+        let optional = voice_enhancement_check(&status, false)
+            .unwrap_or_else(|| panic!("un débruiteur inutilisable est signalé"));
+        assert_eq!(optional.status, CheckStatus::Warning);
+        assert!(voice_enhancement_check(&enhancement_status(Missing), false).is_none());
     }
 
     fn statuses(checks: &[nemo_app::DoctorCheck]) -> Vec<(&str, CheckStatus)> {

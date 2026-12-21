@@ -12,6 +12,9 @@ use uuid::Uuid;
 use crate::{VaultConfig, VaultError};
 
 mod files;
+mod scratch;
+
+pub use scratch::{SCRATCH_RELATIVE, is_scratch_path};
 
 const CONFIG_FILE: &str = "nemo-vault.toml";
 const GITIGNORE: &str = "# Généré par Nemo.\n.nemo/\n**/*.partial\n.env\n.env.*\n!.env.example\n**/materials/**/original.*\n**/materials/**/extracted/\n**/materials/**/derived/audio/\nmodels/\n.cache/\n";
@@ -220,7 +223,7 @@ impl Vault {
     /// Espace disponible sur le volume contenant un chemin existant.
     pub fn available_space_at(path: impl AsRef<Path>) -> Result<u64, VaultError> {
         let path = path.as_ref();
-        fs2::available_space(path).map_err(|source| io_error(path, source))
+        nemo_fs::available_space(path).map_err(|source| io_error(path, source))
     }
 
     /// Vérifie un prérequis d'écriture sur le volume contenant `path`.

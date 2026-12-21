@@ -952,6 +952,41 @@ fn export_refuses_files_that_the_import_would_refuse_and_names_them() -> TestRes
 }
 
 #[test]
+fn export_leaves_scratch_out_of_packs() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let material_directory = source.app.vault().resolve_relative(
+        Path::new(&source.material_path).parent().ok_or_else(|| invalid("parent"))?,
+    )?;
+    let clean = export(
+        &source.app,
+        ExchangeScope::Course,
+        &source.course_ref,
+        &directory.path().join("clean.nemo-pack"),
+    )?;
+
+    let run = material_directory.join("derived/audio/run-abc");
+    std::fs::create_dir_all(run.join(".nemo-audio-2.partial.deepfilter/denoised"))?;
+    std::fs::write(run.join(".nemo-audio-1.partial.wav"), b"partiel")?;
+    std::fs::write(run.join(".nemo-audio-2.partial.deepfilter/source.wav"), b"source")?;
+    std::fs::write(run.join(".nemo-audio-2.partial.deepfilter/denoised/source.wav"), b"net")?;
+    std::fs::write(run.join("normalized.wav"), b"wav")?;
+    let with_scratch = export(
+        &source.app,
+        ExchangeScope::Course,
+        &source.course_ref,
+        &directory.path().join("scratch.nemo-pack"),
+    )?;
+
+    assert_eq!(
+        with_scratch.files,
+        clean.files + 1,
+        "seul `normalized.wav` s'ajoute : aucun fichier de travail n'est empaqueté"
+    );
+    Ok(())
+}
+
+#[test]
 fn paths_that_differ_only_by_case_or_nest_in_a_file_are_refused() {
     use super::portable::refuse_path_collisions;
     assert!(refuse_path_collisions(["a/Notes.md", "a/b.md"].into_iter()).is_ok());

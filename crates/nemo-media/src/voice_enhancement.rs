@@ -16,8 +16,9 @@ use std::{
 
 use nemo_core::{CoreError, CoreResult, ExecutionProgress, ProgressCallback, RnnoiseModel};
 use nemo_deps::{
-    DepsError, ResourceKey, ResourceStore, Target,
+    DepsError, ResourceId, ResourceKey, ResourceStore, Target,
     integrity::{Digest, verify_file},
+    resource_key,
     store::ReceiptSource,
     transfer::{DownloadRequest, HttpClient},
 };
@@ -28,20 +29,45 @@ pub const RNNOISE_MODELS_REPOSITORY: &str = "richardpl/arnndn-models";
 /// Commit immuable du dépôt ; jamais une branche.
 pub const RNNOISE_MODELS_REVISION: &str = "0fda24c46d78f0207d820bb970fbe85c1971b39c";
 /// Clé des modèles RNNoise dans le magasin de ressources.
-const RNNOISE_STORE_KEY: &str = "audio-models/rnnoise";
+pub const RNNOISE_STORE_KEY: &str = "audio-models/rnnoise";
 
-/// Provenance et licences, installées à côté des modèles.
-const RNNOISE_NOTICE: &str = "\
-Modèles RNNoise pour le filtre arnndn de FFmpeg.
-Source : https://github.com/richardpl/arnndn-models, commit 0fda24c46d78f0207d820bb970fbe85c1971b39c.
+/// Provenance des modèles, écrite dans `NOTICE.txt` à côté d'eux.
+///
+/// Le texte ne contient que de la provenance (dépôt, commit, taille et
+/// empreinte de chaque fichier, tirées des épingles pour qu'elles ne divergent
+/// jamais) et des liens vers les licences d'origine : Nemo n'énonce aucune
+/// licence à la place des auteurs. Le commit de `richardpl/arnndn-models` est
+/// immuable ; les liens vers `xiph/rnnoise` et `GregorR/rnnoise-models` suivent
+/// leur branche par défaut, aucun commit n'étant épinglé pour eux.
+fn rnnoise_notice(pins: &[PinnedModel]) -> String {
+    use std::fmt::Write as _;
 
-std.rnnn : modèle d'origine de RNNoise, Copyright (c) Xiph.Org Foundation et
-Mozilla, licence BSD-3-Clause (https://github.com/xiph/rnnoise/blob/main/COPYING).
-
-bd.rnnn, cb.rnnn, lq.rnnn, mp.rnnn, sh.rnnn : modèles entraînés par Gregor
-Richards (https://github.com/GregorR/rnnoise-models), que leur auteur déclare
-non soumis au droit d'auteur.
-";
+    let mut text = format!(
+        "Modèles RNNoise pour le filtre arnndn de FFmpeg.\n\
+         Source : https://github.com/{RNNOISE_MODELS_REPOSITORY}/tree/{RNNOISE_MODELS_REVISION}\n\
+         \n\
+         Fichiers (nom, taille, SHA-256) :\n"
+    );
+    for pin in pins {
+        let _ = writeln!(text, "  {}  {} octets  {}", pin.model.file_name(), pin.size, pin.sha256);
+    }
+    let _ = write!(
+        text,
+        "\n\
+         Origine, d'après le README du dépôt : std.rnnn est le modèle fourni à \
+         l'origine avec RNNoise (Xiph) ; les autres modèles ont été créés par \
+         Gregor Richards.\n\
+         \n\
+         Licences et conditions d'utilisation, à consulter chez les auteurs :\n  \
+         https://github.com/{RNNOISE_MODELS_REPOSITORY}/tree/{RNNOISE_MODELS_REVISION}\n  \
+         https://github.com/xiph/rnnoise/blob/main/COPYING\n  \
+         https://github.com/GregorR/rnnoise-models\n\
+         \n\
+         Les conditions d'utilisation de chaque modèle sont celles de son dépôt \
+         d'origine ; consulte-les avant toute redistribution.\n"
+    );
+    text
+}
 
 /// Modèle épinglé : taille et empreinte SHA-256 au commit épinglé.
 struct PinnedModel {
@@ -194,6 +220,149 @@ pub fn rnnoise_models_present(resources_root: &Path) -> bool {
     fs::symlink_metadata(rnnoise_models_directory(resources_root)).is_ok()
 }
 
+/// État des ressources d'un débruiteur vocal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceEnhancementResourceState {
+    /// Ressources intègres et utilisables.
+    Installed,
+    /// Ressources absentes.
+    Missing,
+    /// Ressources présentes mais altérées ou refusées à la vérification.
+    Damaged,
+    /// Ressources intègres, mais l'outil qui doit les exécuter ne le peut pas
+    /// (FFmpeg sans le filtre `arnndn`) : les réinstaller ne change rien.
+    Unusable,
+}
+
+/// Résultat de l'inspection d'un débruiteur vocal : la seule source de vérité
+/// de l'état affiché et du contrôle avant un travail.
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceEnhancementInspection {
+    /// État des ressources.
+    pub state: VoiceEnhancementResourceState,
+    /// Source des ressources : révision épinglée ou version de l'exécutable.
+    pub source: String,
+    /// Dossier des ressources, ou de l'exécutable trouvé.
+    pub directory: PathBuf,
+    /// Phrase qui explique l'état et, au besoin, la commande qui le corrige.
+    pub detail: String,
+    /// Vrai quand la ressource est celle épinglée par Nemo et vérifiée contre
+    /// son empreinte ; faux pour un exécutable fourni par l'utilisateur.
+    pub pinned: bool,
+}
+
+/// Inspecte les modèles RNNoise du magasin : tous, ou le seul `model`. Ne
+/// regarde pas FFmpeg (voir `FfmpegAudioEngine::inspect_voice_enhancement`).
+#[must_use]
+pub fn inspect_rnnoise_models(
+    resources_root: &Path,
+    model: Option<RnnoiseModel>,
+) -> VoiceEnhancementInspection {
+    inspect_models_in(resources_root, &PINNED_MODELS, model)
+}
+
+fn inspect_models_in(
+    resources_root: &Path,
+    pins: &[PinnedModel],
+    model: Option<RnnoiseModel>,
+) -> VoiceEnhancementInspection {
+    use VoiceEnhancementResourceState::{Damaged, Installed, Missing};
+    let directory = rnnoise_models_directory(resources_root);
+    let source = format!("{RNNOISE_MODELS_REPOSITORY}@{RNNOISE_MODELS_REVISION}");
+    let (state, detail) = if !rnnoise_models_present(resources_root) {
+        (Missing, format!("modèles RNNoise non installés ; `{RNNOISE_INSTALL_COMMAND}`"))
+    } else {
+        let checked = match model {
+            Some(model) => verify_model_in(resources_root, pins, model).map(|_| ()),
+            None => verify_models_in(resources_root, pins).map(|_| ()),
+        };
+        match (checked, model) {
+            (Ok(()), Some(model)) => {
+                (Installed, format!("modèle RNNoise {} vérifié", model.as_str()))
+            }
+            (Ok(()), None) => (Installed, "six modèles RNNoise vérifiés".to_owned()),
+            (Err(CoreError::Conflict(message)), _) => (Damaged, message),
+            (Err(error), _) => (Damaged, error.to_string()),
+        }
+    };
+    VoiceEnhancementInspection { state, source, directory, detail, pinned: true }
+}
+
+/// Inspecte `deep-filter` : l'état, avec la source et le dossier à afficher.
+/// `program` impose un exécutable (tests) ; sinon `nemo-deps` le résout.
+pub fn inspect_deep_filter_resources(
+    program: Option<&Path>,
+    resources_root: &Path,
+) -> VoiceEnhancementInspection {
+    use VoiceEnhancementResourceState::{Damaged, Installed, Missing};
+    let managed = resources_root.join(resource_key(ResourceId::DeepFilter).as_str());
+    let pinned = deep_filter_pinned_source();
+    let absent = |state, detail: String| VoiceEnhancementInspection {
+        state,
+        source: pinned.clone(),
+        directory: managed.clone(),
+        detail,
+        pinned: true,
+    };
+    match inspect_deep_filter(program, resources_root) {
+        Ok(DeepFilterState::Ready(found)) => {
+            let directory = found.program.parent().map_or_else(|| managed.clone(), PathBuf::from);
+            if found.origin.is_pinned() {
+                VoiceEnhancementInspection {
+                    state: Installed,
+                    directory,
+                    detail: format!(
+                        "{} vérifié contre l'épingle (sha256:{})",
+                        found.program.display(),
+                        found.sha256
+                    ),
+                    source: format!("{pinned} (épinglé, vérifié)"),
+                    pinned: true,
+                }
+            } else {
+                VoiceEnhancementInspection {
+                    state: Installed,
+                    directory,
+                    detail: format!(
+                        "{} (sha256:{}) n'est pas la copie épinglée de Nemo ; pour l'installer : \
+                         `{DEEP_FILTER_INSTALL_MANAGED_COMMAND}`",
+                        found.program.display(),
+                        found.sha256
+                    ),
+                    source: format!(
+                        "{} ({}, non épinglé)",
+                        found.version,
+                        found.origin.unpinned_label()
+                    ),
+                    pinned: false,
+                }
+            }
+        }
+        Ok(DeepFilterState::Missing) => {
+            absent(Missing, format!("deep-filter non installé ; `{DEEP_FILTER_INSTALL_COMMAND}`"))
+        }
+        Ok(DeepFilterState::Unusable(reason)) => {
+            absent(Damaged, format!("{reason} ; `{DEEP_FILTER_INSTALL_COMMAND}`"))
+        }
+        Ok(DeepFilterState::Damaged(reason)) => {
+            absent(Damaged, format!("{reason} ; `{DEEP_FILTER_INSTALL_COMMAND}`"))
+        }
+        Err(error) => absent(Damaged, error.to_string()),
+    }
+}
+
+/// Version épinglée par le catalogue pour cette plateforme, pour l'affichage.
+fn deep_filter_pinned_source() -> String {
+    let version = Target::current()
+        .ok()
+        .and_then(|target| nemo_deps::pinned_download(ResourceId::DeepFilter, target))
+        .map(|pin| pin.version)
+        .or_else(|| nemo_deps::find(ResourceId::DeepFilter).and_then(|spec| spec.minimum_version))
+        .unwrap_or_default();
+    format!("Rikorose/DeepFilterNet {version}")
+}
+
 /// Retire les modèles RNNoise du magasin ; `None` s'ils n'y étaient pas.
 pub fn remove_rnnoise_models(resources_root: &Path) -> CoreResult<Option<nemo_deps::Removal>> {
     let key = ResourceKey::new(RNNOISE_STORE_KEY).map_err(deps_error)?;
@@ -286,7 +455,7 @@ fn install_models_from(
         })?;
         verify_pinned(staging.path(), pinned).map_err(CoreError::Conflict)?;
     }
-    fs::write(staging.path().join("NOTICE.txt"), RNNOISE_NOTICE).map_err(|error| {
+    fs::write(staging.path().join("NOTICE.txt"), rnnoise_notice(pins)).map_err(|error| {
         CoreError::Persistence(format!("écriture de la notice RNNoise : {error}"))
     })?;
     let target =
@@ -337,8 +506,9 @@ pub fn rnnoise_model_version(model: RnnoiseModel) -> String {
 
 mod deep_filter;
 pub use deep_filter::{
-    DEEP_FILTER_INSTALL_COMMAND, DEEP_FILTER_SAMPLE_RATE_HZ, DeepFilterProgram, DeepFilterState,
-    deep_filter_arguments, inspect_deep_filter, verify_deep_filter,
+    DEEP_FILTER_INSTALL_COMMAND, DEEP_FILTER_INSTALL_MANAGED_COMMAND, DEEP_FILTER_SAMPLE_RATE_HZ,
+    DeepFilterOrigin, DeepFilterProgram, DeepFilterState, deep_filter_arguments,
+    inspect_deep_filter, lease_deep_filter, verify_deep_filter,
 };
 
 #[cfg(test)]

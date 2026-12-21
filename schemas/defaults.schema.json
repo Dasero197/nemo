@@ -701,6 +701,11 @@
           "minimum": 1,
           "maximum": 86400
         },
+        "deep_filter_timeout_realtime_factor": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
         "ffmpeg_program": {
           "type": "string",
           "minLength": 1,
@@ -718,6 +723,7 @@
         "ffprobe_program",
         "probe_timeout_seconds",
         "normalization_timeout_seconds",
+        "deep_filter_timeout_realtime_factor",
         "normalization"
       ]
     },

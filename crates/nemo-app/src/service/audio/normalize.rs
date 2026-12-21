@@ -9,6 +9,20 @@ use nemo_core::{VoiceEnhancement, VoiceEnhancementTool};
 const NORMALIZATION_PIPELINE_VERSION: &str = "audio-normalization-v2";
 
 impl NemoApp {
+    /// Retire les restes de travail audio des versions sans verrou (WAV partiels
+    /// de la 0.5.2 dans `derived/audio/run-*`). Meilleur effort, journalisé et
+    /// jamais affiché : un reste qui résiste n'empêche pas de normaliser.
+    fn sweep_legacy_audio_scratch(&self) {
+        let report = self.vault.sweep_legacy_audio_scratch(super::legacy_scratch_min_age());
+        if report.removed > 0 {
+            tracing::info!(
+                removed = report.removed,
+                bytes = report.bytes,
+                "restes de travail audio anciens retirés"
+            );
+        }
+    }
+
     /// Cas d'usage typé de normalisation audio avec progression.
     #[tracing::instrument(skip_all, fields(operation = "audio.normalize"))]
     pub fn normalize_audio_use_case(
@@ -69,6 +83,7 @@ impl NemoApp {
         progress(ExecutionProgress::activity("Préparation de la normalisation audio"));
         let material = self.resolve_audio_material(reference)?;
         self.ensure_operations_allowed(material.course_id)?;
+        self.sweep_legacy_audio_scratch();
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
         let input_fingerprint = Vault::fingerprint_file(&source_path)?;
         if input_fingerprint.sha256 != material.sha256
@@ -169,6 +184,12 @@ impl NemoApp {
                         &mut report_audio_progress,
                     )?
                 };
+                // L'outil exécuté doit être celui vérifié avant le job ; sinon la
+                // dérivation est retirée par la branche d'échec ci-dessous.
+                ensure_same_voice_tool(
+                    voice_tool.as_ref(),
+                    normalized.voice_enhancement_tool.as_ref(),
+                )?;
                 if let Some(error) = progress_error {
                     progress(ExecutionProgress::activity(format!(
                         "Attention : progression FFmpeg non enregistrée en base ({}) ; le traitement continue",
@@ -453,6 +474,9 @@ impl NemoApp {
             .map_err(|error| {
                 CoreError::Persistence(format!("nombre de canaux invalide : {error}"))
             })?,
+            voice_enhancement_tool: manifest
+                .get("voice_enhancement_tool")
+                .and_then(|tool| serde_json::from_value(tool.clone()).ok()),
         };
         let output_path = output_path.to_owned();
         Ok(AudioNormalizationOutcome {
@@ -465,6 +489,21 @@ impl NemoApp {
             audio,
         })
     }
+}
+
+/// L'outil de débruitage exécuté est celui vérifié avant le job.
+fn ensure_same_voice_tool(
+    expected: Option<&VoiceEnhancementTool>,
+    executed: Option<&VoiceEnhancementTool>,
+) -> Result<(), AppError> {
+    if expected == executed {
+        return Ok(());
+    }
+    let name = expected.or(executed).map_or("l'outil de débruitage", |tool| tool.name.as_str());
+    Err(CoreError::Conflict(format!(
+        "{name} a changé entre la vérification et l'exécution ; relance la commande"
+    ))
+    .into())
 }
 
 /// Options consignées dans le run d'une normalisation, et comparées pour la

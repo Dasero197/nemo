@@ -2610,6 +2610,7 @@ dependencies = [
 name = "nemo-fs"
 version = "0.5.2"
 dependencies = [
+ "fs2",
  "tempfile",
  "uuid",
 ]
@@ -2623,13 +2624,13 @@ dependencies = [
  "nemo-config",
  "nemo-core",
  "nemo-deps",
+ "nemo-fs",
  "nemo-shutdown",
  "rtrb",
  "serde",
  "serde_json",
  "tempfile",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -2718,7 +2719,6 @@ version = "0.5.2"
 dependencies = [
  "chrono",
  "chrono-tz",
- "fs2",
  "hex",
  "nemo-fs",
  "serde",

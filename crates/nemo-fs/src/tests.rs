@@ -150,3 +150,19 @@ fn leftover_temporaries(directory: &std::path::Path) -> std::io::Result<usize> {
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(".partial"))
         .count())
 }
+
+#[test]
+fn available_space_is_reported_for_an_existing_directory() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    assert!(crate::available_space(dir.path())? > 0);
+    Ok(())
+}
+
+#[test]
+fn available_space_near_uses_the_nearest_existing_ancestor() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let missing = dir.path().join("pas/encore/créé");
+    assert!(crate::available_space(&missing).is_err());
+    assert!(crate::available_space_near(&missing)? > 0);
+    Ok(())
+}

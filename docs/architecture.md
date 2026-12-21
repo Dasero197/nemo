@@ -51,7 +51,7 @@ leurs invariants et leur correction, et les ports de `nemo-core` les exposent co
 - `nemo-shutdown` : arrêt propre. Il intercepte SIGINT, SIGTERM et SIGHUP (Ctrl+C sous Windows). Les gardes RAII `protect` (écriture sensible : l'arrêt attend) et `activity` (travail long annulable : confirmation de Ctrl+C) sont accessibles partout via un contrôleur global. Un jeton de demande d'arrêt, avec abonnements et future, permet de relier les annulations existantes. Deux fils : les signaux, qui forcent l'arrêt au second Ctrl+C, et un superviseur, qui confirme, attend puis quitte avec 130, 143 ou 129. L'affichage passe par le trait `ShutdownUi`, implémenté par `nemo-cli`. Crate primitive sans dépendance Nemo ; `nemo-app`, `nemo-web` et `nemo-cli` l'utilisent, pas `nemo-ai`.
 - `nemo-notify` : notifications quand le terminal n'a pas le focus (fin ou échec d'une tâche longue, question en attente). Politique (`NotifyPolicy` : événements, durée minimale, focus inconnu, canal), détection du protocole du terminal (`OSC 9`, `OSC 777`, `OSC 99`), commande système en repli, suivi du focus par *focus reporting* (`CSI ? 1004 h`) et décompte du temps passé à répondre. Crate primitive sans aucune dépendance ; seul `nemo-cli` l'utilise et l'installe.
 - `nemo-redact` : masquage des secrets (clés d'API, jetons Bearer, identifiants dans les URL, en-têtes et JSON) avant journalisation ou affichage. Crate primitive sans aucune dépendance, partagée par `nemo-core` (journaux) et `nemo-ai` (événements et erreurs fournisseur) : une seule règle de masquage.
-- `nemo-fs` : primitives de fichiers partagées. `write_atomic` écrit un fichier temporaire unique dans le même dossier (droits `0600` en mode `Private` sous Unix), le synchronise sur disque puis le renomme sur la destination ; il refuse une destination symbolique ou qui n'est pas un fichier ordinaire, retire son fichier temporaire en cas d'échec et réessaie brièvement sous Windows quand un autre processus tient le fichier ouvert. `read_bounded` lit au plus une taille donnée, refuse un lien symbolique et rend `None` pour un fichier absent. `lock` pose un verrou consultatif exclusif ou partagé sur un fichier de verrou (`File::try_lock`, sans `unsafe`). Crate primitive sans dépendance Nemo. Hors de cette crate, `scripts/check-atomic-writes.sh` refuse tout nouveau `fs::rename` ou `.persist(` qui n'est pas listé avec sa raison.
+- `nemo-fs` : primitives de fichiers partagées. `write_atomic` écrit un fichier temporaire unique dans le même dossier (droits `0600` en mode `Private` sous Unix), le synchronise sur disque puis le renomme sur la destination ; il refuse une destination symbolique ou qui n'est pas un fichier ordinaire, retire son fichier temporaire en cas d'échec et réessaie brièvement sous Windows quand un autre processus tient le fichier ouvert. `read_bounded` lit au plus une taille donnée, refuse un lien symbolique et rend `None` pour un fichier absent. `lock` pose un verrou consultatif exclusif ou partagé sur un fichier de verrou (`File::try_lock`, sans `unsafe`). `scratch` range le travail d'une exécution dans un dossier `<racine>/<uuid>/` dont le fichier `lock` reste verrouillé tant que l'exécution vit ; `sweep` retire les dossiers dont le verrou est libre (propriétaire mort) et `sweep_stale_files` les restes sans verrou d'anciennes versions, selon leur âge. Crate primitive sans dépendance Nemo. Hors de cette crate, `scripts/check-atomic-writes.sh` refuse tout nouveau `fs::rename` ou `.persist(` qui n'est pas listé avec sa raison.
 - `nemo-package` : format d'échange `.nemo-pack` (tar + zstd) : manifeste versionné, enregistrements génériques, blobs adressés par SHA-256, écriture atomique avec profils de compression, lecture défensive (chemins prévisibles, empreintes, limites) et extraction. Crate primitive sans dépendance Nemo ; `nemo-app` y traduit les lignes SQLite et les fichiers du vault (`service/exchange`), `nemo-store` applique un import en une transaction (`sqlite/exchange.rs`, migration 0013 : `imported_packages`, `import_entity_origins`).
 - `nemo-onboarding` : parcours d'accueil, sans rien exécuter : pages du guide (`nemo guide`), étapes de la configuration guidée, état de reprise (contenu de `onboarding.toml` : reprise après Ctrl+C, « Plus tard », « Ne plus demander » ; `nemo-cli` lit et écrit le fichier, dans le dossier de configuration, avec `nemo-fs`), règle de proposition au premier lancement et téléchargements retenus, en listes d'arguments ; `nemo-cli` écrit la commande finale pour chaque shell (PowerShell 5 n'a pas `&&`), avec son module de citation (`cli/shell.rs`). Aucune dépendance Nemo ; rangée parmi les moteurs car son contenu parle du métier. `nemo-cli` pose les questions et lance les commandes existantes : l'accueil n'enchaîne que des commandes utilisables à la main.
 - `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs ; stratégies métier exécutées par `nemo-ai`.
@@ -70,7 +70,7 @@ cette façade ; les macros natives `print!`, `println!`, `eprint!` et `eprintln!
 interdites dans `nemo-cli` et contrôlées par `scripts/check-cli-renderer.sh`.
 
 Le JSON CLI est une enveloppe `PresentationModel` unique (`title`, `badge`, `sections`,
-et éventuellement `data`). Aucun renderer ou payload JSON historique n'est maintenu.
+et éventuellement `data`). Dans cette enveloppe, `data` est le contrat machine : ses champs ne changent pas sans mention dans le CHANGELOG. `title`, `badge` et `sections` décrivent l'affichage et peuvent changer d'une version à l'autre : un script ne doit pas s'y appuyer. Aucun renderer ou payload JSON historique n'est maintenu.
 Les prompts et les commandes interactives utilisent la même façade de rendu avant la
 lecture d'entrée. Les caractères de contrôle du curseur utilisés pour remplacer une ligne
 de progression ne transportent aucun contenu métier.
@@ -93,6 +93,10 @@ Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les l
 `nemo-app::doctor` reste responsable des contrôles du vault et de la persistance (SQLite, intégrité, espace et permissions). À la frontière CLI, `nemo doctor` compose ces contrôles avec ceux construits depuis `DEPENDENCY_CATALOG`. Les contrôles de dépendances système sont exécutés même lorsqu'aucun vault n'est initialisé ; les contrôles `nemo-app` ne sont ajoutés que lorsqu'un vault existe et peut être ouvert. Un vault absent produit un statut informatif, tandis qu'un vault existant mais invalide produit une erreur sans interrompre les contrôles système. Les entrées `Required` et `Optional` forment les racines ; les entrées `Conditional` sont dérivées des prérequis du candidat retenu par la résolution courante. Cette composition maintient `nemo-app` indépendant des gestionnaires de paquets et évite un second catalogue dans le code de Doctor.
 
 `nemo deps list` expose les informations du même catalogue. `nemo deps tools install` utilise les candidats résolus, affiche le plan avant confirmation et n'exécute pas une source `Guided`/`UserOnly` comme s'il s'agissait d'une installation automatique. Les détections spécifiques (compilateur, outils natifs, plusieurs exécutables Poppler et exécutable whisper.cpp) sont implémentées exhaustivement à la frontière CLI selon les variantes de `VerificationProbe`. Le worker faster-whisper est une ressource du catalogue (`nemo deps tools install`) : bundle de la dernière release de `nemo_faster_whisper_worker`, vérifié par le `SHA256SUMS.txt` de cette release, puis par son manifeste de capacités. Les modèles restent gérés par `nemo-asr` (`nemo deps asr-models`, modèle par défaut choisi avec `nemo config asr local set-model`), y compris le modèle Silero VAD partagé par les modèles whisper.cpp, téléchargés depuis des révisions épinglées et vérifiés par empreintes, hors du catalogue `nemo-deps`.
+
+#### Exception pour les modèles
+
+Les exécutables sont des dépendances système du catalogue. Les modèles, poids et fichiers de données appartiennent au crate du moteur qui les consomme (`nemo-asr` pour l'ASR et le VAD, `nemo-media` pour les modèles RNNoise) et sont épinglés par révision, taille et SHA-256. Le catalogue `nemo-deps`, crate de niveau bas, ne connaît donc aucun vocabulaire de modèle propre à un moteur. Leur provenance et leur licence sont décrites dans `docs/dependencies.md`.
 
 ## Pipeline audio et transcription résiliente
 
@@ -328,6 +332,33 @@ shell), des délais, une capture de stderr bornée et une validation de la sorti
 l'original, puis trace la normalisation comme un job et un run immuable. Chaque
 tentative possède son propre dossier `derived/audio/run-<id>/` ; l'original
 n'est jamais utilisé comme destination.
+
+Les fichiers de travail d'une normalisation (WAV partiel, dossier de
+DeepFilterNet3) ne sont pas dans ce dossier : `nemo-app` donne à l'adaptateur le
+dossier `.nemo/work/audio/` du vault, et chaque exécution y crée un groupe
+`<uuid>/` (`nemo_fs::scratch`) contenant `lock`, `output.partial.wav` et
+`deepfilter/{source.wav,denoised/}`. Le verrou de `lock` tombe avec le processus :
+la normalisation suivante retire les groupes dont le verrou est libre, et
+`nemo doctor` les compte sans y toucher. Le WAV fini est publié par lien physique
+(`publish_file_new`) ; si `.nemo` et `materials/` sont sur deux volumes (lien
+symbolique, montage) et que le lien physique échoue, le WAV est copié à côté de la
+sortie (`.nemo-*.partial`), synchronisé puis renommé.
+
+Avant un débruitage DeepFilterNet3, la normalisation mesure l'espace libre du volume de
+ce dossier (ou de son plus proche ancêtre existant, `nemo_fs::available_space_near`) et
+refuse d'écrire s'il manque environ 0,8 Go par heure d'audio mono. L'étape `deep-filter`
+reçoit le plus grand de `audio.normalization_timeout_seconds` et de la durée multipliée
+par `audio.deep_filter_timeout_realtime_factor` (plafond 24 h) ; ce facteur est une
+borne prudente, non une vitesse mesurée. La progression est répartie 0-15 %
+(conversion), 85-99 % (fin de chaîne) autour du débruitage, qui n'émet que des signes
+d'activité, et 100 % n'est émis qu'après la vérification de la sortie.
+
+Les restes sans verrou de la 0.5.2
+(`.nemo-audio-*.partial.wav` dans `run-*`) sont retirés selon leur âge. Un seul
+prédicat, `nemo_vault::is_scratch_path`, écarte ces fichiers (et les dossiers qui
+les contiennent) de la sauvegarde, de l'export `.nemo-pack` et du balayage. Deux
+styles de verrou coexistent : `nemo_fs::lock` (`File::try_lock`) pour les groupes
+de travail, `fs2` dans le magasin de ressources de `nemo-deps`.
 
 La capture utilise le port `AudioCaptureEngine` et l'adaptateur CPAL.
 `nemo audio devices` énumère les entrées ; un callback convertit les formats

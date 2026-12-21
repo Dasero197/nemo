@@ -3,6 +3,7 @@ use super::*;
 
 use nemo_ai::{DiscoverySupport, DiscoveryTarget, ProviderDiscovery};
 use nemo_app::external_resources::ResourceContext;
+use nemo_app::voice_enhancement::VoiceEnhancementResourceState;
 use nemo_core::{AsrEngineId, AsrModelId, VoiceEnhancementMethod, voice_enhancement_name};
 use nemo_deps::ResourceId;
 
@@ -294,11 +295,17 @@ pub(super) fn audio_section(session: &mut SetupSession, badge: &str) -> Result<(
         commands.push(hints::voice_enhancement_set(voice_enhancement_name(method)).to_string());
     }
     if let Some(method) = method
-        && !voice_enhancement_ready(method)?
+        && let Some(status) = voice_enhancement_status_of(method)?
     {
         let name = voice_enhancement_name(Some(method));
-        session.add_download(&hints::voice_enhancement_install(name, true));
-        notes.push(format!("Les ressources de {name} seront téléchargées à la fin."));
+        match resource_action(status.state, name, &status.detail) {
+            ResourceAction::Nothing => {}
+            ResourceAction::Download(note) => {
+                session.add_download(&hints::voice_enhancement_install(name, true));
+                notes.push(note);
+            }
+            ResourceAction::Note(note) => notes.push(note),
+        }
     }
     session.note("Débruitage vocal", enhancement_label(method));
     emit_section_done(
@@ -307,6 +314,35 @@ pub(super) fn audio_section(session: &mut SetupSession, badge: &str) -> Result<(
         &commands,
         &notes,
     )
+}
+
+/// Ce que le parcours guidé fait d'un débruiteur choisi, selon l'état de ses ressources.
+#[derive(Debug, PartialEq, Eq)]
+enum ResourceAction {
+    Nothing,
+    /// Mettre le téléchargement en file, avec la note à afficher.
+    Download(String),
+    /// Rien à télécharger : seulement une note.
+    Note(String),
+}
+
+fn resource_action(
+    state: VoiceEnhancementResourceState,
+    name: &str,
+    detail: &str,
+) -> ResourceAction {
+    match state {
+        VoiceEnhancementResourceState::Installed => ResourceAction::Nothing,
+        VoiceEnhancementResourceState::Missing | VoiceEnhancementResourceState::Damaged => {
+            ResourceAction::Download(format!(
+                "Les ressources de {name} seront téléchargées à la fin."
+            ))
+        }
+        // Télécharger des ressources ne répare pas un FFmpeg qui ne sait pas les lire.
+        VoiceEnhancementResourceState::Unusable => ResourceAction::Note(format!(
+            "{name} est choisi mais inutilisable : {detail}. Corrige-le puis relance `nemo doctor`."
+        )),
+    }
 }
 
 fn enhancement_label(method: Option<VoiceEnhancementMethod>) -> &'static str {
@@ -453,4 +489,22 @@ fn default_year_label() -> String {
     let today = Utc::now().date_naive();
     let start = if today.month() >= 8 { today.year() } else { today.year() - 1 };
     format!("{start}-{}", start + 1)
+}
+
+#[cfg(test)]
+mod resource_action_tests {
+    use super::*;
+
+    #[test]
+    fn only_missing_or_damaged_resources_queue_a_download() {
+        use VoiceEnhancementResourceState::{Damaged, Installed, Missing, Unusable};
+        assert_eq!(resource_action(Installed, "RNNoise", ""), ResourceAction::Nothing);
+        for state in [Missing, Damaged] {
+            assert!(matches!(resource_action(state, "RNNoise", ""), ResourceAction::Download(_)));
+        }
+        let ResourceAction::Note(note) = resource_action(Unusable, "RNNoise", "sans arnndn") else {
+            panic!("un FFmpeg inutilisable ne met aucun téléchargement en file");
+        };
+        assert!(note.contains("sans arnndn") && note.contains("`nemo doctor`"));
+    }
 }

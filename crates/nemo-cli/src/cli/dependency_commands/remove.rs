@@ -50,8 +50,7 @@ pub(super) fn remove_dependencies(
             emit_presentation(false, &model)?;
         }
         if !confirm("Supprimer ?", &format!("supprimer {names}"), json, no_interactive)? {
-            crate::nemo_println!("Suppression annulée.");
-            return Ok(());
+            return emit_presentation(json, &removal_cancelled("Suppression des dépendances")?);
         }
     }
     let mut removed = Vec::new();

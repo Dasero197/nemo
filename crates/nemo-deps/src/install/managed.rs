@@ -19,7 +19,9 @@ impl<'a> Installer<'a> {
         // Contrôle de la version publiée elle-même, à son emplacement final ;
         // la précédente n'est retirée qu'après ce contrôle, sinon elle revient.
         let checked = match installed.entry_point.as_deref() {
-            Some(program) => self.check_entry_point(id, program),
+            Some(program) => self
+                .check_entry_point(id, program)
+                .and_then(|()| self.check_publication(id, program)),
             None => Ok(()),
         };
         if let Err(error) = checked {
@@ -212,6 +214,19 @@ impl<'a> Installer<'a> {
         )?;
         remove_download(archive);
         Ok(installed)
+    }
+
+    /// Contrôle fonctionnel fourni par l'appelant, s'il y en a un.
+    fn check_publication(&self, id: ResourceId, program: &Path) -> Result<()> {
+        let Some(check) = self.publication_check else {
+            return Ok(());
+        };
+        check(id, program).map_err(|reason| {
+            DepsError::new(
+                ErrorKind::VerificationFailed,
+                format!("{} : {reason}", id.display_name()),
+            )
+        })
     }
 
     /// Contrôle l'exécutable préparé avant de le publier.

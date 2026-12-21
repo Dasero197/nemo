@@ -30,7 +30,7 @@ FIXTURE = "fixture de test : publie un exécutable après chmod pour éviter ETX
 
 ALLOWED = {
     # Publication sans écrasement.
-    "crates/nemo-core/src/publish.rs": (1, NO_CLOBBER + " (repli quand le lien physique échoue)"),
+    "crates/nemo-core/src/publish.rs": (2, NO_CLOBBER + " (repli quand le lien physique échoue, puis copie entre deux volumes)"),
     "crates/nemo-cli/src/history/commands.rs": (1, NO_CLOBBER),
     "crates/nemo-cli/src/pdf_export/publish.rs": (1, NO_CLOBBER),
     "crates/nemo-package/src/writer.rs": (2, "archive .nemo-pack écrite en flux, publiée avec ou sans écrasement selon --force"),

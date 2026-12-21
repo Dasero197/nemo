@@ -156,7 +156,8 @@ nemo transcribe RESOURCE --enhance lecture-room --voice-enhancement rnnoise
 Les six modèles du dépôt `richardpl/arnndn-models` sont épinglés à une
 révision et à leur SHA-256. Ils sont rangés dans le magasin de ressources de
 Nemo (`audio-models/rnnoise/<révision>/`), avec un `NOTICE.txt` qui indique
-leur provenance et leur licence. Les réglages se changent dans la
+leur provenance (dépôt, commit, empreintes) et renvoie aux licences d'origine
+(voir [dependencies.md](./dependencies.md)). Les réglages se changent dans la
 configuration audio :
 
 ```bash
@@ -176,14 +177,24 @@ embarque son modèle), hors de FFmpeg, en trois étapes :
 3. FFmpeg ramène le signal au format de sortie et applique les filtres de bande
    et le limiteur du profil, sans `afftdn`.
 
-Les fichiers intermédiaires sont écrits à côté de la sortie : un cours entier en
-48 kHz pèse plusieurs centaines de Mo. Ils sont retirés à la fin, que l'opération
-réussisse ou échoue. `deep-filter` est une ressource du catalogue des
+La licence de DeepFilterNet et celle des poids qu'il embarque sont décrites dans
+[dependencies.md](./dependencies.md).
+
+Les fichiers intermédiaires sont écrits sous `.nemo/work/audio/` : un cours entier
+en 48 kHz pèse plusieurs centaines de Mo. Ils sont retirés à la fin, que
+l'opération réussisse ou échoue. `deep-filter` est une ressource du catalogue des
 dépendances (`deep_filter`), rangée avec les débruiteurs et non avec les
 outils : la release officielle est téléchargée avec un
 SHA-256 épinglé par plateforme dans le magasin de ressources. Un `deep-filter`
 déjà présent (variable `NEMO_DEEP_FILTER_BIN`, `~/.local/bin` ou `PATH`) est
-utilisé s'il annonce au moins la version 0.5.6.
+utilisé s'il annonce au moins la version 0.5.6, mais il est présenté comme non
+épinglé : seule la copie installée par Nemo est vérifiée, à chaque usage,
+contre la version et le SHA-256 épinglés, et une copie qui ne correspond plus
+est refusée comme altérée. Dans ce cas,
+`nemo deps voice-enhancement install deep-filter --managed` installe la copie
+épinglée, qui passe avant le `PATH` (pas avant `NEMO_DEEP_FILTER_BIN`). La
+vérification se fait avant le lancement ; elle ne protège pas d'un
+remplacement de l'exécutable entre cette vérification et son exécution.
 
 ```bash
 nemo deps voice-enhancement install deep-filter
@@ -213,7 +224,7 @@ la commande s'arrête, sans job ni repli silencieux sur `afftdn`, et donne la
 commande d'installation (`nemo deps voice-enhancement install …`). Un
 débruiteur par défaut n'est donc jamais ignoré en silence.
 La méthode, ses réglages et la version exacte de l'outil (révision et SHA-256
-du modèle RNNoise, ou version et SHA-256 de `deep-filter`) sont enregistrés
+du modèle RNNoise, ou version et SHA-256 de `deep-filter`, avec la mention « non épinglé » pour un exécutable qui n'est pas la copie de Nemo) sont enregistrés
 dans les options du run et dans `normalization.json`. Une
 normalisation est donc réutilisée seulement avec le même débruiteur et les
 mêmes réglages. Les normalisations sans débruiteur gardent leurs options

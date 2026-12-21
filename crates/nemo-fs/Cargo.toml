@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Primitives de fichiers : écriture atomique, lecture bornée et verrou consultatif."
 
 [dependencies]
+fs2.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

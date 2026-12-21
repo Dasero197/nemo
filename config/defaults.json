@@ -52,6 +52,7 @@
   "audio": {
     "probe_timeout_seconds": 30,
     "normalization_timeout_seconds": 7200,
+    "deep_filter_timeout_realtime_factor": 2,
     "normalization": {
       "sample_rate_hz": 16000,
       "channels": 1

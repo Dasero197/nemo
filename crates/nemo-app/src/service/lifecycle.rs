@@ -95,9 +95,12 @@ impl NemoApp {
     }
 
     pub(super) fn from_vault(vault: Vault) -> Result<Self, AppError> {
+        // Les fichiers de travail de la normalisation vivent sous `.nemo/work`,
+        // hors des dossiers de ressources que sauvegardes et exports parcourent.
+        let audio_engine = FfmpegAudioEngine::new().with_work_root(vault.scratch_root("audio"));
         Self::from_vault_with_asr_runtime(
             vault,
-            Arc::new(FfmpegAudioEngine::new()),
+            Arc::new(audio_engine),
             Arc::new(CpalAudioCaptureEngine::new()),
             None,
         )

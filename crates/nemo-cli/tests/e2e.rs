@@ -2031,6 +2031,43 @@ fn the_whisper_cpp_vad_is_managed_by_deps_asr_models() -> Result<()> {
     Ok(())
 }
 
+/// `deps verify` couvre tous les domaines : un magasin vide n'a rien à
+/// signaler, et un VAD altéré (sans reçu) fait échouer la commande en nommant
+/// la réparation, après avoir émis le rapport.
+#[test]
+fn deps_verify_covers_every_domain() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+
+    let clean = run_nemo_raw(&config_home, &["--json", "deps", "verify"])?;
+    assert!(clean.status.success(), "{}", String::from_utf8_lossy(&clean.stderr));
+    let report: Value = serde_json::from_slice(&clean.stdout)?;
+    assert_eq!(report["data"]["resources"], serde_json::json!([]), "{report}");
+    for domain in ["tools", "asr_models", "voice_enhancement"] {
+        assert_eq!(report["data"]["domains"][domain], serde_json::json!([]), "{report}");
+    }
+    assert_eq!(report["data"]["summary"]["damaged"], 0, "{report}");
+
+    let shown =
+        run_nemo_raw(&config_home, &["--json", "deps", "asr-models", "show", "silero-vad"])?;
+    let shown: Value = serde_json::from_slice(&shown.stdout)?;
+    let path = PathBuf::from(required_string(&shown["data"], "path")?);
+    fs::create_dir_all(path.parent().context("dossier du VAD")?)?;
+    fs::write(&path, b"pas un modele silero")?;
+
+    let altered = run_nemo_raw(&config_home, &["--json", "deps", "verify"])?;
+    assert!(!altered.status.success(), "un VAD altéré doit échouer");
+    let stderr = String::from_utf8_lossy(&altered.stderr);
+    assert!(stderr.contains("nemo deps asr-models download silero-vad"), "{stderr}");
+    let report: Value = serde_json::from_slice(&altered.stdout)?;
+    let rows = report["data"]["domains"]["asr_models"].as_array().context("domaine ASR")?;
+    assert_eq!(rows.len(), 1, "{report}");
+    assert_eq!(rows[0]["state"], "damaged", "{report}");
+    assert_eq!(report["data"]["summary"]["damaged"], 1, "{report}");
+    assert_eq!(report["data"]["domains"]["tools"], serde_json::json!([]), "{report}");
+    Ok(())
+}
+
 /// Copie `legacy-threads-N` telle que la migration de Nemo 0.5 l'écrivait,
 /// depuis le `standard` de cette version.
 fn legacy_standard_copy(threads: i64) -> Result<String> {
@@ -2125,6 +2162,135 @@ fn an_odd_legacy_set_never_blocks_a_command() -> Result<()> {
     Ok(())
 }
 
+/// Clés d'un objet JSON, triées.
+fn sorted_keys(value: &Value) -> Result<Vec<&str>> {
+    let object = value.as_object().with_context(|| format!("objet attendu : {value}"))?;
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    Ok(keys)
+}
+
+/// Enveloppe JSON d'une commande isolée, sans terminal ni réseau. Seul `data`
+/// est le contrat pour les scripts ; `title`, `badge` et `sections` ne sont
+/// vérifiés que par leur présence, jamais par leur contenu.
+fn json_envelope(config_home: &Path, args: &[&str]) -> Result<Value> {
+    let output = run_nemo_raw(config_home, args)?;
+    if !output.status.success() {
+        bail!("{args:?} : {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(sorted_keys(&envelope)?, ["badge", "data", "sections", "title"], "{args:?}");
+    assert!(envelope["sections"].is_array(), "{envelope}");
+    Ok(envelope)
+}
+
+/// Contrat `data` des commandes `deps` : clés exactes, pour qu'un changement
+/// de forme soit un choix annoncé dans le CHANGELOG.
+#[test]
+fn json_data_contract_of_the_deps_commands() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+
+    let list = json_envelope(&config_home, &["--json", "deps", "list"])?;
+    assert_eq!(
+        sorted_keys(&list["data"])?,
+        ["asr_auxiliary_artifacts", "asr_models", "resources", "target", "voice_enhancement"],
+        "{list}"
+    );
+    let resource = list["data"]["resources"].get(0).context("aucune ressource")?;
+    assert_eq!(
+        sorted_keys(resource)?,
+        [
+            "candidates",
+            "decision",
+            "feature",
+            "id",
+            "importance",
+            "name",
+            "required_by",
+            "root",
+            "state"
+        ],
+        "{resource}"
+    );
+    let model = list["data"]["asr_models"].get(0).context("aucun modèle ASR")?;
+    assert_eq!(sorted_keys(model)?, ["default", "engine", "installed", "model"], "{model}");
+
+    let verify = json_envelope(&config_home, &["--json", "deps", "verify"])?;
+    assert_eq!(sorted_keys(&verify["data"])?, ["domains", "resources", "summary"], "{verify}");
+    assert_eq!(
+        sorted_keys(&verify["data"]["domains"])?,
+        ["asr_models", "tools", "voice_enhancement"],
+        "{verify}"
+    );
+    assert_eq!(
+        sorted_keys(&verify["data"]["summary"])?,
+        ["damaged", "intact", "warnings"],
+        "{verify}"
+    );
+
+    let models = json_envelope(&config_home, &["--json", "deps", "asr-models", "list"])?;
+    assert_eq!(
+        sorted_keys(&models["data"])?,
+        ["auxiliary_artifacts", "engine", "models"],
+        "{models}"
+    );
+    let row = models["data"]["models"].get(0).context("aucun modèle")?;
+    assert_eq!(
+        sorted_keys(row)?,
+        [
+            "default",
+            "engine",
+            "format",
+            "installed",
+            "license",
+            "model",
+            "path",
+            "qualification",
+            "quantization",
+            "repository",
+            "repository_url"
+        ],
+        "{row}"
+    );
+
+    let enhancers = json_envelope(&config_home, &["--json", "deps", "voice-enhancement", "list"])?;
+    assert_eq!(sorted_keys(&enhancers["data"])?, ["voice_enhancement"], "{enhancers}");
+    let rows =
+        enhancers["data"]["voice_enhancement"].as_array().context("liste des débruiteurs")?;
+    assert_eq!(rows.len(), 2, "{enhancers}");
+    for row in rows {
+        assert_eq!(
+            sorted_keys(row)?,
+            ["detail", "directory", "method", "pinned", "source", "state"],
+            "{row}"
+        );
+    }
+    Ok(())
+}
+
+/// Contrat `data` de `nemo config audio show`.
+#[test]
+fn json_data_contract_of_config_audio_show() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let shown = json_envelope(&config_home, &["--json", "config", "audio", "show"])?;
+    assert_eq!(sorted_keys(&shown["data"])?, ["profile", "voice_enhancement"], "{shown}");
+    let enhancement = &shown["data"]["voice_enhancement"];
+    assert_eq!(sorted_keys(enhancement)?, ["deep_filter", "default", "rnnoise"], "{shown}");
+    assert_eq!(
+        sorted_keys(&enhancement["deep_filter"])?,
+        ["attenuation_limit_db", "post_filter", "resources"],
+        "{shown}"
+    );
+    assert_eq!(
+        sorted_keys(&enhancement["rnnoise"])?,
+        ["mix_percent", "model", "resources"],
+        "{shown}"
+    );
+    Ok(())
+}
+
 /// Lance Nemo sans terminal et rend sa sortie brute, succès ou échec.
 fn run_nemo_raw(config_home: &Path, args: &[&str]) -> Result<Output> {
     nemo_command(config_home, args).output().context("lancement du binaire Nemo")
@@ -2146,6 +2312,142 @@ fn nemo_command(config_home: &Path, args: &[&str]) -> Command {
         .env_remove("RUST_LOG")
         .env_remove("NEMO_LOG_DIR");
     command
+}
+
+/// RNNoise n'est « installé » que si le FFmpeg de la machine a le filtre
+/// `arnndn` : sans lui, la liste annonce `unusable`, pas `missing`.
+#[cfg(unix)]
+#[test]
+fn voice_enhancement_list_reports_rnnoise_unusable_when_ffmpeg_lacks_arnndn() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = tempfile::tempdir()?;
+    let bin = workspace.path().join("bin");
+    fs::create_dir_all(&bin)?;
+    let ffmpeg = bin.join("ffmpeg");
+    fs::write(&ffmpeg, "#!/bin/sh\necho ' TS afftdn A->A Denoise.'\n")?;
+    fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o755))?;
+    let output = nemo_command(workspace.path(), &["--json", "deps", "voice-enhancement", "list"])
+        .env("PATH", &bin)
+        .output()?;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    let statuses = envelope["data"]["voice_enhancement"]
+        .as_array()
+        .context("voice_enhancement array absent")?;
+    let rnnoise = statuses
+        .iter()
+        .find(|status| status["method"] == "rnnoise")
+        .context("rnnoise status absent")?;
+    assert_eq!(rnnoise["state"], "unusable", "{rnnoise}");
+    assert!(rnnoise["detail"].as_str().is_some_and(|detail| detail.contains("arnndn")));
+    Ok(())
+}
+
+/// Dossier `PATH` isolé avec un FFmpeg factice et un `deep-filter` du système.
+#[cfg(unix)]
+fn path_with_system_deep_filter(workspace: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = workspace.join("bin");
+    fs::create_dir_all(&bin)?;
+    for (name, body) in [
+        ("ffmpeg", "#!/bin/sh\necho ' TS afftdn A->A Denoise.'\n"),
+        ("deep-filter", "#!/bin/sh\necho 'deep_filter 0.5.6'\n"),
+    ] {
+        let program = bin.join(name);
+        fs::write(&program, body)?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(bin)
+}
+
+/// Un `deep-filter` du système n'est ni téléchargé ni déclaré « déjà installé » :
+/// l'installation répond `system_provided` (code 0), sans réseau, et `list` le
+/// présente comme non épinglé.
+#[cfg(unix)]
+#[test]
+fn installing_deep_filter_with_a_system_binary_reports_system_provided() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let bin = path_with_system_deep_filter(workspace.path())?;
+    let output = nemo_command(
+        workspace.path(),
+        &["--json", "deps", "voice-enhancement", "install", "deep-filter"],
+    )
+    .env("PATH", &bin)
+    .output()?;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(envelope["data"]["status"], "system_provided", "{envelope}");
+    assert_eq!(envelope["data"]["origin"], "system");
+    assert_eq!(envelope["data"]["pinned"], false);
+
+    let human = nemo_command(
+        workspace.path(),
+        &["--no-interactive", "deps", "voice-enhancement", "install", "deep-filter"],
+    )
+    .env("PATH", &bin)
+    .output()?;
+    assert!(human.status.success(), "{}", String::from_utf8_lossy(&human.stderr));
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("nemo deps voice-enhancement install deep-filter --managed"), "{text}");
+
+    let list = nemo_command(workspace.path(), &["--json", "deps", "voice-enhancement", "list"])
+        .env("PATH", &bin)
+        .output()?;
+    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+    let envelope: Value = serde_json::from_slice(&list.stdout)?;
+    let statuses = envelope["data"]["voice_enhancement"]
+        .as_array()
+        .context("voice_enhancement array absent")?;
+    let deep_filter = statuses
+        .iter()
+        .find(|status| status["method"] == "deep_filter")
+        .context("deep_filter status absent")?;
+    assert_eq!(deep_filter["state"], "installed", "{deep_filter}");
+    assert_eq!(deep_filter["pinned"], false);
+    assert!(
+        deep_filter["source"].as_str().is_some_and(|source| source.contains("non épinglé")),
+        "{deep_filter}"
+    );
+    Ok(())
+}
+
+/// `--managed` ne concerne que deep-filter : RNNoise est toujours épinglé.
+#[test]
+fn managed_install_is_refused_for_rnnoise() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let output = nemo_command(
+        workspace.path(),
+        &["deps", "voice-enhancement", "install", "rnnoise", "--managed"],
+    )
+    .output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--managed") && stderr.contains("deep-filter"), "{stderr}");
+    Ok(())
+}
+
+/// Sans fournisseur résolu, `config defaults show` annonce le délai que recevrait
+/// un nouveau profil (`ai.generation`), pas celui de l'ancien bloc `llm`.
+#[test]
+fn defaults_show_reads_the_ai_generation_block_not_the_legacy_llm_block() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let shipped = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/defaults.json"),
+    )?;
+    let mut value: Value = serde_json::from_str(&shipped)?;
+    value["llm"]["generation"]["timeout_seconds"] = serde_json::json!(240);
+    value["ai"]["generation"]["timeout_seconds"] = serde_json::json!(90);
+    let defaults_path = workspace.path().join("defaults.json");
+    fs::write(&defaults_path, value.to_string())?;
+
+    let output = nemo_command(workspace.path(), &["--json", "config", "defaults", "show"])
+        .env("NEMO_DEFAULTS_PATH", &defaults_path)
+        .output()
+        .context("lancement du binaire Nemo")?;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let shown: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(shown["data"]["effective"]["digest.timeout_seconds"], "90 (profil)");
+    Ok(())
 }
 
 #[test]

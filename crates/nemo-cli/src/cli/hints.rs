@@ -624,6 +624,14 @@ pub(crate) fn voice_enhancement_install(method: &str, confirmed: bool) -> NemoCo
         .flag_if("--yes", confirmed)
 }
 
+/// `nemo deps voice-enhancement install --managed` : la copie épinglée de Nemo,
+/// même si un exécutable du système est déjà présent.
+pub(crate) fn voice_enhancement_install_managed(method: &str) -> NemoCommand {
+    NemoCommand::new(&["deps", "voice-enhancement", "install"])
+        .value("débruiteur", method)
+        .flag("--managed")
+}
+
 /// `nemo deps voice-enhancement remove`, confirmé d'avance ou non.
 pub(crate) fn voice_enhancement_remove(method: &str, confirmed: bool) -> NemoCommand {
     NemoCommand::new(&["deps", "voice-enhancement", "remove"])
@@ -936,6 +944,7 @@ mod tests {
             tools_install_needed(true),
             voice_enhancement_install("rnnoise", true),
             voice_enhancement_install("rnnoise", false),
+            voice_enhancement_install_managed("deep-filter"),
             voice_enhancement_remove("deep-filter", true),
             tool_remove("typst", true),
             init("/home/moi/Mes cours", Some("Europe/Paris")),
@@ -1040,6 +1049,14 @@ mod tests {
         assert_eq!(
             provider_test(ProviderTarget::Connection("google"), "a\nb").render(ShellKind::Posix),
             "nemo config providers test --connection google --model <modèle>"
+        );
+    }
+
+    #[test]
+    fn the_managed_install_hint_renders_the_documented_command() {
+        assert_eq!(
+            voice_enhancement_install_managed("deep-filter").render(ShellKind::Posix),
+            "nemo deps voice-enhancement install deep-filter --managed"
         );
     }
 

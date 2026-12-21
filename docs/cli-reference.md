@@ -5,7 +5,7 @@
 ## Options globales
 
 - `--vault <VAULT>` (ou `NEMO_VAULT`) sélectionne le vault.
-- `--json` écrit une enveloppe `PresentationModel` sur `stdout` (`title`, `badge`, `sections` et, lorsqu'elle existe, `data`). Les événements de progression des commandes longues restent sur `stderr`.
+- `--json` écrit une enveloppe `PresentationModel` sur `stdout` (`title`, `badge`, `sections` et, lorsqu'elle existe, `data`). `data` est le contrat pour les scripts : ses champs ne changent pas sans mention dans le CHANGELOG ; `title`, `badge` et `sections` décrivent l'affichage et peuvent changer. Les événements de progression des commandes longues restent sur `stderr`.
 - Toutes les sorties Nemo, y compris l'aide Clap, les diagnostics textuels, les tableaux, les prompts et les résumés d'opérations, passent par `nemo-cli::cli::output` et les renderers `PrettyRenderer`/`JsonRenderer` de `nemo-core`. Aucun format JSON historique n'est maintenu : le contrat structuré unique est volontairement breaking pendant le développement.
 - `nemo ingest record` est une commande interactive réservée à un TTY ; ses panneaux, états, prompts et progression utilisent le même renderer. Le mode JSON est refusé pour cette capture non bornée.
 - Les serveurs temporaires de quiz web et d’import mobile retournent leurs informations de démarrage à la CLI ; ils n’écrivent jamais directement dans le terminal. L’adaptateur CLI les présente avec le renderer commun.
@@ -172,7 +172,7 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 - `nemo audio show <audio-id> [--session <référence>] [--course <référence>] [--year <référence>]` affiche leurs métadonnées techniques et leur état inspectable.
 - `nemo ingest add <fichier.pdf> --session <séance> --pages 3 --pages 7-9` (ou `--pages 1-5,12`) importe le PDF en entier mais ne retient pour la séance que ces pages : digest, compaction et questions de la séance ne lisent qu'elles, et l'extraction ne traite et ne passe à l'OCR que l'union des pages retenues par les séances liées. Les bornes sont vérifiées à l'import (`pdfinfo`) : une page hors du document est refusée et rien n'est importé. Sans `--pages`, la séance utilise tout le document. `--pages` est répétable, exige une séance et ne s'applique qu'aux PDF. `nemo doc link <ressource> --session <séance> --pages …` fixe ou change la portion d'un lien (un même PDF peut servir des pages différentes à plusieurs séances) ; `--pages all` rend le document entier ; sans `--pages`, un lien existant garde sa portion. `nemo doc list` affiche la portion de chaque séance.
 - `nemo ingest add <fichier> [--noise-sample-seconds 5|10|15|20]` et `nemo ingest record [--noise-sample-seconds 5|10|15|20]` associent facultativement un préambule de bruit conservé dans le fichier ; en interactif, Nemo demande si le préambule est présent.
-- `nemo audio normalize <ressource> [--enhance minimal|speech|lecture-room] [--noise-sample-seconds <secondes>] [--voice-enhancement none|rnnoise|deep-filter] [--open]` produit une dérivation indépendante de l'original. Sans `--enhance` ni `--voice-enhancement`, le profil et le débruiteur viennent de `nemo config audio` (voir [Configuration audio](#configuration-audio)). Les alias `passthrough` et `broadcast` restent acceptés.
+- `nemo audio normalize <ressource> [--enhance minimal|speech|lecture-room] [--noise-sample-seconds <secondes>] [--voice-enhancement none|rnnoise|deep-filter] [--open]` produit une dérivation indépendante de l'original. Sans `--enhance` ni `--voice-enhancement`, le profil et le débruiteur viennent de `nemo config audio` (voir [Configuration audio](#configuration-audio)). Les alias `passthrough` et `broadcast` restent acceptés. Avec `deep-filter`, la commande est refusée avant tout travail s'il manque environ 0,8 Go libres par heure d'audio dans le dossier de travail du vault, et la progression atteint 100 % seulement une fois la sortie vérifiée.
 - `nemo audio play <ressource> [--normalized]` ouvre l'original ou la dernière dérivation normalisée.
 
 ## Transcriptions
@@ -204,7 +204,7 @@ Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe 
 
 - `nemo config audio show` affiche le profil audio, le débruiteur par défaut, les réglages de chaque débruiteur et l'état de leurs ressources.
 - `nemo config audio set-profile minimal|speech|lecture-room` choisit le profil de normalisation appliqué sans `--enhance` (livré : `speech`).
-- `nemo config audio voice-enhancement set none|rnnoise|deep-filter` choisit le débruiteur vocal appliqué à chaque normalisation (livré : `none`). Le choix est enregistré même si ses ressources manquent ; la commande le signale, et chaque normalisation échoue ensuite en nommant `nemo deps voice-enhancement install <débruiteur>`. `--voice-enhancement none` écarte le débruiteur par défaut pour une commande.
+- `nemo config audio voice-enhancement set none|rnnoise|deep-filter` choisit le débruiteur vocal appliqué à chaque normalisation (livré : `none`). Le choix est enregistré même si ses ressources manquent ; la commande le signale, et chaque normalisation échoue ensuite : si les ressources manquent ou sont altérées, le message nomme `nemo deps voice-enhancement install <débruiteur>` ; si le FFmpeg utilisé ne sait pas les lire, il le dit sans proposer de réinstaller. `--voice-enhancement none` écarte le débruiteur par défaut pour une commande.
 - `nemo config audio voice-enhancement rnnoise [--model std|sh|bd|cb|lq|mp] [--mix-percent <1-100>]` et `nemo config audio voice-enhancement deep-filter [--attenuation-limit-db <1-100>] [--post-filter true|false]` règlent chaque débruiteur ; sans option, ils affichent leurs réglages (livrés : `sh` à 50 %, 6 dB sans post-filtre).
 - Un débruiteur remplace la réduction de bruit du profil : `--noise-sample-seconds` est alors refusé, et avec un débruiteur par défaut il faut ajouter `--voice-enhancement none` pour s'en servir.
 
@@ -241,9 +241,12 @@ ces commandes n'ouvre le vault.
 - `nemo deps list` donne la vue d'ensemble : outils (statut, méthode retenue et
   replis pour la plateforme courante), modèles ASR installés ou par défaut, et
   débruiteurs vocaux.
-- `nemo deps verify` revérifie tous les fichiers installés par Nemo dans le
-  magasin de ressources (outils, modèles, débruiteurs) et indique la commande
-  qui répare une ressource altérée.
+- `nemo deps verify` revérifie, hors ligne et domaine par domaine, ce que Nemo a
+  installé : les reçus du magasin (outils, modèles), le VAD et les modèles RNNoise
+  contre les empreintes figées dans Nemo, `deep-filter` par son reçu. Il indique
+  la commande qui répare une ressource altérée et n'échoue que dans ce cas. Un
+  modèle ASR jamais vérifié donne un avertissement qui renvoie vers
+  `nemo deps asr-models verify <modèle>`, un contrôle en ligne.
 
 ### Outils : `nemo deps tools`
 
@@ -284,8 +287,8 @@ Les options globales `--json` et `--no-interactive` exigent `--yes` pour exécut
 
 ### Débruiteurs vocaux : `nemo deps voice-enhancement`
 
-- `nemo deps voice-enhancement list` indique si les ressources de chaque débruiteur sont installées et intactes.
-- `nemo deps voice-enhancement install rnnoise` télécharge les six modèles RNNoise épinglés (SHA-256 vérifiés) dans le magasin de ressources ; `nemo deps voice-enhancement install deep-filter` installe l'exécutable DeepFilterNet3 de la plateforme (release 0.5.6, SHA-256 épinglé). Relancée, l'installation revérifie les ressources et remplace une version altérée ou trop ancienne.
+- `nemo deps voice-enhancement list` indique si les ressources de chaque débruiteur sont installées et intactes. RNNoise y est `inutilisable` (`unusable` en JSON) quand le FFmpeg utilisé n'a pas le filtre `arnndn` ou ne peut pas être interrogé : réinstaller les modèles n'y change rien, `nemo doctor` donne la cause.
+- `nemo deps voice-enhancement install rnnoise` télécharge les six modèles RNNoise épinglés (SHA-256 vérifiés) dans le magasin de ressources ; `nemo deps voice-enhancement install deep-filter` installe l'exécutable DeepFilterNet3 de la plateforme (release 0.5.6, SHA-256 épinglé). Relancée, l'installation revérifie les ressources et remplace une version altérée ou trop ancienne. La copie de `deep-filter` installée par Nemo est vérifiée contre sa version et son SHA-256 épinglés à chaque usage, par `list` et par `nemo doctor` : une copie qui ne correspond plus est `altérée` et `install deep-filter` la remplace. Un `deep-filter` du système (`PATH`, `~/.local/bin`) ou de `NEMO_DEEP_FILTER_BIN` reste accepté à partir de la version 0.5.6, mais il est « non épinglé » : `list` le dit, sa version et son SHA-256 sont consignés avec la mention `(non épinglé …)` dans les options du run, et `install deep-filter` répond `system_provided` (code 0, rien n'est téléchargé). `install deep-filter --managed` installe la copie épinglée de Nemo, qui passe alors avant le `PATH` mais pas avant `NEMO_DEEP_FILTER_BIN`. L'installation de `deep-filter` se termine par un test de fonctionnement (une seconde de silence traitée, sortie relue) : en cas d'échec elle est annulée et la version précédente reste en place ; sans FFmpeg utilisable le test est ignoré (`smoke_test` : `skipped`, `passed` ou `not_run` dans le JSON). `--managed` est refusé pour RNNoise, dont les modèles sont toujours épinglés.
 - `nemo deps voice-enhancement remove rnnoise|deep-filter` retire les ressources installées par Nemo, après confirmation (`--yes` hors terminal) ; un `deep-filter` du système n'est jamais touché.
 
 Le débruiteur appliqué par défaut se choisit avec `nemo config audio` (voir [Configuration audio](#configuration-audio)).
@@ -478,7 +481,7 @@ Usage: nemo deps [OPTIONS] <COMMAND>
 
 Commands:
   list               Vue d'ensemble : outils, modèles ASR et débruiteurs vocaux, avec leur état
-  verify             Vérifie l'intégrité de tout ce que Nemo a installé dans son magasin
+  verify             Vérifie hors ligne l'intégrité de ce que Nemo a installé : outils, modèles, débruiteurs
   tools              Outils externes : FFmpeg, moteurs ASR, Typst, Tesseract, Node…
   asr-models         Modèles de transcription des moteurs locaux (faster-whisper, whisper.cpp)
   voice-enhancement  Débruiteurs vocaux : modèles RNNoise et exécutable DeepFilterNet
@@ -495,7 +498,7 @@ Usage: nemo deps list [OPTIONS]
 ## `nemo deps verify`
 
 ```text
-Vérifie l'intégrité de tout ce que Nemo a installé dans son magasin
+Vérifie hors ligne l'intégrité de ce que Nemo a installé : outils, modèles, débruiteurs
 
 Usage: nemo deps verify [OPTIONS]
 ```
@@ -674,6 +677,9 @@ Usage: nemo deps voice-enhancement install [OPTIONS] <METHOD>
 
 Arguments:
   <METHOD>  Débruiteur : rnnoise ou deep-filter [possible values: rnnoise, deep-filter]
+
+Options:
+      --managed  Installe la copie épinglée de Nemo même si un deep-filter du système est déjà présent (deep-filter seulement)
 ```
 
 ## `nemo deps voice-enhancement remove`

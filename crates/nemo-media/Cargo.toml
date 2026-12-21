@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 nemo-config.workspace = true
 nemo-deps.workspace = true
+nemo-fs.workspace = true
 nemo-shutdown.workspace = true
 nemo-core = { path = "../nemo-core" }
 cpal.workspace = true
@@ -17,7 +18,6 @@ rtrb.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-uuid.workspace = true
 
 [lints]
 workspace = true

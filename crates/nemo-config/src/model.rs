@@ -86,6 +86,9 @@ pub struct AudioDefaults {
     pub ffprobe_program: String,
     pub probe_timeout_seconds: u64,
     pub normalization_timeout_seconds: u64,
+    /// Multiplicateur de la durée de l'enregistrement pour le délai du débruitage
+    /// DeepFilterNet3 : borne prudente, non mesurée.
+    pub deep_filter_timeout_realtime_factor: u64,
     pub normalization: AudioNormalizationDefaults,
 }
 
