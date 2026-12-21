@@ -129,9 +129,15 @@ if [[ "$SHARED_CONFIG_DATA" == true ]]; then
   MANAGED_FILES+=(
     "$CONFIG_DIR/providers.toml"
     "$CONFIG_DIR/defaults.toml"
-    "$CONFIG_DIR/onboarding.toml"
     "$CONFIG_DIR/.asr-config-migration.lock"
   )
+  # Parcours de bienvenue : onboarding.toml, son verrou onboarding.lock, les
+  # copies onboarding.toml.illisible-* et les restes d'écriture atomique
+  # .onboarding.toml.<pid>.<uuid>.partial (fichier caché, que le motif
+  # onboarding.toml* ne couvre pas).
+  for onboarding in "$CONFIG_DIR"/onboarding.toml* "$CONFIG_DIR"/.onboarding.toml.*.partial "$CONFIG_DIR/onboarding.lock"; do
+    if [[ -e "$onboarding" || -L "$onboarding" ]]; then MANAGED_FILES+=("$onboarding"); fi
+  done
   for backup in "$CONFIG_DIR"/defaults.toml.*.bak; do
     if [[ -e "$backup" || -L "$backup" ]]; then MANAGED_FILES+=("$backup"); fi
   done

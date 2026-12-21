@@ -126,8 +126,11 @@ parle l'API OpenAI.
 
 **Accès.** L'adresse du service (par exemple `https://openrouter.ai/api/v1`) et,
 s'il en demande une, sa clé : `nemo setup` pose la question. Une adresse en
-`http://` est acceptée sur la machine locale ; ailleurs, elle exige
-`--allow-insecure-http`.
+`http://` est acceptée sur la machine locale. Sur le réseau local, `nemo setup`
+demande confirmation ; pour un serveur public, il refuse et affiche la commande
+`nemo config providers connections add` avec `--allow-insecure-http`. Cette
+commande et `nemo config providers add` exigent `--allow-insecure-http` pour
+toute adresse `http://` distante.
 
 **Ce que Nemo lit seul.** Selon le service. Nemo reconnaît les champs les plus
 répandus de sa liste de modèles (fenêtre, sortie, capacités, tarif) ; un tarif
@@ -167,7 +170,9 @@ envoyé pour chaque profil Ollama.
 
 **Un test** ne coûte rien et `nemo setup` le lance sans demander. Le premier
 appel charge le modèle en mémoire et peut prendre du temps. Nemo teste la
-génération, la décision et les embeddings. Rien ne quitte ta machine.
+génération, la décision et les embeddings. Rien ne quitte ta machine tant que
+le serveur tourne dessus ; sur un autre ordinateur du réseau, le texte y transite
+(en clair en HTTP).
 
 ## llama.cpp
 
@@ -183,7 +188,9 @@ remplir sa fenêtre. Sinon, `nemo setup` demande la valeur de `-c` ; à la main,
 `set-model-limits` avec cette valeur pour les deux limites.
 
 **Un test** ne coûte rien et `nemo setup` le lance sans demander. Nemo teste la
-génération, la décision et les embeddings. Rien ne quitte ta machine.
+génération, la décision et les embeddings. Rien ne quitte ta machine tant que
+le serveur tourne dessus ; sur un autre ordinateur du réseau, le texte y transite
+(en clair en HTTP).
 
 ## Ce que `nemo doctor` vérifie
 

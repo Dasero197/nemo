@@ -12,11 +12,9 @@ pub(super) fn remote_model_state(preferences: &AsrPreferences) -> serde_json::Va
         let resolved = engine.resolve_profile(nemo_ai::AiCapability::Transcription, None)?;
         let profile = resolved.profile;
         if !profile.kind.supports_audio_transcription() {
-            return Err(nemo_ai::AiError::Configuration(format!(
-                "le profil `{}` ({}) ne transcrit pas d'audio",
-                profile.id,
-                profile.kind.as_str()
-            )));
+            return Err(nemo_ai::AiError::Configuration(
+                TranscriptionKinds::current().refusal(&profile.id, profile.kind),
+            ));
         }
         Ok(serde_json::json!({
             "status":"resolved",
@@ -33,7 +31,10 @@ pub(super) fn remote_model_state(preferences: &AsrPreferences) -> serde_json::Va
             "engine":AsrEngineId::Remote,
             "segment_seconds":preferences.remote_segment_seconds,
             "error":error.to_string(),
-            "guidance":"déclare un profil Gemini avec `nemo config providers add <id> --kind gemini --model <modèle> --capability transcription`, puis choisis-le avec `nemo config asr remote set-provider <id>`",
+            "guidance":format!(
+                "{}, puis choisis-le avec `nemo config asr remote set-provider <id>`",
+                TranscriptionKinds::current().declare_sentence()
+            ),
         })
     })
 }
@@ -61,10 +62,7 @@ pub(crate) fn apply_remote_provider(id: &str) -> Result<serde_json::Value> {
     let profile =
         registry.get(id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
     if !profile.kind.supports_audio_transcription() {
-        bail!(
-            "le profil `{id}` ({}) ne transcrit pas d'audio dans Nemo ; seul un profil gemini le peut",
-            profile.kind.as_str()
-        );
+        bail!("{}", TranscriptionKinds::current().refusal(id, profile.kind));
     }
     set_capability_default(&mut registry, &store, AiCapability::Transcription, id)?;
     let preferences = resolved_preferences(&defaults_registry()?)?;

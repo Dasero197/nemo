@@ -136,7 +136,7 @@ pub(crate) fn run_asr_model_command(
             })?;
             let cache_root = asr_cache_root()?;
             let mut progress_tick = 0_usize;
-            let stderr_is_terminal = io::stderr().is_terminal();
+            let stderr_is_terminal = super::super::support::stderr_is_tty();
             // Suit le focus pendant le téléchargement : la notification de fin
             // ne part pas si la fenêtre est restée au premier plan.
             let _focus = (stderr_is_terminal && !json).then(nemo_notify::focus::monitor);

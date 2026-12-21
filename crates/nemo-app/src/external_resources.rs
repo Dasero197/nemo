@@ -311,10 +311,13 @@ fn node_check(node: &PlanNode) -> DoctorCheck {
     };
     let action = match &node.decision {
         Decision::Install { .. } => {
+            // Un outil optionnel manquant se nomme : `--all` installerait tous les
+            // optionnels, pas seulement celui que le diagnostic signale.
             let command = if node.importance == Importance::Optional {
-                "nemo deps tools install --all"
+                let tool = node.id.as_str();
+                format!("nemo deps tools install {tool}")
             } else {
-                "nemo deps tools install --needed"
+                "nemo deps tools install --needed".to_owned()
             };
             let method = node
                 .selected()
@@ -445,10 +448,14 @@ mod tests {
         assert!(cmake.detail.contains("nécessaire pour installer"), "{}", cmake.detail);
         // Un prérequis déjà présent n'est pas répété.
         assert!(check("apt").is_none());
-        assert_eq!(
-            check("tesseract").map(|check| check.status),
-            Some(CheckStatus::OptionalMissing)
+        let tesseract = check("tesseract").ok_or("Tesseract absent du diagnostic")?;
+        assert_eq!(tesseract.status, CheckStatus::OptionalMissing);
+        assert!(
+            tesseract.detail.contains("`nemo deps tools install tesseract`"),
+            "{}",
+            tesseract.detail
         );
+        assert!(!tesseract.detail.contains("--all"), "{}", tesseract.detail);
         // Un prérequis inutile (DNF sur Ubuntu) n'est pas signalé.
         assert!(check("dnf").is_none());
         assert!(check("dependency_target").is_none());

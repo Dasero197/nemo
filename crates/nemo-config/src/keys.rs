@@ -132,6 +132,7 @@ pub const KEY_SPECS: &[KeySpec] = &[
     spec("notifications.when_focus_unknown", OneOf(&["notify", "skip"]), Defaults),
     spec("notifications.backend", OneOf(&["auto", "terminal", "system"]), Defaults),
     spec("notifications.focus_detection", Bool, Defaults),
+    spec("onboarding.postpone_hours", Integer { min: 1, max: 720 }, Defaults),
     spec("digest.model", Text, Obsolete),
     spec("digest.max_output_tokens", Integer { min: 1, max: u32::MAX as u64 }, Obsolete),
     spec("asr.default_engine", OneOf(&["faster-whisper", "whisper.cpp", "remote"]), Asr),

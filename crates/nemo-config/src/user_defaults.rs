@@ -77,6 +77,7 @@ impl DefaultsRegistry {
         "notifications.when_focus_unknown",
         "notifications.backend",
         "notifications.focus_detection",
+        "onboarding.postpone_hours",
     ];
 
     /// Clés retirées : le profil fournisseur d'une fonctionnalité est désormais

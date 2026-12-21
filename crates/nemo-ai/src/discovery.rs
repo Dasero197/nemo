@@ -13,7 +13,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::{
-    AiCapability, LlmError, ProviderKind,
+    AiCapability, LlmError, ProviderConfigError, ProviderKind,
     adapters::{RawExchange, authorize, http::map_transport_error, provider_http_client},
 };
 
@@ -44,6 +44,10 @@ const LISTING_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum DiscoveryError {
     #[error("{0}")]
     Invalid(String),
+    /// L'adresse est en HTTP vers une machine distante, sans autorisation ;
+    /// la commande appelante sait quelle option ou commande l'accorde.
+    #[error("{}", ProviderConfigError::InsecureHttp)]
+    InsecureHttp,
     #[error("aucune clé disponible pour `{0}`")]
     MissingCredential(String),
     /// Le nom reçu n'est pas un nom de variable ; il n'est jamais recopié, car

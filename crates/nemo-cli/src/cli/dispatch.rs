@@ -99,14 +99,22 @@ pub(super) fn run() -> Result<ExitCode> {
         super::update::notify_if_available(cli.json)?;
     }
     // Premier lancement : l'accueil est proposé avant la commande ; s'il est suivi,
-    // la commande d'origine attend d'être relancée.
-    if super::onboarding::offer_onboarding(
-        &command_name,
-        cli.json,
-        cli.no_interactive,
-        vault_path.as_deref(),
-    )? {
-        return Ok(ExitCode::SUCCESS);
+    // Nemo propose ensuite de relancer la commande d'origine, telle quelle. La
+    // proposition ne fait jamais échouer la commande.
+    let original_args = super::child::current_nemo_args();
+    if let super::onboarding::OfferOutcome::Exit(code) =
+        super::onboarding::offer_onboarding(&super::onboarding::OfferContext {
+            command: &command_name,
+            json: cli.json,
+            no_interactive: cli.no_interactive,
+            yes: cli.yes,
+            vault_path: vault_path.as_deref(),
+            postpone_hours: super::onboarding::configured_postpone_hours,
+            original_args: &original_args,
+            run_command: &super::onboarding::run_original_command,
+        })
+    {
+        return Ok(code);
     }
 
     // Snapshot only the options used by domain dispatchers before moving `cli.command`.
@@ -121,12 +129,20 @@ pub(super) fn run() -> Result<ExitCode> {
             super::onboarding::run_guide(args, cli.json, cli.no_interactive)?;
         }
         Command::Onboarding(args) => {
-            super::onboarding::run_onboarding(
+            // Terminé ou en pause (Échap) : le code de sortie est 0 dans les deux cas.
+            // Ctrl+C sort en erreur, avec la note qui dit comment reprendre.
+            if let Err(error) = super::onboarding::run_onboarding(
                 args,
                 cli.json,
                 cli.no_interactive,
                 vault_path.as_deref(),
-            )?;
+            ) {
+                // La note n'a de sens que si une étape était en cours.
+                if super::onboarding::interrupted_in_step(&error) {
+                    emit_presentation(false, &super::onboarding::resume_note())?;
+                }
+                return Err(error);
+            }
         }
         Command::Upgrade => return super::update::upgrade(cli.json),
         Command::Discover(args) => {

@@ -21,8 +21,7 @@ use nemo_asr::{
 };
 use nemo_core::{AsrEngineId, AsrModelId, AsrPreferences};
 use std::{
-    fs,
-    io::{self, IsTerminal},
+    fs, io,
     path::{Component, Path, PathBuf},
     str::FromStr,
 };

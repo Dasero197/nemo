@@ -9,16 +9,27 @@ use crate::OnboardingStep;
 
 /// Nom du fichier d'état, dans le dossier de configuration de Nemo.
 pub const ONBOARDING_STATE_FILE: &str = "onboarding.toml";
-const SCHEMA_VERSION: u32 = 1;
+
+/// Nom du fichier de verrou de l'accueil, à côté de [`ONBOARDING_STATE_FILE`] : le
+/// verrou porte sur ce fichier dédié, jamais sur l'état lui-même.
+pub const ONBOARDING_LOCK_FILE: &str = "onboarding.lock";
+/// Version du format de `onboarding.toml` que cette version de Nemo écrit et lit.
+pub const SCHEMA_VERSION: u32 = 1;
 /// Taille maximale lue : le fichier ne contient que quelques lignes.
 pub const MAX_STATE_BYTES: u64 = 64 * 1024;
-/// « Plus tard » : l'accueil est reproposé le lendemain.
-const POSTPONE_HOURS: i64 = 24;
 
 #[derive(Debug, Error)]
 pub enum StateError {
+    /// Le détail tient sur une ligne : il se cite tel quel dans un avertissement.
     #[error("état de l'accueil illisible : {0}")]
     Invalid(String),
+}
+
+impl StateError {
+    /// Une seule ligne : l'extrait de source et le repère de l'analyseur en sont retirés.
+    fn one_line(message: &str) -> Self {
+        Self::Invalid(message.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
 }
 
 /// Où en est l'accueil.
@@ -72,7 +83,7 @@ impl OnboardingState {
     /// au disque.
     pub fn parse(text: &str) -> Result<Self, StateError> {
         let state: Self =
-            toml::from_str(text).map_err(|error| StateError::Invalid(error.to_string()))?;
+            toml::from_str(text).map_err(|error| StateError::one_line(error.message()))?;
         if state.schema_version != SCHEMA_VERSION {
             return Err(StateError::Invalid(format!(
                 "version {} inconnue (attendue : {SCHEMA_VERSION})",
@@ -82,9 +93,22 @@ impl OnboardingState {
         Ok(state)
     }
 
+    /// Version de format annoncée par le texte, lue sans exiger le reste : permet de
+    /// reconnaître un fichier écrit par une version plus récente de Nemo, dont les
+    /// champs ne sont pas connus. `None` si le texte n'est pas du TOML ou n'a pas de
+    /// `schema_version` entier.
+    #[must_use]
+    pub fn parse_schema_version(text: &str) -> Option<u32> {
+        #[derive(Deserialize)]
+        struct Header {
+            schema_version: u32,
+        }
+        toml::from_str::<Header>(text).ok().map(|header| header.schema_version)
+    }
+
     /// Contenu de `onboarding.toml` pour cet état.
     pub fn to_toml(&self) -> Result<String, StateError> {
-        toml::to_string(self).map_err(|error| StateError::Invalid(error.to_string()))
+        toml::to_string(self).map_err(|error| StateError::one_line(&error.to_string()))
     }
 
     /// Note qu'une étape est terminée : la reprise commencera à la suivante.
@@ -104,23 +128,28 @@ impl OnboardingState {
         self.postponed_until = None;
     }
 
-    /// Repousse la proposition ; l'étape d'un accueil interrompu est gardée, pour
-    /// le reprendre là plus tard.
-    pub fn postpone(&mut self, now: DateTime<Utc>) {
+    /// Repousse la proposition de `delay` ; l'étape d'un accueil interrompu est
+    /// gardée, pour le reprendre là plus tard. Le délai vient de la configuration
+    /// (`onboarding.postpone_hours`) : ce crate n'en fixe aucun.
+    pub fn postpone(&mut self, now: DateTime<Utc>, delay: Duration) {
         self.status = OnboardingStatus::Postponed;
-        self.postponed_until = Some(now + Duration::hours(POSTPONE_HOURS));
+        self.postponed_until = Some(now + delay);
     }
 
-    /// Étape où reprendre un accueil commencé, en cours ou repoussé.
+    /// Étape où reprendre un accueil commencé : en cours, repoussé ou refusé par
+    /// « Ne plus demander », qui garde la progression. `None` si rien n'a été
+    /// commencé.
     #[must_use]
     pub fn resume_step(&self) -> Option<OnboardingStep> {
         match self.status {
             OnboardingStatus::InProgress => Some(self.step.unwrap_or(OnboardingStep::Guide)),
-            OnboardingStatus::Postponed => self.step,
-            _ => None,
+            OnboardingStatus::Postponed | OnboardingStatus::Dismissed => self.step,
+            OnboardingStatus::NotStarted | OnboardingStatus::Completed => None,
         }
     }
 
+    /// « Ne plus demander » : la proposition ne revient plus, mais l'étape et les
+    /// téléchargements sont gardés pour un `nemo onboarding` explicite.
     pub fn dismiss(&mut self) {
         self.status = OnboardingStatus::Dismissed;
         self.postponed_until = None;
@@ -132,8 +161,17 @@ impl OnboardingState {
 pub struct LaunchContext<'a> {
     /// Entrée et sortie sont un terminal.
     pub terminal: bool,
-    /// `--json`, `--no-interactive`, ou une intégration continue (`CI`).
+    /// `--json`, `--no-interactive`, une intégration continue (`CI`) ou
+    /// `NEMO_NO_ONBOARDING=1`.
     pub automated: bool,
+    /// `--yes` : l'accord est donné d'avance, la proposition est sautée et rien n'est
+    /// enregistré. `--quiet` n'a pas d'équivalent ici : il règle l'affichage, pas les
+    /// questions.
+    pub assume_yes: bool,
+    /// Un accueil tourne déjà : un autre terminal, ou ce processus, tient le verrou
+    /// de l'accueil. Le fichier d'état dit alors « en cours » sans que personne ne
+    /// l'ait abandonné : le proposer (« Reprendre l'accueil ? ») serait faux.
+    pub onboarding_running: bool,
     /// Nom de la commande de premier niveau (`ingest`, `config`…).
     pub command: &'a str,
     pub now: DateTime<Utc>,
@@ -165,7 +203,12 @@ pub fn first_run_offer(
     state: Option<&OnboardingState>,
     context: &LaunchContext<'_>,
 ) -> FirstRunOffer {
-    if !context.terminal || context.automated || QUIET_COMMANDS.contains(&context.command) {
+    if !context.terminal
+        || context.automated
+        || context.assume_yes
+        || context.onboarding_running
+        || QUIET_COMMANDS.contains(&context.command)
+    {
         return FirstRunOffer::Skip;
     }
     let Some(state) = state else {

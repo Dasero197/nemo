@@ -28,7 +28,7 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 | FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps tools install --needed` ou `nemo deps tools install --needed` |
 | Poppler | Extraction PDF | Même commande `nemo deps tools install --needed` |
 | Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo deps asr-models download` |
-| Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps tools install --all` |
+| Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps tools install tesseract typst` pour les deux premiers ; `nemo deps tools install --all` pour tout l'optionnel |
 | Git, CMake, Make et compilateur C++ | Construction de whisper.cpp | Prérequis conditionnels décrits par `nemo-deps` ; Windows utilise les composants C++ x64 de Visual Studio Build Tools, pas GNU Make |
 
 Les dépendances externes de runtime sont décrites dans [`dependencies.md`](./dependencies.md). Le guide [`asr.md`](./asr.md) distingue l'état des moteurs, des modèles et des profils techniques, y compris les composants qui ne sont pas encore publiés comme bundles automatisables.

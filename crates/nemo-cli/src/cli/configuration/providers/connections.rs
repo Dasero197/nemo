@@ -152,7 +152,13 @@ pub(crate) fn run_provider_connections(
                             connection_environment_key_advice(&connection)
                         );
                     }
-                    let credential = prompt_masked_credential(&mut crate::cli::prompter::Terminal)?;
+                    let Some(credential) =
+                        prompt_masked_credential(&mut crate::cli::prompter::Terminal, || {
+                            connection_environment_key_advice(&connection)
+                        })?
+                    else {
+                        return Ok(());
+                    };
                     store
                         .store_connection_credential(&id, &credential)
                         .map_err(|error| connection_store_failure(&error, &connection))?;
@@ -521,6 +527,9 @@ fn save_connection_plan(
             );
         }
         registry.upsert_connection(plan.connection.clone()).map_err(anyhow::Error::from)
+    })
+    .map_err(|error| {
+        crate::cli::explain_insecure_http(error, crate::cli::insecure_http_flag_fix)
     })?;
     report_dropped_transport(
         &format!("La connexion `{}`", plan.connection.id),

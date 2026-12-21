@@ -16,10 +16,27 @@
 - `--info` et `--debug` n’affectent pas l’interface et restent applicables avec `--quiet` ou `--json`.
 - Sans option de verbosité explicite, `RUST_LOG` fournit le filtre avancé du fichier ; `--info` et `--debug` ont priorité sur cette variable. `NEMO_LOG_DIR` permet de choisir explicitement le dossier des journaux.
 - `--no-interactive` refuse toute question interactive.
-- `--yes` confirme les opérations qui affichent un aperçu et demandent normalement un accord.
+- `--yes` confirme les opérations qui affichent un aperçu et demandent normalement un accord ; il saute aussi la proposition de l'accueil.
 - Toutes les confirmations suivent la même règle : Nemo ne pose la question que sans `--json`, sans `--no-interactive`, et avec un terminal en entrée comme en sortie. Sinon il n'exécute rien ou demande `--yes`. Les réponses `o`, `oui`, `y` et `yes` valent accord.
 - La vérification périodique des releases se configure avec `nemo config defaults set update.check false|true`. `nemo upgrade` (alias `nemo update`) ignore ce réglage et le cache, vérifie en ligne puis lance l'installateur officiel à jour.
+- `NO_COLOR` (valeur non vide) désactive les couleurs. `TERM` absent ou égal à `dumb` désactive aussi les couleurs, les touches F1–F12 et les lignes réécrites sur place : les choix se font alors au numéro. Sous Windows, l'absence de `TERM` est normale et n'a pas cet effet.
 - `-h/--help` affiche l’aide ; `-V/--version` affiche la version.
+
+## Codes de sortie
+
+| Code | Sens |
+| --- | --- |
+| 0 | Succès, aide (`--help`) ou version (`--version`), accueil terminé, ou en pause (Échap) avec `nemo onboarding` seul ; lancé depuis la proposition du premier lancement, l'accueil est suivi de la page « Ta commande » (voir 75). |
+| 1 | Les valeurs par défaut livrées avec Nemo ne se chargent pas (réinstalle Nemo). |
+| 2 | Commande en erreur (message `erreur: …`) ou arguments invalides. |
+| 75 | Premier lancement : tu as suivi l'accueil, puis choisi « Pas maintenant » (ou Échap) à la page « Ta commande » : la commande que tu avais tapée n'a pas été lancée. Une chaîne de commandes avec `&&` s'arrête là. |
+| 129 | Fermeture du terminal (SIGHUP). |
+| 130 | Ctrl+C, ou commande interrompue (programme lancé par Nemo interrompu, saisie interrompue). |
+| 143 | SIGTERM. |
+
+Une commande relancée après l'accueil (« Lancer maintenant ») rend son propre code. Pour
+`nemo history -- …`, le code est celui de Git. Dans les deux cas, un code qui ne tient
+pas sur un octet devient 1.
 
 ## Interruption (Ctrl+C) et arrêt propre
 
@@ -98,6 +115,12 @@ libellés courts ; un message d'erreur y est expurgé des secrets.
 | `notifications.focus_detection` | `true`, `false` | `true` |
 
 Exemple : `nemo config defaults set notifications.events task_failed,input_required`.
+
+Le délai de « Plus tard » de la proposition d'accueil se règle aussi par un default :
+
+| Clé | Valeurs | Défaut |
+|---|---|---|
+| `onboarding.postpone_hours` | 1 à 720 (heures) | `24` |
 
 ## Organisation des commandes
 
@@ -1018,7 +1041,7 @@ Arguments:
 Options:
       --language <LANGUAGE>  Langue prioritaire unique du cours : auto, fr, en, pt, etc
       --clear-language       Efface la langue du cours et rétablit l'héritage global
-      --prompt <PROMPT>      Contexte permanent envoyé au prompt initial de Whisper
+      --prompt <PROMPT>      Contexte permanent du prompt initial de Whisper. Avec le set `standard`, faster-whisper ne l'applique qu'aux 30 premières secondes de parole, whisper.cpp ne le reçoit pas, et le moteur distant ne reçoit que le lexique
       --clear-prompt         Efface le prompt permanent
       --lexicon <LEXICON>    Fichier UTF-8 contenant un terme du lexique par ligne
       --clear-lexicon        Efface le lexique permanent
@@ -1262,7 +1285,7 @@ Commands:
   list                    Liste les profils sans tester leur connectivité
   inspect                 Inspecte le contrat de capacités complet d'un profil
   add                     Ajoute ou met à jour un profil fournisseur
-  remove                  Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés
+  remove                  Supprime un profil ; sa clé reste dans le trousseau, et la commande le signale, sauf avec --with-credential
   models                  Liste les modèles visibles avec une clé et ce que le fournisseur en publie (contexte, sortie, capacités), sans rien générer ni consommer de quota
   test                    Vérifie qu'un modèle répond comme Nemo l'attend, par une requête minimale ; le coût est annoncé avant tout envoi (--yes l'accepte sans question)
   refresh                 Relit la liste des modèles et teste les modèles configurés, puis propose les mises à jour ; une valeur choisie à la main n'est jamais remplacée
@@ -1421,13 +1444,13 @@ Usage: nemo config providers connections [OPTIONS] <COMMAND>
 
 Commands:
   list               Liste les connexions, l'état de leur clé et les profils qui les utilisent
-  add                Ajoute ou met à jour une connexion ; ses profils reprennent sa nouvelle adresse
+  add                Ajoute ou met à jour une connexion ; ses profils reprennent sa nouvelle adresse, après confirmation (ou --yes) quand elle change
   remove             Supprime une connexion qu'aucun profil n'utilise, avec sa clé du trousseau
   set-credential     Enregistre la clé de la connexion dans le trousseau, par saisie masquée
   remove-credential  Supprime la clé de la connexion du trousseau
   rebind-credential  Garde la clé déjà enregistrée pour l'adresse actuelle de la connexion, après confirmation
   attach             Rattache des profils à la connexion : ils utilisent son adresse et sa clé
-  detach             Détache des profils de leur connexion ; chacun reprend une clé propre
+  detach             Détache des profils de leur connexion ; chacun garde son adresse et une clé propre valable pour elle
 ```
 
 ## `nemo config providers connections list`
@@ -2521,7 +2544,7 @@ Options:
       --model <MODEL_ID>                ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré
       --threads <THREADS>               Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du Transcribe Set
       --language <LANGUAGE>             Langue prioritaire de cette exécution ; remplace celle du cours
-      --prompt <PROMPT>                 Contexte additionnel transmis au moteur ASR (400 caractères max après composition)
+      --prompt <PROMPT>                 Contexte additionnel du prompt Whisper (400 caractères max après composition). Avec le set `standard`, faster-whisper ne l'applique qu'aux 30 premières secondes de parole et whisper.cpp ne le reçoit pas ; le résultat indique ce qu'il en a été
       --lexicon <LEXICON>               Fichier UTF-8 contenant un terme du lexique par ligne
       --enhance <ENHANCE>               Profil audio préparé avant l'ASR ; à défaut, profil de `nemo config audio` [possible values: minimal, speech, lecture-room]
       --noise-sample-seconds <SECONDS>  Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes)

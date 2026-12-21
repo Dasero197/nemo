@@ -1,7 +1,7 @@
 //! Commande `nemo history` : historique Git du vault, avec politique de versionnement.
 use std::{
     fs,
-    io::{self, IsTerminal, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Output, Stdio},
 };
@@ -96,7 +96,7 @@ fn render_captured_stderr(output: &Output) -> Result<()> {
             &mut stderr.lock(),
             &String::from_utf8_lossy(&output.stderr),
             false,
-            stderr.is_terminal(),
+            crate::cli::output::stderr_color(),
         )?;
     }
     Ok(())
@@ -109,7 +109,7 @@ fn render_captured_stdout(output: &Output) -> Result<()> {
             &mut stdout.lock(),
             &String::from_utf8_lossy(&output.stdout),
             false,
-            stdout.is_terminal(),
+            crate::cli::output::stdout_color(),
         )?;
     }
     Ok(())

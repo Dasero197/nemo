@@ -27,7 +27,7 @@ pub use kind::{ProviderKind, ProviderProtocol, ProviderStructuredOutputMode};
 pub use pricing::ProviderPricing;
 pub use target::{ModelBoundValue, ModelTarget, TargetChangeReport};
 
-pub(super) use base_url::validate_base_url;
+pub use base_url::{BaseUrlSecurity, base_url_security, validate_base_url};
 
 const MAX_PROVIDER_ID_CHARS: usize = 64;
 const MAX_MODEL_ID_CHARS: usize = 256;
@@ -219,18 +219,7 @@ impl ProviderProfile {
                 "id fournisseur invalide : utiliser 1 à 64 caractères ASCII minuscules, chiffres ou tirets, avec une lettre initiale".to_owned(),
             ));
         }
-        let invalid_model = self.model.trim().is_empty()
-            || self.model.chars().count() > MAX_MODEL_ID_CHARS
-            || self.model.chars().any(char::is_control);
-        let invalid_gemini_model = self.kind == ProviderKind::Gemini
-            && !self.model.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
-            });
-        if invalid_model || invalid_gemini_model {
-            return Err(ProviderConfigError::Invalid(
-                "nom de modèle vide, trop long ou contenant des caractères interdits".to_owned(),
-            ));
-        }
+        validate_model_id(self.kind, &self.model)?;
         if self.timeout_seconds == 0 || self.timeout_seconds > MAX_PROVIDER_TIMEOUT_SECONDS {
             return Err(ProviderConfigError::Invalid(format!(
                 "timeout_seconds doit être compris entre 1 et {MAX_PROVIDER_TIMEOUT_SECONDS}"
@@ -316,6 +305,31 @@ pub(super) fn valid_provider_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// Vérifie le nom d'un modèle : non vide, 256 caractères au plus, sans
+/// caractère de contrôle, et pour Gemini limité aux lettres, chiffres et
+/// `- _ . :` (le nom entre dans l'adresse de la requête).
+pub fn validate_model_id(kind: ProviderKind, id: &str) -> Result<(), ProviderConfigError> {
+    let invalid = id.trim().is_empty()
+        || id.chars().count() > MAX_MODEL_ID_CHARS
+        || id.chars().any(char::is_control);
+    let invalid_gemini = kind == ProviderKind::Gemini
+        && !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'));
+    if invalid || invalid_gemini {
+        return Err(ProviderConfigError::Invalid(
+            "nom de modèle vide, trop long ou contenant des caractères interdits".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Nom de variable d'environnement accepté pour une clé : majuscules, chiffres
+/// et `_`, 128 caractères au plus, sans chiffre en tête.
+pub fn is_valid_environment_name(value: &str) -> bool {
+    valid_environment_name(value)
 }
 
 pub(crate) fn valid_environment_name(value: &str) -> bool {

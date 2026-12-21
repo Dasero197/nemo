@@ -39,7 +39,7 @@ impl DiscoveryTarget {
         resolver: &StoredCredentialResolver,
         connection: &ProviderConnection,
     ) -> Result<Self, DiscoveryError> {
-        connection.validate().map_err(|error| DiscoveryError::Invalid(error.to_string()))?;
+        connection.validate().map_err(config_error)?;
         let credential = resolver.resolve_connection(connection).map_err(credential_error)?;
         Self::checked(
             connection.kind,
@@ -75,7 +75,7 @@ impl DiscoveryTarget {
         let mut connection = ProviderConnection::new("discovery".to_owned(), kind);
         connection.base_url = base_url;
         connection.allow_insecure_http = allow_insecure_http;
-        connection.validate().map_err(|error| DiscoveryError::Invalid(error.to_string()))?;
+        connection.validate().map_err(config_error)?;
         Self::checked(
             kind,
             connection.effective_base_url().to_owned(),
@@ -167,6 +167,13 @@ impl DiscoveryTarget {
     /// Base des routes `/v1/...` d'un serveur compatible OpenAI (llama.cpp).
     pub(super) fn openai_v1_base(&self) -> String {
         format!("{}/v1", self.server_root())
+    }
+}
+
+fn config_error(error: ProviderConfigError) -> DiscoveryError {
+    match error {
+        ProviderConfigError::InsecureHttp => DiscoveryError::InsecureHttp,
+        other => DiscoveryError::Invalid(other.to_string()),
     }
 }
 

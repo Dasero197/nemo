@@ -1,41 +1,140 @@
 //! `nemo onboarding` : le guide, chaque section de `nemo setup`, puis la commande
 //! finale des téléchargements. L'état est enregistré après chaque étape : une
-//! interruption (Ctrl+C, Échap) reprend à l'étape interrompue.
+//! interruption (Ctrl+C) ou une pause (Échap) reprend à l'étape interrompue.
 use super::*;
 
 use nemo_onboarding::{OnboardingState, OnboardingStatus, OnboardingStep, guide_pages};
+
+/// `--restart` : un état valide est remplacé ; un état plus récent ou illisible est
+/// d'abord mis de côté, pour ne jamais perdre ses octets.
+pub(super) fn restart_state(store: &OnboardingStore) -> Result<Option<OnboardingState>> {
+    match store.load() {
+        LoadOutcome::Absent | LoadOutcome::Valid(_) => {}
+        LoadOutcome::Newer(_) => {
+            return settle(
+                store.set_aside(Utc::now(), "venait d'une version plus récente de Nemo"),
+            );
+        }
+        LoadOutcome::Unreadable { .. } => {
+            return settle(store.set_aside(Utc::now(), "était illisible"));
+        }
+    }
+    Ok(Some(OnboardingState::default()))
+}
+
+/// Reprise : l'état enregistré, ou un état neuf quand il n'y en a pas ou qu'il a été
+/// mis de côté. `None` quand l'accueil ne doit pas continuer (état plus récent).
+pub(super) fn resume_state(store: &OnboardingStore) -> Result<Option<OnboardingState>> {
+    match store.resolve(Utc::now()) {
+        Resolved::Valid(state) => Ok(Some(state)),
+        Resolved::Newer(_) => {
+            let mut note = PresentationModel::new();
+            note.add_paragraph(
+                "Cet état vient d'une version plus récente de Nemo : mets Nemo à jour, ou `nemo onboarding --restart` pour recommencer.",
+            );
+            emit_presentation(false, &note)?;
+            Ok(None)
+        }
+        other => settle(other),
+    }
+}
+
+/// Ce qui suit un fichier d'état absent, mis de côté ou bloqué.
+fn settle(resolved: Resolved) -> Result<Option<OnboardingState>> {
+    match resolved {
+        Resolved::Absent => Ok(Some(OnboardingState::default())),
+        Resolved::SetAside { notice } => {
+            crate::nemo_eprintln!("Avertissement : {notice}");
+            Ok(Some(OnboardingState::default()))
+        }
+        Resolved::Stuck { notice } => bail!("{notice}"),
+        Resolved::Valid(state) => Ok(Some(state)),
+        Resolved::Newer(_) => Ok(None),
+    }
+}
+
+/// Comment l'accueil s'est arrêté sans erreur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OnboardingOutcome {
+    /// Toutes les étapes ont été faites, ou il n'y avait rien à faire.
+    Completed,
+    /// Échap : l'accueil est en pause avant cette étape, que `nemo onboarding` reprend.
+    Paused(OnboardingStep),
+    /// Une étape a échoué : l'état dit « en cours » à cette étape, que `nemo onboarding`
+    /// reprend. `cause` est la chaîne d'erreurs aplatie, non expurgée.
+    Failed { step: OnboardingStep, cause: String },
+}
+
+impl OnboardingOutcome {
+    /// La ligne qui dit où l'accueil s'est arrêté après une erreur.
+    pub(crate) fn failure_line(step: OnboardingStep, cause: &str) -> String {
+        format!(
+            "L'accueil s'est arrêté à l'étape « {} » : {}. `nemo onboarding` le reprend là.",
+            step.title(),
+            one_line(&nemo_core::redact_secrets(cause)).trim_end_matches('.')
+        )
+    }
+}
 
 pub(crate) fn run_onboarding(
     args: OnboardingArgs,
     json: bool,
     no_interactive: bool,
     vault_path: Option<&Path>,
-) -> Result<()> {
+) -> Result<OnboardingOutcome> {
     if !can_ask(json, no_interactive) {
         bail!(
             "l'accueil pose des questions : lance `nemo onboarding` dans un terminal ; sans terminal, `nemo guide` affiche le guide et `nemo setup` accepte ses options"
         );
     }
     let store = OnboardingStore::open()?;
-    let mut state = if args.restart {
-        OnboardingState::default()
-    } else {
-        match store.load() {
-            Ok(state) => state.unwrap_or_default(),
-            Err(error) => {
-                crate::nemo_eprintln!(
-                    "Avertissement : état de l'accueil illisible ({error}) ; l'accueil recommence au guide."
-                );
-                OnboardingState::default()
-            }
-        }
-    };
-    if state.status == OnboardingStatus::Completed
-        && !prompt_yes_no("Tu as déjà suivi l'accueil. Le recommencer depuis le guide ?")?
-    {
-        return Ok(());
+    let guard = lock_or_refuse(&store)?;
+    failed_into_error(run_onboarding_locked(args, vault_path, &store, guard)?)
+}
+
+/// `nemo onboarding` seul n'a pas de commande à proposer ensuite : l'échec d'une étape
+/// sort en erreur (code 2), comme celui de toute commande.
+fn failed_into_error(outcome: OnboardingOutcome) -> Result<OnboardingOutcome> {
+    match outcome {
+        OnboardingOutcome::Failed { step, cause } => Err(anyhow::anyhow!(cause).context(format!(
+            "accueil interrompu à l'étape « {} » ; `nemo onboarding` le reprend là",
+            step.title()
+        ))),
+        outcome => Ok(outcome),
     }
-    // Un accueil interrompu, même repoussé par « Plus tard », reprend à son étape.
+}
+
+/// Le verrou de l'accueil, ou le refus de le lancer une seconde fois.
+fn lock_or_refuse(store: &OnboardingStore) -> Result<nemo_fs::lock::LockGuard> {
+    store.try_lock()?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "L'accueil est déjà en cours dans un autre terminal : termine-le là-bas, ou ferme-le pour le reprendre ici."
+        )
+    })
+}
+
+/// Le corps de l'accueil, sous le verrou `guard` : il le garde jusqu'à la fin, y
+/// compris sur une erreur, de sorte que l'état n'est lu ni écrit par deux terminaux
+/// à la fois. La proposition au premier lancement a déjà pris ce verrou pendant sa
+/// question et le passe ici : le reprendre depuis ce processus échouerait.
+pub(super) fn run_onboarding_locked(
+    args: OnboardingArgs,
+    vault_path: Option<&Path>,
+    store: &OnboardingStore,
+    guard: nemo_fs::lock::LockGuard,
+) -> Result<OnboardingOutcome> {
+    let _guard = guard;
+    let loaded = if args.restart { restart_state(store)? } else { resume_state(store)? };
+    let Some(mut state) = loaded else {
+        return Ok(OnboardingOutcome::Completed);
+    };
+    if state.status == OnboardingStatus::Completed {
+        let answer = prompt_yes_no("Tu as déjà suivi l'accueil. Le recommencer depuis le guide ?");
+        if !restart_wanted(answer)? {
+            return Ok(OnboardingOutcome::Completed);
+        }
+    }
+    // Un accueil interrompu, repoussé ou refusé par « Ne plus demander » reprend à son étape.
     let start = match state.resume_step() {
         Some(step) => step,
         None => {
@@ -51,17 +150,14 @@ pub(crate) fn run_onboarding(
     let mut session =
         SetupSession::new(nemo_config::user_config_directory()?, vault_path.map(Path::to_path_buf));
     session.downloads = state.downloads.clone();
-    for step in OnboardingStep::ALL.into_iter().filter(|step| *step >= start) {
+    let outcome = run_steps(&mut state, store, start, &mut |step, state| {
         let badge = format!("Étape {}/{}", step.number(), OnboardingStep::ALL.len());
-        run_step(step, &badge, &mut session).with_context(|| {
-            format!(
-                "accueil interrompu à l'étape « {} » ; `nemo onboarding` le reprend là",
-                step.title()
-            )
-        })?;
+        run_step(step, &badge, &mut session)?;
         state.downloads = session.downloads.clone();
-        state.complete_step(step);
-        store.save(&state)?;
+        Ok(())
+    })?;
+    if !matches!(outcome, OnboardingOutcome::Completed) {
+        return Ok(outcome);
     }
 
     crate::nemo_println!();
@@ -79,7 +175,86 @@ pub(crate) fn run_onboarding(
         "Dans le doute : `nemo guide`, `nemo doctor` ou `nemo <commande> --help`.",
         "Chaque réglage se modifie plus tard avec `nemo setup --section <section>`.",
     ]));
-    emit_presentation(false, &done)
+    emit_presentation(false, &done)?;
+    Ok(OnboardingOutcome::Completed)
+}
+
+/// La réponse à « Le recommencer ? » : Échap vaut « Non » (rien n'est recommencé ni
+/// écrit) ; Ctrl+C et les autres erreurs sortent telles quelles, sans marque d'étape.
+fn restart_wanted(answer: Result<bool>) -> Result<bool> {
+    match answer {
+        Err(error) if is_cancelled(&error) => Ok(false),
+        other => other,
+    }
+}
+
+/// Enchaîne les étapes à partir de `start`, en enregistrant l'état après chacune.
+/// `run` fait une étape ; il est remplaçable pour que la pause se teste sans terminal.
+///
+/// - Échap (`SelectionCancelled`, même sous un contexte) met l'accueil en pause : une
+///   note, `Paused(étape)`, pas d'erreur. L'état dit déjà « en cours à cette étape ».
+/// - Ctrl+C sort en erreur, sans note ni message, marquée [`InterruptedInStep`] : la
+///   note de reprise s'écrit une fois, par l'appelant le plus extérieur, et seulement
+///   quand une étape était en cours.
+/// - Toute autre erreur est rendue en `Failed` : l'appelant dit à quelle étape l'accueil
+///   s'est arrêté et ce qu'il fait ensuite.
+fn run_steps(
+    state: &mut OnboardingState,
+    store: &OnboardingStore,
+    start: OnboardingStep,
+    run: &mut dyn FnMut(OnboardingStep, &mut OnboardingState) -> Result<()>,
+) -> Result<OnboardingOutcome> {
+    for step in OnboardingStep::ALL.into_iter().filter(|step| *step >= start) {
+        match run(step, state) {
+            Ok(()) => {}
+            Err(error) if is_cancelled(&error) => {
+                emit_presentation(false, &pause_note(step))?;
+                return Ok(OnboardingOutcome::Paused(step));
+            }
+            Err(error) if interruption_exit_code(&error).is_some() => {
+                return Err(anyhow::Error::new(InterruptedInStep(error)));
+            }
+            Err(error) => {
+                return Ok(OnboardingOutcome::Failed { step, cause: format!("{error:#}") });
+            }
+        }
+        state.complete_step(step);
+        store.save(state)?;
+    }
+    Ok(OnboardingOutcome::Completed)
+}
+
+/// Ctrl+C reçu pendant une étape : il y a un accueil en cours à reprendre. Ctrl+C
+/// à une question posée avant la première étape (« Le recommencer ? ») n'en porte
+/// pas la marque. Le code de sortie 130 se lit toujours dans la chaîne.
+#[derive(Debug)]
+struct InterruptedInStep(anyhow::Error);
+
+impl std::fmt::Display for InterruptedInStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("accueil interrompu")
+    }
+}
+
+impl std::error::Error for InterruptedInStep {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+/// Vrai quand `error` est un Ctrl+C survenu pendant une étape de l'accueil.
+pub(crate) fn interrupted_in_step(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<InterruptedInStep>())
+}
+
+/// La note de pause : où l'accueil s'est arrêté, et la commande qui le reprend.
+fn pause_note(step: OnboardingStep) -> PresentationModel {
+    let mut note = PresentationModel::new();
+    note.add_paragraph(format!(
+        "Accueil en pause avant « {} » : `nemo onboarding` le reprend là.",
+        step.title()
+    ));
+    note
 }
 
 fn run_step(step: OnboardingStep, badge: &str, session: &mut SetupSession) -> Result<()> {
@@ -93,7 +268,8 @@ fn run_step(step: OnboardingStep, badge: &str, session: &mut SetupSession) -> Re
                 "Quelques pages courtes : ce qu'est le vault, comment Nemo range tes cours, ce que fait chaque fonction et les commandes à retenir. `nemo guide` les réaffiche quand tu veux.",
             );
             emit_presentation(false, &intro)?;
-            super::guide::read_guide(&guide_pages())?;
+            // « Quitter le guide » passe à l'étape suivante ; Échap met l'accueil en pause.
+            guide_step(super::guide::read_guide(&guide_pages())?)?;
         }
         None => {
             let downloads = final_downloads(&session.downloads)?;
@@ -101,6 +277,16 @@ fn run_step(step: OnboardingStep, badge: &str, session: &mut SetupSession) -> Re
         }
     }
     Ok(())
+}
+
+/// Ce que la sortie du guide fait à l'étape : lu ou quitté, elle est faite ; Échap
+/// la laisse en cours (pause).
+fn guide_step(exit: super::guide::GuideExit) -> Result<()> {
+    use super::guide::GuideExit;
+    match exit {
+        GuideExit::Finished | GuideExit::Left => Ok(()),
+        GuideExit::Escaped => Err(SelectionCancelled.into()),
+    }
 }
 
 /// Section de `nemo setup` qui réalise une étape de configuration.
@@ -130,4 +316,193 @@ fn overview(start: OnboardingStep) -> PresentationModel {
         if step < start { format!("{} (fait)", step.title()) } else { step.title().to_owned() }
     })));
     model
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_onboarding_is_refused_while_the_first_holds_the_lock() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = OnboardingStore::at(directory.path().join("onboarding.toml"));
+        let first = lock_or_refuse(&store)?;
+        let Err(refused) = lock_or_refuse(&store) else {
+            bail!("le second accueil aurait dû être refusé");
+        };
+        assert!(refused.to_string().contains("déjà en cours dans un autre terminal"), "{refused}");
+        // L'erreur d'un accueil ne garde pas le verrou : la garde tombe avec lui.
+        drop(first);
+        assert!(lock_or_refuse(&store).is_ok());
+        Ok(())
+    }
+
+    fn state_at(store: &OnboardingStore, step: OnboardingStep) -> Result<OnboardingState> {
+        let state = OnboardingState {
+            status: OnboardingStatus::InProgress,
+            step: Some(step),
+            ..OnboardingState::default()
+        };
+        store.save(&state)?;
+        Ok(state)
+    }
+
+    fn saved(store: &OnboardingStore) -> Result<OnboardingState> {
+        match store.load() {
+            LoadOutcome::Valid(state) => Ok(state),
+            _ => bail!("l'état aurait dû être enregistré"),
+        }
+    }
+
+    #[test]
+    fn escape_in_a_step_pauses_and_keeps_the_progress() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = OnboardingStore::at(directory.path().join("onboarding.toml"));
+        let mut state = state_at(&store, OnboardingStep::Guide)?;
+        let outcome = run_steps(&mut state, &store, OnboardingStep::Guide, &mut |step, _| {
+            if step == OnboardingStep::Vault {
+                // Sous un contexte : la chaîne est parcourue.
+                return Err(anyhow::Error::from(SelectionCancelled).context("section"));
+            }
+            Ok(())
+        })?;
+        assert_eq!(outcome, OnboardingOutcome::Paused(OnboardingStep::Vault));
+        let on_disk = saved(&store)?;
+        assert_eq!(on_disk.status, OnboardingStatus::InProgress);
+        assert_eq!(on_disk.step, Some(OnboardingStep::Vault));
+        Ok(())
+    }
+
+    #[test]
+    fn escape_on_the_guide_pauses_without_advancing() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = OnboardingStore::at(directory.path().join("onboarding.toml"));
+        let mut state = state_at(&store, OnboardingStep::Guide)?;
+        let outcome = run_steps(&mut state, &store, OnboardingStep::Guide, &mut |_, _| {
+            Err(SelectionCancelled.into())
+        })?;
+        assert_eq!(outcome, OnboardingOutcome::Paused(OnboardingStep::Guide));
+        assert_eq!(saved(&store)?.step, Some(OnboardingStep::Guide));
+        Ok(())
+    }
+
+    #[test]
+    fn leaving_the_guide_goes_on_but_escape_pauses() {
+        use super::super::guide::GuideExit;
+        assert!(guide_step(GuideExit::Finished).is_ok());
+        assert!(guide_step(GuideExit::Left).is_ok());
+        assert!(guide_step(GuideExit::Escaped).is_err_and(|error| is_cancelled(&error)));
+    }
+
+    #[test]
+    fn escape_at_the_restart_question_means_no() -> Result<()> {
+        assert!(!restart_wanted(Err(SelectionCancelled.into()))?);
+        assert!(!restart_wanted(Err(anyhow::Error::from(SelectionCancelled).context("x")))?);
+        assert!(restart_wanted(Ok(true))?);
+        assert!(!restart_wanted(Ok(false))?);
+        Ok(())
+    }
+
+    #[test]
+    fn other_errors_at_the_restart_question_propagate_unmarked() {
+        let Err(interrupted) = restart_wanted(Err(nemo_shutdown::Interrupted.into())) else {
+            panic!("Ctrl+C aurait dû sortir en erreur");
+        };
+        assert!(interruption_exit_code(&interrupted).is_some());
+        assert!(!interrupted_in_step(&interrupted));
+        let Err(broken) = restart_wanted(Err(anyhow::anyhow!("terminal fermé"))) else {
+            panic!("l'échec aurait dû sortir en erreur");
+        };
+        assert!(broken.to_string().contains("terminal fermé"));
+    }
+
+    #[test]
+    fn finishing_every_step_completes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = OnboardingStore::at(directory.path().join("onboarding.toml"));
+        let mut state = state_at(&store, OnboardingStep::Guide)?;
+        let mut count = 0;
+        let outcome = run_steps(&mut state, &store, OnboardingStep::Guide, &mut |_, _| {
+            count += 1;
+            Ok(())
+        })?;
+        assert_eq!(outcome, OnboardingOutcome::Completed);
+        assert_eq!(count, OnboardingStep::ALL.len());
+        assert_eq!(saved(&store)?.status, OnboardingStatus::Completed);
+        Ok(())
+    }
+
+    #[test]
+    fn ctrl_c_stays_an_error_marked_as_in_a_step() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = OnboardingStore::at(directory.path().join("onboarding.toml"));
+        let mut state = state_at(&store, OnboardingStep::Guide)?;
+        let Err(error) = run_steps(&mut state, &store, OnboardingStep::Guide, &mut |_, _| {
+            Err(nemo_shutdown::Interrupted.into())
+        }) else {
+            bail!("Ctrl+C aurait dû sortir en erreur");
+        };
+        assert!(interruption_exit_code(&error).is_some());
+        assert!(interrupted_in_step(&error));
+        assert_eq!(format!("{error:#}"), "accueil interrompu: interrompu");
+        Ok(())
+    }
+
+    #[test]
+    fn another_error_is_an_outcome_that_names_the_step_and_the_command() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = OnboardingStore::at(directory.path().join("onboarding.toml"));
+        let mut state = state_at(&store, OnboardingStep::Guide)?;
+        let outcome = run_steps(&mut state, &store, OnboardingStep::Guide, &mut |_, _| {
+            Err(anyhow::anyhow!("disque plein"))
+        })?;
+        let OnboardingOutcome::Failed { step, cause } = outcome else {
+            bail!("l'échec aurait dû sortir en `Failed`");
+        };
+        assert_eq!(step, OnboardingStep::Guide);
+        assert_eq!(cause, "disque plein");
+        let line = OnboardingOutcome::failure_line(step, &cause);
+        assert_eq!(
+            line,
+            format!(
+                "L'accueil s'est arrêté à l'étape « {} » : disque plein. `nemo onboarding` le reprend là.",
+                OnboardingStep::Guide.title()
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn nemo_onboarding_alone_turns_a_failed_step_into_an_error() {
+        let error = failed_into_error(OnboardingOutcome::Failed {
+            step: OnboardingStep::Guide,
+            cause: "disque plein".into(),
+        })
+        .err();
+        let text = error.map(|error| format!("{error:#}")).unwrap_or_default();
+        let expected =
+            format!("accueil interrompu à l'étape « {} »", OnboardingStep::Guide.title());
+        assert!(text.contains(&expected), "{text}");
+        assert!(text.contains("`nemo onboarding` le reprend là"), "{text}");
+        assert!(text.contains("disque plein"), "{text}");
+        assert!(failed_into_error(OnboardingOutcome::Completed).is_ok());
+    }
+
+    #[test]
+    fn the_pause_note_names_the_step_and_the_command() -> Result<()> {
+        let mut out = Vec::new();
+        super::super::super::output::render_model_to(
+            &mut out,
+            false,
+            &pause_note(OnboardingStep::Vault),
+            false,
+        )?;
+        let text = String::from_utf8(out)?;
+        let expected = format!(
+            "Accueil en pause avant « {} » : `nemo onboarding` le reprend là.",
+            OnboardingStep::Vault.title()
+        );
+        assert!(text.contains(&expected), "{text}");
+        Ok(())
+    }
 }

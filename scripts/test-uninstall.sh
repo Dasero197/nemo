@@ -77,6 +77,9 @@ new_home() {
     mkdir -p "$CONFIG_DIR/transcribe-sets"
     printf '%s\n' 'name = "standard"' > "$CONFIG_DIR/transcribe-sets/standard.toml"
     printf '%s\n' 'version = 1' > "$CONFIG_DIR/onboarding.toml"
+    : > "$CONFIG_DIR/onboarding.lock"
+    printf '%s\n' 'illisible' > "$CONFIG_DIR/onboarding.toml.illisible-20261220T000000Z"
+    printf '%s\n' 'reste' > "$CONFIG_DIR/.onboarding.toml.123.abc.partial"
     : > "$CONFIG_DIR/.asr-config-migration.lock"
     printf '%s\n' 'timezone = "UTC"' > "$CONFIG_DIR/defaults.toml.pre-asr-v2.bak"
     printf '%s\n' 'timezone = "UTC"' > "$CONFIG_DIR/defaults.toml.20261220T000000Z.bak"
@@ -190,6 +193,9 @@ assert_uninstalled() {
       "$CONFIG_DIR/providers.toml" \
       "$CONFIG_DIR/defaults.toml" \
       "$CONFIG_DIR/onboarding.toml" \
+      "$CONFIG_DIR/onboarding.lock" \
+      "$CONFIG_DIR/onboarding.toml.illisible-20261220T000000Z" \
+      "$CONFIG_DIR/.onboarding.toml.123.abc.partial" \
       "$CONFIG_DIR/.asr-config-migration.lock" \
       "$CONFIG_DIR/defaults.toml.pre-asr-v2.bak" \
       "$CONFIG_DIR/defaults.toml.20261220T000000Z.bak" \

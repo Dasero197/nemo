@@ -555,7 +555,7 @@ fn wait_for_bounded_capture(
     json: bool,
 ) -> Result<()> {
     let started_at = Instant::now();
-    let stderr_is_terminal = io::stderr().is_terminal();
+    let stderr_is_terminal = super::super::support::stderr_is_tty();
     let mut tick = 0_usize;
     let poll_interval = Duration::from_secs(1);
     let mut last_bucket = None;

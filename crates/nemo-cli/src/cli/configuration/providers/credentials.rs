@@ -21,7 +21,9 @@ pub(crate) fn set_provider_credential(
             "la saisie masquée de la clé est impossible avec --no-interactive ; fournis-la par la variable d'environnement du profil ou relance sans cette option"
         );
     }
-    prompt_and_store_provider_credential(store, registry, profile)?;
+    if !prompt_and_store_provider_credential(store, registry, profile)? {
+        return Ok(());
+    }
     emit(
         json,
         &serde_json::json!({"status":"credential_saved", "profile":id, "storage":"system_keyring"}),

@@ -6,7 +6,29 @@ fn xdg_nemo_dir(env_var: &str) -> Option<PathBuf> {
         .map(|value| PathBuf::from(value).join("nemo"))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Répertoire de configuration imposé au thread d'un test : jamais celui de
+    /// l'utilisateur, sans toucher à l'environnement du processus.
+    static TEST_CONFIG_DIRECTORY: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Exécute `run` avec `directory` pour répertoire de configuration utilisateur.
+#[cfg(test)]
+pub(crate) fn with_config_directory<T>(directory: &Path, run: impl FnOnce() -> T) -> T {
+    let previous =
+        TEST_CONFIG_DIRECTORY.with(|current| current.replace(Some(directory.to_path_buf())));
+    let result = run();
+    TEST_CONFIG_DIRECTORY.with(|current| *current.borrow_mut() = previous);
+    result
+}
+
 pub(crate) fn user_config_directory() -> Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(directory) = TEST_CONFIG_DIRECTORY.with(|current| current.borrow().clone()) {
+        return Ok(directory);
+    }
     nemo_config::user_config_directory()
         .context("impossible de déterminer le répertoire de configuration utilisateur")
 }

@@ -2,13 +2,16 @@
 use super::*;
 
 use nemo_ai::{DiscoverySupport, DiscoveryTarget, ProviderDiscovery};
+use nemo_app::AppError;
 use nemo_app::external_resources::ResourceContext;
 use nemo_app::voice_enhancement::VoiceEnhancementResourceState;
+use nemo_core::CoreError;
 use nemo_core::{AsrEngineId, AsrModelId, VoiceEnhancementMethod, voice_enhancement_name};
 use nemo_deps::ResourceId;
+use nemo_domain::{AcademicYear, Course};
 
 use crate::cli::hints;
-use crate::cli::prompter::{Question, Refusal, Terminal, as_typed, ask};
+use crate::cli::prompter::{Prompter, Question, Refusal, Terminal, ask};
 
 fn engine_label(engine: AsrEngineId) -> &'static str {
     match engine {
@@ -28,7 +31,7 @@ pub(super) fn transcription_section(session: &mut SetupSession, badge: &str) -> 
     let preferences = asr_preferences()?;
     let mut page = section_page(SetupSectionArg::Transcription, badge);
     page.add_paragraph(
-        "Nemo change tes enregistrements en texte. En local, tout reste sur ton ordinateur et ne coûte rien, mais il faut télécharger un moteur et un modèle. À distance, un profil IA qui sait transcrire s'en charge.",
+        "Nemo change tes enregistrements en texte. En local, l'audio reste sur ton ordinateur et la transcription ne coûte rien, mais il faut télécharger un moteur et un modèle. À distance, un profil IA qui sait transcrire s'en charge : l'audio de tes séances est alors envoyé au fournisseur choisi.",
     );
     page.add_paragraph(
         "Dans nos mesures, faster-whisper était environ deux fois plus rapide que whisper.cpp, qui demandait moins de mémoire.",
@@ -56,7 +59,10 @@ pub(super) fn transcription_section(session: &mut SetupSession, badge: &str) -> 
         ("whisper.cpp, en local".to_owned(), EngineChoice::Local(AsrEngineId::WhisperCpp)),
     ];
     if !remote_profiles.is_empty() {
-        choices.push(("À distance, profil Gemini".to_owned(), EngineChoice::Remote));
+        choices.push((
+            format!("À distance, profil {}", TranscriptionKinds::current().list()),
+            EngineChoice::Remote,
+        ));
     }
     choices.push((
         format!("Garder : {}", engine_label(preferences.default_engine)),
@@ -414,6 +420,14 @@ pub(super) fn documents_section(session: &mut SetupSession, badge: &str) -> Resu
     emit_section_done(SetupSectionArg::Documents, &rows, &commands, &notes)
 }
 
+/// Les commandes qui refont ce que la section vient de faire : l'année créée ou
+/// choisie, puis le cours dans cette année (sans `year use`, `course new` vise
+/// l'année courante au moment de la relecture).
+fn first_course_commands(year_existed: bool, year_label: &str, course_name: &str) -> Vec<String> {
+    let year = if year_existed { hints::year_use(year_label) } else { hints::year_new(year_label) };
+    vec![year.to_string(), hints::course_new(course_name).to_string()]
+}
+
 pub(super) fn first_course_section(session: &mut SetupSession, badge: &str) -> Result<()> {
     let mut page = section_page(SetupSectionArg::FirstCourse, badge);
     page.add_paragraph(
@@ -438,41 +452,19 @@ pub(super) fn first_course_section(session: &mut SetupSession, badge: &str) -> R
         return Ok(());
     }
 
-    let mut commands = Vec::new();
     let years = app.list_years()?;
-    let year = if years.is_empty() {
-        let default_label = default_year_label();
-        let label = ask(
-            &mut Terminal,
-            Question::with_default("Libellé de l'année", &default_label),
-            as_typed,
-        )?;
-        let year = app
-            .create_year_use_case(&CreateYearInput {
-                label: label.trim().to_owned(),
-                start_date: None,
-                end_date: None,
-                timezone: None,
-            })?
-            .data;
-        commands.push(hints::year_new(&year.label).to_string());
-        year
+    let year_exists = !years.is_empty();
+    let year = if !year_exists {
+        ask_year(&mut Terminal, &app)?
     } else {
         let labels: Vec<String> = years.iter().map(|year| year.label.clone()).collect();
         let selected = prompt_function_key_choice("Année du cours", &labels)?;
         years.get(selected).cloned().context("année sélectionnée indisponible")?
     };
     app.use_year_use_case(&UseYearInput { year_reference: year.id.to_string() })?;
-    let name =
-        ask(&mut Terminal, Question::required("Nom du cours, par exemple Algorithmes"), as_typed)?;
-    let course = app
-        .create_course_use_case(&CreateCourseInput {
-            name: name.trim().to_owned(),
-            year_reference: Some(year.id.to_string()),
-        })?
-        .data;
+    let course = ask_course(&mut Terminal, &app, &year)?;
     app.use_reference_use_case(&UseReferenceInput { reference: course.id.to_string() })?;
-    commands.push(hints::course_new(&course.name).to_string());
+    let commands = first_course_commands(year_exists, &year.label, &course.name);
     session.note("Premier cours", format!("{} ({})", course.name, year.label));
     emit_section_done(
         SetupSectionArg::FirstCourse,
@@ -481,6 +473,47 @@ pub(super) fn first_course_section(session: &mut SetupSession, badge: &str) -> R
         &["C'est maintenant ton cours courant : `nemo session new` y crée la séance du jour."
             .to_owned()],
     )
+}
+
+/// Une erreur que l'utilisateur corrige en changeant sa saisie (nom vide ou trop
+/// long, déjà pris) est expliquée et la question revient ; toute autre arrête
+/// l'étape.
+fn typed_name_refusal(error: AppError) -> Refusal {
+    match error {
+        AppError::Domain(error) | AppError::Core(CoreError::Domain(error)) => {
+            Refusal::invalid(error)
+        }
+        AppError::Core(CoreError::Conflict(message)) => Refusal::invalid(message),
+        other => Refusal::Abort(other.into()),
+    }
+}
+
+/// Demande le libellé de la première année et la crée : un libellé refusé est
+/// redemandé, rien n'est créé tant qu'il l'est.
+fn ask_year(ui: &mut dyn Prompter, app: &NemoApp) -> Result<AcademicYear> {
+    let default_label = default_year_label();
+    ask(ui, Question::with_default("Libellé de l'année", &default_label), |label| {
+        app.create_year_use_case(&CreateYearInput {
+            label: label.trim().to_owned(),
+            start_date: None,
+            end_date: None,
+            timezone: None,
+        })
+        .map(|created| created.data)
+        .map_err(typed_name_refusal)
+    })
+}
+
+/// Demande le nom du premier cours de `year` et le crée, avec la même règle.
+fn ask_course(ui: &mut dyn Prompter, app: &NemoApp, year: &AcademicYear) -> Result<Course> {
+    ask(ui, Question::required("Nom du cours, par exemple Algorithmes"), |name| {
+        app.create_course_use_case(&CreateCourseInput {
+            name: name.trim().to_owned(),
+            year_reference: Some(year.id.to_string()),
+        })
+        .map(|created| created.data)
+        .map_err(typed_name_refusal)
+    })
 }
 
 /// Année académique la plus probable : celle qui a commencé à la rentrée d'août-septembre.
@@ -506,5 +539,60 @@ mod resource_action_tests {
             panic!("un FFmpeg inutilisable ne met aucun téléchargement en file");
         };
         assert!(note.contains("sans arnndn") && note.contains("`nemo doctor`"));
+    }
+
+    #[test]
+    fn an_existing_year_is_selected_before_the_course_is_created() {
+        assert_eq!(
+            first_course_commands(true, "2025-2026", "Analyse 1"),
+            ["nemo year use 2025-2026", "nemo course new 'Analyse 1'"]
+        );
+        assert_eq!(
+            first_course_commands(false, "2026-2027", "Analyse 1"),
+            ["nemo year new 2026-2027", "nemo course new 'Analyse 1'"]
+        );
+    }
+
+    #[test]
+    fn a_refused_year_label_is_explained_and_asked_again() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let too_long = "x".repeat(300);
+        // Libellé trop long, puis libellé valide ; rien n'est créé entre les deux.
+        let answers = format!("{too_long}\n2026-2027\n");
+        let mut script = crate::cli::prompter::Script::new(&answers);
+        let year = ask_year(&mut script, &app)?;
+        assert_eq!(year.label, "2026-2027");
+        assert!(script.shown().contains("corrige ou Ctrl+C pour arrêter"), "{}", script.shown());
+        assert_eq!(app.list_years()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_course_name_is_explained_and_asked_again() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = ask_year(&mut crate::cli::prompter::Script::new("2026-2027\n"), &app)?;
+        let too_long = "x".repeat(300);
+        let answers = format!("{too_long}\nAlgorithmes\n");
+        let mut script = crate::cli::prompter::Script::new(&answers);
+        let course = ask_course(&mut script, &app, &year)?;
+        assert_eq!(course.name, "Algorithmes");
+        assert!(script.shown().contains("corrige ou Ctrl+C pour arrêter"), "{}", script.shown());
+        assert_eq!(app.list_courses(None)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_course_name_taken_in_the_year_is_asked_again() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = ask_year(&mut crate::cli::prompter::Script::new("2026-2027\n"), &app)?;
+        ask_course(&mut crate::cli::prompter::Script::new("Algorithmes\n"), &app, &year)?;
+        let mut script = crate::cli::prompter::Script::new("Algorithmes\nRéseaux\n");
+        let course = ask_course(&mut script, &app, &year)?;
+        assert_eq!(course.name, "Réseaux");
+        assert_eq!(app.list_courses(None)?.len(), 2);
+        Ok(())
     }
 }

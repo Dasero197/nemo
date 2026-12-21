@@ -343,6 +343,15 @@ pub(crate) fn provider_add(
         .flag_if("--default", default)
 }
 
+/// `nemo config providers add` d'un profil de transcription ; sans type, `<type>`.
+pub(crate) fn provider_add_transcription(kind: Option<&str>) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "add"])
+        .positional(Text::Placeholder("id"))
+        .option("--kind", kind.map_or(Text::Placeholder("type"), |kind| Text::value("type", kind)))
+        .option("--model", Text::Placeholder("modèle"))
+        .option_value("--capability", "capacité", "transcription")
+}
+
 /// `nemo config providers add` qui donne une nouvelle adresse à un profil, en
 /// gardant son type et son modèle.
 pub(crate) fn provider_readdress(id: &str, kind: &str, model: &str) -> NemoCommand {
@@ -351,6 +360,12 @@ pub(crate) fn provider_readdress(id: &str, kind: &str, model: &str) -> NemoComma
         .option_value("--kind", "type", kind)
         .option_value("--model", "modèle", model)
         .option("--base-url", Text::Placeholder("adresse"))
+}
+
+/// `nemo config providers add` qui autorise HTTP sur un profil sans connexion,
+/// en gardant son type et son modèle.
+pub(crate) fn provider_allow_insecure_http(id: &str, kind: &str, model: &str) -> NemoCommand {
+    provider_readdress(id, kind, model).flag("--allow-insecure-http")
 }
 
 /// `nemo config providers test` : essaie un modèle, coût annoncé.
@@ -670,6 +685,11 @@ pub(crate) fn year_new(label: &str) -> NemoCommand {
     NemoCommand::new(&["year", "new"]).value("année", label)
 }
 
+/// `nemo year use <année>`.
+pub(crate) fn year_use(label: &str) -> NemoCommand {
+    NemoCommand::new(&["year", "use"]).value("année", label)
+}
+
 /// `nemo course new`.
 pub(crate) fn course_new(name: &str) -> NemoCommand {
     NemoCommand::new(&["course", "new"]).value("cours", name)
@@ -878,7 +898,10 @@ mod tests {
             ),
             provider_add(Some("gemini-main"), ProfileSource::Connection("google"), Some("m"), true),
             provider_add(Some("local"), ProfileSource::AnyKind, None, false),
+            provider_add_transcription(Some("gemini")),
+            provider_add_transcription(None),
             provider_readdress("maison", "openai-compatible", "m"),
+            provider_allow_insecure_http("maison", "openai-compatible", "m"),
             provider_test(ProviderTarget::Profile("gemini-main"), "m"),
             provider_test(ProviderTarget::Connection("google"), "m"),
             provider_test(
@@ -951,6 +974,7 @@ mod tests {
             setup_vault("/home/moi/nemo"),
             setup_section("ai"),
             year_new("2026-2027"),
+            year_use("2026-2027"),
             course_new("Analyse 1"),
             ingest_add_again("upload", "a1b2c3"),
             doc_open("a1b2c3"),

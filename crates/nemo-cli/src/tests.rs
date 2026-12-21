@@ -1178,6 +1178,40 @@ fn setup_interactive_gemini_prompt_distinguishes_environment_name_from_api_key()
 }
 
 #[test]
+fn setup_interactive_provider_wizard_rechecks_the_model_and_the_address()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scripted = "2\n\ngemini flash\ngemini-flash-latest\nftp://exemple.fr\nhttp://192.168.1.5:8080\nhttps://api.exemple.fr/v1/\n\n";
+    let mut input = std::io::Cursor::new(scripted.as_bytes());
+    let mut output = Vec::new();
+    let options = super::prompt_provider_profile_from(&mut input, &mut output)?;
+    assert_eq!(options.model, "gemini-flash-latest");
+    assert_eq!(options.base_url.as_deref(), Some("https://api.exemple.fr/v1"));
+    let output = String::from_utf8(output)?;
+    assert!(output.contains("nom de modèle vide, trop long ou contenant des caractères interdits"));
+    assert!(output.contains("l'adresse doit commencer par https://"));
+    assert!(output.contains("HTTP sans chiffrement n'est accepté que vers cette machine"));
+    assert!(output.contains("nemo config providers connections add"));
+    Ok(())
+}
+
+#[test]
+fn a_masked_key_mismatch_offers_to_retype_or_use_an_environment_variable()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Deux saisies différentes, ressaisie (1), puis deux saisies identiques.
+    let mut script = crate::cli::prompter::Script::new("a\nb\n1\nsecret\nsecret\n");
+    let key = super::prompt_masked_credential(&mut script, || "AIDE".to_owned())?;
+    assert_eq!(key.as_deref(), Some("secret"));
+    assert!(script.shown().contains("Les deux saisies ne sont pas identiques"));
+
+    // Même désaccord, puis la variable d'environnement (2) : aucune clé, l'aide s'affiche.
+    let mut script = crate::cli::prompter::Script::new("a\nb\n2\n");
+    let key = super::prompt_masked_credential(&mut script, || "AIDE-VARIABLE".to_owned())?;
+    assert_eq!(key, None);
+    assert!(script.shown().contains("AIDE-VARIABLE"));
+    Ok(())
+}
+
+#[test]
 fn setup_interactive_prompts_validate_timezone_and_retry_yes_no()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut script = crate::cli::prompter::Script::new("Mars/Olympus\nAfrica/Porto-Novo\n");
@@ -4162,4 +4196,102 @@ fn save_registry(store: &AiConfigStore, registry: &ProviderRegistry) -> anyhow::
         *fresh = registry.clone();
         Ok(())
     })
+}
+
+#[test]
+fn the_vault_question_explains_a_refused_path_and_asks_again()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("fichier.txt");
+    std::fs::write(&file, "pas un dossier")?;
+    let good = directory.path().join("nouveau");
+    let answers = format!("{}\n{}\n", file.display(), good.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, false)?;
+    assert_eq!(choice.path, good);
+    assert!(!choice.has_config && !choice.allow_non_empty);
+    let shown = script.shown();
+    assert!(shown.contains("n'est pas un dossier"), "{shown}");
+    assert!(shown.contains("corrige ou Ctrl+C pour arrêter"), "{shown}");
+    assert!(!good.exists(), "rien n'est créé pendant la question");
+    Ok(())
+}
+
+#[test]
+fn declining_a_non_empty_folder_asks_for_another_path_and_writes_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let busy = directory.path().join("occupe");
+    std::fs::create_dir(&busy)?;
+    std::fs::write(busy.join("garde.txt"), "garde")?;
+    let fresh = directory.path().join("libre");
+    let answers = format!("{}\nnon\n{}\n", busy.display(), fresh.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, false)?;
+    assert_eq!(choice.path, fresh);
+    assert_eq!(std::fs::read_dir(&busy)?.count(), 1, "le dossier refusé reste intact");
+
+    let answers = format!("{}\noui\n", busy.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, false)?;
+    assert!(choice.allow_non_empty && !choice.has_config);
+    Ok(())
+}
+
+#[test]
+fn an_existing_vault_with_a_timezone_flag_is_refused_then_another_folder_is_asked()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let existing = directory.path().join("vault");
+    drop(super::ensure_setup_vault(&existing, "Africa/Porto-Novo", false)?);
+    let fresh = directory.path().join("autre");
+    let answers = format!("{}\n{}\n", existing.display(), fresh.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, true)?;
+    assert_eq!(choice.path, fresh);
+    let shown = script.shown();
+    assert!(shown.contains("`--timezone` ne s'y applique pas"), "{shown}");
+    assert!(shown.contains("corrige ou Ctrl+C pour arrêter"), "{shown}");
+
+    // Sans `--timezone`, le vault existant est gardé tel quel.
+    let answers = format!("{}\n", existing.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    assert!(super::choose_vault(&mut script, "Emplacement du vault", None, false)?.has_config);
+    Ok(())
+}
+
+#[test]
+fn a_restore_marker_is_refused_when_the_path_is_typed() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let marked = directory.path().join("restauration");
+    std::fs::create_dir(&marked)?;
+    std::fs::write(marked.join(".nemo-restore-in-progress"), "")?;
+    let fresh = directory.path().join("libre");
+    let answers = format!("{}\n{}\n", marked.display(), fresh.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, false)?;
+    assert_eq!(choice.path, fresh);
+    assert!(script.shown().contains("restauration incomplète"), "{}", script.shown());
+    Ok(())
+}
+
+#[test]
+fn the_guided_vault_section_survives_a_bad_path_and_a_bad_timezone()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("fichier.txt");
+    std::fs::write(&file, "x")?;
+    let vault = directory.path().join("vault");
+    let config = directory.path().join("config");
+    let mut session = super::SetupSession::new(config.clone(), None);
+    let answers =
+        format!("{}\n{}\nMars/Olympus\nAfrica/Porto-Novo\n", file.display(), vault.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    super::guided_vault_section(&mut script, &mut session, "Section 1/1")?;
+    let shown = script.shown();
+    assert!(shown.contains("n'est pas un dossier") && shown.contains("; corrige"), "{shown}");
+    assert!(shown.contains("fuseau horaire IANA inconnu"), "{shown}");
+    assert!(vault.join("nemo-vault.toml").exists());
+    assert_eq!(session.vault_path, Some(vault.canonicalize()?));
+    Ok(())
 }

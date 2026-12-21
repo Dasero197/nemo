@@ -227,6 +227,7 @@ mod profile;
 mod refresh;
 mod runtime;
 mod summary;
+mod transcription;
 
 pub(crate) use connections::*;
 pub(crate) use credentials::*;
@@ -237,6 +238,7 @@ pub(crate) use profile::*;
 pub(crate) use refresh::*;
 pub(crate) use runtime::*;
 pub(crate) use summary::*;
+pub(crate) use transcription::TranscriptionKinds;
 
 #[cfg(test)]
 mod tests {

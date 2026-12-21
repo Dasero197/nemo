@@ -7,27 +7,63 @@
   configuration pas à pas de chaque fonction, puis une seule commande à copier
   pour tous les téléchargements, terminée par `nemo doctor` (variantes bash/zsh/fish,
   PowerShell et cmd), que Nemo peut aussi lancer. Proposé à la première commande
-  lancée dans un terminal (Oui, Plus tard, Ne plus demander), jamais avec `--json`,
-  `--no-interactive`, `CI` ou `NEMO_NO_ONBOARDING=1`. Une installation configurée
+  lancée dans un terminal (Oui, Plus tard, Ne plus demander ; « Plus tard » repousse de
+  24 h, réglable par `onboarding.postpone_hours`), jamais avec `--json`,
+  `--no-interactive`, `--yes`, `CI` ou `NEMO_NO_ONBOARDING=1`. Une installation configurée
   avant cette version le voit aussi, une fois, comme une nouvelle : seul compte
   le fait que l'accueil ait déjà été lancé, et chaque étape propose de garder les
-  réglages existants. Interrompu ou remis à plus tard, il reprend à l'étape quittée ;
+  réglages existants. Interrompu, remis à plus tard ou refusé par « Ne plus
+  demander », il reprend à l'étape quittée quand tu lances `nemo onboarding` ;
   `--restart` le recommence. Échap à la proposition lance la commande demandée
-  sans rien retenir. L'état est gardé dans `onboarding.toml`, dans la configuration
-  utilisateur.
+  sans rien retenir ; Échap dans le guide ou dans une étape met l'accueil en pause
+  (`nemo onboarding` le reprend là, code de sortie 0 avec `nemo onboarding` seul)
+  et « Quitter le guide » passe à l'étape suivante. L'état est gardé dans `onboarding.toml`, dans la configuration
+  utilisateur ; un fichier illisible est mis de côté (`onboarding.toml.illisible-<date>`)
+  avec un avertissement d'une ligne et l'accueil repart de zéro, un fichier venu
+  d'une version plus récente de Nemo n'est jamais modifié, et `--restart` ne
+  remplace qu'un état valide. Tant qu'un accueil tourne (verrou `onboarding.lock`, libéré
+  par le système même si Nemo est tué), les autres terminaux et les commandes qu'il
+  enchaîne ne le reproposent pas, et `nemo onboarding` y dit qu'il est déjà en cours.
+  La proposition ne peut jamais faire échouer ta commande : si ton choix ne peut
+  pas être enregistré ou si l'écran ne s'affiche pas, Nemo l'indique en une ligne
+  et lance la commande ; Ctrl+C la quitte avec le code 130. Si tu suis l'accueil,
+  Nemo te propose ensuite de lancer la commande que tu avais tapée (« Ta commande ») :
+  elle est relancée telle quelle, avec les mêmes arguments, et son code de sortie est
+  rendu ; « Pas maintenant » ou Échap quitte avec le code 75 pour qu'une chaîne
+  de commandes avec `&&` s'arrête. Une étape en échec ne coupe plus cette question.
+  Ctrl+C pendant les téléchargements lancés par l'accueil ou par `nemo setup`
+  (« Lancer maintenant ») appartient à la commande lancée : la chaîne s'arrête sans
+  diagnostic, « Téléchargements interrompus » s'affiche, le code de sortie vaut 130
+  et l'accueil reprend à cette étape.
+  La référence CLI liste désormais les codes de sortie.
 - `nemo guide [page]` : ce qu'est un vault, comment Nemo range les cours, ce que
-  fait chaque fonction, les commandes du quotidien et quoi taper dans le doute ;
-  page par page dans un terminal, en entier sinon, ou en JSON.
+  fait chaque fonction, ce qui quitte l'ordinateur (texte pour l'IA, audio pour la
+  transcription à distance, fichier par Cloudflare pour la réception depuis un autre appareil (`--upload-tunnel`),
+  vérification de version), les commandes du quotidien et quoi taper dans le doute ;
+  page par page dans un terminal (Échap ou « Quitter le guide » ferme la lecture
+  sans erreur), en entier sinon, ou en JSON.
 - `nemo setup` configure, dans un terminal, chaque fonction l'une après l'autre :
   vault, fournisseur IA (clé d'API, modèle local ou création d'une clé Gemini
-  gratuite ; modèles listés, test au coût annoncé, profil complété par ce que le
+  gratuite ; modèles listés, test au coût annoncé (un serveur local prévient qu'il charge le
+  modèle en mémoire), profil complété par ce que le
   fournisseur publie ; pour Ollama, une fenêtre de contexte choisie selon la
-  mémoire de la machine, jusqu'au maximum du modèle ; pour un serveur local, une
-  sortie maximale égale à sa fenêtre), transcription, débruiteur, OCR et supports PDF, puis une
+  mémoire de la machine, jusqu'au maximum du modèle, une ligne vide ramenant au
+  choix ; pour un serveur local, une sortie maximale égale à sa fenêtre, qui peut
+  rester inconnue si le serveur ne la publie pas), transcription, débruiteur, OCR et supports PDF, puis une
   première année et un premier cours. `--section` limite le parcours à une partie.
-  Chaque partie affiche les commandes publiques équivalentes ; rien n'est
-  téléchargé avant la fin. Hors terminal ou avec `--provider`, le parcours
-  historique est inchangé.
+  Chaque partie affiche les commandes publiques équivalentes, dans l'ordre où les
+  rejouer (celles de l'IA refont la même configuration depuis zéro ; `models`,
+  qui ne change rien, vient en dernier) ; rien n'est
+  téléchargé avant la fin. Une saisie refusée (chemin du vault, adresse du
+  serveur IA, clé, nom du modèle, année, cours) est expliquée puis redemandée, sans rien
+  enregistrer d'invalide. Les questions d'emplacement développent `~` et
+  refusent `~nom` et les variables (`$VAR`, `%VAR%`) plutôt que de créer un
+  dossier nommé `~` (un tel dossier se tape `./~`). Un serveur du réseau local en HTTP se confirme ; un
+  serveur public en HTTP est refusé, avec la commande
+  `providers connections add --allow-insecure-http` pour le forcer. Deux saisies
+  de la clé qui diffèrent, ou un trousseau qui la refuse, proposent de la lire
+  dans une variable d'environnement. Hors terminal ou avec `--provider`, le
+  parcours historique est inchangé.
 - `nemo deps tools install <outil>…` installe les outils nommés (par exemple
   `tesseract typst`), à côté de `--needed` et `--all`.
 - `nemo doctor` diagnostique les fournisseurs IA sans rien leur envoyer : profil
@@ -176,6 +212,9 @@
   32 768) et servent au setup guidé, au doctor et à la documentation. Une plus
   grande fenêtre se confirme dans `nemo setup` ou par `set-context-limit` (question,
   ou `--yes`) et reste notée dans le profil (`large_context_confirmed`).
+- Nemo reconnaît les terminaux sans capacités (`TERM` absent ou `dumb`, shell
+  Emacs, consoles d'éditeur) : plus de couleurs ni de séquences d'écran, et les
+  choix au clavier passent par des numéros au lieu des touches F1–F12.
 
 ### Modifié
 
@@ -378,15 +417,10 @@
   130, comme partout ailleurs. Un SIGTERM ou la fermeture du terminal pendant une
   telle question laissait le terminal sans écho : son mode est rendu avant de
   quitter.
-- Ctrl+C pendant les téléchargements lancés par l'accueil ou `nemo setup`
-  (« Lancer maintenant ») arrêtait Nemo aussitôt : la commande en cours
-  continuait après le retour de l'invite, rien n'annonçait l'interruption et
-  l'étape passait pour faite. Ctrl+C appartient désormais à la commande lancée :
-  la chaîne s'arrête sans diagnostic, « Téléchargements interrompus » s'affiche,
-  le code de sortie vaut 130 et l'accueil reprend à cette étape. Même règle pour
-  l'installateur de `nemo upgrade`, l'éditeur de `nemo transcript edit` et
-  `nemo history -- …` (Git et son pager), qui ne restent plus seuls dans le
-  terminal quand Nemo quitte.
+- Ctrl+C pendant l'installateur de `nemo upgrade`, l'éditeur de `nemo transcript
+  edit` ou `nemo history -- …` (Git et son pager) arrêtait Nemo aussitôt, qui
+  laissait le programme lancé seul dans le terminal. Ctrl+C appartient désormais
+  à ce programme : Nemo attend sa fin et quitte avec le code 130.
 - `nemo doctor` conseillait `nemo config providers models <profil>` pour lire la
   fenêtre maximale d'un modèle Ollama, ce que la CLI refuse : la commande
   attend `--profile <profil>`.
@@ -531,8 +565,9 @@
 - Les désinstalleurs laissaient le dossier `ai` des données de Nemo (suivi
   d'usage, état des exécutions) sur toutes les plateformes et, sous macOS où
   configuration et données partagent un dossier, le registre `ai/`, les jeux
-  de transcription, l'état de l'accueil, le verrou de migration ASR et les
-  sauvegardes `defaults.toml.*.bak`. Ils les retirent maintenant, sans jamais
+  de transcription, l'état de l'accueil (avec son verrou, ses copies
+  `onboarding.toml.illisible-*` et ses restes), le verrou de migration ASR et
+  les sauvegardes `defaults.toml.*.bak`. Ils les retirent maintenant, sans jamais
   toucher au dossier `ai` d'un dossier de données qui est lui-même un vault.
   Le test du désinstalleur Unix vérifie les dispositions Linux et macOS sur
   tout hôte.
@@ -623,6 +658,29 @@
   chemin et la limite.
 - Une sauvegarde ne copie plus les fichiers temporaires de normalisation audio
   (`.nemo-audio-*.partial.wav`) laissés par une exécution interrompue.
+- `NO_COLOR` (valeur non vide) est maintenant réellement respecté : les
+  sorties colorées l'ignoraient alors que le changelog 0.5.x l'annonçait.
+- Dans `nemo setup`, un chemin de vault refusé (fichier, lien symbolique, dossier
+  illisible, vault existant avec `--timezone`) interrompait la commande après la
+  saisie, et répondre « non » à un dossier non vide aussi. Le chemin est
+  vérifié quand il est saisi : la raison s'affiche, puis le dossier est redemandé.
+- `nemo setup --provider … --base-url http://…` vers un serveur distant répondait
+  « ajoute --allow-insecure-http », une option que `setup` n'a pas. Le refus ne
+  nomme plus d'option lui-même : chaque commande dit ce qu'elle accepte
+  (`--allow-insecure-http` pour `providers add` et `connections add` ; pour
+  `setup`, la connexion à créer d'abord, ou `nemo setup --section ai`).
+- `nemo doctor` renvoyait tout outil optionnel absent (Typst, Tesseract…) vers
+  `nemo deps tools install --all`, qui installe tous les optionnels. Le
+  diagnostic nomme maintenant l'outil : `nemo deps tools install tesseract`.
+- Le parcours de `nemo setup` sans terminal complet (entrée au clavier, sortie
+  redirigée) abandonnait toute la configuration sur un modèle ou une adresse
+  invalide, ou sur deux saisies de clé différentes. Le modèle et l'adresse sont
+  vérifiés quand ils sont saisis (HTTP vers un serveur distant est refusé avec la
+  marche à suivre) et deux clés différentes proposent de ressaisir ou de lire la
+  clé dans une variable d'environnement, comme `nemo setup --section ai`. Même
+  choix pour toutes les saisies de clé masquées : `nemo config providers
+  set-credential`, `nemo config providers connections set-credential` et la clé
+  demandée par `nemo config providers models`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

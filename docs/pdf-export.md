@@ -10,7 +10,7 @@ partir du digest approuvé et la personnalisation des thèmes et templates.
 Typst ; `nemo build [séance] --format pdf --output support.pdf` compile un PDF.
 La compilation PDF nécessite l'exécutable `typst` dans `PATH`. Typst est une
 dépendance `Optional` du catalogue : `nemo doctor` vérifie sa disponibilité et
-`nemo deps tools install --all` propose une installation lorsqu'une source est prise
+`nemo deps tools install typst` propose une installation lorsqu'une source est prise
 en charge pour la plateforme courante. Une installation manuelle reste
 possible. Nemo ne remplace pas une destination existante et accompagne chaque
 PDF d'un manifeste JSON `support.pdf.manifest.json`.

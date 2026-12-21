@@ -396,3 +396,24 @@ fn older_installed_defaults_receive_the_deep_filter_timeout_factor()
     assert_eq!(older.audio.deep_filter_timeout_realtime_factor, 2);
     Ok(())
 }
+
+#[test]
+fn the_postpone_delay_is_shipped_bounded_and_filled_into_older_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let key = "onboarding.postpone_hours";
+    let shipped = DefaultsFile::parse(EMBEDDED_DEFAULTS)?;
+    assert_eq!(shipped.user_defaults.get(key).map(String::as_str), Some("24"));
+
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    value["user_defaults"].as_object_mut().ok_or("user_defaults")?.remove(key);
+    let older = DefaultsFile::parse(&serde_json::to_string(&value)?)?;
+    assert_eq!(older.user_defaults.get(key).map(String::as_str), Some("24"));
+
+    for invalid in ["0", "721", "un jour"] {
+        value["user_defaults"][key] = invalid.into();
+        assert!(DefaultsFile::parse(&value.to_string()).is_err(), "{invalid}");
+    }
+    value["user_defaults"][key] = "720".into();
+    assert!(DefaultsFile::parse(&value.to_string()).is_ok());
+    Ok(())
+}

@@ -41,6 +41,36 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    /// Tous les types, dans l'ordre de déclaration. Le test du module garantit
+    /// qu'un nouveau type ne peut pas être oublié ici.
+    pub const ALL: [Self; 6] = [
+        Self::Anthropic,
+        Self::Gemini,
+        Self::OpenAi,
+        Self::OpenAiCompatible,
+        Self::Ollama,
+        Self::LlamaCpp,
+    ];
+
+    /// Nom lisible du type, tel qu'il s'affiche dans les menus et les messages.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Anthropic (Claude)",
+            Self::Gemini => "Google (Gemini)",
+            Self::OpenAi => "OpenAI",
+            Self::OpenAiCompatible => "Service compatible OpenAI",
+            Self::Ollama => "Ollama",
+            Self::LlamaCpp => "llama.cpp (llama-server)",
+        }
+    }
+
+    /// Les types dont Nemo sait transcrire l'audio, dans l'ordre de [`Self::ALL`].
+    #[must_use]
+    pub fn audio_transcription_kinds() -> Vec<Self> {
+        Self::ALL.into_iter().filter(|kind| kind.supports_audio_transcription()).collect()
+    }
+
     /// Indique si le protocole impose une clé API avant tout appel.
     #[must_use]
     pub const fn requires_api_credential(self) -> bool {
@@ -131,5 +161,54 @@ impl FromStr for ProviderKind {
                 "type de fournisseur inconnu `{other}` ; valeurs : anthropic, gemini, openai, openai-compatible, ollama, llama-cpp"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nombre de bras de `position` : à relever avec chaque nouveau type.
+    const ARMS: usize = 6;
+
+    /// Le `match` sans joker échoue à la compilation si un type est ajouté sans
+    /// être placé ici ; la longueur de `ALL` suit alors le nombre de bras.
+    fn position(kind: ProviderKind) -> usize {
+        match kind {
+            ProviderKind::Anthropic => 0,
+            ProviderKind::Gemini => 1,
+            ProviderKind::OpenAi => 2,
+            ProviderKind::OpenAiCompatible => 3,
+            ProviderKind::Ollama => 4,
+            ProviderKind::LlamaCpp => 5,
+        }
+    }
+
+    #[test]
+    fn all_lists_every_kind_once_in_declaration_order() {
+        for (index, kind) in ProviderKind::ALL.into_iter().enumerate() {
+            assert_eq!(position(kind), index, "{kind:?}");
+        }
+        assert_eq!(ProviderKind::ALL.len(), ARMS);
+    }
+
+    #[test]
+    fn labels_are_distinct_and_non_empty() {
+        let mut labels: Vec<_> = ProviderKind::ALL.iter().map(|kind| kind.label()).collect();
+        assert!(labels.iter().all(|label| !label.is_empty()));
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), ProviderKind::ALL.len());
+        assert_eq!(ProviderKind::Gemini.label(), "Google (Gemini)");
+    }
+
+    #[test]
+    fn audio_transcription_kinds_follow_the_capability_predicate() {
+        let expected: Vec<_> = ProviderKind::ALL
+            .into_iter()
+            .filter(|kind| kind.supports_audio_transcription())
+            .collect();
+        assert_eq!(ProviderKind::audio_transcription_kinds(), expected);
+        assert!(expected.contains(&ProviderKind::Gemini));
     }
 }

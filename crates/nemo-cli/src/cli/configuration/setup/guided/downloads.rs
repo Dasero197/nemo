@@ -11,13 +11,25 @@ use nemo_app::external_resources::{DependencySelection, ResourceContext, depende
 /// Téléchargements à lancer : les outils requis que Nemo sait installer, puis les
 /// choix des sections.
 pub(crate) fn final_downloads(chosen: &[Vec<String>]) -> Result<Vec<Vec<String>>> {
+    let needed = if required_tools()?.installable {
+        crate::cli::hints::tools_install_needed(true).arguments()
+    } else {
+        None
+    };
+    assemble_downloads(needed, chosen)
+}
+
+/// Les téléchargements sans doublon, chacun avec `--yes` : la commande finale ne doit
+/// jamais s'arrêter sur une confirmation, ni relancer la proposition de l'accueil.
+fn assemble_downloads(
+    needed: Option<Vec<String>>,
+    chosen: &[Vec<String>],
+) -> Result<Vec<Vec<String>>> {
     let mut downloads = Vec::new();
-    if required_tools()?.installable
-        && let Some(needed) = crate::cli::hints::tools_install_needed(true).arguments()
-    {
-        downloads.push(needed);
-    }
-    for command in chosen {
+    for command in needed.iter().chain(chosen) {
+        if !command.iter().any(|argument| argument == "--yes") {
+            bail!("téléchargement sans --yes dans la commande finale : {}", command.join(" "));
+        }
         if !downloads.contains(command) {
             downloads.push(command.clone());
         }
@@ -127,9 +139,9 @@ fn run_downloads_with(program: &Path, downloads: &[Vec<String>]) -> Result<()> {
         let mut step = PresentationModel::new();
         step.add_heading(line.clone());
         emit_presentation(false, &step)?;
-        let mut command = ProcessCommand::new(program);
-        command.args(arguments).env(crate::cli::onboarding::NO_ONBOARDING_ENV, "1");
-        nemo_shutdown::process::foreground_child(line.clone(), &mut command)
+        let arguments: Vec<std::ffi::OsString> =
+            arguments.iter().map(std::ffi::OsString::from).collect();
+        crate::cli::child::run_nemo_child(program, &arguments, &line)
             .with_context(|| format!("lancement de `{line}`"))
     };
     let interrupted = || -> Result<()> {
@@ -184,6 +196,33 @@ mod tests {
 
     fn command(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn every_final_download_carries_yes() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::cli::hints;
+        let chosen: Vec<Vec<String>> = [
+            hints::asr_model_download("large-v3", Some("whisper-cpp"), true),
+            hints::voice_enhancement_install("deepfilternet", true),
+            hints::tools_install(&["ffmpeg", "pdftoppm"], true),
+        ]
+        .iter()
+        .filter_map(hints::NemoCommand::arguments)
+        .collect();
+        assert_eq!(chosen.len(), 3);
+        let all = assemble_downloads(hints::tools_install_needed(true).arguments(), &chosen)?;
+        assert_eq!(all.len(), 4);
+        for download in &all {
+            assert!(download.iter().any(|argument| argument == "--yes"), "{download:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_download_without_yes_is_refused() {
+        let unconfirmed = [command(&["deps", "tools", "install", "--needed"])];
+        let error = assemble_downloads(None, &unconfirmed).err().map(|error| error.to_string());
+        assert!(error.as_deref().is_some_and(|text| text.contains("sans --yes")), "{error:?}");
     }
 
     #[test]

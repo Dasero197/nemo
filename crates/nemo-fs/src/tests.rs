@@ -2,7 +2,7 @@
 
 use std::{fs, sync::Arc, thread, time::Duration};
 
-use crate::{Mode, lock, read_bounded, read_bounded_to_string, write_atomic};
+use crate::{Mode, lock, read_bounded, read_bounded_to_string, rename_no_replace, write_atomic};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -108,6 +108,34 @@ fn a_bounded_read_refuses_oversized_files_and_reports_absence() -> TestResult {
     Ok(())
 }
 
+/// Un tube nommé sans écrivain bloquerait l'ouverture : le refus doit venir de
+/// l'inspection, avant toute ouverture.
+#[cfg(unix)]
+#[test]
+fn a_bounded_read_refuses_a_pipe_and_a_symlink_without_blocking() -> TestResult {
+    use std::{os::unix::fs::symlink, process::Command};
+
+    let directory = tempfile::tempdir()?;
+    let pipe = directory.path().join("tube");
+    let created = Command::new("mkfifo").arg(&pipe).status()?;
+    assert!(created.success(), "mkfifo a échoué");
+    let error = read_bounded(&pipe, 64).err().ok_or("un tube doit être refusé")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+
+    let target = directory.path().join("cible.toml");
+    fs::write(&target, b"ok")?;
+    let link = directory.path().join("lien.toml");
+    symlink(&target, &link)?;
+    let error = read_bounded(&link, 64).err().ok_or("un lien symbolique doit être refusé")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    // Un lien cassé est refusé aussi, il ne passe pas pour une absence.
+    let broken = directory.path().join("casse.toml");
+    symlink(directory.path().join("absent"), &broken)?;
+    assert!(read_bounded(&broken, 64).is_err());
+    assert!(read_bounded_to_string(&link, 64).is_err());
+    Ok(())
+}
+
 #[test]
 fn a_text_read_refuses_invalid_utf8() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -164,5 +192,137 @@ fn available_space_near_uses_the_nearest_existing_ancestor() -> std::io::Result<
     let missing = dir.path().join("pas/encore/créé");
     assert!(crate::available_space(&missing).is_err());
     assert!(crate::available_space_near(&missing)? > 0);
+    Ok(())
+}
+
+#[test]
+fn a_move_without_replacement_carries_the_bytes_and_removes_the_source() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let from = directory.path().join("from");
+    let to = directory.path().join("to");
+    fs::write(&from, b"payload")?;
+    rename_no_replace(&from, &to)?;
+    assert_eq!(fs::read(&to)?, b"payload");
+    assert!(!from.exists());
+    Ok(())
+}
+
+#[test]
+fn a_move_never_replaces_an_existing_destination() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let from = directory.path().join("from");
+    let to = directory.path().join("to");
+    fs::write(&from, b"new")?;
+    fs::write(&to, b"old")?;
+    let error = rename_no_replace(&from, &to).err().ok_or("move must fail")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&from)?, b"new");
+    assert_eq!(fs::read(&to)?, b"old");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_symbolic_destination_counts_as_existing() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let from = directory.path().join("from");
+    let to = directory.path().join("to");
+    fs::write(&from, b"new")?;
+    std::os::unix::fs::symlink(directory.path().join("nowhere"), &to)?;
+    let error = rename_no_replace(&from, &to).err().ok_or("move must fail")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(from.exists());
+    assert!(!directory.path().join("nowhere").exists());
+    Ok(())
+}
+
+#[test]
+fn moving_a_missing_source_reports_not_found_and_creates_nothing() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let to = directory.path().join("to");
+    let error =
+        rename_no_replace(&directory.path().join("absent"), &to).err().ok_or("move must fail")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(!to.exists());
+    Ok(())
+}
+
+#[test]
+fn moving_a_directory_is_refused() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let from = directory.path().join("dir");
+    fs::create_dir(&from)?;
+    let error =
+        rename_no_replace(&from, &directory.path().join("to")).err().ok_or("move must fail")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(from.is_dir());
+    Ok(())
+}
+
+#[test]
+fn the_copy_fallback_is_exclusive() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let from = directory.path().join("from");
+    let to = directory.path().join("to");
+    fs::write(&from, b"data")?;
+    fs::write(&to, b"old")?;
+    let error = crate::rename::copy_exclusive(&from, &to).err().ok_or("must fail")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to)?, b"old");
+    fs::remove_file(&to)?;
+    crate::rename::copy_exclusive(&from, &to)?;
+    assert_eq!(fs::read(&to)?, b"data");
+    assert_eq!(fs::read(&from)?, b"data");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_fallback_keeps_the_source_permissions() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir()?;
+    for mode in [0o600, 0o640, 0o755] {
+        let from = directory.path().join(format!("from-{mode:o}"));
+        let to = directory.path().join(format!("to-{mode:o}"));
+        fs::write(&from, b"secret")?;
+        fs::set_permissions(&from, fs::Permissions::from_mode(mode))?;
+        crate::rename::copy_exclusive(&from, &to)?;
+        assert_eq!(fs::metadata(&to)?.permissions().mode() & 0o777, mode);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_copy_removes_the_partial_destination() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let from = directory.path().join("source-dir");
+    let to = directory.path().join("to");
+    // Lire un dossier échoue après la création de la destination.
+    fs::create_dir(&from)?;
+    assert!(crate::rename::copy_exclusive(&from, &to).is_err());
+    assert!(!to.exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_move_whose_source_cannot_be_removed_rolls_the_destination_back() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir()?;
+    let locked = directory.path().join("locked");
+    fs::create_dir(&locked)?;
+    let from = locked.join("from");
+    let to = directory.path().join("to");
+    fs::write(&from, b"data")?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500))?;
+    let outcome = rename_no_replace(&from, &to);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700))?;
+    if outcome.is_ok() {
+        // Exécution avec des droits qui ignorent les modes (root) : rien à vérifier.
+        return Ok(());
+    }
+    assert!(!to.exists());
+    assert_eq!(fs::read(&from)?, b"data");
     Ok(())
 }

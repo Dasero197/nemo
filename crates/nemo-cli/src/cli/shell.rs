@@ -7,6 +7,7 @@
 //! la remplace, et la vraie valeur figure dans le récapitulatif.
 
 use std::borrow::Cow;
+use std::ffi::OsString;
 
 /// ShellKind dans lequel une commande affichée sera collée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,20 @@ pub(crate) fn hint_argument<'a>(argument: &'a str, name: &str) -> Cow<'a, str> {
 pub(crate) fn render_nemo(arguments: &[String], shell: ShellKind) -> String {
     std::iter::once(Cow::Borrowed("nemo"))
         .chain(arguments.iter().map(|argument| quote_or_placeholder(argument, shell, "valeur")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `nemo` suivi des arguments tels que le système les a donnés, cités pour `shell`.
+/// Un argument qui n'est pas du texte (octets non UTF-8) ou qu'aucune citation ne
+/// rend sûre devient `<argument>` : la ligne affichée ne ment jamais, et la vraie
+/// valeur est celle qui s'exécute.
+pub(crate) fn render_nemo_os(arguments: &[OsString], shell: ShellKind) -> String {
+    std::iter::once(Cow::Borrowed("nemo"))
+        .chain(arguments.iter().map(|argument| match argument.to_str() {
+            Some(text) => quote_or_placeholder(text, shell, "argument"),
+            None => Cow::Borrowed("<argument>"),
+        }))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -305,6 +320,29 @@ mod tests {
             render_nemo(&["deps".to_owned(), "x\u{1b}[2J".to_owned()], ShellKind::Posix),
             "nemo deps <valeur>"
         );
+    }
+
+    #[test]
+    fn the_original_command_is_rendered_without_lying_about_odd_arguments() {
+        let os = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            render_nemo_os(&os(&["courses", "list"]), ShellKind::Posix),
+            "nemo courses list"
+        );
+        assert_eq!(
+            render_nemo_os(&os(&["--vault", "mon vault", "doctor"]), ShellKind::Posix),
+            "nemo --vault 'mon vault' doctor"
+        );
+        assert_eq!(
+            render_nemo_os(&os(&["note", "a\nb"]), ShellKind::Posix),
+            "nemo note <argument>"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let raw = vec![OsString::from("doc"), OsString::from_vec(vec![0x66, 0xff, 0x6f])];
+            assert_eq!(render_nemo_os(&raw, ShellKind::Posix), "nemo doc <argument>");
+        }
     }
 
     #[test]

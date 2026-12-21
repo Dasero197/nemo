@@ -95,9 +95,19 @@ pub(crate) fn resolve_discovery_target(
             DiscoveryTarget::from_environment(kind, base_url, args.allow_insecure_http, variable)
         }
         None => {
-            let credential = (kind.requires_api_credential() && can_ask(json, no_interactive))
-                .then(|| prompt_masked_credential(&mut crate::cli::prompter::Terminal))
-                .transpose()?;
+            let credential = if kind.requires_api_credential() && can_ask(json, no_interactive) {
+                let Some(credential) = prompt_masked_credential(
+                    &mut crate::cli::prompter::Terminal,
+                    || "relance avec `--api-key-env <VARIABLE>` pour lire la clé dans une variable d'environnement".to_owned(),
+                )?
+                else {
+                    // Le conseil de relance vient d'être affiché : le message ne le répète pas.
+                    bail!("la découverte des modèles ne peut pas continuer sans clé");
+                };
+                Some(credential)
+            } else {
+                None
+            };
             DiscoveryTarget::with_credential(kind, base_url, args.allow_insecure_http, credential)
         }
     }
@@ -164,6 +174,37 @@ impl KeyOwner<'_> {
         }
     }
 
+    /// Comment autoriser HTTP : l'option passée, ou la connexion qui porte l'adresse.
+    fn insecure_http_fix(self) -> Option<String> {
+        let connection_fix = |id: &str, kind: ProviderKind| {
+            format!(
+                " ; pour autoriser HTTP sur un serveur de confiance (trafic non chiffré) : `{}`",
+                hints::connection_add(hints::ConnectionSpec {
+                    id,
+                    kind: kind.as_str(),
+                    address: hints::ConnectionAddress::Placeholder,
+                    allow_insecure_http: true,
+                    api_key_env: None,
+                })
+            )
+        };
+        match self {
+            Self::Given => Some(format!(" ; {}", crate::cli::insecure_http_flag_fix())),
+            Self::Profile(_, profile) => Some(match profile.connection.as_deref() {
+                Some(id) => connection_fix(id, profile.kind),
+                None => format!(
+                    " ; pour autoriser HTTP sur un serveur de confiance (trafic non chiffré) : `{}`",
+                    hints::provider_allow_insecure_http(
+                        &profile.id,
+                        profile.kind.as_str(),
+                        &profile.model
+                    )
+                ),
+            }),
+            Self::Connection(connection) => Some(connection_fix(&connection.id, connection.kind)),
+        }
+    }
+
     /// Variable d'environnement qui remplace un trousseau injoignable.
     fn environment_advice(self) -> Option<String> {
         match self {
@@ -205,6 +246,7 @@ pub(crate) fn discovery_error(error: DiscoveryError, owner: KeyOwner<'_>) -> any
         DiscoveryError::MissingVariable(_) => {
             " ; exporte-la avant de lancer la commande, ou omets --api-key-env pour saisir la clé dans un terminal".to_owned()
         }
+        DiscoveryError::InsecureHttp => owner.insecure_http_fix().unwrap_or_default(),
         _ => String::new(),
     };
     anyhow::anyhow!("{error}{hint}")
@@ -821,7 +863,8 @@ pub(super) fn plural(count: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use nemo_ai::{
-        DiscoveryError, ProviderConnection, ProviderKind, ProviderProfile, ProviderRegistry,
+        DiscoveryError, DiscoveryTarget, ProviderConnection, ProviderKind, ProviderProfile,
+        ProviderRegistry,
     };
 
     use super::{KeyOwner, discovery_error};
@@ -880,6 +923,52 @@ mod tests {
                 )
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn insecure_http_refusal_names_the_fix_of_the_command() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let refused = || {
+            DiscoveryTarget::with_credential(
+                ProviderKind::OpenAiCompatible,
+                Some("http://llm.home.arpa/v1".to_owned()),
+                false,
+                None,
+            )
+            .map(|_| ())
+        };
+        let given = discovery_error(refused().err().ok_or("refus attendu")?, KeyOwner::Given);
+        let given = format!("{given:#}");
+        assert!(given.contains("--allow-insecure-http"), "{given}");
+        let connection = ProviderConnection::new("lan".to_owned(), ProviderKind::OpenAiCompatible);
+        let stored = discovery_error(
+            refused().err().ok_or("refus attendu")?,
+            KeyOwner::Connection(&connection),
+        )
+        .to_string();
+        assert!(
+            stored.contains("connections add lan --kind openai-compatible --base-url")
+                && stored.contains("--allow-insecure-http"),
+            "{stored}"
+        );
+        let mut registry = ProviderRegistry::default();
+        registry.upsert(ProviderProfile::new(
+            "alone".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "m2".to_owned(),
+        ))?;
+        let alone = registry.get("alone").ok_or("profil seul")?;
+        let own = discovery_error(
+            refused().err().ok_or("refus attendu")?,
+            KeyOwner::Profile(&registry, alone),
+        )
+        .to_string();
+        assert!(
+            own.contains("providers add alone --kind openai-compatible --model m2 --base-url")
+                && own.contains("--allow-insecure-http"),
+            "{own}"
+        );
         Ok(())
     }
 }

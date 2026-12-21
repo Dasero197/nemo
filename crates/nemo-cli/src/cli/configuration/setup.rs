@@ -1,8 +1,10 @@
 use super::*;
-use crate::cli::prompter::{Prompter, Question, Refusal, Terminal, as_typed, ask};
+use crate::cli::prompter::{Prompter, Question, Refusal, Terminal, as_typed, ask, ask_path};
 
 mod guided;
 
+#[cfg(test)]
+pub(crate) use guided::vault_section as guided_vault_section;
 pub(crate) use guided::{
     SetupSession, final_downloads, offer_downloads, run_setup_section, setup_section_title,
 };
@@ -71,22 +73,28 @@ pub(crate) fn run_setup_with_config_directory(
     }
     let interactive = !no_interactive && !json && io::stdin().is_terminal();
     let mut selected_path = default_path;
+    let mut chosen = None;
+    if let Some(timezone) = args.timezone.as_deref() {
+        validate_setup_timezone(timezone)?;
+    }
     if interactive {
-        let fallback = selected_path.as_ref().map(|path| path.display().to_string());
-        let question = match fallback.as_deref() {
-            Some(value) => Question::with_default("Emplacement du vault Nemo", value),
-            None => Question::required("Emplacement du vault Nemo"),
-        };
-        let entered = ask(&mut Terminal, question, as_typed)?;
-        if !entered.trim().is_empty() {
-            selected_path = Some(PathBuf::from(entered));
-        }
+        let choice = choose_vault(
+            &mut Terminal,
+            "Emplacement du vault Nemo",
+            selected_path.as_deref(),
+            args.timezone.is_some(),
+        )?;
+        selected_path = Some(choice.path.clone());
+        chosen = Some(choice);
     }
     let vault_path = selected_path.context(
         "impossible de déterminer le vault ; indique --vault PATH ou un emplacement interactif",
     )?;
 
-    let has_config = vault_config_file_exists(&vault_path)?;
+    let has_config = match &chosen {
+        Some(choice) => choice.has_config,
+        None => vault_config_file_exists(&vault_path)?,
+    };
     if interactive {
         crate::nemo_println!("Bienvenue dans la configuration de Nemo.");
         crate::nemo_println!(
@@ -101,7 +109,6 @@ pub(crate) fn run_setup_with_config_directory(
     let timezone = if has_config {
         None
     } else if let Some(timezone) = args.timezone.as_deref() {
-        validate_setup_timezone(timezone)?;
         Some(timezone.trim().to_owned())
     } else if interactive {
         crate::nemo_println!("\nÉtape 1/3 — Fuseau horaire");
@@ -113,17 +120,7 @@ pub(crate) fn run_setup_with_config_directory(
         Some(nemo_app::default_timezone().to_owned())
     };
 
-    let allow_non_empty_directory = if !has_config
-        && interactive
-        && directory_has_entries(&vault_path)?
-    {
-        crate::nemo_println!(
-            "\nLe dossier existe déjà et contient des fichiers, mais ce n'est pas encore un vault Nemo."
-        );
-        prompt_yes_no("Ajouter la structure Nemo sans supprimer les fichiers existants ?")?
-    } else {
-        false
-    };
+    let allow_non_empty_directory = chosen.is_some_and(|choice| choice.allow_non_empty);
 
     // Lire et valider la configuration utilisateur avant toute création de vault :
     // un registre corrompu ou un profil invalide ne doit pas laisser un setup partiel.
@@ -239,8 +236,8 @@ pub(crate) fn run_setup_with_config_directory(
                 profile.id
             ))?
         {
-            prompt_and_store_provider_credential(&providers_store, &registry, &profile)?;
-            credential_stored_in_keyring = true;
+            credential_stored_in_keyring =
+                prompt_and_store_provider_credential(&providers_store, &registry, &profile)?;
         }
         configured_profile = Some(profile);
     }
@@ -358,6 +355,69 @@ pub(crate) fn prompt_timezone(ui: &mut dyn Prompter, default: &str) -> Result<St
             .map(|()| value.to_owned())
             .map_err(|error| Refusal::invalid(format!("{error:#} (par exemple Africa/Porto-Novo)")))
     })
+}
+
+/// Ce que la question du vault a réglé.
+pub(crate) struct VaultChoice {
+    pub(crate) path: PathBuf,
+    /// Le dossier contient déjà un vault Nemo.
+    pub(crate) has_config: bool,
+    /// Le dossier n'est pas vide, sans être un vault, et l'utilisateur accepte
+    /// d'y ajouter la structure Nemo.
+    pub(crate) allow_non_empty: bool,
+}
+
+/// Pourquoi `path` ne peut pas devenir le vault, avant d'y écrire quoi que ce
+/// soit. `Ok(true)` : un vault Nemo y existe déjà.
+fn check_vault_candidate(path: &Path, timezone_given: bool) -> Result<bool, Refusal> {
+    if path.join(".nemo-restore-in-progress").exists() {
+        return Err(Refusal::invalid(format!(
+            "ce dossier contient un marqueur de restauration incomplète et ne peut pas être configuré : {}",
+            path.display()
+        )));
+    }
+    let has_config =
+        vault_config_file_exists(path).map_err(|error| Refusal::invalid(format!("{error:#}")))?;
+    if has_config && timezone_given {
+        return Err(Refusal::invalid(
+            "ce vault existe déjà : son fuseau est conservé et `--timezone` ne s'y applique pas ; choisis un autre dossier ou relance sans `--timezone`",
+        ));
+    }
+    Ok(has_config)
+}
+
+/// Demande le dossier du vault jusqu'à ce qu'il puisse servir : un chemin
+/// refusé (fichier, lien symbolique, dossier illisible, vault existant avec
+/// `--timezone`) est expliqué puis redemandé, et un dossier non vide sans vault
+/// qu'on ne veut pas remplir ramène à la question du chemin. Rien n'est écrit.
+pub(crate) fn choose_vault(
+    ui: &mut dyn Prompter,
+    label: &str,
+    default: Option<&Path>,
+    timezone_given: bool,
+) -> Result<VaultChoice> {
+    let fallback = default.map(|path| path.display().to_string());
+    loop {
+        let question = match fallback.as_deref() {
+            Some(value) => Question::with_default(label, value),
+            None => Question::required(label),
+        };
+        let (path, has_config, non_empty) = ask_path(ui, question, |path| {
+            let has_config = check_vault_candidate(path, timezone_given)?;
+            let non_empty = !has_config
+                && directory_has_entries(path)
+                    .map_err(|error| Refusal::invalid(format!("{error:#}")))?;
+            Ok((path.to_path_buf(), has_config, non_empty))
+        })?;
+        if non_empty
+            && !ui.yes_no(
+                "Ce dossier contient déjà des fichiers, mais pas de vault Nemo. Y ajouter la structure Nemo, sans rien supprimer ?",
+            )?
+        {
+            continue;
+        }
+        return Ok(VaultChoice { path, has_config, allow_non_empty: non_empty });
+    }
 }
 
 pub(crate) fn credential_env_available(name: &str) -> bool {
@@ -479,10 +539,33 @@ fn prompt_provider_profile_details(
     let model = ask(
         ui,
         Question::required("Nom exact du modèle (voir la documentation du fournisseur)"),
-        as_typed,
+        |line| {
+            nemo_ai::validate_model_id(kind, line)
+                .map(|()| line.to_owned())
+                .map_err(|error| Refusal::invalid(guided::validation_message(&error)))
+        },
     )?;
     let base_label = format!("URL personnalisée (Entrée = {})", kind.default_base_url());
-    let base = ask(ui, Question::optional(&base_label), as_typed)?;
+    let base = ask(ui, Question::optional(&base_label), |line| {
+        let address = line.trim().trim_end_matches('/');
+        if address.is_empty() {
+            return Ok(String::new());
+        }
+        if let Some((scheme, _)) = address.split_once("://")
+            && !scheme.eq_ignore_ascii_case("http")
+            && !scheme.eq_ignore_ascii_case("https")
+        {
+            return Err(Refusal::invalid("l'adresse doit commencer par https://"));
+        }
+        match nemo_ai::validate_base_url(address, false) {
+            Ok(()) => Ok(address.to_owned()),
+            Err(nemo_ai::ProviderConfigError::InsecureHttp) => Err(Refusal::invalid(format!(
+                "HTTP sans chiffrement n'est accepté que vers cette machine ; {}",
+                crate::cli::insecure_http_setup_fix()
+            ))),
+            Err(error) => Err(Refusal::invalid(guided::validation_message(&error))),
+        }
+    })?;
     let base_url = (!base.is_empty()).then_some(base);
     let credential = match default_credential_env(kind) {
         Some(default) => ask(
@@ -585,6 +668,10 @@ pub(crate) fn configure_setup_provider(
         .and_then(|(model_target, _, _)| profile.reset_after_target_change(model_target));
     profile
         .validate()
+        .map_err(anyhow::Error::from)
+        .map_err(|error| {
+            crate::cli::explain_insecure_http(error, crate::cli::insecure_http_setup_fix)
+        })
         .context("profil fournisseur invalide ; aucune configuration n'a été écrite")?;
     registry.upsert(profile.clone()).context("impossible d'ajouter le profil fournisseur")?;
     // Le profil devient le défaut de chacune des capacités qu'il déclare.
@@ -612,8 +699,17 @@ pub(crate) fn setup_should_offer_credential_prompt(
         ) || profile.credential_env.is_some())
 }
 
-/// Saisit une clé API deux fois, sans écho, et retourne la valeur confirmée.
-pub(crate) fn prompt_masked_credential(ui: &mut dyn Prompter) -> Result<String> {
+/// Résultat de la double saisie d'une clé.
+pub(crate) enum MaskedKey {
+    /// Les deux saisies sont identiques.
+    Confirmed(String),
+    /// Elles diffèrent : rien n'est gardé.
+    Mismatch,
+}
+
+/// Saisit une clé API deux fois, sans écho. Deux saisies différentes ne sont pas
+/// une erreur : l'appelant décide quoi proposer.
+pub(crate) fn read_masked_credential(ui: &mut dyn Prompter) -> Result<MaskedKey> {
     let credential = ui
         .masked("Clé API (saisie masquée) : ")
         .context("impossible de lire la clé API de façon masquée")?;
@@ -622,10 +718,36 @@ pub(crate) fn prompt_masked_credential(ui: &mut dyn Prompter) -> Result<String> 
         .context("impossible de confirmer la clé API de façon masquée")?;
     // Une espace collée avec la clé ne doit pas faire échouer la confirmation ; le
     // stockage la retire aussi.
-    if credential.trim() != confirmation.trim() {
-        bail!("les deux saisies ne correspondent pas ; aucun identifiant n'a été enregistré");
+    Ok(if credential.trim() == confirmation.trim() {
+        MaskedKey::Confirmed(credential)
+    } else {
+        MaskedKey::Mismatch
+    })
+}
+
+/// Saisit une clé API deux fois, sans écho. Deux saisies différentes ne perdent
+/// rien : on peut ressaisir, ou confier la clé à une variable d'environnement
+/// (`None` : aucune clé n'est à ranger ; `advice` dit comment la définir).
+pub(crate) fn prompt_masked_credential(
+    ui: &mut dyn Prompter,
+    advice: impl FnOnce() -> String,
+) -> Result<Option<String>> {
+    loop {
+        match read_masked_credential(ui)? {
+            MaskedKey::Confirmed(credential) => return Ok(Some(credential)),
+            MaskedKey::Mismatch => {
+                ui.notice("Les deux saisies ne sont pas identiques : aucune clé n'est gardée.")?;
+                let options = [
+                    "Ressaisir la clé".to_owned(),
+                    "Lire la clé dans une variable d'environnement".to_owned(),
+                ];
+                if ui.choice("Que faire ?", &options)? == 1 {
+                    ui.notice(&advice())?;
+                    return Ok(None);
+                }
+            }
+        }
     }
-    Ok(credential)
 }
 
 /// Demande la clé d'un profil et la range dans le trousseau. Un trousseau hors
@@ -634,7 +756,7 @@ pub(crate) fn prompt_and_store_provider_credential(
     store: &AiConfigStore,
     registry: &ProviderRegistry,
     profile: &ProviderProfile,
-) -> Result<()> {
+) -> Result<bool> {
     let inspection = store.credential_resolver().inspect_profile(profile);
     if let (Some(failure), Some(error)) =
         (inspection.keyring_failure, inspection.keyring_error.as_deref())
@@ -646,7 +768,11 @@ pub(crate) fn prompt_and_store_provider_credential(
             environment_key_advice(registry, profile)
         );
     }
-    let credential = prompt_masked_credential(&mut Terminal)?;
+    let Some(credential) =
+        prompt_masked_credential(&mut Terminal, || environment_key_advice(registry, profile))?
+    else {
+        return Ok(false);
+    };
     store.store_profile_credential(&profile.id, &credential).map_err(|error| {
         let next =
             after_store_failure(&error, crate::cli::hints::profile_set_credential(&profile.id), || {
@@ -656,5 +782,6 @@ pub(crate) fn prompt_and_store_provider_credential(
             "impossible d'enregistrer la clé du profil `{}` : {error} ; le profil reste configuré, {next}",
             profile.id
         )
-    })
+    })?;
+    Ok(true)
 }

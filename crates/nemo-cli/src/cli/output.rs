@@ -94,6 +94,21 @@ pub(crate) fn is_interactive_terminal() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
+/// Couleurs sur la sortie standard : terminal, `TERM` utilisable et `NO_COLOR` absent.
+pub(crate) fn stdout_color() -> bool {
+    super::terminal::detect().stdout_color
+}
+
+/// Couleurs sur la sortie d'erreur : terminal, `TERM` utilisable et `NO_COLOR` absent.
+pub(crate) fn stderr_color() -> bool {
+    super::terminal::detect().stderr_color
+}
+
+/// Lignes réécrites sur place sur la sortie d'erreur : terminal dont `TERM` n'est pas `dumb`.
+pub(crate) fn stderr_cursor_control() -> bool {
+    super::terminal::detect().cursor_control
+}
+
 fn renderer() -> CliRenderer {
     CLI_RENDERER
         .get()
@@ -123,13 +138,13 @@ fn write_formatted(
     match stream {
         OutputStream::Stdout => {
             let stdout = io::stdout();
-            let color = stdout.is_terminal();
+            let color = stdout_color();
             let mut lock = stdout.lock();
             render_paragraph_to(&mut lock, &text, newline, color)
         }
         OutputStream::Stderr => {
             let stderr = io::stderr();
-            let color = stderr.is_terminal();
+            let color = stderr_color();
             let mut lock = stderr.lock();
             render_paragraph_to(&mut lock, &text, newline, color)
         }
@@ -167,7 +182,7 @@ pub(crate) fn emit_model(json: bool, model: &PresentationModel) -> Result<()> {
     }
     let stdout = io::stdout();
     let mut lock = stdout.lock();
-    render_model_to(&mut lock, json, model, stdout.is_terminal())
+    render_model_to(&mut lock, json, model, stdout_color())
 }
 
 thread_local! {
@@ -208,7 +223,7 @@ pub(crate) fn emit_model_to_stderr(json: bool, model: &PresentationModel) -> Res
     }
     let stderr = io::stderr();
     let mut lock = stderr.lock();
-    render_model_to(&mut lock, json, model, stderr.is_terminal())
+    render_model_to(&mut lock, json, model, stderr_color())
 }
 
 /// Sérialise une donnée métier dans l'enveloppe de présentation commune et la rend une seule fois.
@@ -291,7 +306,7 @@ pub(crate) fn emit_event_to_stderr(
     }
     let stderr = io::stderr();
     let mut lock = stderr.lock();
-    render_model_to(&mut lock, json, model, stderr.is_terminal())
+    render_model_to(&mut lock, json, model, stderr_color())
 }
 
 /// Affiche un état transitoire de progression via PrettyRenderer.
@@ -310,21 +325,22 @@ pub(crate) fn render_transient_progress_stderr(
 
 fn render_transient_model_stderr(model: &PresentationModel, replace_line: bool) -> io::Result<()> {
     let stderr = io::stderr();
-    if replace_line && !stderr.is_terminal() {
+    let live = stderr_cursor_control();
+    if replace_line && !live {
         return Ok(());
     }
-    let color = stderr.is_terminal();
+    let color = stderr_color();
     let mut lock = stderr.lock();
     let mut rendered =
         PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {});
     while rendered.ends_with('\n') {
         rendered.pop();
     }
-    if replace_line && stderr.is_terminal() {
+    if replace_line && live {
         lock.write_all(b"\r\x1b[2K")?;
     }
     lock.write_all(rendered.as_bytes())?;
-    if !stderr.is_terminal() {
+    if !live {
         lock.write_all(b"\n")?;
     }
     lock.flush()
@@ -334,11 +350,10 @@ pub(crate) fn finish_transient_stderr() -> io::Result<()> {
     if !should_render(PresentationEventClass::Progress) {
         return Ok(());
     }
-    let stderr = io::stderr();
-    if !stderr.is_terminal() {
+    if !stderr_cursor_control() {
         return Ok(());
     }
-    let mut lock = stderr.lock();
+    let mut lock = io::stderr().lock();
     lock.write_all(b"\r\x1b[2K\n")?;
     lock.flush()
 }

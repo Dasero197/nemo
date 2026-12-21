@@ -100,10 +100,16 @@ impl Drop for UnixTerminalMode {
 }
 
 impl FunctionKeyReader {
-    /// Retourne `None` lorsque l'entrée/sortie n'est pas un terminal ou que `stty` est absent.
+    /// Retourne `None` lorsque l'entrée/sortie n'est pas un terminal, que `TERM` est absent ou
+    /// `dumb`, ou que `stty` est absent.
     /// L'appelant peut alors conserver le parcours textuel compatible avec les pipes et Windows.
     pub(crate) fn try_new() -> Result<Option<Self>> {
-        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        Self::try_new_with(super::terminal::detect().raw_keys)
+    }
+
+    /// Variante testable : `raw_keys` vient de la décision sur les capacités du terminal.
+    fn try_new_with(raw_keys: bool) -> Result<Option<Self>> {
+        if !raw_keys {
             return Ok(None);
         }
         #[cfg(unix)]
@@ -198,6 +204,13 @@ impl std::fmt::Display for SelectionCancelled {
 
 impl std::error::Error for SelectionCancelled {}
 
+/// Vrai quand `error`, ou l'une de ses causes, est un Échap ([`SelectionCancelled`]) :
+/// une réponse laissée en suspens, pas un échec. Ctrl+C reste distinct
+/// (`nemo_shutdown::Interrupted`).
+pub(crate) fn is_cancelled(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<SelectionCancelled>())
+}
+
 /// Présente une sélection paginée et retourne immédiatement l'index de la touche F choisie.
 /// Jusqu'à 12 options sont directement liées à F1–F12. Au-delà, F1–F10 sélectionnent et
 /// F11/F12 naviguent entre les pages. Échap annule la sélection.
@@ -207,7 +220,7 @@ pub(crate) fn prompt_function_key_choice(prompt: &str, options: &[String]) -> Re
     }
     let _waiting = nemo_notify::awaiting_input(prompt);
     if let Some(mut reader) = FunctionKeyReader::try_new()? {
-        return prompt_function_key_choice_with_reader(prompt, options, &mut reader);
+        return prompt_function_key_choice_with_reader(prompt, options, &mut || reader.read_key());
     }
     prompt_function_key_choice_from_line(prompt, options)
 }
@@ -253,7 +266,7 @@ fn function_key_choice_action(
 fn prompt_function_key_choice_with_reader(
     prompt: &str,
     options: &[String],
-    reader: &mut FunctionKeyReader,
+    read_key: &mut dyn FnMut() -> Result<TerminalKey>,
 ) -> Result<usize> {
     let page_size = if options.len() <= 12 { 12 } else { 10 };
     let mut page = 0_usize;
@@ -289,13 +302,8 @@ fn prompt_function_key_choice_with_reader(
         // Un délai de lecture n'est pas un changement d'état de l'interface : on reste
         // dans cette boucle sans réémettre le panneau. Seule une navigation change de page.
         let next_page = loop {
-            let action = function_key_choice_action(
-                reader.read_key()?,
-                start,
-                end - start,
-                page,
-                page_count,
-            );
+            let action =
+                function_key_choice_action(read_key()?, start, end - start, page, page_count);
             match action {
                 FunctionKeyChoiceAction::Select(index) => return Ok(index),
                 FunctionKeyChoiceAction::PreviousPage => break page - 1,
@@ -312,34 +320,55 @@ fn prompt_function_key_choice_with_reader(
 }
 
 fn prompt_function_key_choice_from_line(prompt: &str, options: &[String]) -> Result<usize> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    prompt_function_key_choice_from(&mut input, &mut output, prompt, options)
+}
+
+/// Index désigné par la réponse tapée d'un choix : `F3`, `3` ou le texte de l'option.
+fn parse_line_choice(answer: &str, options: &[String]) -> Option<usize> {
+    let normalized = answer.trim();
+    let key_number = normalized
+        .strip_prefix('f')
+        .or_else(|| normalized.strip_prefix('F'))
+        .and_then(|value| value.parse::<usize>().ok());
+    key_number
+        .filter(|number| (1..=12).contains(number))
+        .map(|number| number - 1)
+        .or_else(|| normalized.parse::<usize>().ok().and_then(|value| value.checked_sub(1)))
+        .filter(|index| *index < options.len())
+        .or_else(|| options.iter().position(|option| option.eq_ignore_ascii_case(normalized)))
+}
+
+/// Repli en lignes de [`prompt_function_key_choice`] sur un flux d'entrée et de
+/// sortie fournis : la liste est rendue puis la réponse tapée est relue jusqu'à
+/// ce qu'elle désigne une option. Les tests, sans terminal, passent par ici.
+pub(crate) fn prompt_function_key_choice_from<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    prompt: &str,
+    options: &[String],
+) -> Result<usize> {
+    if options.is_empty() {
+        bail!("aucune option disponible pour cette sélection");
+    }
     let mut model = PresentationModel::with_title(prompt);
     let mut table = PresentationTable::new(["Touche", "Action"]);
     for (index, label) in options.iter().enumerate() {
         table.add_row([format!("F{} / {}", (index % 12) + 1, index + 1), label.clone()]);
     }
     model.add_table(table);
-    emit_presentation(false, &model)?;
+    super::output::render_model_to(output, false, &model, false)?;
     loop {
-        let answer = prompt_line("Choix (F1–F12 ou numéro) > ")?;
-        let normalized = answer.trim();
-        let key_number = normalized
-            .strip_prefix('f')
-            .or_else(|| normalized.strip_prefix('F'))
-            .and_then(|value| value.parse::<usize>().ok());
-        let index = key_number
-            .filter(|number| (1..=12).contains(number))
-            .map(|number| number - 1)
-            .or_else(|| normalized.parse::<usize>().ok().and_then(|value| value.checked_sub(1)))
-            .filter(|index| *index < options.len())
-            .or_else(|| options.iter().position(|option| option.eq_ignore_ascii_case(normalized)));
-        if let Some(index) = index {
+        let answer = prompt_line_from(input, output, "Choix (F1–F12 ou numéro) > ")?;
+        if let Some(index) = parse_line_choice(&answer, options) {
             return Ok(index);
         }
-        emit_presentation(
-            false,
-            &PresentationModel::with_title("Choix invalide")
-                .with_badge(PresentationBadge::warning("Valeur refusée")),
-        )?;
+        let refusal = PresentationModel::with_title("Choix invalide")
+            .with_badge(PresentationBadge::warning("Valeur refusée"));
+        super::output::render_model_to(output, false, &refusal, false)?;
     }
 }
 
@@ -354,7 +383,7 @@ pub(crate) fn prompt_yes_no(prompt: &str) -> Result<bool> {
     let _waiting = nemo_notify::awaiting_input(prompt);
     if let Some(mut reader) = FunctionKeyReader::try_new()? {
         let choices = ["Oui".to_owned(), "Non".to_owned()];
-        return prompt_function_key_choice_with_reader(prompt, &choices, &mut reader)
+        return prompt_function_key_choice_with_reader(prompt, &choices, &mut || reader.read_key())
             .map(|index| index == 0);
     }
     let stdin = io::stdin();
@@ -509,10 +538,18 @@ fn decode_csi_sequence(sequence: &[u8]) -> TerminalKey {
 #[cfg(test)]
 mod tests {
     use super::{
-        FunctionKeyChoiceAction, TerminalKey, decode_csi_sequence, function_key_choice_action,
-        read_terminal_key,
+        FunctionKeyChoiceAction, SelectionCancelled, TerminalKey, decode_csi_sequence,
+        function_key_choice_action, prompt_function_key_choice_with_reader, read_terminal_key,
     };
+    use anyhow::{Context, Result};
     use std::io::Cursor;
+
+    #[test]
+    fn key_reader_is_not_created_without_raw_key_capability() -> Result<()> {
+        // Terminal `dumb` : aucun appel à `stty`, le parcours numéroté prend le relais.
+        assert!(super::FunctionKeyReader::try_new_with(false)?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn json_and_no_interactive_always_forbid_questions() {
@@ -587,6 +624,53 @@ mod tests {
         assert_eq!(read_terminal_key(&mut Cursor::new(b"\r"))?, TerminalKey::Enter);
         assert_eq!(read_terminal_key(&mut Cursor::new(b"\x1b"))?, TerminalKey::Escape);
         assert_eq!(read_terminal_key(&mut Cursor::new(b"\x03"))?, TerminalKey::Interrupt);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupt_and_escape_keys_map_to_different_actions() {
+        assert_eq!(
+            function_key_choice_action(TerminalKey::Interrupt, 0, 3, 0, 1),
+            FunctionKeyChoiceAction::Interrupt,
+        );
+        assert_eq!(
+            function_key_choice_action(TerminalKey::Escape, 0, 3, 0, 1),
+            FunctionKeyChoiceAction::Cancel,
+        );
+    }
+
+    /// Fait lire au choix les octets donnés, comme le terminal en mode brut.
+    fn choice_from_bytes(bytes: &'static [u8]) -> Result<usize> {
+        let mut input = Cursor::new(bytes);
+        let options = ["Oui".to_owned(), "Plus tard".to_owned()];
+        prompt_function_key_choice_with_reader("Accueil", &options, &mut || {
+            read_terminal_key(&mut input).context("lecture")
+        })
+    }
+
+    // La restauration du terminal (`stty`, `Drop` de `UnixTerminalMode`) a besoin d'un
+    // vrai terminal : elle n'est pas testable sans lui, seule la lecture des touches l'est.
+    #[test]
+    fn ctrl_c_read_as_a_key_interrupts_and_is_not_a_cancellation() {
+        let Err(error) = choice_from_bytes(b"\x03") else {
+            panic!("Ctrl+C doit interrompre le choix");
+        };
+        assert!(error.is::<nemo_shutdown::Interrupted>(), "{error:#}");
+        assert!(!error.is::<SelectionCancelled>());
+    }
+
+    #[test]
+    fn escape_read_as_a_key_cancels_and_is_not_an_interruption() {
+        let Err(error) = choice_from_bytes(b"\x1b") else {
+            panic!("Échap doit annuler le choix");
+        };
+        assert!(error.is::<SelectionCancelled>(), "{error:#}");
+        assert!(!error.is::<nemo_shutdown::Interrupted>());
+    }
+
+    #[test]
+    fn a_function_key_read_in_the_loop_selects_its_option() -> Result<()> {
+        assert_eq!(choice_from_bytes(b"\x1bOQ")?, 1);
         Ok(())
     }
 }

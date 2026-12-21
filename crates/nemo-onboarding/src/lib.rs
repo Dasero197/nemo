@@ -17,8 +17,8 @@ mod steps;
 
 pub use guide::{GuideBlock, GuidePage, guide_pages};
 pub use state::{
-    FirstRunOffer, LaunchContext, MAX_STATE_BYTES, ONBOARDING_STATE_FILE, OnboardingState,
-    OnboardingStatus, StateError, first_run_offer,
+    FirstRunOffer, LaunchContext, MAX_STATE_BYTES, ONBOARDING_LOCK_FILE, ONBOARDING_STATE_FILE,
+    OnboardingState, OnboardingStatus, SCHEMA_VERSION, StateError, first_run_offer,
 };
 pub use steps::OnboardingStep;
 

@@ -90,6 +90,7 @@ impl DefaultsFile {
             "question_generation.max_questions",
             "quiz.count",
             "quiz.repeat_after_days",
+            "onboarding.postpone_hours",
         ] {
             if !self.user_defaults.contains_key(key) {
                 return Err(invalid(&format!("user_defaults doit contenir `{key}`")));

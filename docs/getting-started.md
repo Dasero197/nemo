@@ -65,11 +65,11 @@ tout le reste (ASR, audio, PDF, fournisseurs IA, defaults).
 | Pour… | Il faut | Comment |
 | --- | --- | --- |
 | Lire des PDF | Poppler | `nemo deps tools install --needed` |
-| PDF scannés | Tesseract (optionnel) | `nemo deps tools install --all` |
+| PDF scannés | Tesseract (optionnel) | `nemo deps tools install tesseract` |
 | Audio | FFmpeg | `nemo deps tools install --needed` |
 | Transcrire | un moteur ASR : worker faster-whisper (fourni à part), `whisper-cli` ou un service distant | [Guide ASR](./asr.md) |
 | Digest, questions IA | un fournisseur IA local ou distant | [Fournisseurs IA](./llm-providers.md) |
-| Supports PDF | Typst (optionnel) | `nemo deps tools install --all` |
+| Supports PDF | Typst (optionnel) | `nemo deps tools install typst` |
 
 Détails par système : [Gestion des dépendances](./dependencies.md).
 
@@ -78,7 +78,9 @@ Détails par système : [Gestion des dépendances](./dependencies.md).
 ## 2. Configurer Nemo et créer le vault
 
 Au premier lancement dans un terminal, Nemo propose son **accueil** : Oui,
-Plus tard (la commande demandée s'exécute ; la question revient 24 h plus tard)
+Plus tard (la commande demandée s'exécute ; la question revient 24 h plus
+tard par défaut ; `nemo config defaults set onboarding.postpone_hours <heures>`
+change ce délai)
 ou Ne plus demander. L'accueil enchaîne trois commandes que tu peux aussi
 lancer seules :
 
@@ -98,13 +100,40 @@ pendant la configuration : à la fin, Nemo affiche une seule commande à copier
 dans ton shell, qui fait tous les téléchargements choisis puis lance
 `nemo doctor` ; il peut aussi la lancer tout de suite.
 
-Si tu interromps l'accueil (Ctrl+C, Échap), il reprend à l'étape quittée au
-prochain `nemo onboarding` ou à la prochaine commande. `nemo onboarding
---restart` le recommence. L'accueil n'est jamais proposé hors terminal, avec
-`--json`, `--no-interactive`, dans un environnement `CI`, ni quand
-`NEMO_NO_ONBOARDING=1` est défini. Si tu utilisais Nemo avant l'arrivée de
-l'accueil, il t'est proposé une fois, comme à un nouvel utilisateur : chaque
-étape montre tes réglages actuels et propose de les garder.
+À la question de l'emplacement du vault, `~` et `~/Nemo` sont développés vers
+ton dossier personnel et le chemin retenu est affiché. Nemo ne remplace ni les
+variables (`$VAR`, `%VAR%`) ni `~nom` : il demande alors le chemin complet.
+Un dossier réellement nommé `~` s'écrit `./~`.
+
+Avec `nemo onboarding` seul, Échap met l'accueil en pause (code de sortie 0) ;
+Ctrl+C l'interrompt (code 130). Dans les deux cas, `nemo onboarding` (ou la
+prochaine commande) le reprend à l'étape quittée.
+« Quitter le guide » passe à l'étape suivante. `nemo onboarding --restart`
+le recommence. L'accueil n'est jamais proposé hors terminal, avec
+`--json`, `--no-interactive` ou `--yes` (la commande part sans rien
+enregistrer), dans un environnement `CI`, quand `NEMO_NO_ONBOARDING=1` est
+défini, ni pour `setup`, `init`, `onboarding`, `guide`, `doctor`, `discover`,
+`upgrade` et `help`. `--quiet` ne change rien : l'accueil reste proposé. Si tu
+utilisais Nemo avant l'arrivée de l'accueil, il t'est proposé une fois, comme à
+un nouvel utilisateur : chaque étape montre tes réglages actuels et propose de
+les garder.
+
+Lancé depuis la proposition du premier lancement (après un « Oui »), l'accueil,
+terminé, en pause ou arrêté sur une erreur, est suivi de la page « Ta commande » :
+« Lancer maintenant » relance ta commande telle quelle, avec les mêmes arguments, et
+rend son code de sortie ; « Pas maintenant » ou Échap quitte avec le code 75, pour
+qu'une chaîne de commandes avec `&&` s'arrête là. Les codes de
+sortie sont listés dans la [référence CLI](./cli-reference.md#codes-de-sortie).
+
+Si l'état de l'accueil (`onboarding.toml`) est illisible, Nemo le met de côté
+dans `onboarding.toml.illisible-<date>`, le dit en une ligne et l'accueil repart
+de zéro. Un état écrit par une version plus récente de Nemo n'est pas touché :
+mets Nemo à jour, ou `nemo onboarding --restart` le met de côté et recommence.
+
+Tant qu'un accueil tourne, il tient un verrou sur `onboarding.lock` (même dossier). Un
+autre terminal, ou une commande que l'accueil enchaîne, ne le reproposent pas, et
+`nemo onboarding` y répond que l'accueil est déjà en cours. Le système libère le
+verrou à la fin de l'accueil, même si Nemo est tué.
 
 À la main, sans assistant :
 
@@ -312,7 +341,7 @@ ou archivé.
 
 ## 10. Exporter en PDF
 
-> **Il faut Typst** (`nemo deps tools install --all`).
+> **Il faut Typst** (`nemo deps tools install typst`).
 
 ```bash
 nemo build list-elements <séance>

@@ -485,11 +485,7 @@ fn unreachable_outcome(error: &crate::LlmError) -> ProbeOutcome {
 /// séparateur de chemin ni paramètre.
 fn valid_model_id(kind: ProviderKind, model: &str) -> bool {
     let model = model.trim();
-    if model.is_empty()
-        || model.chars().count() > 256
-        || model.chars().any(|character| character.is_control() || character.is_whitespace())
-    {
-        return false;
-    }
-    kind != ProviderKind::Gemini || !model.contains(['/', '?', '#', '%'])
+    crate::validate_model_id(kind, model).is_ok()
+        && !model.chars().any(char::is_whitespace)
+        && (kind != ProviderKind::Gemini || !model.contains(['/', '?', '#', '%']))
 }

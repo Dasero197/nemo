@@ -106,6 +106,46 @@ pub(crate) fn missing_credential_profiles(error: &anyhow::Error) -> Vec<String> 
     profiles
 }
 
+/// Ajoute à un refus d'HTTP en clair la façon de l'autoriser avec la commande
+/// qui échoue : `nemo-ai` ne nomme aucune option, parce que seule la commande
+/// sait laquelle elle accepte. Une autre erreur passe sans changement.
+pub(crate) fn explain_insecure_http(
+    error: anyhow::Error,
+    fix: impl FnOnce() -> String,
+) -> anyhow::Error {
+    let refused = error.chain().any(|cause| {
+        matches!(cause.downcast_ref(), Some(nemo_ai::ProviderConfigError::InsecureHttp))
+    });
+    if refused { anyhow::anyhow!("{error:#} ; {}", fix()) } else { error }
+}
+
+/// Pour `providers add`, `connections add`, `providers models` et `providers test`, qui acceptent l'option.
+pub(crate) fn insecure_http_flag_fix() -> String {
+    "pour autoriser HTTP sur un serveur de confiance, ajoute `--allow-insecure-http` à cette commande (trafic non chiffré)".to_owned()
+}
+
+/// Pour `setup`, qui n'a pas cette option : l'autorisation se donne à la
+/// connexion, que le profil reprend ensuite.
+pub(crate) fn insecure_http_setup_fix() -> String {
+    let connection = crate::cli::hints::connection_add(crate::cli::hints::ConnectionSpec {
+        id: "ma-connexion",
+        kind: "openai-compatible",
+        address: crate::cli::hints::ConnectionAddress::Placeholder,
+        allow_insecure_http: true,
+        api_key_env: None,
+    });
+    let profile = crate::cli::hints::provider_add(
+        Some("mon-profil"),
+        crate::cli::hints::ProfileSource::Connection("ma-connexion"),
+        None,
+        false,
+    );
+    let guided = crate::cli::hints::setup_section("ai");
+    format!(
+        "`nemo setup` n'a pas d'option pour autoriser HTTP ; pour un serveur de confiance, enregistre-le avec `{connection}` puis crée le profil avec `{profile}`, ou laisse `{guided}` te poser la question pour un serveur du réseau local (trafic non chiffré)"
+    )
+}
+
 /// Lignes d'aide affichées après une erreur d'identifiant manquant.
 pub(crate) fn missing_credential_hint(error: &anyhow::Error) -> Option<String> {
     let profiles = missing_credential_profiles(error);
@@ -187,6 +227,7 @@ mod tests {
         AiRouteChoice, ai_route_request, credential_hint, ensure_route_model,
         missing_credential_hint, missing_credential_profiles,
     };
+    use super::{explain_insecure_http, insecure_http_flag_fix, insecure_http_setup_fix};
     use crate::cli::{
         AiCapability, AiProfileSelection, AiRouteOverrides, ProviderKind, ProviderProfile,
     };
@@ -275,5 +316,23 @@ mod tests {
         assert!(ensure_route_model(&choice(None, Some("model-a")), &profile).is_ok());
         assert!(ensure_route_model(&choice(None, None), &profile).is_ok());
         assert!(ensure_route_model(&choice(None, Some("model-b")), &profile).is_err());
+    }
+
+    #[test]
+    fn a_refused_http_address_names_what_the_failing_command_accepts() {
+        let refused = || {
+            anyhow::Error::from(nemo_ai::ProviderConfigError::InsecureHttp)
+                .context("impossible d'ajouter le profil fournisseur")
+        };
+        let flag = explain_insecure_http(refused(), insecure_http_flag_fix);
+        assert!(format!("{flag:#}").contains("ajoute `--allow-insecure-http` à cette commande"));
+        let setup = format!("{:#}", explain_insecure_http(refused(), insecure_http_setup_fix));
+        assert!(setup.contains("`nemo setup` n'a pas d'option"), "{setup}");
+        assert!(setup.contains("nemo config providers connections add ma-connexion"), "{setup}");
+        assert!(setup.contains("--allow-insecure-http`"), "{setup}");
+        assert!(setup.contains("`nemo setup --section ai`"), "{setup}");
+        // Une autre erreur n'est pas commentée.
+        let other = explain_insecure_http(anyhow::anyhow!("disque plein"), insecure_http_flag_fix);
+        assert_eq!(format!("{other:#}"), "disque plein");
     }
 }

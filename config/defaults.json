@@ -43,7 +43,8 @@
     "notifications.input_wait_seconds": "20",
     "notifications.when_focus_unknown": "notify",
     "notifications.backend": "auto",
-    "notifications.focus_detection": "true"
+    "notifications.focus_detection": "true",
+    "onboarding.postpone_hours": "24"
   },
   "quiz": {
     "count": 5,

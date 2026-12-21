@@ -364,21 +364,18 @@ fn asr_remote_doctor_check(preferences: &AsrPreferences) -> nemo_app::DoctorChec
             engine.resolve_profile(nemo_ai::AiCapability::Transcription, None)?.profile.clone();
         Ok(profile)
     });
+    let transcribing = TranscriptionKinds::current();
     let (status, detail) = match resolved {
         Err(error) => (
             nemo_app::CheckStatus::Warning,
             format!(
-                "moteur ASR distant sans profil de transcription : {error} ; déclare un profil Gemini avec `--capability transcription`, puis choisis-le avec `nemo config asr remote set-provider <id>`"
+                "moteur ASR distant sans profil de transcription : {error} ; {}, puis choisis-le avec `nemo config asr remote set-provider <id>`",
+                transcribing.declare_sentence()
             ),
         ),
-        Ok(profile) if !profile.kind.supports_audio_transcription() => (
-            nemo_app::CheckStatus::Warning,
-            format!(
-                "le profil `{}` ({}) ne transcrit pas d'audio ; seul Gemini est pris en charge",
-                profile.id,
-                profile.kind.as_str()
-            ),
-        ),
+        Ok(profile) if !profile.kind.supports_audio_transcription() => {
+            (nemo_app::CheckStatus::Warning, transcribing.refusal(&profile.id, profile.kind))
+        }
         Ok(profile) => {
             let inspection = crate::cli::provider_config_store()
                 .map(|store| store.credential_resolver().inspect_profile(&profile));

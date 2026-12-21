@@ -889,3 +889,40 @@ fn attaching_to_another_address_resets_the_profile() -> Result<(), Box<dyn std::
     assert_eq!(registry.get("cloud").ok_or("profil absent")?.max_context_tokens, None);
     Ok(())
 }
+
+#[test]
+fn model_ids_follow_one_rule_for_the_prompt_the_probe_and_the_profile() {
+    let long = "m".repeat(257);
+    let accepted = [
+        (ProviderKind::OpenAi, "gpt-5.1"),
+        (ProviderKind::Ollama, "qwen3:8b"),
+        (ProviderKind::OpenAiCompatible, "org/model with space"),
+        (ProviderKind::Gemini, "gemini-2.5-pro"),
+    ];
+    for (kind, id) in accepted {
+        assert!(validate_model_id(kind, id).is_ok(), "{id}");
+    }
+    let refused = [
+        (ProviderKind::OpenAi, ""),
+        (ProviderKind::OpenAi, "   "),
+        (ProviderKind::OpenAi, "gpt\u{7}"),
+        (ProviderKind::OpenAi, long.as_str()),
+        (ProviderKind::Gemini, "models/gemini"),
+        (ProviderKind::Gemini, "gemini pro"),
+    ];
+    for (kind, id) in refused {
+        assert!(validate_model_id(kind, id).is_err(), "{id:?}");
+        let profile = ProviderProfile::new("p-main".to_owned(), kind, id.to_owned());
+        assert!(profile.validate().is_err(), "{id:?}");
+    }
+}
+
+#[test]
+fn environment_variable_names_are_checked_for_the_prompt() {
+    assert!(is_valid_environment_name("GEMINI_API_KEY"));
+    assert!(is_valid_environment_name("_KEY2"));
+    assert!(!is_valid_environment_name(""));
+    assert!(!is_valid_environment_name("gemini_key"));
+    assert!(!is_valid_environment_name("1KEY"));
+    assert!(!is_valid_environment_name("MA CLE"));
+}

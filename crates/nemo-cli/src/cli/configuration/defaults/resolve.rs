@@ -135,8 +135,9 @@ pub(crate) fn resolve_boolean_option(
     }
 }
 
-/// Valeur effective d'un réglage `notifications.*` : default configuré, sinon livré.
-pub(super) fn effective_notification(defaults: &DefaultsRegistry, key: &str) -> String {
+/// Valeur effective d'un default utilisateur (`notifications.*`, `onboarding.*`…) :
+/// default configuré, sinon livré.
+pub(super) fn effective_user_default(defaults: &DefaultsRegistry, key: &str) -> String {
     defaults
         .values
         .get(key)

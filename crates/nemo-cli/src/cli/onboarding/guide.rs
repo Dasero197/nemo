@@ -23,6 +23,7 @@ pub(crate) fn run_guide(args: GuideArgs, json: bool, no_interactive: bool) -> Re
         return emit(true, &serde_json::json!({ "pages": selected }));
     }
     if args.page.is_none() && can_ask(json, no_interactive) {
+        // Terminé, « Quitter le guide » ou Échap : la lecture se ferme sans erreur.
         read_guide(&pages)?;
         return Ok(());
     }
@@ -36,22 +37,49 @@ pub(crate) fn run_guide(args: GuideArgs, json: bool, no_interactive: bool) -> Re
     Ok(())
 }
 
-/// Affiche le guide page par page ; retourne `true` s'il a été lu jusqu'au bout.
-pub(super) fn read_guide(pages: &[GuidePage]) -> Result<bool> {
+/// Comment la lecture du guide s'est arrêtée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GuideExit {
+    /// Lu jusqu'au bout.
+    Finished,
+    /// « Quitter le guide ».
+    Left,
+    /// Échap : la question est restée sans réponse.
+    Escaped,
+}
+
+/// Affiche le guide page par page. Ctrl+C et les erreurs d'écran sortent en erreur ;
+/// Échap est un résultat ([`GuideExit::Escaped`]) : `nemo guide` le traite comme
+/// « Quitter », l'accueil le traite comme une pause.
+pub(super) fn read_guide(pages: &[GuidePage]) -> Result<GuideExit> {
+    read_pages(pages, &mut |page, choices| {
+        emit_presentation(false, &page)?;
+        prompt_function_key_choice("Guide", choices)
+    })
+}
+
+/// [`read_guide`] sur un choix qu'on peut remplacer : `choose` affiche la page et
+/// retourne l'index choisi.
+fn read_pages(
+    pages: &[GuidePage],
+    choose: &mut dyn FnMut(PresentationModel, &[String]) -> Result<usize>,
+) -> Result<GuideExit> {
     for (index, page) in pages.iter().enumerate() {
         crate::nemo_println!();
-        emit_presentation(false, &page_presentation(page, index + 1, pages.len()))?;
         let last = index + 1 == pages.len();
         let choices = if last {
             vec!["J'ai compris, terminer le guide".to_owned()]
         } else {
             vec!["J'ai compris, suivant".to_owned(), "Quitter le guide".to_owned()]
         };
-        if prompt_function_key_choice("Guide", &choices)? == 1 {
-            return Ok(false);
+        match choose(page_presentation(page, index + 1, pages.len()), &choices) {
+            Ok(1) => return Ok(GuideExit::Left),
+            Ok(_) => {}
+            Err(error) if is_cancelled(&error) => return Ok(GuideExit::Escaped),
+            Err(error) => return Err(error),
         }
     }
-    Ok(true)
+    Ok(GuideExit::Finished)
 }
 
 fn page_presentation(page: &GuidePage, number: usize, total: usize) -> PresentationModel {
@@ -86,4 +114,56 @@ fn page_presentation(page: &GuidePage, number: usize, total: usize) -> Presentat
         }
     }
     model
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pages() -> Vec<GuidePage> {
+        guide_pages()
+    }
+
+    #[test]
+    fn reading_every_page_finishes_the_guide() -> Result<()> {
+        let mut seen = 0;
+        let exit = read_pages(&pages(), &mut |_, _| {
+            seen += 1;
+            Ok(0)
+        })?;
+        assert_eq!(exit, GuideExit::Finished);
+        assert_eq!(seen, pages().len());
+        Ok(())
+    }
+
+    #[test]
+    fn quit_stops_the_guide_on_that_page() -> Result<()> {
+        let mut seen = 0;
+        let exit = read_pages(&pages(), &mut |_, _| {
+            seen += 1;
+            Ok(if seen == 2 { 1 } else { 0 })
+        })?;
+        assert_eq!(exit, GuideExit::Left);
+        assert_eq!(seen, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn escape_is_a_result_even_when_the_error_carries_context() -> Result<()> {
+        let exit = read_pages(&pages(), &mut |_, _| Err(SelectionCancelled.into()))?;
+        assert_eq!(exit, GuideExit::Escaped);
+        let exit = read_pages(&pages(), &mut |_, _| {
+            Err(anyhow::Error::from(SelectionCancelled).context("lecture"))
+        })?;
+        assert_eq!(exit, GuideExit::Escaped);
+        Ok(())
+    }
+
+    #[test]
+    fn ctrl_c_and_screen_errors_stay_errors() {
+        let interrupted = read_pages(&pages(), &mut |_, _| Err(nemo_shutdown::Interrupted.into()));
+        assert!(interrupted.is_err_and(|error| interruption_exit_code(&error).is_some()));
+        let broken = read_pages(&pages(), &mut |_, _| Err(anyhow::anyhow!("écran perdu")));
+        assert!(broken.is_err_and(|error| interruption_exit_code(&error).is_none()));
+    }
 }

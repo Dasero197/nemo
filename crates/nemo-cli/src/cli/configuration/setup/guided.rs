@@ -5,9 +5,10 @@
 //! ces commandes. Rien n'est téléchargé pendant les sections : les
 //! téléchargements choisis forment une commande finale, lancée ou copiée à la fin.
 use super::*;
-use crate::cli::prompter::{Question, Terminal, as_typed, ask};
+use crate::cli::prompter::{Prompter, Terminal};
 
 mod ai;
+pub(super) use ai::validation_message;
 mod downloads;
 mod features;
 
@@ -148,7 +149,7 @@ pub(crate) fn run_setup_section(
 ) -> Result<()> {
     crate::nemo_println!();
     match section {
-        SetupSectionArg::Vault => vault_section(session, badge),
+        SetupSectionArg::Vault => vault_section(&mut Terminal, session, badge),
         SetupSectionArg::Ai if session.skip_provider => Ok(()),
         SetupSectionArg::Ai => ai::ai_section(session, badge),
         SetupSectionArg::Transcription => features::transcription_section(session, badge),
@@ -194,7 +195,11 @@ fn emit_section_done(
     emit_presentation(false, &model)
 }
 
-fn vault_section(session: &mut SetupSession, badge: &str) -> Result<()> {
+pub(crate) fn vault_section(
+    ui: &mut dyn Prompter,
+    session: &mut SetupSession,
+    badge: &str,
+) -> Result<()> {
     let mut page = section_page(SetupSectionArg::Vault, badge);
     page.add_paragraph(
         "Le vault est le dossier où Nemo garde tout : sa base de données, les fichiers importés et les résultats. Un seul vault suffit pour toutes tes années.",
@@ -202,35 +207,26 @@ fn vault_section(session: &mut SetupSession, badge: &str) -> Result<()> {
     page.add_paragraph("Choisis un disque avec de la place : l'audio pèse vite.");
     emit_presentation(false, &page)?;
 
-    let fallback = session.vault_path.as_ref().map(|path| path.display().to_string());
-    let question = match fallback.as_deref() {
-        Some(value) => Question::with_default("Emplacement du vault", value),
-        None => Question::required("Emplacement du vault"),
-    };
-    let entered = ask(&mut Terminal, question, as_typed)?;
-    let vault_path = PathBuf::from(entered.trim());
-    let has_config = vault_config_file_exists(&vault_path)?;
-    if has_config && session.timezone.is_some() {
-        bail!(
-            "le fuseau d'un vault existant est conservé ; `setup --timezone` ne modifie que les nouveaux vaults"
-        );
+    if let Some(timezone) = session.timezone.as_deref() {
+        validate_setup_timezone(timezone)?;
     }
+    let VaultChoice { path: vault_path, has_config, allow_non_empty: allow_non_empty_directory } =
+        choose_vault(
+            ui,
+            "Emplacement du vault",
+            session.vault_path.as_deref(),
+            session.timezone.is_some(),
+        )?;
     let timezone = if has_config {
         None
     } else if let Some(timezone) = session.timezone.as_deref() {
-        validate_setup_timezone(timezone)?;
         Some(timezone.trim().to_owned())
     } else {
         crate::nemo_println!(
             "Le fuseau sert à dater tes séances et à savoir quel jour on est. Il reste propre à ce vault."
         );
-        Some(prompt_timezone(&mut Terminal, nemo_app::default_timezone())?)
+        Some(prompt_timezone(ui, nemo_app::default_timezone())?)
     };
-    let allow_non_empty_directory = !has_config
-        && directory_has_entries(&vault_path)?
-        && prompt_yes_no(
-            "Ce dossier contient déjà des fichiers, mais pas de vault Nemo. Y ajouter la structure Nemo, sans rien supprimer ?",
-        )?;
 
     let app = ensure_setup_vault(
         &vault_path,

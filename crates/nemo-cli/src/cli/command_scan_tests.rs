@@ -46,6 +46,8 @@ const PLACEHOLDERS: &[(&str, &str)] = &[
     ("crates/nemo-ai/src/providers/registry.rs", "capability"),
     // Identifiant d'un artefact auxiliaire du catalogue ASR (`silero-vad`).
     ("crates/nemo-asr/src/auxiliary.rs", "id"),
+    // Identifiant d'un outil du catalogue (`tesseract`) : un mot-clé fixe.
+    ("crates/nemo-app/src/external_resources.rs", "tool"),
     // Identifiant d'un modèle ASR du catalogue (`AsrModelId`).
     ("crates/nemo-app/src/service/lifecycle.rs", "model"),
     // Références courtes (`short_ref`) : chiffres hexadécimaux.

@@ -209,7 +209,7 @@ pub(super) fn install_with_progress(
     cache_root: &Path,
     json: bool,
 ) -> Result<nemo_asr::AuxiliaryReport> {
-    let stderr_is_terminal = io::stderr().is_terminal();
+    let stderr_is_terminal = super::super::support::stderr_is_tty();
     let mut progress_tick = 0_usize;
     let result = nemo_asr::install_auxiliary_with_progress(cache_root, artifact, &mut |event| {
         super::super::support::render_progress_event(

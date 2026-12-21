@@ -2,8 +2,9 @@
 
 > **Assistant académique local-first** : organise tes cours, transcrit tes
 > enregistrements, extrait tes PDF, génère des résumés relus par toi, puis
-> t'entraîne avec des quiz. Tout reste sur ta machine ; l'IA distante est
-> optionnelle.
+> t'entraîne avec des quiz. Tes cours restent sur ta machine tant que
+> tu n'actives pas de fonction distante : seules l'IA et la transcription à
+> distance envoient du texte ou de l'audio à ton fournisseur.
 
 ![Dernière release](https://img.shields.io/github/v/release/Dasero197/nemo?style=for-the-badge&logo=github)
 ![GitHub Repo stars](https://img.shields.io/github/stars/Dasero197/nemo?style=for-the-badge&color=ffd700&logo=github)
@@ -76,7 +77,7 @@ Ensuite, selon ce que tu as :
 | Résumer la séance | `nemo digest prepare` puis `nemo digest run` | Nécessite un fournisseur IA (`nemo config providers add`, voir [Fournisseurs IA](./docs/llm-providers.md)). |
 | Relire le résumé | `nemo iter start digest --run <run>` | Seuls les éléments approuvés servent ensuite. |
 | Réviser | `nemo questions generate --run <run>`, `nemo iter start questions`, `nemo quiz` | `nemo quiz web` ouvre le quiz dans le navigateur. |
-| Un support PDF | `nemo build --profile understanding --open` | Requiert Typst (`nemo deps tools install --all`). |
+| Un support PDF | `nemo build --profile understanding --open` | Requiert Typst (`nemo deps tools install typst`). |
 
 Sans IA ni audio, Nemo reste utile : organisation, import, extraction PDF,
 recherche (`nemo search`), questions écrites à la main et quiz.

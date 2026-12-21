@@ -38,6 +38,9 @@ function New-Installation([string]$Name) {
     New-Item -ItemType Directory -Path $paths.Install, $paths.Config, (Join-Path $paths.Data "logs"), $paths.Vault, $paths.Cache -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $paths.Data "dependency-scripts"), (Join-Path $paths.Data "resources\typst\0.15.1"), (Join-Path $env:LOCALAPPDATA "Nemo\Nemo\data\resources\asr-models\faster-whisper\small\rev"), (Join-Path $paths.Data "runtime\asr") -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $paths.Config "defaults.toml") -Value "timezone = 'UTC'"
+    foreach ($onboardingFile in "onboarding.toml", "onboarding.lock", "onboarding.toml.illisible-20261220T000000Z", ".onboarding.toml.123.abc.partial") {
+        Set-Content -LiteralPath (Join-Path $paths.Config $onboardingFile) -Value "onboarding"
+    }
     Set-Content -LiteralPath (Join-Path $paths.Data "defaults.json") -Value "{}"
     Set-Content -LiteralPath (Join-Path $paths.Data "logs\nemo-test.log") -Value "log"
     New-Item -ItemType Directory -Path (Join-Path $paths.Data "ai") -Force | Out-Null
@@ -84,6 +87,9 @@ function Assert-Untouched($Paths, [string]$Scenario) {
 }
 
 function Assert-Uninstalled($Paths, [string]$Scenario) {
+    foreach ($onboardingFile in "onboarding.toml", "onboarding.lock", "onboarding.toml.illisible-20261220T000000Z", ".onboarding.toml.123.abc.partial") {
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $Paths.Config $onboardingFile))) "$Scenario : $onboardingFile subsiste"
+    }
     Assert-True (-not (Test-Path -LiteralPath $Paths.Config)) "$Scenario : le dossier de configuration subsiste"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $Paths.Data "defaults.json"))) "$Scenario : defaults.json subsiste"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $Paths.Data "logs"))) "$Scenario : les logs subsistent"

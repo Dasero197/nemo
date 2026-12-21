@@ -72,6 +72,7 @@ use nemo_export::{
 };
 use serde::Serialize;
 
+mod child;
 pub(crate) mod commands;
 mod configuration;
 mod dependency_commands;
@@ -91,6 +92,7 @@ mod prompter;
 mod shell;
 mod shutdown;
 mod support;
+mod terminal;
 mod transcript_workspace;
 mod update;
 
@@ -112,8 +114,10 @@ pub(crate) use configuration::*;
 pub(crate) use handlers::*;
 pub(crate) use interactions::*;
 pub(crate) use shutdown::interruption_exit_code;
-pub(crate) use support::missing_credential_hint;
 use support::*;
+pub(crate) use support::{
+    explain_insecure_http, insecure_http_flag_fix, insecure_http_setup_fix, missing_credential_hint,
+};
 
 pub(crate) fn run() -> Result<ExitCode> {
     nemo_notify::mark_start();
@@ -122,6 +126,8 @@ pub(crate) fn run() -> Result<ExitCode> {
     result
 }
 
+#[cfg(test)]
+mod claims_scan_tests;
 #[cfg(test)]
 mod command_scan_tests;
 #[cfg(test)]

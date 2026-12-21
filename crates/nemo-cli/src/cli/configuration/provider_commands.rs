@@ -146,6 +146,9 @@ pub(crate) fn run_provider_config(
                         }
                     }
                     Ok((profile_id, target_change, dropped))
+                })
+                .map_err(|error| {
+                    crate::cli::explain_insecure_http(error, crate::cli::insecure_http_flag_fix)
                 })?;
             // Une clé saisie pour un autre protocole ou une autre adresse ne part
             // jamais vers la nouvelle cible : la transaction l'a retirée.

@@ -2450,6 +2450,36 @@ fn defaults_show_reads_the_ai_generation_block_not_the_legacy_llm_block() -> Res
     Ok(())
 }
 
+/// `config defaults show` donne le délai effectif de « Plus tard » : livré, puis réglé.
+#[test]
+fn defaults_show_gives_the_effective_postpone_delay() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let shown = run_nemo(&vault, &config_home, string_args(&["config", "defaults", "show"]))?;
+    assert_eq!(shown["effective"]["onboarding.postpone_hours"], "24", "{shown}");
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["config", "defaults", "set", "onboarding.postpone_hours", "72"]),
+    )?;
+    let shown = run_nemo(&vault, &config_home, string_args(&["config", "defaults", "show"]))?;
+    assert_eq!(shown["effective"]["onboarding.postpone_hours"], "72", "{shown}");
+    assert_eq!(shown["configured"]["onboarding.postpone_hours"], "72", "{shown}");
+    // Hors bornes (1 à 720 h) : refusé, et la valeur enregistrée ne bouge pas.
+    for invalid in ["0", "721"] {
+        let refused = run_nemo(
+            &vault,
+            &config_home,
+            string_args(&["config", "defaults", "set", "onboarding.postpone_hours", invalid]),
+        );
+        assert!(refused.is_err(), "{invalid} h aurait dû être refusé : {refused:?}");
+    }
+    let shown = run_nemo(&vault, &config_home, string_args(&["config", "defaults", "show"]))?;
+    assert_eq!(shown["configured"]["onboarding.postpone_hours"], "72", "{shown}");
+    Ok(())
+}
+
 #[test]
 fn guide_lists_its_pages_and_reads_one_page_without_a_terminal() -> Result<()> {
     let workspace = tempfile::tempdir()?;
@@ -2796,6 +2826,55 @@ fn provider_add_keeps_key_variable_and_http_trust_only_for_the_same_address() ->
     assert_eq!(back.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&back.stderr);
     assert!(stderr.contains("--allow-insecure-http"), "{stderr}");
+    Ok(())
+}
+
+/// Le refus d'HTTP en clair nomme ce que la commande qui échoue accepte :
+/// `setup` n'a pas `--allow-insecure-http`, `connections add` l'a.
+#[test]
+fn the_http_refusal_names_what_the_failing_command_accepts() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let vault_arg = vault.to_string_lossy().into_owned();
+
+    let setup = run_nemo_raw(
+        &config_home,
+        &[
+            "setup",
+            "--vault",
+            &vault_arg,
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "m",
+            "--base-url",
+            "http://llm.home.arpa/v1",
+        ],
+    )?;
+    assert_eq!(setup.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&setup.stderr);
+    assert!(stderr.contains("nemo config providers connections add"), "{stderr}");
+    assert!(!stderr.contains("ajoute `--allow-insecure-http`"), "{stderr}");
+    assert!(!vault.exists(), "aucun vault n'est créé : {stderr}");
+
+    let connection = run_nemo_raw(
+        &config_home,
+        &[
+            "config",
+            "providers",
+            "connections",
+            "add",
+            "relay",
+            "--kind",
+            "openai-compatible",
+            "--base-url",
+            "http://llm.home.arpa/v1",
+        ],
+    )?;
+    assert_eq!(connection.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&connection.stderr);
+    assert!(stderr.contains("ajoute `--allow-insecure-http` à cette commande"), "{stderr}");
     Ok(())
 }
 

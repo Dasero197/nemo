@@ -56,6 +56,7 @@ Clés actuellement appliquées :
 | `notifications.when_focus_unknown` | `notify` ou `skip` quand le terminal ne rapporte pas son focus (défaut : `notify`) |
 | `notifications.backend` | `auto`, `terminal` ou `system` (défaut : `auto`) |
 | `notifications.focus_detection` | Active le *focus reporting* du terminal pendant les opérations longues (défaut : `true`) |
+| `onboarding.postpone_hours` | Heures avant que l'accueil soit reproposé après « Plus tard » (1 à 720 ; défaut livré : `24`) |
 
 `nemo config defaults list` affiche ces clés et leurs valeurs acceptées. Elles
 sont déclarées une seule fois dans `nemo-config` (`KEY_SPECS`) : la validation

@@ -36,7 +36,10 @@ pub fn guide_pages() -> Vec<GuidePage> {
                     "Nemo t'aide à suivre tes cours : il range tes supports et tes enregistrements, les transcrit, en tire des résumés, des notions et des questions, puis te fait réviser.",
                 ),
                 GuideBlock::Paragraph(
-                    "Tout reste sur ton ordinateur. Seules les fonctions d'IA envoient du texte, au fournisseur que tu choisis, et seulement quand tu les lances.",
+                    "Tes fichiers restent sur ton ordinateur, sauf quand tu lances une fonction qui en a besoin : l'IA envoie le texte de tes sources au fournisseur que tu choisis, la transcription à distance lui envoie l'audio, et la réception d'un fichier depuis un autre appareil (`nemo ingest add --upload --upload-tunnel`) fait passer le fichier par Cloudflare.",
+                ),
+                GuideBlock::Paragraph(
+                    "Nemo se connecte aussi pour télécharger ses outils et ses modèles, et pour chercher une nouvelle version, sans rien envoyer de tes cours ; `nemo config defaults set update.check false` coupe cette vérification.",
                 ),
                 GuideBlock::Tip(
                     "Sans IA, tu peux déjà ranger, importer, transcrire en local, chercher et réviser avec tes propres questions.",
@@ -87,16 +90,22 @@ pub fn guide_pages() -> Vec<GuidePage> {
             blocks: vec![
                 GuideBlock::Terms(vec![
                     ("Importer", "ajoute un PDF, un texte ou un audio à la séance courante"),
-                    ("Transcrire", "change un audio en texte, en local ou par un service distant"),
+                    (
+                        "Transcrire",
+                        "change un audio en texte, en local ou par un service distant qui reçoit alors l'audio",
+                    ),
                     ("Digest (IA)", "résumé structuré d'une séance, tiré de ses sources"),
                     ("Revue", "tu approuves, corriges ou rejettes chaque élément du digest"),
-                    ("Notions et questions", "les thèmes de tes cours et ta banque de questions"),
+                    (
+                        "Notions et questions",
+                        "les thèmes de tes cours et ta banque de questions, écrits par toi ou proposés par l'IA",
+                    ),
                     ("Quiz", "révision dans le terminal ou dans le navigateur"),
                     ("PDF", "support de cours ou d'examen mis en page"),
                     ("Recherche", "retrouve un cours, une séance ou un passage"),
                 ]),
                 GuideBlock::Tip(
-                    "Les fonctions marquées IA demandent un fournisseur configuré ; toutes les autres fonctionnent sans.",
+                    "Les fonctions marquées IA et la transcription à distance demandent un fournisseur configuré ; les autres fonctionnent sans.",
                 ),
             ],
         },

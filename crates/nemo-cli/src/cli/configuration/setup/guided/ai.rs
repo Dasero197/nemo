@@ -6,15 +6,16 @@
 //! tient aucun classement des modèles : la liste suit ce que le fournisseur
 //! publie, et le choix revient à l'utilisateur.
 use super::*;
-use crate::cli::prompter::{Question, Refusal, Terminal, as_typed, ask};
+use crate::cli::prompter::{Prompter, Question, Refusal, Terminal, ask};
+use crate::cli::shell::{ShellKind, set_variable_line};
 
 use crate::cli::hints::{
     self, ConnectionAddress, ConnectionSpec, ModelLimit, ProfileSource, ProviderTarget, Quota,
 };
 use nemo_ai::{
-    CredentialKeyringStatus, DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget,
-    Evidence, ModelListing, ProbeCost, ProbeReport, ProviderDiscovery, apply_refresh,
-    plan_profile_refresh,
+    CredentialKeyringStatus, CredentialSource, DiscoveredModel, DiscoveryError, DiscoverySupport,
+    DiscoveryTarget, Evidence, ModelListing, ProbeCost, ProbeReport, ProviderDiscovery,
+    apply_refresh, plan_profile_refresh,
 };
 
 enum Access {
@@ -31,17 +32,6 @@ const KEY_KINDS: [ProviderKind; 4] = [
     ProviderKind::OpenAiCompatible,
 ];
 const LOCAL_KINDS: [ProviderKind; 2] = [ProviderKind::Ollama, ProviderKind::LlamaCpp];
-
-fn kind_label(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::Anthropic => "Anthropic (Claude)",
-        ProviderKind::Gemini => "Google (Gemini)",
-        ProviderKind::OpenAi => "OpenAI",
-        ProviderKind::OpenAiCompatible => "Service compatible OpenAI",
-        ProviderKind::Ollama => "Ollama",
-        ProviderKind::LlamaCpp => "llama.cpp (llama-server)",
-    }
-}
 
 /// Identifiant proposé pour la connexion d'un type.
 fn default_connection_id(kind: ProviderKind) -> &'static str {
@@ -60,7 +50,7 @@ pub(super) fn ai_section(session: &mut SetupSession, badge: &str) -> Result<()> 
     let mut registry = load_provider_registry(&store)?;
     let mut page = section_page(SetupSectionArg::Ai, badge);
     page.add_paragraph(
-        "L'IA est facultative. Elle rédige les digests de séance et sert aux autres fonctions marquées IA ; tout le reste fonctionne sans.",
+        "L'IA est facultative. Elle rédige les digests de séance et sert aux autres fonctions marquées IA, en envoyant le texte de tes sources au fournisseur choisi ; le reste fonctionne sans, hors la transcription à distance, qui lui envoie l'audio.",
     );
     page.add_paragraph(
         "Une clé d'API vient d'un service en ligne : Google (Gemini), Anthropic (Claude), OpenAI ou un service compatible. Un modèle local tourne sur ton ordinateur avec Ollama ou llama.cpp. Sans clé, Google en donne une gratuite.",
@@ -112,11 +102,11 @@ pub(super) fn ai_section(session: &mut SetupSession, badge: &str) -> Result<()> 
             return Ok(());
         }
     };
-    configure_provider(session, &store, &mut registry, kind)
+    configure_provider(&mut Terminal, session, &store, &mut registry, kind)
 }
 
 fn choose_kind(kinds: &[ProviderKind]) -> Result<ProviderKind> {
-    let labels: Vec<String> = kinds.iter().map(|kind| kind_label(*kind).to_owned()).collect();
+    let labels: Vec<String> = kinds.iter().map(|kind| kind.label().to_owned()).collect();
     let selected = prompt_function_key_choice("Fournisseur", &labels)?;
     kinds.get(selected).copied().context("fournisseur sélectionné indisponible")
 }
@@ -148,13 +138,13 @@ fn show_free_gemini_path() -> Result<()> {
 }
 
 fn configure_provider(
+    ui: &mut dyn Prompter,
     session: &mut SetupSession,
     store: &AiConfigStore,
     registry: &mut ProviderRegistry,
     kind: ProviderKind,
 ) -> Result<()> {
     let support = DiscoverySupport::for_kind(kind);
-    let mut commands = Vec::new();
     let mut notes = Vec::new();
     let resolver = store.credential_resolver();
     // Rien n'est écrit avant la fin : questions, liste et test travaillent sur ce
@@ -183,17 +173,21 @@ fn configure_provider(
                 current.unwrap_or_else(|| kind.default_base_url()),
             ),
         };
-        let address = ask(&mut Terminal, question, as_typed)?;
-        let address = address.trim().trim_end_matches('/').to_owned();
+        // Une adresse déjà enregistrée avec la permission de HTTP la garde.
+        let trusted = current
+            .filter(|current| current.allow_insecure_http)
+            .and_then(|current| current.base_url.as_deref());
+        let (address, allow_http) = ask_address(ui, question, connection_id, kind, trusted)?;
         // L'adresse par défaut reste implicite, sauf pour quitter une adresse choisie.
         let default = address == kind.default_base_url().trim_end_matches('/');
         request.base_url = (!default || current_url.is_some()).then_some(address);
+        request.transport.allow_insecure_http = allow_http;
     }
     let draft = plan_connection(registry, &request);
     // Une adresse qui change emmène les profils de la connexion : l'utilisateur
     // le confirme avant toute autre question.
     if let Some(question) = connection_retarget_question(registry, &resolver, &draft)
-        && !prompt_yes_no(&question)?
+        && !ui.yes_no(&question)?
     {
         session.note("IA", "configuration conservée");
         return Ok(());
@@ -205,18 +199,14 @@ fn configure_provider(
     let needs_key = kind.requires_api_credential()
         || (kind == ProviderKind::OpenAiCompatible
             && (inspection.is_available()
-                || prompt_yes_no("Ce service demande-t-il une clé d'API ?")?));
+                || ui.yes_no("Ce service demande-t-il une clé d'API ?")?));
     let entered_key = if needs_key {
-        choose_credential(&mut request, &draft.connection, &inspection, &support)?
+        choose_credential(ui, &mut request, &draft.connection, &inspection, &support)?
     } else {
         None
     };
     let plan = plan_connection(registry, &request);
-    let connection = plan.connection.clone();
-    commands.push(connection_command(&connection));
-    if entered_key.is_some() {
-        commands.push(hints::connection_set_credential(&connection.id).to_string());
-    }
+    let mut connection = plan.connection.clone();
     // Le registre tel qu'il sera après l'enregistrement de la connexion : ses
     // profils suivent sa nouvelle adresse.
     let mut planned = registry.clone();
@@ -224,11 +214,9 @@ fn configure_provider(
 
     // 2. Les modèles que le compte voit, puis le choix et le test.
     let key = entered_key.as_deref();
-    let listing = list_models(&resolver, &connection, key, kind, &mut commands)?;
+    let listing = list_models(ui, &resolver, &connection, key, kind)?;
     let (model, probes) =
-        choose_and_test_model(&resolver, &connection, key, listing.as_ref(), &support)?;
-    commands
-        .push(hints::provider_test(ProviderTarget::Connection(&connection.id), &model).to_string());
+        choose_and_test_model(ui, &resolver, &connection, key, listing.as_ref(), &support)?;
 
     // 3. Le profil, rempli de ce que la liste publie, valeurs notées comme découvertes.
     let seen = planned
@@ -250,22 +238,11 @@ fn configure_provider(
     let read = profile.clone();
     apply_refresh(&mut profile, &read, &refresh.updates, &Utc::now().to_rfc3339())
         .map_err(anyhow::Error::from)?;
-    if complete_model_limits(&mut profile, listing.as_ref())? {
-        commands.push(
-            hints::provider_set_model_limits(
-                &profile.id,
-                &[
-                    (ModelLimit::ContextTokens, profile.max_context_tokens.map(u64::from)),
-                    (ModelLimit::OutputTokens, profile.max_supported_output_tokens.map(u64::from)),
-                ],
-            )
-            .to_string(),
-        );
-    }
+    let chosen_limits = complete_model_limits(ui, &mut profile, listing.as_ref())?;
     profile.validate().context("profil fournisseur invalide ; rien n'a été enregistré")?;
     let asked = planned.default_for(AiCapability::TextGeneration).is_some();
     let make_default = !asked
-        || prompt_yes_no(&format!(
+        || ui.yes_no(&format!(
             "Utiliser `{}` par défaut pour la génération de texte ?",
             profile.id
         ))?;
@@ -281,15 +258,10 @@ fn configure_provider(
         connection.effective_base_url(),
         &plan.dropped,
     );
+    let mut key_in_keyring = false;
     if let Some(key) = entered_key {
-        store.store_connection_credential(&connection.id, &key).map_err(|error| {
-            anyhow::anyhow!(
-                "{:#} ; la connexion `{}` et le profil `{}` sont enregistrés",
-                connection_store_failure(&error, &connection),
-                connection.id,
-                profile.id
-            )
-        })?;
+        (connection, key_in_keyring) =
+            store_entered_key(ui, store, registry, &connection, &key, &profile.id, &mut notes)?;
     }
     if profile.max_context_tokens.is_none() || profile.max_supported_output_tokens.is_none() {
         notes.push(format!(
@@ -297,18 +269,16 @@ fn configure_provider(
             hints::provider_set_model_limits(&profile.id, &ModelLimit::ALL.map(|limit| (limit, None)))
         ));
     }
-    commands.push(
-        hints::provider_add(
-            Some(&profile.id),
-            ProfileSource::Connection(&connection.id),
-            Some(&profile.model),
-            make_default,
-        )
-        .to_string(),
-    );
-    if !refresh.updates.is_empty() {
-        commands.push(hints::provider_refresh(&profile.id).to_string());
-    }
+    let commands = replay_commands(&ReplayPlan {
+        connection: &connection,
+        key_in_keyring,
+        profile: &profile,
+        make_default,
+        chosen_limits: &chosen_limits,
+        refreshed: !refresh.updates.is_empty(),
+        tested: !probes.is_empty(),
+        listed: listing.is_some(),
+    });
     let quotas = hints::provider_set_runtime(&profile.id, &Quota::ALL.map(|quota| (quota, None)));
 
     // 5. Les quotas du compte : jamais devinés.
@@ -340,6 +310,74 @@ fn configure_provider(
     }
     session.note("IA", format!("{} · {}", profile.id, profile.model));
     emit_section_done(SetupSectionArg::Ai, &rows, &commands, &notes)
+}
+
+/// Texte d'une erreur de validation, sans l'en-tête « configuration fournisseur
+/// invalide ».
+pub(crate) fn validation_message(error: &nemo_ai::ProviderConfigError) -> String {
+    match error {
+        nemo_ai::ProviderConfigError::Invalid(message) => message.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Demande l'adresse du serveur jusqu'à ce qu'elle serve. Une adresse mal formée,
+/// ou en HTTP vers un serveur public, est expliquée puis redemandée ; HTTP vers
+/// une machine du réseau local se confirme. Retourne l'adresse sans `/` final et
+/// `true` si l'utilisateur autorise HTTP pour ce serveur. `trusted` est l'adresse
+/// déjà enregistrée avec cette autorisation : elle n'est pas redemandée.
+fn ask_address(
+    ui: &mut dyn Prompter,
+    question: Question<'_>,
+    connection_id: &str,
+    kind: ProviderKind,
+    trusted: Option<&str>,
+) -> Result<(String, bool)> {
+    use nemo_ai::BaseUrlSecurity;
+    loop {
+        let (address, security, already_trusted) = ask(ui, question, |line| {
+            let address = line.trim().trim_end_matches('/').to_owned();
+            if let Some((scheme, _)) = address.split_once("://")
+                && !scheme.eq_ignore_ascii_case("http")
+                && !scheme.eq_ignore_ascii_case("https")
+            {
+                return Err(Refusal::invalid("l'adresse doit commencer par https://"));
+            }
+            nemo_ai::validate_base_url(&address, true)
+                .map_err(|error| Refusal::invalid(validation_message(&error)))?;
+            let security = nemo_ai::base_url_security(&address);
+            let already_trusted = matches!(
+                security,
+                BaseUrlSecurity::PrivateNetworkHttp | BaseUrlSecurity::PublicHttp
+            ) && trusted
+                .is_some_and(|trusted| trusted.trim_end_matches('/') == address);
+            if security == BaseUrlSecurity::PublicHttp && !already_trusted {
+                let force = hints::connection_add(ConnectionSpec {
+                    id: connection_id,
+                    kind: kind.as_str(),
+                    address: ConnectionAddress::Url(&address),
+                    allow_insecure_http: true,
+                    api_key_env: None,
+                });
+                return Err(Refusal::invalid(format!(
+                    "un serveur public doit utiliser https ; pour forcer HTTP malgré tout : `{force}`"
+                )));
+            }
+            Ok((address, security, already_trusted))
+        })?;
+        if already_trusted {
+            return Ok((address, true));
+        }
+        if security != BaseUrlSecurity::PrivateNetworkHttp {
+            return Ok((address, false));
+        }
+        if ui.yes_no(
+                "Ce serveur n'utilise pas HTTPS : ta clé et tes textes circuleront en clair sur ton réseau. Autoriser HTTP pour ce serveur de confiance ?",
+            )?
+        {
+            return Ok((address, true));
+        }
+    }
 }
 
 /// Ce que les questions du setup ont décidé, à écrire en une fois.
@@ -414,6 +452,7 @@ fn save_ai_setup(
 /// saisie, jamais affichée. Un trousseau hors d'atteinte n'est pas proposé : la
 /// saisie serait perdue.
 fn choose_credential(
+    ui: &mut dyn Prompter,
     request: &mut ConnectionRequest,
     connection: &ProviderConnection,
     inspection: &nemo_ai::ProviderCredentialInspection,
@@ -427,16 +466,8 @@ fn choose_credential(
     let stored = inspection.keyring == CredentialKeyringStatus::Present;
     let unreachable =
         inspection.keyring_failure.is_some_and(nemo_ai::SecretStoreFailure::is_unreachable);
-    let mut choices: Vec<(String, KeyChoice)> = Vec::new();
-    if stored {
-        choices.push(("Garder la clé déjà enregistrée".to_owned(), KeyChoice::Stored));
-    }
-    if let Some(variable) = variable.as_deref().filter(|name| credential_env_available(name)) {
-        choices.push((format!("Utiliser la variable {variable}"), KeyChoice::Variable));
-    }
-    if !unreachable {
-        choices.push(("Saisir la clé (gardée dans le trousseau)".to_owned(), KeyChoice::Enter));
-    }
+    let choices =
+        credential_choices(inspection, variable.as_deref(), unreachable, credential_env_available);
     let mut hint = PresentationModel::new();
     if unreachable {
         hint.add_paragraph(format!(
@@ -453,28 +484,276 @@ fn choose_credential(
     }
     let action = match choices.as_slice() {
         [] => return Ok(None),
-        [(_, only)] => *only,
+        [(_, only)] => only.clone(),
         _ => {
             let labels: Vec<String> = choices.iter().map(|(label, _)| label.clone()).collect();
-            choices[prompt_function_key_choice("Clé d'API", &labels)?].1
+            choices[ui.choice("Clé d'API", &labels)?].1.clone()
         }
     };
     match action {
-        KeyChoice::Variable => {
-            request.transport.api_key_env = variable;
+        KeyChoice::Variable(name) => {
+            request.transport.api_key_env = Some(name);
             Ok(None)
         }
-        KeyChoice::Enter => prompt_masked_credential(&mut Terminal).map(Some),
+        KeyChoice::Enter => enter_key(ui, request, variable.as_deref()),
         KeyChoice::Stored => Ok(None),
     }
 }
 
+/// Les réponses possibles à « Clé d'API », chacune selon ce que la clé est
+/// vraiment : une clé du trousseau, ou celle d'une variable d'environnement.
+/// `variable` est la variable que la connexion lirait si elle en lisait une.
+fn credential_choices(
+    inspection: &nemo_ai::ProviderCredentialInspection,
+    variable: Option<&str>,
+    unreachable: bool,
+    environment_has_value: impl Fn(&str) -> bool,
+) -> Vec<(String, KeyChoice)> {
+    let mut choices = Vec::new();
+    if inspection.keyring == CredentialKeyringStatus::Present {
+        choices.push(("Garder la clé déjà enregistrée (trousseau)".to_owned(), KeyChoice::Stored));
+    }
+    let in_use = match (inspection.source, inspection.environment_variable.as_deref()) {
+        (CredentialSource::Environment, Some(name)) => Some(name),
+        _ => None,
+    };
+    if let Some(name) = in_use {
+        choices.push((
+            format!("Garder la clé de la variable {name}"),
+            KeyChoice::Variable(name.to_owned()),
+        ));
+    } else if let Some(name) = variable.filter(|name| environment_has_value(name)) {
+        choices
+            .push((format!("Utiliser la variable {name}"), KeyChoice::Variable(name.to_owned())));
+    }
+    if !unreachable {
+        choices.push(("Saisir la clé (gardée dans le trousseau)".to_owned(), KeyChoice::Enter));
+    }
+    choices
+}
+
 /// Réponse à « Clé d'API ».
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum KeyChoice {
     Stored,
-    Variable,
+    /// Lire la clé dans cette variable d'environnement.
+    Variable(String),
     Enter,
+}
+
+/// Saisit la clé deux fois. Deux saisies différentes ne perdent rien : on peut
+/// ressaisir, ou confier la clé à une variable d'environnement (`None` : aucune
+/// clé n'est à ranger).
+fn enter_key(
+    ui: &mut dyn Prompter,
+    request: &mut ConnectionRequest,
+    suggested: Option<&str>,
+) -> Result<Option<String>> {
+    loop {
+        match read_masked_credential(ui)? {
+            MaskedKey::Confirmed(key) => return Ok(Some(key)),
+            MaskedKey::Mismatch => {
+                ui.notice("Les deux saisies ne sont pas identiques : aucune clé n'est gardée.")?;
+                let options = [
+                    "Ressaisir la clé".to_owned(),
+                    "Lire la clé dans une variable d'environnement".to_owned(),
+                ];
+                if ui.choice("Que faire ?", &options)? == 1 {
+                    let name = ask_environment_variable(ui, suggested)?;
+                    ui.notice(&environment_variable_note(&name))?;
+                    request.transport.api_key_env = Some(name);
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
+/// Demande le nom de la variable d'environnement qui contient la clé.
+fn ask_environment_variable(ui: &mut dyn Prompter, suggested: Option<&str>) -> Result<String> {
+    let question = match suggested {
+        Some(name) => Question::with_default("Nom de la variable d'environnement", name),
+        None => Question::required("Nom de la variable d'environnement"),
+    };
+    ask(ui, question, |line| {
+        if nemo_ai::is_valid_environment_name(line) {
+            Ok(line.to_owned())
+        } else {
+            Err(Refusal::invalid(
+                "un nom de variable s'écrit en majuscules, chiffres et _, sans commencer par un chiffre (par exemple GEMINI_API_KEY)",
+            ))
+        }
+    })
+}
+
+/// Le trousseau a refusé la clé alors que la connexion est déjà enregistrée :
+/// demande la variable d'environnement qui la portera et la déclare sur la
+/// connexion, dans une seconde écriture du registre.
+fn read_key_from_variable(
+    ui: &mut dyn Prompter,
+    store: &AiConfigStore,
+    registry: &mut ProviderRegistry,
+    connection: &ProviderConnection,
+    refusal: &nemo_ai::ProviderConfigError,
+) -> Result<ProviderConnection> {
+    ui.notice(&format!(
+        "Le trousseau du système refuse la clé ({refusal}). Nemo peut la lire dans une variable d'environnement : laquelle ?"
+    ))?;
+    let suggested = connection
+        .credential_env
+        .clone()
+        .or_else(|| default_credential_env(connection.kind).map(str::to_owned));
+    let name = ask_environment_variable(ui, suggested.as_deref())?;
+    update_provider_registry(store, registry, |registry| {
+        let mut updated = registry
+            .connection(&connection.id)
+            .filter(|current| *current == connection)
+            .cloned()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "la connexion `{}` a changé pendant le setup : relance `{}`",
+                    connection.id,
+                    hints::setup_section("ai")
+                )
+            })?;
+        updated.credential_env = Some(name.clone());
+        registry.upsert_connection(updated.clone()).map_err(anyhow::Error::from)?;
+        Ok(updated)
+    })
+}
+
+/// Range la clé saisie dans le trousseau, une fois la connexion et le profil
+/// enregistrés. Si le trousseau la refuse, la clé passe par une variable
+/// d'environnement et la note dit comment la définir. Retourne la connexion
+/// telle qu'elle est enregistrée, et `true` si la clé est dans le trousseau.
+fn store_entered_key(
+    ui: &mut dyn Prompter,
+    store: &AiConfigStore,
+    registry: &mut ProviderRegistry,
+    connection: &ProviderConnection,
+    key: &str,
+    profile_id: &str,
+    notes: &mut Vec<String>,
+) -> Result<(ProviderConnection, bool)> {
+    match store.store_connection_credential(&connection.id, key) {
+        Ok(()) => Ok((connection.clone(), true)),
+        // Le trousseau refuse la clé : la connexion et le profil sont déjà
+        // enregistrés, la clé passera par une variable d'environnement.
+        Err(error) if error.credential_store_failure().is_some() => {
+            let updated = read_key_from_variable(ui, store, registry, connection, &error)
+                .map_err(|failure| {
+                    anyhow::anyhow!(
+                        "{failure:#} ; la connexion `{}` et le profil `{profile_id}` sont enregistrés, sans clé : `{}` ou `{}` termine le réglage",
+                        connection.id,
+                        hints::connection_set_credential(&connection.id),
+                        hints::setup_section("ai")
+                    )
+                })?;
+            if let Some(variable) = updated.credential_env.as_deref() {
+                notes.push(environment_variable_note(variable));
+            }
+            Ok((updated, false))
+        }
+        Err(error) => Err(anyhow::anyhow!(
+            "{:#} ; la connexion `{}` et le profil `{profile_id}` sont enregistrés",
+            connection_store_failure(&error, connection),
+            connection.id
+        )),
+    }
+}
+
+/// Ce qui a été enregistré, dont les commandes publiques refont le même registre.
+struct ReplayPlan<'a> {
+    /// La connexion telle qu'enregistrée (adresse, HTTP permis, variable de clé).
+    connection: &'a ProviderConnection,
+    /// La clé saisie est dans le trousseau : `set-credential` la remet.
+    key_in_keyring: bool,
+    /// Le profil enregistré.
+    profile: &'a ProviderProfile,
+    make_default: bool,
+    /// Les limites que l'utilisateur a choisies ; celles de la liste reviennent par `refresh`.
+    chosen_limits: &'a [ModelLimit],
+    /// Le rafraîchissement a rempli des valeurs du profil.
+    refreshed: bool,
+    /// Le modèle a été testé pendant le setup.
+    tested: bool,
+    /// La liste des modèles a été lue.
+    listed: bool,
+}
+
+/// Les commandes à rejouer, dans l'ordre où elles refont le registre depuis un
+/// registre vide : la connexion, sa clé, le profil, ses limites, le
+/// rafraîchissement, puis le test. `models` ne change rien : il vient en dernier.
+fn replay_commands(plan: &ReplayPlan<'_>) -> Vec<String> {
+    let ReplayPlan { connection, profile, .. } = *plan;
+    let mut commands = vec![connection_command(connection)];
+    if plan.key_in_keyring {
+        commands.push(hints::connection_set_credential(&connection.id).to_string());
+    }
+    commands.push(
+        hints::provider_add(
+            Some(&profile.id),
+            ProfileSource::Connection(&connection.id),
+            Some(&profile.model),
+            plan.make_default,
+        )
+        .to_string(),
+    );
+    // Une grande fenêtre Ollama se confirme : seul `set-context-limit --yes` la
+    // note confirmée dans le profil, `set-model-limits` ne la confirme pas.
+    let confirmed_window = profile.large_context_confirmed.filter(|_| {
+        profile.large_context_confirmed == profile.max_context_tokens
+            && plan.chosen_limits.contains(&ModelLimit::ContextTokens)
+    });
+    if let Some(window) = confirmed_window {
+        commands.push(hints::provider_set_context_limit(&profile.id, window, true).to_string());
+    }
+    let limits: Vec<(ModelLimit, Option<u64>)> = plan
+        .chosen_limits
+        .iter()
+        .filter(|limit| !(confirmed_window.is_some() && **limit == ModelLimit::ContextTokens))
+        .map(|limit| {
+            let value = match limit {
+                ModelLimit::ContextTokens => profile.max_context_tokens,
+                ModelLimit::OutputTokens => profile.max_supported_output_tokens,
+            };
+            (*limit, value.map(u64::from))
+        })
+        .collect();
+    if !limits.is_empty() {
+        commands.push(hints::provider_set_model_limits(&profile.id, &limits).to_string());
+    }
+    if plan.refreshed {
+        commands.push(hints::provider_refresh(&profile.id).to_string());
+    }
+    if plan.tested {
+        commands.push(
+            hints::provider_test(ProviderTarget::Connection(&connection.id), &profile.model)
+                .to_string(),
+        );
+    }
+    if plan.listed {
+        commands.push(
+            hints::provider_models(
+                ProviderTarget::Connection(&connection.id),
+                Some(AiCapability::TextGeneration.as_str()),
+            )
+            .to_string(),
+        );
+    }
+    commands
+}
+
+/// Ce qu'il reste à faire pour que la variable porte la clé.
+fn environment_variable_note(variable: &str) -> String {
+    let set = set_variable_line(variable, ShellKind::for_hints());
+    if credential_env_available(variable) {
+        format!("Nemo lit la clé dans la variable {variable}, déjà définie dans ce shell.")
+    } else {
+        format!(
+            "Nemo lira la clé dans la variable {variable}, qui n'est pas encore définie : mets ta clé dedans avec `{set}`."
+        )
+    }
 }
 
 /// Cible de découverte de la connexion prévue : la clé saisie, pas encore
@@ -531,11 +810,11 @@ fn connection_command(connection: &ProviderConnection) -> String {
 /// Liste les modèles de la connexion ; en cas d'échec, propose de réessayer ou
 /// de saisir le modèle à la main (`None`).
 fn list_models(
+    ui: &mut dyn Prompter,
     resolver: &nemo_ai::StoredCredentialResolver,
     connection: &ProviderConnection,
     key: Option<&str>,
     kind: ProviderKind,
-    commands: &mut Vec<String>,
 ) -> Result<Option<ModelListing>> {
     let mut notice = PresentationModel::new();
     notice.add_paragraph(
@@ -555,13 +834,6 @@ fn list_models(
                     ));
                     emit_presentation(false, &note)?;
                 }
-                commands.push(
-                    hints::provider_models(
-                        ProviderTarget::Connection(&connection.id),
-                        Some(AiCapability::TextGeneration.as_str()),
-                    )
-                    .to_string(),
-                );
                 return Ok(Some(listing));
             }
             Err(error) => {
@@ -577,7 +849,7 @@ fn list_models(
                 emit_presentation(false, &failure)?;
                 let choices =
                     ["Réessayer".to_owned(), "Saisir le nom du modèle à la main".to_owned()];
-                if prompt_function_key_choice("Que faire ?", &choices)? == 1 {
+                if ui.choice("Que faire ?", &choices)? == 1 {
                     return Ok(None);
                 }
             }
@@ -586,18 +858,19 @@ fn list_models(
 }
 
 /// Complète la fenêtre et la sortie maximale que la liste n'a pas données ; rend
-/// `true` si une valeur a été choisie ici. Un serveur Ollama réserve la mémoire de
+/// les limites qui ont reçu une valeur ici. Un serveur Ollama réserve la mémoire de
 /// la fenêtre demandée : elle se choisit. Un serveur local génère jusqu'à remplir sa
 /// fenêtre : sa sortie maximale est la fenêtre elle-même. Ailleurs, les valeurs
 /// viennent de la documentation du modèle, et rien n'est supposé.
 fn complete_model_limits(
+    ui: &mut dyn Prompter,
     profile: &mut ProviderProfile,
     listing: Option<&ModelListing>,
-) -> Result<bool> {
+) -> Result<Vec<ModelLimit>> {
     let missing_context = profile.max_context_tokens.is_none();
     let missing_output = profile.max_supported_output_tokens.is_none();
     if !missing_context && !missing_output {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let maximum = listing
         .and_then(|listing| listing.get(&profile.model))
@@ -605,17 +878,19 @@ fn complete_model_limits(
     match profile.kind {
         ProviderKind::Ollama | ProviderKind::LlamaCpp => {
             if missing_context {
-                profile.max_context_tokens = Some(match profile.kind {
+                profile.max_context_tokens = match profile.kind {
                     ProviderKind::Ollama => {
-                        let window = choose_ollama_window(&profile.id, &profile.model, maximum)?;
+                        let window =
+                            choose_ollama_window(ui, &profile.id, &profile.model, maximum)?;
                         // Une grande fenêtre vient d'être confirmée par sa question.
                         profile.large_context_confirmed =
                             needs_window_confirmation(ProviderKind::Ollama, window)
                                 .then_some(window);
-                        window
+                        Some(window)
                     }
-                    _ => prompt_served_window(maximum)?,
-                });
+                    // Une fenêtre que le serveur ne publie pas peut rester inconnue.
+                    _ => prompt_served_window(ui, maximum)?,
+                };
             }
             if profile.max_supported_output_tokens.is_none() {
                 profile.max_supported_output_tokens = profile.max_context_tokens;
@@ -630,29 +905,37 @@ fn complete_model_limits(
             emit_presentation(false, &intro)?;
             if missing_context {
                 profile.max_context_tokens =
-                    prompt_optional_tokens("Fenêtre de contexte, en tokens")?;
+                    ask_tokens(ui, "Fenêtre de contexte, en tokens", None)?;
             }
             if missing_output {
                 profile.max_supported_output_tokens =
-                    prompt_optional_tokens("Sortie maximale, en tokens")?;
+                    ask_tokens(ui, "Sortie maximale, en tokens", None)?;
             }
         }
     }
     // Des valeurs choisies ici n'appartiennent pas au rafraîchissement.
+    let mut chosen = Vec::new();
     if missing_context && profile.max_context_tokens.is_some() {
         nemo_ai::RefreshField::MaxContextTokens.forget(profile);
+        chosen.push(ModelLimit::ContextTokens);
     }
     if missing_output && profile.max_supported_output_tokens.is_some() {
         nemo_ai::RefreshField::MaxSupportedOutputTokens.forget(profile);
+        chosen.push(ModelLimit::OutputTokens);
     }
-    Ok(profile.max_context_tokens.is_some() || profile.max_supported_output_tokens.is_some())
+    Ok(chosen)
 }
 
 /// Fenêtre d'un modèle Ollama : Nemo la lui demande à chaque appel (`num_ctx`), et
 /// Ollama en réserve toute la mémoire. Les tailles proposées viennent de
 /// `ai.ollama.context_window_presets` et ne dépassent jamais le maximum publié par
 /// le modèle ; une fenêtre plus grande que ces tailles se confirme.
-fn choose_ollama_window(id: &str, model: &str, maximum: Option<u32>) -> Result<u32> {
+fn choose_ollama_window(
+    ui: &mut dyn Prompter,
+    id: &str,
+    model: &str,
+    maximum: Option<u32>,
+) -> Result<u32> {
     let mut page = PresentationModel::with_title(format!("Fenêtre de contexte de {model}"))
         .with_badge(PresentationBadge::info("Mémoire"));
     page.add_paragraph(
@@ -684,26 +967,20 @@ fn choose_ollama_window(id: &str, model: &str, maximum: Option<u32>) -> Result<u
         .collect();
     labels.push("Saisir une autre taille".to_owned());
     loop {
-        let choice = prompt_function_key_choice("Fenêtre", &labels)?;
+        let choice = ui.choice("Fenêtre", &labels)?;
         let window = match sizes.get(choice) {
             Some(size) => *size,
-            None => loop {
-                if let Some(tokens) = prompt_optional_tokens("Fenêtre, en tokens")? {
-                    if maximum.is_none_or(|max| tokens <= max) {
-                        break tokens;
-                    }
-                    crate::nemo_eprintln!(
-                        "Ce modèle n'accepte pas plus de {} tokens.",
-                        maximum.unwrap_or(tokens)
-                    );
+            None => {
+                match ask_tokens(ui, "Taille en tokens (Entrée vide : revenir au choix)", maximum)?
+                {
+                    Some(tokens) => tokens,
+                    None => continue,
                 }
-            },
+            }
         };
         if !needs_window_confirmation(ProviderKind::Ollama, window)
-            || prompt_yes_no(&format!(
-                "{}. Garder cette fenêtre ?",
-                large_window_warning(id, window)
-            ))?
+            || ui
+                .yes_no(&format!("{}. Garder cette fenêtre ?", large_window_warning(id, window)))?
         {
             return Ok(window);
         }
@@ -711,7 +988,7 @@ fn choose_ollama_window(id: &str, model: &str, maximum: Option<u32>) -> Result<u
 }
 
 /// Fenêtre d'un serveur llama.cpp qui ne la publie pas : celle de son option `-c`.
-fn prompt_served_window(maximum: Option<u32>) -> Result<u32> {
+fn prompt_served_window(ui: &mut dyn Prompter, maximum: Option<u32>) -> Result<Option<u32>> {
     let mut page = PresentationModel::new();
     page.add_paragraph(match maximum {
         Some(maximum) => format!(
@@ -721,22 +998,25 @@ fn prompt_served_window(maximum: Option<u32>) -> Result<u32> {
         None => "Le serveur ne dit pas quelle fenêtre il sert : c'est la valeur de son option `-c`.".to_owned(),
     });
     emit_presentation(false, &page)?;
-    loop {
-        if let Some(tokens) = prompt_optional_tokens("Fenêtre servie, en tokens")? {
-            return Ok(tokens);
-        }
-    }
+    ask_tokens(ui, "Fenêtre servie, en tokens (Entrée vide : inconnue)", None)
 }
 
-/// Nombre de tokens saisi ; une ligne vide rend `None`.
-fn prompt_optional_tokens(prompt: &str) -> Result<Option<u32>> {
-    ask(&mut Terminal, Question::optional(prompt), |line| {
+/// Nombre de tokens saisi, de 1 à `maximum` si elle est donnée ; une ligne vide
+/// rend `None` et chaque appelant dit ce qu'elle signifie dans son libellé.
+fn ask_tokens(ui: &mut dyn Prompter, prompt: &str, maximum: Option<u32>) -> Result<Option<u32>> {
+    ask(ui, Question::optional(prompt), |line| {
         let digits: String = line.chars().filter(|character| !character.is_whitespace()).collect();
         if digits.is_empty() {
             return Ok(None);
         }
-        match digits.parse::<u32>() {
-            Ok(tokens) if tokens > 0 => Ok(Some(tokens)),
+        match (digits.parse::<u32>(), maximum) {
+            (Ok(tokens), Some(max)) if tokens > max => Err(Refusal::invalid(format!(
+                "ce modèle n'accepte pas plus de {max} tokens ; entre un nombre de 1 à {max}"
+            ))),
+            (Ok(tokens), _) if tokens > 0 => Ok(Some(tokens)),
+            (_, Some(max)) => Err(Refusal::invalid(format!(
+                "un nombre entier de tokens est attendu, de 1 à {max}"
+            ))),
             _ => Err(Refusal::invalid("un nombre entier de tokens est attendu, par exemple 32768")),
         }
     })
@@ -784,8 +1064,20 @@ fn candidate_label(model: &DiscoveredModel) -> String {
     label
 }
 
+/// Demande le nom exact d'un modèle jusqu'à ce que le profil l'accepte : un nom
+/// vide, trop long ou avec un caractère interdit est expliqué avant que quoi que
+/// ce soit soit testé ou enregistré.
+fn ask_model(ui: &mut dyn Prompter, kind: ProviderKind) -> Result<String> {
+    ask(ui, Question::required("Nom exact du modèle"), |line| {
+        nemo_ai::validate_model_id(kind, line)
+            .map(|()| line.to_owned())
+            .map_err(|error| Refusal::invalid(validation_message(&error)))
+    })
+}
+
 /// Choisit le modèle de génération et propose de le tester ; un échec ramène au choix.
 fn choose_and_test_model(
+    ui: &mut dyn Prompter,
     resolver: &nemo_ai::StoredCredentialResolver,
     connection: &ProviderConnection,
     key: Option<&str>,
@@ -820,22 +1112,28 @@ fn choose_and_test_model(
     }
     loop {
         let model = if candidates.is_empty() {
-            ask(&mut Terminal, Question::required("Nom exact du modèle"), as_typed)?
+            ask_model(ui, kind)?
         } else {
             let mut labels: Vec<String> =
                 candidates.iter().map(|model| candidate_label(model)).collect();
             labels.push("Saisir un autre modèle".to_owned());
-            let selected = prompt_function_key_choice("Modèle", &labels)?;
+            let selected = ui.choice("Modèle", &labels)?;
             match candidates.get(selected) {
                 Some(model) => model.id.clone(),
-                None => ask(&mut Terminal, Question::required("Nom exact du modèle"), as_typed)?,
+                None => ask_model(ui, kind)?,
             }
         };
-        let test = support.probe_cost == ProbeCost::LocalCompute
-            || prompt_yes_no(&format!(
+        // Un serveur local charge le modèle en mémoire au premier appel : le test
+        // est sans coût, mais l'attente s'annonce avant de commencer.
+        let test = if support.probe_cost == ProbeCost::LocalCompute {
+            ui.notice(&format!("Test de {model} : {}", cost_sentence(ProbeCost::LocalCompute, 1)))?;
+            true
+        } else {
+            ui.yes_no(&format!(
                 "Tester {model} maintenant ? {}",
                 cost_sentence(support.probe_cost, 1)
-            ))?;
+            ))?
+        };
         if !test {
             return Ok((model, Vec::new()));
         }
@@ -855,7 +1153,7 @@ fn choose_and_test_model(
         }
         let choices =
             ["Choisir un autre modèle".to_owned(), "Garder ce modèle quand même".to_owned()];
-        if prompt_function_key_choice("Le test n'a pas réussi", &choices)? == 1 {
+        if ui.choice("Le test n'a pas réussi", &choices)? == 1 {
             return Ok((model, vec![report]));
         }
     }
@@ -876,14 +1174,25 @@ fn free_profile_id(registry: &ProviderRegistry, kind: ProviderKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
 
     /// Ce que le setup décide pour un serveur Ollama à `address`, sur `registry`.
     fn ollama_intent(registry: &ProviderRegistry, address: &str, model: &str) -> SetupIntent {
+        ollama_intent_over(registry, address, model, false)
+    }
+
+    /// Comme [`ollama_intent`], HTTP clair autorisé ou non pour `address`.
+    fn ollama_intent_over(
+        registry: &ProviderRegistry,
+        address: &str,
+        model: &str,
+        allow_insecure_http: bool,
+    ) -> SetupIntent {
         let request = ConnectionRequest {
             id: "ollama".to_owned(),
             kind: ProviderKind::Ollama,
             base_url: Some(address.to_owned()),
-            transport: TransportOptions::default(),
+            transport: TransportOptions { allow_insecure_http, ..TransportOptions::default() },
         };
         let plan = plan_connection(registry, &request);
         let mut planned = registry.clone();
@@ -1009,6 +1318,621 @@ mod tests {
             Some("mistral:7b")
         );
         assert_eq!(on_disk.get(&saved.id).map(|profile| profile.model.as_str()), Some("qwen3:8b"));
+        Ok(())
+    }
+
+    use crate::cli::prompter::Script;
+
+    fn address_question() -> Question<'static> {
+        Question::required("Adresse du serveur")
+    }
+
+    #[test]
+    fn a_malformed_address_is_explained_and_asked_again() -> Result<()> {
+        let mut script =
+            Script::new("pas une adresse\nhttp://\nftp://host/v1\nhttps://api.example.org/v1/\n");
+        let (address, allow_http) = ask_address(
+            &mut script,
+            address_question(),
+            "compatible",
+            ProviderKind::OpenAiCompatible,
+            None,
+        )?;
+        assert_eq!(address, "https://api.example.org/v1");
+        assert!(!allow_http);
+        let shown = script.shown();
+        assert_eq!(shown.matches("corrige ou Ctrl+C pour arrêter").count(), 3, "{shown}");
+        assert!(!shown.contains("--allow-insecure-http"), "{shown}");
+        assert!(shown.contains("doit commencer par https://"), "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn plain_http_to_a_public_server_is_refused_with_the_forcing_command() -> Result<()> {
+        let mut script = Script::new("http://example.com/v1\nhttps://example.com/v1\n");
+        let (address, allow_http) = ask_address(
+            &mut script,
+            address_question(),
+            "compatible",
+            ProviderKind::OpenAiCompatible,
+            None,
+        )?;
+        assert_eq!((address.as_str(), allow_http), ("https://example.com/v1", false));
+        let shown = script.shown();
+        assert!(shown.contains("un serveur public doit utiliser https"), "{shown}");
+        assert!(
+            shown.contains(
+                "`nemo config providers connections add compatible --kind openai-compatible --base-url http://example.com/v1 --allow-insecure-http`"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("Autoriser HTTP"), "aucune question : c'est un refus");
+        Ok(())
+    }
+
+    #[test]
+    fn plain_http_on_the_local_network_is_confirmed() -> Result<()> {
+        let mut script = Script::new("http://192.168.1.5:8080/v1\noui\n");
+        let (address, allow_http) = ask_address(
+            &mut script,
+            address_question(),
+            "compatible",
+            ProviderKind::OpenAiCompatible,
+            None,
+        )?;
+        assert_eq!((address.as_str(), allow_http), ("http://192.168.1.5:8080/v1", true));
+        assert!(script.shown().contains("circuleront en clair sur ton réseau"));
+        Ok(())
+    }
+
+    #[test]
+    fn declining_plain_http_on_the_local_network_asks_for_another_address() -> Result<()> {
+        let mut script = Script::new("http://nas.local:8080\nnon\nhttps://nas.example.org\n");
+        let (address, allow_http) = ask_address(
+            &mut script,
+            address_question(),
+            "compatible",
+            ProviderKind::OpenAiCompatible,
+            None,
+        )?;
+        assert_eq!((address.as_str(), allow_http), ("https://nas.example.org", false));
+        assert_eq!(script.shown().matches("Autoriser HTTP").count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_address_already_trusted_over_http_is_not_asked_again() -> Result<()> {
+        let mut script = Script::new("http://192.168.1.5:8080/v1\n");
+        let (address, allow_http) = ask_address(
+            &mut script,
+            address_question(),
+            "compatible",
+            ProviderKind::OpenAiCompatible,
+            Some("http://192.168.1.5:8080/v1"),
+        )?;
+        assert_eq!((address.as_str(), allow_http), ("http://192.168.1.5:8080/v1", true));
+        assert!(!script.shown().contains("Autoriser HTTP"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_public_address_already_trusted_over_http_is_kept() -> Result<()> {
+        let mut script = Script::new("http://example.com/v1\n");
+        let (address, allow_http) = ask_address(
+            &mut script,
+            address_question(),
+            "compatible",
+            ProviderKind::OpenAiCompatible,
+            Some("http://example.com/v1/"),
+        )?;
+        assert_eq!((address.as_str(), allow_http), ("http://example.com/v1", true));
+        let shown = script.shown();
+        assert!(!shown.contains("un serveur public doit utiliser https"), "{shown}");
+        assert!(!shown.contains("Autoriser HTTP"), "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_local_server_default_is_accepted_without_a_question() -> Result<()> {
+        let mut script = Script::new("\n");
+        let question =
+            Question::with_default("Adresse du serveur", ProviderKind::Ollama.default_base_url());
+        let (address, allow_http) =
+            ask_address(&mut script, question, "ollama", ProviderKind::Ollama, None)?;
+        assert_eq!(address, ProviderKind::Ollama.default_base_url().trim_end_matches('/'));
+        assert!(!allow_http);
+        Ok(())
+    }
+
+    #[test]
+    fn a_model_name_is_checked_before_anything_is_tested_or_saved() -> Result<()> {
+        let mut script = Script::new("gpt\u{7}x\n\ngpt-5.1\n");
+        assert_eq!(ask_model(&mut script, ProviderKind::OpenAi)?, "gpt-5.1");
+        let shown = script.shown();
+        assert!(shown.contains("caractères interdits ; corrige ou Ctrl+C pour arrêter"), "{shown}");
+        assert!(shown.contains("Cette valeur est obligatoire."), "{shown}");
+
+        let mut script = Script::new("models/gemini\ngemini-2.5-pro\n");
+        assert_eq!(ask_model(&mut script, ProviderKind::Gemini)?, "gemini-2.5-pro");
+        assert!(script.shown().contains("caractères interdits"));
+        Ok(())
+    }
+
+    fn inspection(
+        source: CredentialSource,
+        keyring: CredentialKeyringStatus,
+        variable: Option<&str>,
+    ) -> nemo_ai::ProviderCredentialInspection {
+        nemo_ai::ProviderCredentialInspection {
+            connection: Some("google".to_owned()),
+            source,
+            keyring,
+            environment_variable: variable.map(str::to_owned),
+            keyring_error: None,
+            keyring_failure: None,
+            bound_url: None,
+        }
+    }
+
+    fn labels(choices: &[(String, KeyChoice)]) -> Vec<&str> {
+        choices.iter().map(|(label, _)| label.as_str()).collect()
+    }
+
+    #[test]
+    fn a_key_from_the_environment_is_named_after_its_variable() {
+        let env = inspection(
+            CredentialSource::Environment,
+            CredentialKeyringStatus::Missing,
+            Some("GEMINI_API_KEY"),
+        );
+        let choices = credential_choices(&env, Some("GEMINI_API_KEY"), false, |_| true);
+        assert_eq!(
+            labels(&choices),
+            [
+                "Garder la clé de la variable GEMINI_API_KEY",
+                "Saisir la clé (gardée dans le trousseau)"
+            ]
+        );
+        assert_eq!(choices[0].1, KeyChoice::Variable("GEMINI_API_KEY".to_owned()));
+        assert!(choices.iter().all(|(_, choice)| *choice != KeyChoice::Stored));
+    }
+
+    #[test]
+    fn a_key_in_the_keyring_is_named_as_such() {
+        let stored =
+            inspection(CredentialSource::SystemKeyring, CredentialKeyringStatus::Present, None);
+        let choices = credential_choices(&stored, Some("GEMINI_API_KEY"), false, |_| false);
+        assert_eq!(
+            labels(&choices),
+            [
+                "Garder la clé déjà enregistrée (trousseau)",
+                "Saisir la clé (gardée dans le trousseau)"
+            ]
+        );
+        assert_eq!(choices[0].1, KeyChoice::Stored);
+    }
+
+    #[test]
+    fn a_variable_that_holds_a_value_is_offered_next_to_the_stored_key() {
+        let stored =
+            inspection(CredentialSource::SystemKeyring, CredentialKeyringStatus::Present, None);
+        let choices = credential_choices(&stored, Some("GEMINI_API_KEY"), false, |_| true);
+        assert_eq!(
+            labels(&choices),
+            [
+                "Garder la clé déjà enregistrée (trousseau)",
+                "Utiliser la variable GEMINI_API_KEY",
+                "Saisir la clé (gardée dans le trousseau)"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unreachable_keyring_does_not_offer_to_type_the_key() {
+        let none = inspection(CredentialSource::None, CredentialKeyringStatus::Unavailable, None);
+        assert!(credential_choices(&none, Some("GEMINI_API_KEY"), true, |_| false).is_empty());
+        let choices = credential_choices(&none, Some("GEMINI_API_KEY"), true, |_| true);
+        assert_eq!(labels(&choices), ["Utiliser la variable GEMINI_API_KEY"]);
+    }
+
+    #[test]
+    fn choosing_the_variable_of_an_environment_key_never_keeps_a_stored_key() -> Result<()> {
+        let env = inspection(
+            CredentialSource::Environment,
+            CredentialKeyringStatus::Missing,
+            Some("GEMINI_API_KEY"),
+        );
+        let mut connection = ProviderConnection::new("google".to_owned(), ProviderKind::Gemini);
+        connection.credential_env = Some("GEMINI_API_KEY".to_owned());
+        let mut request = ConnectionRequest {
+            id: "google".to_owned(),
+            kind: ProviderKind::Gemini,
+            base_url: None,
+            transport: TransportOptions::default(),
+        };
+        let support = DiscoverySupport::for_kind(ProviderKind::Gemini);
+        let mut script = Script::new("1\n");
+        let typed = choose_credential(&mut script, &mut request, &connection, &env, &support)?;
+        assert_eq!(typed, None);
+        assert_eq!(request.transport.api_key_env.as_deref(), Some("GEMINI_API_KEY"));
+        assert!(script.shown().contains("Garder la clé de la variable"), "{}", script.shown());
+        assert!(!script.shown().contains("déjà enregistrée"));
+        Ok(())
+    }
+
+    fn gemini_request() -> ConnectionRequest {
+        ConnectionRequest {
+            id: "google".to_owned(),
+            kind: ProviderKind::Gemini,
+            base_url: None,
+            transport: TransportOptions::default(),
+        }
+    }
+
+    #[test]
+    fn two_different_keys_offer_to_retype_or_to_use_a_variable() -> Result<()> {
+        // Resaisie : la seconde paire est confirmée.
+        let mut request = gemini_request();
+        let mut script = Script::new("a\nb\n1\nsecret\nsecret\n");
+        let typed = enter_key(&mut script, &mut request, Some("GEMINI_API_KEY"))?;
+        assert_eq!(typed.as_deref(), Some("secret"));
+        assert!(script.shown().contains("ne sont pas identiques"), "{}", script.shown());
+
+        // Variable : un nom invalide est redemandé, puis aucune clé n'est à ranger.
+        let mut request = gemini_request();
+        let mut script = Script::new("a\nb\n2\nma cle\nMA_CLE\n");
+        let typed = enter_key(&mut script, &mut request, None)?;
+        assert_eq!(typed, None);
+        assert_eq!(request.transport.api_key_env.as_deref(), Some("MA_CLE"));
+        let shown = script.shown();
+        assert!(shown.contains("MA_CLE"), "{shown}");
+        assert!(shown.contains("en majuscules, chiffres et _"), "{shown}");
+        assert!(shown.contains("corrige ou Ctrl+C pour arrêter"), "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_keyring_that_refuses_the_key_moves_it_to_a_variable_after_one_more_write() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = store_in(directory.path());
+        let mut registry = load_provider_registry(&store)?;
+        let intent = ollama_intent(&registry, "http://127.0.0.1:11434", "qwen3:8b");
+        save_ai_setup(&store, &mut registry, &intent)?;
+        let connection = registry.connection("ollama").cloned().context("connexion enregistrée")?;
+
+        let secrets = test_secret_store(directory.path());
+        secrets.fail_on_with("connection:ollama", nemo_ai::SecretStoreFailure::Other);
+        let refusal = store
+            .store_connection_credential("ollama", "secret")
+            .err()
+            .context("le trousseau en panne aurait dû refuser")?;
+        assert!(refusal.credential_store_failure().is_some());
+
+        let mut notes = Vec::new();
+        let mut script = Script::new("ollama\nOLLAMA_API_KEY\n");
+        let (updated, in_keyring) = store_entered_key(
+            &mut script,
+            &store,
+            &mut registry,
+            &connection,
+            "secret",
+            &intent.profile.id,
+            &mut notes,
+        )?;
+        assert!(!in_keyring);
+        assert_eq!(updated.credential_env.as_deref(), Some("OLLAMA_API_KEY"));
+        let shown = script.shown();
+        assert!(shown.contains("Le trousseau du système refuse la clé"), "{shown}");
+        let on_disk = load_provider_registry(&store)?;
+        assert_eq!(
+            on_disk.connection("ollama").and_then(|saved| saved.credential_env.as_deref()),
+            Some("OLLAMA_API_KEY")
+        );
+        assert!(on_disk.get(&intent.profile.id).is_some(), "le profil reste enregistré");
+        assert_eq!(secrets.secret("connection:ollama"), None, "aucune clé n'est rangée");
+        // Les commandes affichées redéclarent la variable, sans `set-credential`.
+        let commands = replay_commands(&ReplayPlan {
+            connection: &updated,
+            key_in_keyring: in_keyring,
+            profile: &intent.profile,
+            make_default: true,
+            chosen_limits: &[],
+            refreshed: false,
+            tested: false,
+            listed: false,
+        });
+        assert_eq!(commands.len(), 2, "{commands:?}");
+        assert!(commands[0].contains("connections add"), "{commands:?}");
+        assert!(commands[0].contains("--api-key-env OLLAMA_API_KEY"), "{commands:?}");
+        assert!(commands.iter().all(|command| !command.contains("set-credential")), "{commands:?}");
+        assert_eq!(notes, [environment_variable_note("OLLAMA_API_KEY")]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_abandoned_variable_question_says_what_is_already_saved() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = store_in(directory.path());
+        let mut registry = load_provider_registry(&store)?;
+        let intent = ollama_intent(&registry, "http://127.0.0.1:11434", "qwen3:8b");
+        save_ai_setup(&store, &mut registry, &intent)?;
+        let connection = registry.connection("ollama").cloned().context("connexion enregistrée")?;
+        let secrets = test_secret_store(directory.path());
+        secrets.fail_on_with("connection:ollama", nemo_ai::SecretStoreFailure::Other);
+        // L'entrée se ferme avant que le nom de la variable soit donné.
+        let mut script = Script::new("");
+        let error = store_entered_key(
+            &mut script,
+            &store,
+            &mut registry,
+            &connection,
+            "secret",
+            &intent.profile.id,
+            &mut Vec::new(),
+        )
+        .err()
+        .context("la question abandonnée aurait dû échouer")?;
+        let message = format!("{error:#}");
+        assert!(message.contains("sont enregistrés, sans clé"), "{message}");
+        assert!(message.contains("set-credential"), "{message}");
+        Ok(())
+    }
+
+    /// Tout ce que le setup a décidé, pour construire les commandes à rejouer.
+    fn full_plan<'a>(
+        connection: &'a ProviderConnection,
+        profile: &'a ProviderProfile,
+    ) -> ReplayPlan<'a> {
+        ReplayPlan {
+            connection,
+            key_in_keyring: true,
+            profile,
+            make_default: true,
+            chosen_limits: &[ModelLimit::ContextTokens, ModelLimit::OutputTokens],
+            refreshed: true,
+            tested: true,
+            listed: true,
+        }
+    }
+
+    fn position(commands: &[String], needle: &str) -> Result<usize> {
+        commands
+            .iter()
+            .position(|command| command.contains(needle))
+            .with_context(|| format!("`{needle}` absente de {commands:?}"))
+    }
+
+    #[test]
+    fn the_printed_commands_come_in_replay_order() -> Result<()> {
+        let intent = ollama_intent(&ProviderRegistry::default(), "http://127.0.0.1:11434", "m");
+        let commands = replay_commands(&full_plan(&intent.plan.connection, &intent.profile));
+        let order = [
+            "connections add",
+            "connections set-credential",
+            "providers add",
+            "set-model-limits",
+            "providers refresh",
+            "providers test",
+            "providers models",
+        ];
+        let at: Vec<usize> =
+            order.iter().map(|needle| position(&commands, needle)).collect::<Result<_>>()?;
+        assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{commands:?}");
+        assert_eq!(commands.len(), order.len(), "{commands:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_test_that_did_not_run_and_limits_not_chosen_are_not_printed() -> Result<()> {
+        let intent = ollama_intent(&ProviderRegistry::default(), "http://127.0.0.1:11434", "m");
+        let plan = ReplayPlan {
+            key_in_keyring: false,
+            chosen_limits: &[],
+            refreshed: false,
+            tested: false,
+            listed: false,
+            ..full_plan(&intent.plan.connection, &intent.profile)
+        };
+        let commands = replay_commands(&plan);
+        assert_eq!(commands.len(), 2, "{commands:?}");
+        assert!(commands[0].contains("connections add") && commands[1].contains("providers add"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_limits_chosen_here_are_set_and_every_command_parses() -> Result<()> {
+        let mut intent = ollama_intent(&ProviderRegistry::default(), "http://127.0.0.1:11434", "m");
+        intent.profile.max_context_tokens = Some(65_536);
+        intent.profile.max_supported_output_tokens = Some(4_096);
+        intent.profile.large_context_confirmed = Some(65_536);
+        let plan = ReplayPlan {
+            chosen_limits: &[ModelLimit::ContextTokens, ModelLimit::OutputTokens],
+            ..full_plan(&intent.plan.connection, &intent.profile)
+        };
+        let commands = replay_commands(&plan);
+        // Une grande fenêtre se confirme : `set-context-limit --yes`, puis la sortie.
+        let window = &commands[position(&commands, "set-context-limit")?];
+        assert!(window.contains("--tokens 65536") && window.contains("--yes"), "{window}");
+        let output = &commands[position(&commands, "set-model-limits")?];
+        assert!(output.contains("--max-output-capacity-tokens 4096"), "{output}");
+        assert!(!output.contains("--max-context-tokens"), "{output}");
+        for command in &commands {
+            let words = command.split_whitespace().skip(1);
+            Cli::try_parse_from(std::iter::once("nemo").chain(words))
+                .with_context(|| format!("`{command}` ne se rejoue pas"))?;
+        }
+        Ok(())
+    }
+
+    /// Rejoue une commande `nemo config providers ...` imprimée, dans `config`.
+    fn replay(config: &Path, printed: &str) -> Result<()> {
+        let words = printed.strip_prefix("nemo ").context("une commande nemo est attendue")?;
+        let cli = Cli::try_parse_from(std::iter::once("nemo").chain(words.split_whitespace()))
+            .with_context(|| format!("`{printed}` ne se rejoue pas"))?;
+        let Command::Config { command: ConfigCommand::Providers { command } } = cli.command else {
+            anyhow::bail!("`{printed}` n'est pas une commande de fournisseurs");
+        };
+        crate::cli::configuration::paths::with_config_directory(config, || {
+            run_provider_config(command, true, true, cli.yes)
+        })
+    }
+
+    /// Le registre sans l'horodatage de ses écritures, pour le comparer.
+    fn comparable(store: &AiConfigStore) -> Result<serde_json::Value> {
+        let mut registry = serde_json::to_value(load_provider_registry(store)?)?;
+        fn strip(value: &mut serde_json::Value) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    map.retain(|key, _| !key.ends_with("_at"));
+                    map.values_mut().for_each(strip);
+                }
+                serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        strip(&mut registry);
+        Ok(registry)
+    }
+
+    #[test]
+    fn the_printed_commands_rebuild_the_same_registry() -> Result<()> {
+        // (adresse, HTTP clair permis, fenêtre choisie)
+        for (address, allow_http, window) in [
+            ("http://127.0.0.1:11434", false, 8_192),
+            ("http://192.168.1.20:11434", true, 8_192),
+            ("http://127.0.0.1:11434", false, 65_536),
+        ] {
+            let first = tempfile::tempdir()?;
+            let store = store_in(first.path());
+            let mut registry = load_provider_registry(&store)?;
+            let mut intent = ollama_intent_over(&registry, address, "qwen3:8b", allow_http);
+            intent.profile.max_context_tokens = Some(window);
+            intent.profile.max_supported_output_tokens = Some(window);
+            intent.profile.large_context_confirmed = (window > 32_768).then_some(window);
+            let (_, saved) = save_ai_setup(&store, &mut registry, &intent)?;
+            let connection = load_provider_registry(&store)?
+                .connection("ollama")
+                .cloned()
+                .context("connexion enregistrée")?;
+
+            let commands = replay_commands(&ReplayPlan {
+                key_in_keyring: false,
+                refreshed: false,
+                tested: false,
+                listed: false,
+                ..full_plan(&connection, &saved)
+            });
+            let second = tempfile::tempdir()?;
+            for command in &commands {
+                replay(second.path(), command)?;
+            }
+            assert_eq!(
+                comparable(&store_in(second.path()))?,
+                comparable(&store)?,
+                "{address} {window} : {commands:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Une connexion `kind` vers une adresse où rien n'écoute : le test échoue
+    /// aussitôt, sans réseau.
+    fn unreachable_connection(kind: ProviderKind, id: &str) -> ProviderConnection {
+        let request = ConnectionRequest {
+            id: id.to_owned(),
+            kind,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            transport: TransportOptions {
+                allow_insecure_http: true,
+                ..TransportOptions::default()
+            },
+        };
+        plan_connection(&ProviderRegistry::default(), &request).connection
+    }
+
+    #[test]
+    fn a_local_server_test_is_announced_before_it_starts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resolver = store_in(directory.path()).credential_resolver();
+        let connection = unreachable_connection(ProviderKind::Ollama, "ollama");
+        let support = DiscoverySupport::for_kind(ProviderKind::Ollama);
+        // Le modèle se saisit, le test part sans question, échoue, et l'on garde.
+        let mut script = Script::new("qwen3:8b\n2\n");
+        let (model, probes) =
+            choose_and_test_model(&mut script, &resolver, &connection, None, None, &support)?;
+        assert_eq!(model, "qwen3:8b");
+        assert_eq!(probes.len(), 1);
+        let shown = script.shown();
+        assert!(
+            shown.contains("Test de qwen3:8b : ")
+                && shown.contains("le premier appel charge le modèle en mémoire"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Tester qwen3:8b maintenant"), "{shown}");
+        let announced = shown.find("le premier appel charge").unwrap_or(usize::MAX);
+        let failed = shown.find("Le test n'a pas réussi").unwrap_or(0);
+        assert!(announced < failed, "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_test_with_a_cost_still_asks_before_it_starts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resolver = store_in(directory.path()).credential_resolver();
+        let connection = unreachable_connection(ProviderKind::OpenAi, "openai");
+        let support = DiscoverySupport::for_kind(ProviderKind::OpenAi);
+        assert_ne!(support.probe_cost, ProbeCost::LocalCompute);
+        let mut script = Script::new("gpt-5.1\nn\n");
+        let (model, probes) =
+            choose_and_test_model(&mut script, &resolver, &connection, None, None, &support)?;
+        assert_eq!((model.as_str(), probes.len()), ("gpt-5.1", 0));
+        assert!(script.shown().contains("Tester gpt-5.1 maintenant ?"), "{}", script.shown());
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_size_goes_back_to_the_window_menu() -> Result<()> {
+        // Menu : 8 192, 32 768, le maximum 40 000, puis « Saisir une autre taille ».
+        let mut script = Script::new("4\n\n1\n");
+        let window = choose_ollama_window(&mut script, "ollama-qwen", "qwen3:8b", Some(40_000))?;
+        assert_eq!(window, 8_192);
+        let shown = script.shown();
+        assert_eq!(shown.matches("Saisir une autre taille").count(), 2, "{shown}");
+        assert!(shown.contains("Entrée vide : revenir au choix"), "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_size_says_why_and_a_valid_one_is_accepted() -> Result<()> {
+        let mut script = Script::new("4\nabc\n0\n50000\n30000\n");
+        let window = choose_ollama_window(&mut script, "ollama-qwen", "qwen3:8b", Some(40_000))?;
+        assert_eq!(window, 30_000);
+        let shown = script.shown();
+        assert_eq!(
+            shown.matches("un nombre entier de tokens est attendu, de 1 à 40000").count(),
+            2
+        );
+        assert!(shown.contains("ce modèle n'accepte pas plus de 40000 tokens"), "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_unpublished_served_window_may_stay_unknown() -> Result<()> {
+        let mut profile =
+            ProviderProfile::new("llama".to_owned(), ProviderKind::LlamaCpp, "m".to_owned());
+        let mut script = Script::new("\n");
+        let chosen = complete_model_limits(&mut script, &mut profile, None)?;
+        assert!(chosen.is_empty());
+        assert_eq!(profile.max_context_tokens, None);
+        assert_eq!(profile.max_supported_output_tokens, None);
+        assert!(script.shown().contains("Entrée vide : inconnue"), "{}", script.shown());
+
+        let mut script = Script::new("16384\n");
+        let mut profile =
+            ProviderProfile::new("llama".to_owned(), ProviderKind::LlamaCpp, "m".to_owned());
+        complete_model_limits(&mut script, &mut profile, None)?;
+        assert_eq!(profile.max_context_tokens, Some(16_384));
+        assert_eq!(profile.max_supported_output_tokens, Some(16_384));
         Ok(())
     }
 }

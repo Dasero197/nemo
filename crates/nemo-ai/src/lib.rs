@@ -95,15 +95,16 @@ pub use outcome::{
 #[cfg(any(test, feature = "test-support"))]
 pub use providers::MemorySecretStore;
 pub use providers::{
-    ConnectionChange, CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource,
-    EnvironmentCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS, ModelBoundValue, ModelTarget,
-    ProviderConfigError, ProviderConnection, ProviderContextAccounting,
-    ProviderCredentialInspection, ProviderDiscoveredValues, ProviderKind, ProviderModelContract,
-    ProviderOutputEstimation, ProviderPricing, ProviderProfile, ProviderProtocol, ProviderRegistry,
-    ProviderRequestAccounting, ProviderRuntimeConfig, ProviderStructuredOutputMode,
-    ProviderTokenBudgetRatios, ProviderTokenBudgets, ProviderTokenCountingScope,
-    ProviderTokenizerBackend, ProviderTokenizerConfig, ResolvedDefault, ResolvedProvider,
-    RetiredProfile, TargetChangeReport,
+    BaseUrlSecurity, ConnectionChange, CredentialKeyringStatus, CredentialResolver,
+    CredentialSource, DefaultSource, EnvironmentCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS,
+    ModelBoundValue, ModelTarget, ProviderConfigError, ProviderConnection,
+    ProviderContextAccounting, ProviderCredentialInspection, ProviderDiscoveredValues,
+    ProviderKind, ProviderModelContract, ProviderOutputEstimation, ProviderPricing,
+    ProviderProfile, ProviderProtocol, ProviderRegistry, ProviderRequestAccounting,
+    ProviderRuntimeConfig, ProviderStructuredOutputMode, ProviderTokenBudgetRatios,
+    ProviderTokenBudgets, ProviderTokenCountingScope, ProviderTokenizerBackend,
+    ProviderTokenizerConfig, ResolvedDefault, ResolvedProvider, RetiredProfile, TargetChangeReport,
+    base_url_security, is_valid_environment_name, validate_base_url, validate_model_id,
 };
 pub use providers::{KeyringSecretStore, SecretStore, SecretStoreError, SecretStoreFailure};
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};

@@ -24,9 +24,10 @@ pub use model::{
 };
 pub(crate) use profile::valid_environment_name;
 pub use profile::{
-    MAX_PROVIDER_TIMEOUT_SECONDS, ModelBoundValue, ModelTarget, ProviderDiscoveredValues,
-    ProviderKind, ProviderPricing, ProviderProfile, ProviderProtocol, ProviderStructuredOutputMode,
-    TargetChangeReport,
+    BaseUrlSecurity, MAX_PROVIDER_TIMEOUT_SECONDS, ModelBoundValue, ModelTarget,
+    ProviderDiscoveredValues, ProviderKind, ProviderPricing, ProviderProfile, ProviderProtocol,
+    ProviderStructuredOutputMode, TargetChangeReport, base_url_security, is_valid_environment_name,
+    validate_base_url, validate_model_id,
 };
 pub use registry::{
     ConnectionChange, DefaultSource, ProviderRegistry, ResolvedDefault, ResolvedProvider,
@@ -43,6 +44,13 @@ use thiserror::Error;
 pub enum ProviderConfigError {
     #[error("configuration fournisseur invalide : {0}")]
     Invalid(String),
+    /// HTTP en clair vers un serveur qui n'est pas la machine elle-même, sans
+    /// autorisation. Le message ne nomme aucune commande : `nemo-ai` ignore par
+    /// où l'utilisateur est passé, c'est l'interface qui dit quoi faire.
+    #[error(
+        "configuration fournisseur invalide : un serveur distant doit utiliser HTTPS ; HTTP ne chiffre ni la clé ni les textes envoyés et n'est accepté sans autorisation explicite que vers cette machine"
+    )]
+    InsecureHttp,
     #[error("fournisseur `{0}` introuvable")]
     NotFound(String),
     /// Une autre commande tient le verrou du registre au-delà de l'attente permise.

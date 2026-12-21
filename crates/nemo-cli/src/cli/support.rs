@@ -10,9 +10,10 @@ pub(crate) use ai_route::*;
 pub(crate) use emit::*;
 pub(crate) use progress::*;
 
-/// Vrai quand la sortie d'erreur est un terminal.
+/// Vrai quand la sortie d'erreur est un terminal capable de réécrire une ligne (donc pas
+/// `TERM=dumb`) : la progression se met alors à jour sur place.
 pub(crate) fn stderr_is_tty() -> bool {
-    io::stderr().is_terminal()
+    super::output::stderr_cursor_control()
 }
 
 /// Vrai quand l'entrée et la sortie standard sont toutes deux des terminaux.
