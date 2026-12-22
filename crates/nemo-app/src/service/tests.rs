@@ -825,6 +825,23 @@ fn question_review_iteration_approves_latest_version_and_rejects_atomically()
         app.start_question_review_iteration(Some(&course.id.short_ref())).is_err(),
         "une seule itération ouverte est autorisée dans le vault"
     );
+    // La référence affichée dans le titre est celle que `nemo iter choose` accepte.
+    let shown = iteration
+        .items
+        .iter()
+        .find(|item| item.item_ref == latest_version.id.to_string())
+        .ok_or("élément de la dernière version")?;
+    assert!(shown.title.contains(&latest_version.id.short_ref()), "{}", shown.title);
+    assert!(!shown.title.contains(&approved_question.id.short_ref()), "{}", shown.title);
+    let unknown = app
+        .choose_review_iteration_item("0000000000000000", "approve", None)
+        .err()
+        .ok_or("référence inconnue acceptée")?
+        .to_string();
+    assert!(
+        unknown.contains("références valides") && unknown.contains(&latest_version.id.short_ref()),
+        "{unknown}"
+    );
 
     let _staged_approval =
         app.choose_review_iteration_item(&latest_version.id.to_string(), "approve", None)?;

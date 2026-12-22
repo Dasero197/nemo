@@ -158,14 +158,14 @@ pub use context_targets::{ContextNotice, ContextTarget};
 #[cfg(test)]
 use digest_types::TranscriptContextChunk;
 use digest_types::{
-    ApprovedTranscriptContext, DEFAULT_DIGEST_REVIEW_REJECTION_REASON, DigestResumeContext,
-    DigestRunLocation, LoadedDigestReviewSnapshot, MAX_ADOPTED_NOTES_BYTES,
-    MAX_DIGEST_LEXICON_TERMS, MAX_DIGEST_RESUME_JOB_SCAN, MAX_DIGEST_REVIEW_ARTIFACT_BYTES,
-    MAX_DIGEST_REVIEW_CONTENT_CHARS, MAX_DIGEST_REVIEW_REASON_CHARS, MAX_DIGEST_REVIEW_SCAN_BYTES,
-    MAX_DIGEST_REVIEW_SNAPSHOTS, MAX_DIGEST_RUN_DIRECTORIES, MAX_DIGEST_TEXT_SOURCE_BYTES,
+    ApprovedTranscriptContext, DEFAULT_DIGEST_REVIEW_REJECTION_REASON,
+    DIGEST_REVIEW_FULL_SNAPSHOT_EVERY, DigestResumeContext, DigestRunLocation,
+    LoadedDigestReviewSnapshot, MAX_ADOPTED_NOTES_BYTES, MAX_DIGEST_LEXICON_TERMS,
+    MAX_DIGEST_RESUME_JOB_SCAN, MAX_DIGEST_REVIEW_ARTIFACT_BYTES, MAX_DIGEST_REVIEW_CONTENT_CHARS,
+    MAX_DIGEST_REVIEW_REASON_CHARS, MAX_DIGEST_RUN_DIRECTORIES, MAX_DIGEST_TEXT_SOURCE_BYTES,
     MAX_DIGEST_TRANSCRIPT_BYTES, MAX_PREPARED_PACKET_BYTES, MAX_PREPARED_PACKET_FILES,
-    MAX_PREPARED_PACKET_SCAN_BYTES, PreparedDigestPacketCandidate, StoredDigestReviewItem,
-    StoredDigestReviewSnapshot,
+    MAX_PREPARED_PACKET_SCAN_BYTES, PreparedDigestPacketCandidate, StoredDigestReviewDelta,
+    StoredDigestReviewItem, StoredDigestReviewSnapshot,
 };
 pub use digest_types::{
     DigestContextChunk, DigestEvidenceCountDelta, DigestExistingRun, DigestExportCatalog,

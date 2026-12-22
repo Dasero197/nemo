@@ -15,8 +15,10 @@ pub(super) fn dispatch(
                         app.list_topics_use_case(&ListTopicsInput { course_reference: course })?;
                     emit(cli.json, &result.data)?;
                 }
-                TopicsCommand::Compare { course } => emit(
+                TopicsCommand::Compare { course } => emit_similarities(
                     cli.json,
+                    "Notions proches",
+                    "Aucune paire de notions proches ou identiques.",
                     &app.compare_topic_formulations_use_case(&CompareTopicFormulationsInput {
                         course_reference: course,
                     })?

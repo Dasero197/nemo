@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Marche à suivre quand l'état d'un élément a changé hors de l'itération en cours.
+const DIGEST_ITERATION_WAY_OUT: &str = "reporte-le avec `nemo iter revise` puis `nemo iter choose <élément> defer`, ou abandonne la revue avec `nemo iter cancel`";
+
 impl NemoApp {
     /// Cas d'usage typé de démarrage d'une itération de revue pour les éléments d'un Digest.
     #[tracing::instrument(skip_all, fields(operation = "topics.start_digest_review_iteration"))]
@@ -160,7 +163,7 @@ impl NemoApp {
                     }
                     if state.review_state == "rejected" {
                         return Err(CoreError::Conflict(format!(
-                            "l'élément `{}` a déjà été rejeté hors de cette itération",
+                            "l'élément `{}` a déjà été rejeté hors de cette itération ; {DIGEST_ITERATION_WAY_OUT}",
                             digest_item.id
                         ))
                         .into());
@@ -175,7 +178,7 @@ impl NemoApp {
                     }
                     if state.review_state == "approved" {
                         return Err(CoreError::Conflict(format!(
-                            "l'élément `{}` a déjà été approuvé hors de cette itération",
+                            "l'élément `{}` a déjà été approuvé hors de cette itération ; {DIGEST_ITERATION_WAY_OUT}",
                             digest_item.id
                         ))
                         .into());
@@ -216,14 +219,14 @@ impl NemoApp {
                             continue;
                         }
                         return Err(CoreError::Conflict(format!(
-                            "l'élément `{}` a déjà été corrigé et approuvé avec un autre contenu",
+                            "l'élément `{}` a déjà été corrigé et approuvé avec un autre contenu ; {DIGEST_ITERATION_WAY_OUT}",
                             digest_item.id
                         ))
                         .into());
                     }
                     if state.review_state == "rejected" {
                         return Err(CoreError::Conflict(format!(
-                            "l'élément `{}` a déjà été rejeté ; rouvrez sa revue avant correction",
+                            "l'élément `{}` a déjà été rejeté hors de cette itération et ne peut plus être corrigé ; {DIGEST_ITERATION_WAY_OUT}",
                             digest_item.id
                         ))
                         .into());

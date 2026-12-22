@@ -1630,6 +1630,29 @@
   `nemo init --timezone` parlait de « configuration du vault invalide » sans
   dire que la casse compte. Le message donne la valeur refusée et des exemples
   (`Europe/Paris`, `America/St_Johns`, `UTC`).
+- Dans la revue des questions (`nemo iter start questions`), l'en-tête de chaque
+  élément affichait la référence de la question, alors que `nemo iter choose`
+  attend celle de la version : la référence affichée était refusée. Le titre
+  donne maintenant la référence de la version, et l'erreur « élément de revue
+  introuvable » liste les références valides.
+- `nemo questions compare` et `nemo topics compare` affichaient chaque paire
+  comme une chaîne JSON avec des identifiants complets. Un tableau donne
+  maintenant les références courtes, la similarité, le doublon exact et le
+  début des deux textes ; `--json` garde les objets et ajoute `left_label` et
+  `right_label`.
+- `nemo stats` affichait la version d'une question comme `v01a2ef6113718876`,
+  qui ressemble à un numéro de version. L'identifiant est maintenant précédé du
+  mot « version ».
+- L'historique de revue d'un digest écrivait un instantané complet à chaque
+  action et refusait toute lecture ou modification au-delà de 1 000 révisions
+  ou de 64 Mio, en demandant d'« archiver » sans commande pour le faire. Chaque
+  action n'écrit plus que les éléments modifiés, avec un instantané complet
+  toutes les 50 actions ; la lecture ne dépend plus de la taille de l'historique
+  et les revues déjà enregistrées restent lisibles.
+- Confirmer une itération de revue d'un digest dont un élément avait été
+  approuvé, rejeté ou corrigé entre-temps par `nemo review` échouait sans dire
+  comment sortir de l'impasse. Le message cite maintenant `nemo iter revise`,
+  `nemo iter choose <élément> defer` et `nemo iter cancel`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

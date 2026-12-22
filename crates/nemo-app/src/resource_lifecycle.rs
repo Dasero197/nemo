@@ -7,6 +7,10 @@ use serde::Serialize;
 pub struct ResourceSimilarity {
     pub left_id: String,
     pub right_id: String,
+    /// Début lisible du texte de gauche (énoncé ou nom), pour reconnaître la ressource.
+    pub left_label: String,
+    /// Début lisible du texte de droite.
+    pub right_label: String,
     pub exact_duplicate: bool,
     pub similarity_percent: u8,
 }
@@ -26,9 +30,22 @@ pub fn compare_resource_text(
     ResourceSimilarity {
         left_id: left_id.to_owned(),
         right_id: right_id.to_owned(),
+        left_label: label_of(left),
+        right_label: label_of(right),
         exact_duplicate,
         similarity_percent,
     }
+}
+
+/// Extrait d'au plus 80 caractères, sur une seule ligne, avec « … » s'il est coupé.
+fn label_of(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= 80 {
+        return flat;
+    }
+    let mut cut = flat.chars().take(79).collect::<String>();
+    cut.push('…');
+    cut
 }
 
 fn normalize(text: &str) -> String {
@@ -71,6 +88,16 @@ mod tests {
         assert!(result.exact_duplicate);
         assert_eq!(result.left_id, "q1");
         assert_eq!(result.right_id, "q2");
+    }
+
+    #[test]
+    fn labels_are_short_single_line_excerpts() {
+        let long = format!("Premier\n  mot {}", "x".repeat(200));
+        let result = compare_resource_text("a", &long, "b", "Court");
+        assert_eq!(result.right_label, "Court");
+        assert!(result.left_label.starts_with("Premier mot x"));
+        assert_eq!(result.left_label.chars().count(), 80);
+        assert!(result.left_label.ends_with('…'));
     }
 
     #[test]

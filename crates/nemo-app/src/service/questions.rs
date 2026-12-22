@@ -371,7 +371,7 @@ impl NemoApp {
                 format!(
                     "{} · {} · v{}",
                     question.question_type,
-                    question.id.short_ref(),
+                    version.id.short_ref(),
                     version.version_no,
                 ),
                 summary,

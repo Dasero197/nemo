@@ -382,7 +382,7 @@ pub(crate) fn emit_quiz_statistics(
                 .map_or_else(|| "—".to_owned(), |value| format_percent(f64::from(value) / 100.0));
             table.add_row([
                 format!(
-                    "{} · v{}",
+                    "{} · version {}",
                     question.question_id.short_ref(),
                     question.version_id.short_ref()
                 ),

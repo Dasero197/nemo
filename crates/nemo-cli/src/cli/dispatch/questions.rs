@@ -102,8 +102,10 @@ pub(super) fn dispatch(
                     };
                     emit_questions_generated_outcome(cli.json, &outcome)?;
                 }
-                QuestionsCommand::Compare { course, limit } => emit(
+                QuestionsCommand::Compare { course, limit } => emit_similarities(
                     cli.json,
+                    "Questions proches",
+                    "Aucune paire de questions proches ou identiques.",
                     &app.compare_question_formulations_use_case(
                         &CompareQuestionFormulationsInput { course_reference: course, limit },
                     )?

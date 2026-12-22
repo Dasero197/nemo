@@ -396,6 +396,11 @@ fn digest_review_is_versioned_and_adopts_only_approved_items()
         "../../../../../schemas/digest-review-snapshot.schema.json"
     ))?;
     assert_eq!(review_schema["properties"]["artifact_kind"]["const"], "digest_review_snapshot");
+    let delta_schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../schemas/digest-review-delta.schema.json"
+    ))?;
+    assert_eq!(delta_schema["properties"]["artifact_kind"]["const"], "digest_review_delta");
+    assert_eq!(delta_schema["$defs"], review_schema["$defs"]);
     let schema_actions: Vec<&str> =
         review_schema["$defs"]["reviewItem"]["properties"]["last_action"]["enum"]
             .as_array()
@@ -582,7 +587,7 @@ fn digest_review_is_versioned_and_adopts_only_approved_items()
     let latest_snapshot_bytes = std::fs::read(&latest_snapshot_path)?;
     let latest_snapshot_text = String::from_utf8(latest_snapshot_bytes.clone())?;
     let mut tampered_snapshot: serde_json::Value = serde_json::from_str(&latest_snapshot_text)?;
-    tampered_snapshot["items"].as_array_mut().ok_or("items doit être un tableau")?.push(
+    tampered_snapshot["changes"].as_array_mut().ok_or("changes doit être un tableau")?.push(
         serde_json::json!({
             "item_id": "unknown-item-not-in-digest",
             "review_state": "needs_review",
@@ -1320,5 +1325,234 @@ fn a_review_revision_published_by_another_command_is_a_clear_conflict()
     assert!(message.contains("`nemo review <run>`") && message.contains("recommence"), "{message}");
     assert!(!message.contains("persistance") && !message.contains("immuable"), "{message}");
     assert_eq!(std::fs::read(directory.path().join("vault").join(relative))?, b"{}");
+    Ok(())
+}
+
+/// Historique de revue : un enregistrement léger par action, un instantané complet toutes
+/// les 50 actions, lecture sans limite de taille et anciens instantanés toujours lisibles.
+#[test]
+fn digest_review_history_stays_small_and_readable_after_many_actions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Historique", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("support.txt");
+    let excerpt = "La régression linéaire estime une relation entre variables.";
+    std::fs::write(&source_path, excerpt)?;
+    let material = app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let evidence = serde_json::json!([{
+        "resource_id": material.material.id.to_string(),
+        "session_id": session.id.to_string(),
+        "quote_or_excerpt": excerpt
+    }]);
+    let items = (0..20)
+        .map(|index| {
+            serde_json::json!({
+                "id": format!("item-{index:02}"),
+                "kind": "definition",
+                "content": format!("Contenu {index}."),
+                "review_state": "needs_review",
+                "topic_ids": [],
+                "evidence": evidence.clone()
+            })
+        })
+        .collect::<Vec<_>>();
+    let output = serde_json::json!({"schema_version": 1, "items": items}).to_string();
+    let provider = StaticDigestProvider { output };
+    let mut profile = ProviderProfile::new(
+        "review-compatible".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "review-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+    let run = app.run_digest(
+        &session.id.short_ref(),
+        Some(&packet.packet_id),
+        digest_route(&profile, &provider),
+    )?;
+    for round in 0..120 {
+        app.edit_digest_item_fields(
+            &run.run_reference,
+            &format!("item-{:02}", round % 20),
+            Some(&format!("Version corrigée {round}.")),
+            None,
+            None,
+        )?;
+    }
+    let review_directory = app.vault().resolve_relative(
+        std::path::PathBuf::from(".nemo/digests/runs")
+            .join(&run.session_id)
+            .join(format!("run-{}", run.run_id))
+            .join("reviews"),
+    )?;
+    let mut full = 0;
+    let mut delta = 0;
+    for revision in 1..=120_u64 {
+        let path = review_directory.join(format!("revision-{revision:06}.json"));
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        match value["artifact_kind"].as_str() {
+            Some("digest_review_snapshot") => {
+                assert_eq!((revision - 1) % 50, 0, "instantané inattendu en {revision}");
+                full += 1;
+            }
+            Some("digest_review_delta") => {
+                assert_eq!(value["changes"].as_array().map(Vec::len), Some(1));
+                delta += 1;
+            }
+            other => panic!("type inattendu : {other:?}"),
+        }
+    }
+    assert_eq!((full, delta), (3, 117));
+    let loaded = app.load_digest_review(&run.run_reference)?;
+    assert_eq!(loaded.review_revision, 120);
+    let last = app.edit_digest_item_fields(
+        &run.run_reference,
+        "item-05",
+        Some("Dernière correction."),
+        None,
+        None,
+    )?;
+    assert_eq!(last.review_revision, 121);
+    let reloaded = app.load_digest_review(&run.run_reference)?;
+    let edited = reloaded
+        .items
+        .iter()
+        .filter(|item| {
+            item.item.content.starts_with("Version corrigée 1")
+                || item.item.content == "Dernière correction."
+        })
+        .count();
+    assert!(
+        edited >= 1,
+        "contenus relus : {:?}",
+        reloaded.items.iter().map(|i| &i.item.content).collect::<Vec<_>>()
+    );
+    let five = reloaded.items.iter().find(|item| item.item.id == "item-05").ok_or("item-05")?;
+    assert_eq!(five.item.content, "Dernière correction.");
+    let nineteen = reloaded.items.iter().find(|item| item.item.id == "item-19").ok_or("item-19")?;
+    assert_eq!(nineteen.item.content, "Version corrigée 119.");
+
+    // Un run écrit avant les deltas (tous les enregistrements sont des instantanés
+    // complets, chaînés par empreinte) reste lisible et modifiable.
+    let mut items: std::collections::BTreeMap<String, serde_json::Value> = Default::default();
+    let mut previous: Option<String> = None;
+    for revision in 1..=121_u64 {
+        let path = review_directory.join(format!("revision-{revision:06}.json"));
+        let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let records = value
+            .get("items")
+            .or_else(|| value.get("changes"))
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .ok_or("enregistrement sans éléments")?;
+        for record in records {
+            items.insert(record["item_id"].as_str().ok_or("item_id")?.to_owned(), record);
+        }
+        value["artifact_kind"] = "digest_review_snapshot".into();
+        value["previous_sha256"] = previous.clone().map_or(serde_json::Value::Null, Into::into);
+        value.as_object_mut().ok_or("objet")?.remove("changes");
+        value["items"] = items.values().cloned().collect::<Vec<_>>().into();
+        std::fs::write(&path, serde_json::to_vec_pretty(&value)?)?;
+        previous = Some(Vault::fingerprint_file(&path)?.sha256);
+    }
+    let legacy = app.load_digest_review(&run.run_reference)?;
+    assert_eq!(legacy.review_revision, 121);
+    let next = app.edit_digest_item_fields(
+        &run.run_reference,
+        "item-07",
+        Some("Après l'ancien format."),
+        None,
+        None,
+    )?;
+    assert_eq!(next.review_revision, 122);
+    let after = app.load_digest_review(&run.run_reference)?;
+    assert!(after.items.iter().any(|item| item.item.content == "Après l'ancien format."));
+    Ok(())
+}
+
+#[test]
+fn a_digest_item_decided_elsewhere_names_the_way_out_of_the_iteration()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Conflit de revue", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let excerpt = "La validation croisée évalue la généralisation sur des données inédites.";
+    let source_path = directory.path().join("conflit.txt");
+    std::fs::write(&source_path, excerpt)?;
+    let material = app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let evidence = serde_json::json!([{
+        "resource_id": material.material.id.to_string(),
+        "session_id": session.id.to_string(),
+        "quote_or_excerpt": excerpt
+    }]);
+    let provider = StaticDigestProvider {
+        output: serde_json::json!({
+            "schema_version": 1,
+            "items": [{
+                "id": "conflit",
+                "kind": "summary",
+                "content": "Résumé.",
+                "review_state": "needs_review",
+                "topic_ids": [],
+                "evidence": evidence,
+                "latex": null,
+                "explanation": null
+            }]
+        })
+        .to_string(),
+    };
+    let mut profile = ProviderProfile::new(
+        "conflit-compatible".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "conflit-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+    let run = app.run_digest(
+        &session.id.short_ref(),
+        Some(&packet.packet_id),
+        digest_route(&profile, &provider),
+    )?;
+    app.start_digest_review_iteration(&run.run_reference)?;
+    app.review_digest_item(
+        &run.run_reference,
+        "conflit",
+        super::DigestReviewDecision::Reject,
+        None,
+    )?;
+    app.choose_all_review_iteration_items("approve")?;
+    let message = app
+        .confirm_review_iteration()
+        .err()
+        .ok_or("la confirmation aurait dû échouer")?
+        .to_string();
+    for expected in
+        ["`nemo iter revise`", "`nemo iter choose <élément> defer`", "`nemo iter cancel`"]
+    {
+        assert!(message.contains(expected), "{expected} absent de : {message}");
+    }
     Ok(())
 }

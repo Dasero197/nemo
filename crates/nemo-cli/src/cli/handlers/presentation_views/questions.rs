@@ -181,3 +181,38 @@ pub(crate) fn emit_accumulated_questions(
     }
     emit_presentation(json, &model)
 }
+
+/// Tableau lisible des paires proches (questions ou notions) : références courtes,
+/// extraits, similarité et doublon exact. Les objets complets restent dans `data`.
+pub(crate) fn emit_similarities(
+    json: bool,
+    title: &str,
+    empty_message: &str,
+    comparisons: &[nemo_app::ResourceSimilarity],
+) -> Result<()> {
+    let mut model = presentation_from_data(title, comparisons)?;
+    if comparisons.is_empty() {
+        model.add_paragraph(empty_message);
+        return emit_presentation(json, &model);
+    }
+    let short = |id: &str| nemo_domain::short_ref_from_str(id).unwrap_or_else(|| id.to_owned());
+    let mut table = PresentationTable::new(["Réf. A", "Réf. B", "Similarité", "Doublon exact"]);
+    for pair in comparisons {
+        table.add_row([
+            short(&pair.left_id),
+            short(&pair.right_id),
+            format!("{} %", pair.similarity_percent),
+            if pair.exact_duplicate { "oui" } else { "non" }.to_owned(),
+        ]);
+    }
+    model.add_table(table);
+    let mut texts = KeyValueGroup::with_title("Textes comparés");
+    for pair in comparisons {
+        texts.add(
+            format!("{} / {}", short(&pair.left_id), short(&pair.right_id)),
+            format!("« {} » et « {} »", pair.left_label, pair.right_label),
+        );
+    }
+    model.add_key_values(texts);
+    emit_presentation(json, &model)
+}

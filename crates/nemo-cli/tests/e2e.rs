@@ -420,6 +420,11 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
         string_args(&["iter", "start", "questions", "--course", course_id]),
     )?;
     assert_eq!(review["state"], "in_progress");
+    // Le titre de l'élément montre la référence de la version, celle que `iter choose` accepte.
+    let item_ref = required_string(&review["items"][0], "item_ref")?;
+    let title = required_string(&review["items"][0], "title")?;
+    let short = format!("{}{}", &item_ref.replace('-', "")[..4], &item_ref.replace('-', "")[20..]);
+    assert!(title.contains(&short), "{short} absent de {title}");
     run_nemo(&vault, &config_home, string_args(&["iter", "all", "approve"]))?;
     run_nemo(&vault, &config_home, string_args(&["iter", "confirm", "--yes"]))?;
     let active_questions = run_nemo(
@@ -1289,6 +1294,33 @@ fn topic_relations_are_readable_and_removable_and_aliases_too() -> Result<()> {
         &config_home,
         string_args(&["topics", "detach", "Groupes", "--session", "S1"]),
     )?;
+    Ok(())
+}
+
+#[test]
+fn compare_commands_print_a_readable_table_and_keep_objects_in_json() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2025-2026"]))?;
+    run_nemo(&vault, &config_home, string_args(&["course", "new", "Algèbre"]))?;
+    run_nemo(&vault, &config_home, string_args(&["topics", "new", "Groupes finis abéliens"]))?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["topics", "new", "Groupes finis abéliens commutatifs"]),
+    )?;
+
+    let table = run_nemo_human(&vault, &config_home, string_args(&["topics", "compare"]))?;
+    for expected in ["Réf. A", "Réf. B", "Similarité", "75 %", "Groupes finis abéliens"] {
+        assert!(table.contains(expected), "{expected} absent de :\n{table}");
+    }
+    assert!(!table.contains("left_id") && !table.contains("{\""), "{table}");
+
+    let json = run_nemo(&vault, &config_home, string_args(&["topics", "compare"]))?;
+    assert_eq!(json[0]["similarity_percent"], 75, "{json}");
+    assert!(json[0]["left_label"].as_str().is_some_and(|label| label.starts_with("Groupes")));
     Ok(())
 }
 

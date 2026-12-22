@@ -2,6 +2,39 @@
 
 use super::*;
 
+/// Retrouve un élément par sa référence complète ou courte ; l'erreur liste les références valides.
+fn find_review_item_index(
+    iteration: &ReviewIteration,
+    reference: &str,
+) -> Result<usize, CoreError> {
+    iteration
+        .items
+        .iter()
+        .position(|item| {
+            item.item_ref == reference
+                || nemo_domain::short_ref_from_str(&item.item_ref).as_deref() == Some(reference)
+        })
+        .ok_or_else(|| {
+            let valid = iteration
+                .items
+                .iter()
+                .take(8)
+                .map(|item| {
+                    nemo_domain::short_ref_from_str(&item.item_ref)
+                        .unwrap_or_else(|| item.item_ref.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = if iteration.items.len() > 8 { ", …" } else { "" };
+            CoreError::NotFound {
+                entity: "élément de revue",
+                reference: format!(
+                    "{reference} (références valides : {valid}{more} ; `nemo iter` affiche la référence de chaque élément)"
+                ),
+            }
+        })
+}
+
 /// Refus de démarrer une revue quand une itération est déjà ouverte : une seule à la fois
 /// dans le vault. Même message quel que soit le type de revue.
 pub(super) fn review_iteration_already_open(current: &ReviewIteration) -> CoreError {
@@ -175,19 +208,8 @@ impl NemoApp {
                 entity: "itération de revue courante",
                 reference: "aucune".to_owned(),
             })?;
-        let item_ref = iteration
-            .items
-            .iter()
-            .find(|item| {
-                item.item_ref == item_reference
-                    || nemo_domain::short_ref_from_str(&item.item_ref).as_deref()
-                        == Some(item_reference)
-            })
-            .map(|item| item.item_ref.clone())
-            .ok_or_else(|| CoreError::NotFound {
-                entity: "élément de revue",
-                reference: item_reference.to_owned(),
-            })?;
+        let item_ref =
+            iteration.items[find_review_item_index(&iteration, item_reference)?].item_ref.clone();
         iteration.choose(&item_ref, option_key, payload)?;
         Ok(self.repository.save_review_iteration(&iteration)?)
     }
@@ -292,20 +314,7 @@ impl NemoApp {
                 reference: "aucune".to_owned(),
             })?;
         let cursor = item_reference
-            .map(|reference| {
-                iteration
-                    .items
-                    .iter()
-                    .position(|item| {
-                        item.item_ref == reference
-                            || nemo_domain::short_ref_from_str(&item.item_ref).as_deref()
-                                == Some(reference)
-                    })
-                    .ok_or_else(|| CoreError::NotFound {
-                        entity: "élément de revue",
-                        reference: reference.to_owned(),
-                    })
-            })
+            .map(|reference| find_review_item_index(&iteration, reference))
             .transpose()?;
         iteration.reopen_for_revision(cursor)?;
         Ok(self.repository.save_review_iteration(&iteration)?)

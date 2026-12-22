@@ -486,6 +486,25 @@ pub(super) struct StoredDigestReviewSnapshot {
     pub(super) items: Vec<StoredDigestReviewItem>,
 }
 
+/// Enregistrement incrémental de la revue : seuls les éléments modifiés par l'action,
+/// à appliquer sur la révision précédente. Un instantané complet revient toutes les
+/// `DIGEST_REVIEW_FULL_SNAPSHOT_EVERY` actions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredDigestReviewDelta {
+    pub(super) schema_version: u32,
+    pub(super) artifact_kind: String,
+    pub(super) run_id: String,
+    pub(super) digest_sha256: String,
+    pub(super) revision: u64,
+    pub(super) previous_sha256: Option<String>,
+    pub(super) created_at: String,
+    pub(super) changes: Vec<StoredDigestReviewItem>,
+}
+
+/// Une action sur 50 écrit un instantané complet ; les autres écrivent un delta.
+pub(super) const DIGEST_REVIEW_FULL_SNAPSHOT_EVERY: u64 = 50;
+
 #[derive(Debug, Clone)]
 pub(super) struct LoadedDigestReviewSnapshot {
     pub(super) snapshot: StoredDigestReviewSnapshot,
@@ -498,10 +517,6 @@ pub(super) const MAX_PREPARED_PACKET_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const MAX_PREPARED_PACKET_FILES: usize = 500;
 
 pub(super) const MAX_PREPARED_PACKET_SCAN_BYTES: u64 = 512 * 1024 * 1024;
-
-pub(super) const MAX_DIGEST_REVIEW_SNAPSHOTS: usize = 1_000;
-
-pub(super) const MAX_DIGEST_REVIEW_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) const MAX_DIGEST_REVIEW_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
 
