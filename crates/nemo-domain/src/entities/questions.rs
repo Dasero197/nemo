@@ -103,6 +103,15 @@ pub struct QuestionEvidence {
     pub source_revision_id: Option<String>,
 }
 
+/// Une page à partir de 1, ou un intervalle audio dont la fin suit le début, jamais les deux.
+fn position_is_valid(page_number: Option<u32>, start_ms: Option<u64>, end_ms: Option<u64>) -> bool {
+    match (page_number, start_ms, end_ms) {
+        (Some(page), None, None) => page > 0,
+        (None, Some(start), Some(end)) => start < end,
+        _ => false,
+    }
+}
+
 impl QuestionEvidence {
     pub fn new(
         material_id: MaterialId,
@@ -114,6 +123,17 @@ impl QuestionEvidence {
         let quote_or_excerpt = quote_or_excerpt
             .map(|value| non_empty_multiline("question.evidence.quote_or_excerpt", value, 2_000))
             .transpose()?;
+        // Une saisie nouvelle ne garde pas une position incohérente (page 0, intervalle
+        // inversé ou vide, page et temps mêlés) sous prétexte qu'un extrait l'accompagne ;
+        // seul l'extrait sans aucune position reste permis ici. Les preuves déjà
+        // enregistrées passent par `check_stored`, qui ne durcit rien.
+        let has_any_position = page_number.is_some() || start_ms.is_some() || end_ms.is_some();
+        if has_any_position && !position_is_valid(page_number, start_ms, end_ms) {
+            return Err(DomainError::invalid_field(
+                "question.evidence.position",
+                "une preuve désigne soit une page (à partir de 1), soit un intervalle audio dont la fin suit le début",
+            ));
+        }
         Self::build(material_id, page_number, start_ms, end_ms, quote_or_excerpt)
     }
 
@@ -124,11 +144,7 @@ impl QuestionEvidence {
         end_ms: Option<u64>,
         quote_or_excerpt: Option<String>,
     ) -> Result<Self, DomainError> {
-        let valid_position = match (page_number, start_ms, end_ms) {
-            (Some(page), None, None) => page > 0,
-            (None, Some(start), Some(end)) => start < end,
-            _ => false,
-        };
+        let valid_position = position_is_valid(page_number, start_ms, end_ms);
         if start_ms.is_some_and(|value| value > i64::MAX as u64)
             || end_ms.is_some_and(|value| value > i64::MAX as u64)
         {
@@ -184,11 +200,7 @@ impl QuestionEvidence {
         let evidence = self;
         let (page_number, start_ms, end_ms) =
             (evidence.page_number, evidence.start_ms, evidence.end_ms);
-        let has_position = match (page_number, start_ms, end_ms) {
-            (Some(page), None, None) => page > 0,
-            (None, Some(start), Some(end)) => start < end,
-            _ => false,
-        };
+        let has_position = position_is_valid(page_number, start_ms, end_ms);
         if !has_position && evidence.quote_or_excerpt.is_none() {
             return Err(DomainError::invalid_field(
                 "question.evidence",
@@ -351,6 +363,56 @@ impl QuestionPayload {
             .collect()
     }
 
+    /// Première règle d'un QCM rédigé ou généré que la question viole, dite avec le nombre
+    /// trouvé pour que l'auteur sache quoi corriger.
+    fn authored_rule_problem(&self) -> Option<String> {
+        if self.answer_status != QuestionAnswerStatus::Available {
+            return Some(
+                "une question rédigée ou générée doit avoir une réponse disponible".to_owned(),
+            );
+        }
+        if self.expected_answer.is_some() {
+            return Some(
+                "une question rédigée ou générée ne porte pas de réponse attendue libre ; la bonne réponse se marque dans les options".to_owned(),
+            );
+        }
+        if self.topic_ids.is_empty() {
+            return Some("au moins une notion est requise (`topic_ids`)".to_owned());
+        }
+        if !self.is_gradable() {
+            let kind = self.question_type.as_str();
+            let count = self.options.len();
+            let correct =
+                self.options.iter().filter(|option| option.is_correct == Some(true)).count();
+            let unmarked = self.options.iter().any(|option| option.is_correct.is_none());
+            return Some(match self.question_type {
+                QuestionType::OpenQuestion => {
+                    "une question ouverte ne peut pas être rédigée ni générée : elle n'est pas corrigeable automatiquement".to_owned()
+                }
+                _ if unmarked => format!(
+                    "{kind} : chaque option doit porter `is_correct` (vrai ou faux)"
+                ),
+                QuestionType::TrueFalse
+                    if count != 2
+                        || !self.options.iter().any(|option| option.key == "true")
+                        || !self.options.iter().any(|option| option.key == "false") =>
+                {
+                    format!(
+                        "true_false : deux options exactement, de clés `true` et `false` ({count} option(s) trouvée(s))"
+                    )
+                }
+                _ if !(2..=8).contains(&count) => {
+                    format!("{kind} : de 2 à 8 options sont requises ({count} trouvée(s))")
+                }
+                QuestionType::MultiSelect => {
+                    "multi_select : au moins une option correcte, aucune trouvée".to_owned()
+                }
+                _ => format!("{kind} : exactement une option correcte, {correct} trouvée(s)"),
+            });
+        }
+        None
+    }
+
     #[must_use]
     pub fn is_gradable(&self) -> bool {
         if self.answer_status != QuestionAnswerStatus::Available {
@@ -473,6 +535,16 @@ impl QuestionPayload {
             if let Some(quote) = &proof.quote_or_excerpt {
                 non_empty_multiline("question.evidence.quote_or_excerpt", quote.clone(), 2_000)?;
             }
+            // Un extrait seul n'est permis que pour une question extraite d'une source ;
+            // une question rédigée ou générée désigne une page ou un intervalle audio.
+            if self.origin != QuestionOrigin::SourceExtracted
+                && !position_is_valid(proof.page_number, proof.start_ms, proof.end_ms)
+            {
+                return Err(DomainError::invalid_field(
+                    "question.evidence",
+                    "chaque preuve désigne une page (`page_number`, à partir de 1) ou un intervalle audio (`start_ms` et `end_ms`) ; l'extrait seul ne suffit pas",
+                ));
+            }
         }
         Ok(())
     }
@@ -489,15 +561,8 @@ impl QuestionPayload {
             ));
         }
         if self.origin != QuestionOrigin::SourceExtracted {
-            if self.answer_status != QuestionAnswerStatus::Available
-                || !self.is_gradable()
-                || self.topic_ids.is_empty()
-                || self.expected_answer.is_some()
-            {
-                return Err(DomainError::invalid_field(
-                    "question",
-                    "les questions rédigées ou générées doivent rester des QCM corrigibles",
-                ));
+            if let Some(rule) = self.authored_rule_problem() {
+                return Err(DomainError::invalid_field("question", rule));
             }
         } else {
             if self.source_run_ids.is_empty()

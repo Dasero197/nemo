@@ -18,22 +18,14 @@ pub(crate) fn run_quiz_flow(
         );
     }
 
-    let unanswered_count = details
-        .plan
-        .ordered_questions
-        .iter()
-        .filter(|planned| {
-            !details.answers.iter().any(|answer| answer.question_id == planned.question_id)
-        })
-        .count();
-    if scripted_answers.len() > unanswered_count {
+    if let Some(problem) = scripted_answers_problem(&details, scripted_answers) {
+        let reference = details.session.id.short_ref();
         bail!(
-            "{} réponses fournies pour seulement {} question(s) sans réponse",
-            scripted_answers.len(),
-            unanswered_count
+            "{problem}. La session {reference} est conservée : reprends-la avec `{}` ou abandonne-la avec `{}`.",
+            crate::cli::hints::quiz_resume(&reference),
+            crate::cli::hints::quiz_abandon(&reference),
         );
     }
-    check_scripted_answers(&details, scripted_answers)?;
     let mut script_index = 0_usize;
     for (index, planned) in details.plan.ordered_questions.iter().enumerate() {
         if details.answers.iter().any(|answer| answer.question_id == planned.question_id) {
@@ -141,33 +133,71 @@ pub(crate) fn run_quiz_flow(
     Ok(())
 }
 
-/// Vérifie les réponses fournies par `--answer` contre les options prévues, avant d'en
-/// enregistrer une : une clé inconnue ne laisse pas une session à moitié répondue.
-fn check_scripted_answers(
+/// Session qui vient d'être créée par `nemo quiz` : si les réponses de `--answer` sont
+/// refusées avant la première, la session, qui ne contient encore rien, est abandonnée au lieu
+/// de rester ouverte sans que personne ne l'ait voulu.
+pub(crate) fn check_new_session_answers(
+    app: &NemoApp,
     details: &nemo_app::QuizSessionDetails,
     scripted_answers: &[String],
 ) -> Result<()> {
-    let unanswered = details.plan.ordered_questions.iter().enumerate().filter(|(_, planned)| {
-        !details.answers.iter().any(|answer| answer.question_id == planned.question_id)
-    });
-    for ((index, planned), raw) in unanswered.zip(scripted_answers) {
-        let keys = planned.payload.options.iter().map(|option| option.key.as_str());
-        let unknown = parse_quiz_answer(raw)
-            .into_iter()
-            .find(|given| !keys.clone().any(|key| key == given.as_str()));
-        if let Some(unknown) = unknown {
-            let reference = details.session.id.short_ref();
-            bail!(
-                "réponse `{unknown}` inconnue pour la question {} / {} ; clés acceptées : {} (`-` pour passer). La session {reference} est conservée : reprends-la avec `{}` ou abandonne-la avec `{}`.",
-                index + 1,
-                details.plan.question_count(),
-                keys.collect::<Vec<_>>().join(", "),
-                crate::cli::hints::quiz_resume(&reference),
-                crate::cli::hints::quiz_abandon(&reference),
-            );
+    let Some(problem) = scripted_answers_problem(details, scripted_answers) else {
+        return Ok(());
+    };
+    let reference = details.session.id.short_ref();
+    match app
+        .abandon_quiz_use_case(&nemo_app::AbandonQuizInput { session_reference: reference.clone() })
+    {
+        Ok(_) => bail!("{problem}. La session {reference} créée a été abandonnée."),
+        Err(error) => bail!(
+            "{problem}. La session {reference} reste ouverte ({error:#}) : abandonne-la avec `{}`.",
+            crate::cli::hints::quiz_abandon(&reference),
+        ),
+    }
+}
+
+/// Vérifie les réponses fournies par `--answer` (nombre, clés connues, règles de sélection
+/// du type de question) avant d'en enregistrer une : une réponse refusée ne laisse pas une
+/// session à moitié répondue. Renvoie la phrase du premier problème.
+fn scripted_answers_problem(
+    details: &nemo_app::QuizSessionDetails,
+    scripted_answers: &[String],
+) -> Option<String> {
+    let unanswered: Vec<_> = details
+        .plan
+        .ordered_questions
+        .iter()
+        .enumerate()
+        .filter(|(_, planned)| {
+            !details.answers.iter().any(|answer| answer.question_id == planned.question_id)
+        })
+        .collect();
+    if scripted_answers.len() > unanswered.len() {
+        return Some(format!(
+            "{} réponses fournies pour seulement {} question(s) sans réponse",
+            scripted_answers.len(),
+            unanswered.len()
+        ));
+    }
+    for ((index, planned), raw) in unanswered.into_iter().zip(scripted_answers) {
+        let keys: Vec<&str> =
+            planned.payload.options.iter().map(|option| option.key.as_str()).collect();
+        let given = parse_quiz_answer(raw);
+        let place = format!("la question {} / {}", index + 1, details.plan.question_count());
+        if let Some(unknown) = given.iter().find(|given| !keys.contains(&given.as_str())) {
+            return Some(format!(
+                "réponse `{unknown}` inconnue pour {place} ; clés acceptées : {} (`-` pour passer)",
+                keys.join(", "),
+            ));
+        }
+        if let Some(rule) = nemo_app::selection_rule_problem(&planned.payload, &given) {
+            return Some(format!(
+                "réponse `{raw}` refusée pour {place} : {rule} ; clés acceptées : {} (`-` pour passer)",
+                keys.join(", "),
+            ));
         }
     }
-    Ok(())
+    None
 }
 
 pub(crate) fn parse_quiz_answer(value: &str) -> Vec<String> {

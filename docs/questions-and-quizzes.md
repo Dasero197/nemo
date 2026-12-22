@@ -52,7 +52,7 @@ Exemple (remplacer les UUID par ceux renvoyés par `nemo topics list` et `nemo d
 }
 ```
 
-`correct_option_ids` ne fait volontairement pas partie du fichier d'entrée : Nemo le calcule depuis `options[].is_correct`, puis revalide les règles métier. Une preuve doit désigner soit une page PDF (`page_number`), soit un intervalle audio (`start_ms` + `end_ms`). Les identifiants dans le JSON sont des UUID complets afin d'éviter toute ambiguïté ; `--course` accepte une référence courte ou complète.
+`correct_option_ids` ne fait volontairement pas partie du fichier d'entrée : Nemo le calcule depuis `options[].is_correct`, puis revalide les règles métier. Une preuve doit désigner soit une page PDF (`page_number`), soit un intervalle audio (`start_ms` + `end_ms`, la fin après le début), jamais les deux ; `quote_or_excerpt` complète cette position. Seules les questions extraites d'une source peuvent porter un extrait sans position. Les identifiants dans le JSON sont des UUID complets afin d'éviter toute ambiguïté ; `--course` accepte une référence courte ou complète.
 
 Pour afficher des modèles complets sans créer de ressource, utilise
 `nemo questions new --example` ou `nemo questions revise --example`. Les deux

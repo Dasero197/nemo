@@ -192,14 +192,17 @@ pub(super) fn add_question_versions(
             model.add_heading("Preuves et provenance");
             for proof in &version.payload.evidence {
                 let location = match (proof.page_number, proof.start_ms, proof.end_ms) {
-                    (Some(page), None, None) => format!("page {page}"),
-                    (None, Some(start), Some(end)) => format!("{start}–{end} ms"),
-                    _ => "position invalide".to_owned(),
+                    (Some(page), None, None) => Some(format!("page {page}")),
+                    (None, Some(start), Some(end)) => Some(format!("{start}–{end} ms")),
+                    (None, None, None) if proof.quote_or_excerpt.is_some() => None,
+                    _ => Some("position invalide".to_owned()),
                 };
-                model.add_paragraph(format!(
-                    "Ressource {} · {location}",
-                    proof.material_id.short_ref()
-                ));
+                model.add_paragraph(match location {
+                    Some(location) => {
+                        format!("Ressource {} · {location}", proof.material_id.short_ref())
+                    }
+                    None => format!("Ressource {}", proof.material_id.short_ref()),
+                });
                 if let Some(quote) = proof.quote_or_excerpt.as_deref() {
                     model.add_paragraph(format!("Citation : {}", quote.replace('\n', " ")));
                 }

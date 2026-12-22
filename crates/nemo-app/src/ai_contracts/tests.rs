@@ -541,6 +541,21 @@ fn question_draft_schema_and_prompt_are_versioned() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn question_draft_schema_requires_a_position_in_every_evidence()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Le domaine refuse une preuve sans page ni intervalle pour une question générée :
+    // le contrat ne doit pas offrir au modèle une forme que le code rejette.
+    let schema = question_draft_generation_schema(12)?;
+    let branches = schema["$defs"]["evidence"]["oneOf"].as_array().ok_or("oneOf manquant")?;
+    assert_eq!(branches.len(), 2);
+    assert!(branches.iter().all(|branch| {
+        let required = branch["required"].to_string();
+        required.contains("page_number") || required.contains("start_ms")
+    }));
+    Ok(())
+}
+
+#[test]
 fn topic_suggestions_reject_unknown_topics_and_unsupported_evidence() {
     let sources = [DigestEvidenceSource {
         resource_id: "material-1".to_owned(),

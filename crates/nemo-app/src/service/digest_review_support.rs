@@ -112,6 +112,11 @@ pub(super) fn validate_review_item_ids(
     Ok(())
 }
 
+/// Actions que `last_action` d'un snapshot de revue peut porter ; l'énumération du schéma
+/// `digest-review-snapshot.schema.json` doit rester identique (un test le vérifie).
+pub(super) const REVIEW_LAST_ACTIONS: [&str; 4] =
+    ["approve", "reject", "edit", "correct_and_approve"];
+
 pub(super) fn validate_stored_review_items(
     items: &[StoredDigestReviewItem],
 ) -> Result<(), AppError> {
@@ -121,10 +126,7 @@ pub(super) fn validate_stored_review_items(
             || item.item_id.chars().count() > 128
             || !seen.insert(item.item_id.as_str())
             || !matches!(item.review_state.as_str(), "needs_review" | "approved" | "rejected")
-            || !matches!(
-                item.last_action.as_str(),
-                "approve" | "reject" | "edit" | "correct_and_approve"
-            )
+            || !REVIEW_LAST_ACTIONS.contains(&item.last_action.as_str())
             || (item.review_state == "approved"
                 && !matches!(item.last_action.as_str(), "approve" | "correct_and_approve"))
             || (item.review_state == "rejected"

@@ -567,3 +567,21 @@ fn rejects_invalid_history_and_invalid_request_bounds() -> Result<(), Box<dyn st
     );
     Ok(())
 }
+
+#[test]
+fn selection_rule_problem_names_the_rule_without_internal_identifiers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let single = candidate(course_id(), vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
+    let multi = candidate(course_id(), vec![topic_id()], &["a", "b"], QuestionType::MultiSelect)?;
+    let pick = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    let payload = &single.version.payload;
+    assert!(selection_rule_problem(payload, &pick(&["a"])).is_none());
+    assert!(selection_rule_problem(payload, &[]).is_none());
+    let too_many = selection_rule_problem(payload, &pick(&["a", "b"])).ok_or("règle attendue")?;
+    assert!(too_many.contains("une seule option"), "{too_many}");
+    let repeated = selection_rule_problem(&multi.version.payload, &pick(&["a", "a"]))
+        .ok_or("règle attendue")?;
+    assert!(repeated.contains("répétée"), "{repeated}");
+    assert!(selection_rule_problem(&multi.version.payload, &pick(&["a", "b"])).is_none());
+    Ok(())
+}

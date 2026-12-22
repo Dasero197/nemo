@@ -112,7 +112,8 @@
           "enum": [
             "approve",
             "reject",
-            "edit"
+            "edit",
+            "correct_and_approve"
           ]
         },
         "updated_at": {

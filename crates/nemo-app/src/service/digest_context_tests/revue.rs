@@ -396,6 +396,18 @@ fn digest_review_is_versioned_and_adopts_only_approved_items()
         "../../../../../schemas/digest-review-snapshot.schema.json"
     ))?;
     assert_eq!(review_schema["properties"]["artifact_kind"]["const"], "digest_review_snapshot");
+    let schema_actions: Vec<&str> =
+        review_schema["$defs"]["reviewItem"]["properties"]["last_action"]["enum"]
+            .as_array()
+            .ok_or("énumération last_action absente du schéma")?
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+    let mut code_actions = crate::service::digest_review_support::REVIEW_LAST_ACTIONS.to_vec();
+    code_actions.sort_unstable();
+    let mut schema_sorted = schema_actions.clone();
+    schema_sorted.sort_unstable();
+    assert_eq!(schema_sorted, code_actions, "le schéma du snapshot suit les actions écrites");
 
     let initial = app.load_digest_review(&run.run_reference)?;
     assert_eq!(initial.review_revision, 0);

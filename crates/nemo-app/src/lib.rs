@@ -35,7 +35,7 @@ pub use nemo_domain::{
 pub use nemo_package::{SecretString, is_encrypted as package_is_encrypted};
 pub use nemo_quiz::{
     GradedAnswer, QuizAnswer, QuizGrade, QuizHistorySnapshot, QuizSession, QuizSessionDetails,
-    QuizSessionState,
+    QuizSessionState, selection_rule_problem,
 };
 pub use nemo_search::Proximity as SearchProximity;
 pub use operations::{

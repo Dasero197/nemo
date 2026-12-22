@@ -1013,6 +1013,29 @@
   vérifiées avant d'en enregistrer une ; le message donne le numéro de la
   question, les clés acceptées et les commandes `nemo quiz resume` et
   `nemo quiz abandon`.
+- `nemo quiz --answer` avec trop de réponses, ou avec plusieurs options pour une
+  question à choix unique (`a,b`) ou une option répétée (`a,a`), échouait en
+  laissant une session en cours que personne n'avait voulue ; l'erreur citait
+  l'identifiant interne de la question. Ces réponses sont refusées avant la
+  première, avec le numéro de la question et les clés acceptées, et la session
+  créée par la commande est abandonnée. Pour `nemo quiz resume`, la session
+  reste ouverte et le message donne les commandes `nemo quiz resume` et
+  `nemo quiz abandon`.
+- `nemo questions new` et `nemo questions revise` refusaient toute règle
+  d'un QCM par la même phrase (« doivent rester des QCM corrigibles »). Le
+  message dit maintenant la règle en cause : nombre d'options correctes
+  trouvées pour le type, clés `true` et `false`, nombre d'options, notion
+  manquante ou réponse attendue libre.
+- Les preuves d'une question rédigée acceptaient une page 0, un intervalle
+  inversé ou vide, une page mêlée à un intervalle audio, ou un extrait sans
+  position, contrairement au schéma `question-input` et à la documentation ;
+  `nemo questions show` affichait ensuite « page 0 » ou « position invalide ».
+  Une nouvelle preuve désigne une page à partir de 1 ou un intervalle dont la
+  fin suit le début ; l'extrait seul reste permis pour les questions extraites
+  d'une source. Les questions déjà enregistrées restent lisibles.
+- Le schéma `digest-review-snapshot.schema.json` refusait `correct_and_approve`
+  dans `last_action`, valeur que Nemo écrit après `nemo iter correct` : il
+  l'accepte, et un test garde le schéma aligné sur les valeurs écrites.
 - `nemo digest resume` et `nemo digest run --resume` se terminaient par
   « Contexte non mis à jour : conflit : la limite des jobs doit être comprise
   entre 1 et 100 » : la séance du run n'était jamais sélectionnée après la

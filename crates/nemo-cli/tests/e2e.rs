@@ -538,16 +538,39 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
         .and_then(|items| items.iter().find(|item| item["id"] == quiz_session_id))
         .context("la séance de quiz sauvegardée manque après restauration")?;
     assert_eq!(restored_quiz["state"], "completed");
-    let unknown_key = run_nemo(
-        &vault,
-        &config_home,
-        string_args(&["quiz", "--course", course_id, "--count", "1", "--answer", "zz"]),
-    );
-    let Err(refused) = unknown_key else { bail!("une clé inconnue doit être refusée") };
-    let message = format!("{refused:#}");
-    assert!(message.contains("clés acceptées"), "{message}");
-    assert!(message.contains("quiz resume"), "{message}");
-    assert!(message.contains("quiz abandon"), "{message}");
+    // Une réponse refusée avant la première n'est pas enregistrée et n'abandonne pas une
+    // session déjà existante : la session créée par la commande est abandonnée, sans
+    // laisser de session en cours que personne n'a voulue.
+    let count_in_progress = || -> Result<usize> {
+        let sessions = run_nemo(
+            &vault,
+            &config_home,
+            string_args(&["quiz", "sessions", "--course", course_id]),
+        )?;
+        Ok(sessions
+            .as_array()
+            .map_or(0, |items| items.iter().filter(|item| item["state"] == "in_progress").count()))
+    };
+    let in_progress_before = count_in_progress()?;
+    for (answers, expected) in [
+        (vec!["--answer", "zz"], "clés acceptées"),
+        (vec!["--answer", "a,b"], "une seule option peut être sélectionnée"),
+        (vec!["--answer", "a,a"], "est répétée"),
+        (vec!["--answer", "a", "--answer", "a"], "réponses fournies pour seulement 1"),
+    ] {
+        let mut args = vec!["quiz", "--course", course_id, "--count", "1"];
+        args.extend(answers);
+        let refused = run_nemo(&vault, &config_home, string_args(&args));
+        let Err(refused) = refused else { bail!("{args:?} doit être refusé") };
+        let message = format!("{refused:#}");
+        assert!(message.contains(expected), "{message}");
+        assert!(
+            message.contains("question 1 / 1") || expected.starts_with("réponses"),
+            "{message}"
+        );
+        assert!(message.contains("abandonnée"), "{message}");
+        assert_eq!(count_in_progress()?, in_progress_before, "{message}");
+    }
     assert_eq!(year_id.len(), 36);
     Ok(())
 }

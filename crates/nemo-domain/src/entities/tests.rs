@@ -572,3 +572,90 @@ fn an_unknown_relation_kind_or_suggestion_state_lists_the_valid_values() {
         assert!(message.contains(value), "{value} absent de : {message}");
     }
 }
+
+#[test]
+fn new_evidence_refuses_an_incoherent_position_even_with_an_excerpt() {
+    let material = crate::MaterialId::new();
+    let quote = || Some("extrait".to_owned());
+    for (page, start, end) in [
+        (Some(0), None, None),
+        (None, Some(5), Some(3)),
+        (None, Some(9), Some(9)),
+        (Some(1), Some(0), Some(5)),
+        (None, Some(1), None),
+    ] {
+        assert!(
+            crate::QuestionEvidence::new(material, page, start, end, quote()).is_err(),
+            "{page:?} {start:?} {end:?}"
+        );
+    }
+    assert!(crate::QuestionEvidence::new(material, Some(2), None, None, quote()).is_ok());
+    assert!(crate::QuestionEvidence::new(material, None, Some(0), Some(5), quote()).is_ok());
+    assert!(crate::QuestionEvidence::new(material, None, None, None, quote()).is_ok());
+}
+
+#[test]
+fn authored_question_needs_a_position_but_stored_excerpt_only_evidence_still_loads()
+-> Result<(), crate::DomainError> {
+    let material = crate::MaterialId::new();
+    let build = |evidence| {
+        crate::QuestionPayload::new(
+            crate::QuestionType::SingleChoice,
+            "Question valide",
+            vec![
+                crate::QuestionOption::new("a", "Oui", true)?,
+                crate::QuestionOption::new("b", "Non", false)?,
+            ],
+            "Explication",
+            vec![crate::TopicId::new()],
+            vec![evidence],
+        )
+    };
+    let excerpt_only =
+        crate::QuestionEvidence::new(material, None, None, None, Some("extrait".to_owned()))?;
+    assert!(build(excerpt_only.clone()).is_err());
+    let mut stored = build(crate::QuestionEvidence::new(material, Some(1), None, None, None)?)?;
+    stored.evidence = vec![excerpt_only];
+    assert!(stored.validate().is_ok(), "an old stored question must still load");
+    assert!(stored.validate_new().is_err());
+    Ok(())
+}
+
+#[test]
+fn authored_question_rule_violations_each_get_their_own_message() -> Result<(), crate::DomainError>
+{
+    let material = crate::MaterialId::new();
+    let evidence = || {
+        crate::QuestionEvidence::new(material, Some(1), None, None, None).map(|proof| vec![proof])
+    };
+    let message = |kind, options: Vec<(&str, bool)>, topics: Vec<crate::TopicId>| {
+        let options = options
+            .into_iter()
+            .map(|(key, correct)| crate::QuestionOption::new(key, "Texte", correct))
+            .collect::<Result<Vec<_>, _>>()?;
+        match crate::QuestionPayload::new(kind, "Q ?", options, "Expl", topics, evidence()?) {
+            Ok(_) => Ok(String::new()),
+            Err(error) => Ok::<_, crate::DomainError>(error.to_string()),
+        }
+    };
+    let topic = || vec![crate::TopicId::new()];
+    let two_correct =
+        message(crate::QuestionType::SingleChoice, vec![("a", true), ("b", true)], topic())?;
+    assert!(two_correct.contains("exactement une option correcte, 2 trouvée"), "{two_correct}");
+    let none_correct =
+        message(crate::QuestionType::SingleChoice, vec![("a", false), ("b", false)], topic())?;
+    assert!(none_correct.contains("exactement une option correcte, 0 trouvée"), "{none_correct}");
+    let multi =
+        message(crate::QuestionType::MultiSelect, vec![("a", false), ("b", false)], topic())?;
+    assert!(multi.contains("multi_select : au moins une option correcte"), "{multi}");
+    let keys =
+        message(crate::QuestionType::TrueFalse, vec![("yes", true), ("no", false)], topic())?;
+    assert!(keys.contains("`true` et `false`"), "{keys}");
+    let no_topic =
+        message(crate::QuestionType::SingleChoice, vec![("a", true), ("b", false)], vec![])?;
+    assert!(no_topic.contains("au moins une notion"), "{no_topic}");
+    for text in [&two_correct, &none_correct, &multi, &keys, &no_topic] {
+        assert!(!text.contains("QCM corrigibles"), "{text}");
+    }
+    Ok(())
+}

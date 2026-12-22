@@ -35,16 +35,6 @@
         {
           "required": ["start_ms", "end_ms"],
           "not": { "required": ["page_number"] }
-        },
-        {
-          "required": ["quote_or_excerpt"],
-          "not": {
-            "anyOf": [
-              { "required": ["page_number"] },
-              { "required": ["start_ms"] },
-              { "required": ["end_ms"] }
-            ]
-          }
         }
       ]
     },

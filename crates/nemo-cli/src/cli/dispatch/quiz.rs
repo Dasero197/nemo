@@ -47,6 +47,7 @@ pub(super) fn dispatch(
                         })?
                         .data;
                     select_deduced_quiz_course(&app);
+                    check_new_session_answers(&app, &details, &args.answers)?;
                     run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
                 }
                 Some(QuizCommand::Web { lan, ttl }) => {

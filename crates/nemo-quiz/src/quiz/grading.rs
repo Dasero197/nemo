@@ -89,11 +89,7 @@ fn grade_planned_answer(
             received: answer.version_id,
         });
     }
-    let selected = validate_selected_options(
-        &planned.payload,
-        &answer.selected_option_ids,
-        planned.question_id,
-    )?;
+    let selected = validate_selected_options(&planned.payload, &answer.selected_option_ids)?;
     let correct: BTreeSet<String> = planned.payload.correct_option_ids.iter().cloned().collect();
     let is_correct = !selected.is_empty() && selected == correct;
     Ok(GradedAnswer {
@@ -182,31 +178,40 @@ pub fn grade_quiz(plan: &QuizPlan, answers: &[QuizAnswer]) -> Result<QuizGrade, 
     })
 }
 
+/// Règle de sélection d'une réponse hors clés inconnues : pas d'option répétée, une seule
+/// option pour un choix unique ou vrai/faux. Renvoie la phrase du problème, sans identifiant
+/// interne, pour que les appelants (corrigé, ligne de commande) disent la même chose.
+#[must_use]
+pub fn selection_rule_problem(
+    payload: &QuestionPayload,
+    selected_option_ids: &[String],
+) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    for option_id in selected_option_ids {
+        if !seen.insert(option_id.as_str()) {
+            return Some(format!("l'option `{option_id}` est répétée"));
+        }
+    }
+    if seen.len() > 1
+        && matches!(payload.question_type, QuestionType::SingleChoice | QuestionType::TrueFalse)
+    {
+        return Some("une seule option peut être sélectionnée pour cette question".to_owned());
+    }
+    None
+}
+
 fn validate_selected_options(
     payload: &QuestionPayload,
     selected_option_ids: &[String],
-    question_id: QuestionId,
 ) -> Result<BTreeSet<String>, QuizError> {
     let known: HashSet<&str> = payload.options.iter().map(|option| option.key.as_str()).collect();
-    let mut selected = BTreeSet::new();
-    for option_id in selected_option_ids {
-        if !known.contains(option_id.as_str()) {
-            return Err(QuizError::InvalidAnswer(format!(
-                "option inconnue `{option_id}` pour {question_id}"
-            )));
-        }
-        if !selected.insert(option_id.clone()) {
-            return Err(QuizError::InvalidAnswer(format!(
-                "option `{option_id}` répétée pour {question_id}"
-            )));
-        }
-    }
-    if selected.len() > 1
-        && matches!(payload.question_type, QuestionType::SingleChoice | QuestionType::TrueFalse)
-    {
+    if let Some(unknown) = selected_option_ids.iter().find(|id| !known.contains(id.as_str())) {
         return Err(QuizError::InvalidAnswer(format!(
-            "une seule option peut être sélectionnée pour {question_id}"
+            "option inconnue `{unknown}` pour cette question"
         )));
     }
-    Ok(selected)
+    if let Some(problem) = selection_rule_problem(payload, selected_option_ids) {
+        return Err(QuizError::InvalidAnswer(problem));
+    }
+    Ok(selected_option_ids.iter().cloned().collect())
 }
