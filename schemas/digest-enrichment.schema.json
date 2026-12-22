@@ -94,6 +94,7 @@
         "topic_ids": {
           "type": "array",
           "maxItems": 32,
+          "uniqueItems": true,
           "items": {
             "type": "string",
             "minLength": 1
@@ -179,7 +180,27 @@
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "formula"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "latex",
+              "explanation"
+            ]
+          }
+        }
+      ]
     }
   }
 }

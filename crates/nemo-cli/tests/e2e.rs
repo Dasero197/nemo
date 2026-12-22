@@ -4567,6 +4567,43 @@ fn a_failed_digest_run_and_resume_and_topic_suggestions_each_advise_their_own_co
 
 #[cfg(target_os = "linux")]
 #[test]
+fn jobs_retry_on_a_failed_digest_refuses_and_leaves_the_run_resumable() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let (vault, config_home, session_id) =
+        a_session_with_a_provider_that_rejects_requests(workspace.path())?;
+    failure_advice_on_stderr(
+        &vault,
+        &config_home,
+        &["digest", "run", &session_id],
+        "Relance `nemo digest run` :",
+    )?;
+    let runs = run_nemo(&vault, &config_home, string_args(&["digest", "runs", "list"]))?;
+    let run_reference = runs[0]["run_reference"].as_str().context("run absent")?.to_owned();
+    let job_reference = runs[0]["job_reference"].as_str().context("job absent")?.to_owned();
+
+    let output = run_nemo_raw(
+        &config_home,
+        &["--vault", vault.to_str().context("chemin")?, "jobs", "retry", &job_reference],
+    )?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("nemo digest resume"), "{stderr}");
+
+    // Le job n'a pas changé d'état : le run reste reprenable.
+    let runs = run_nemo(&vault, &config_home, string_args(&["digest", "runs", "list"]))?;
+    assert_eq!(runs[0]["job_state"].as_str(), Some("failed"), "{runs}");
+    assert_eq!(runs[0]["can_resume"].as_bool(), Some(true), "{runs}");
+    let output = run_nemo_raw(
+        &config_home,
+        &["--vault", vault.to_str().context("chemin")?, "digest", "resume", &run_reference],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("n'est pas reprenable"), "{stderr}");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_failed_compact_run_advises_its_own_exact_command() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let (vault, config_home, session_id) =

@@ -23,6 +23,28 @@ fn blocking_incomplete_message(run: &DigestExistingRun) -> String {
     } else {
         "sur d'autres entrées (sources, consigne, niveau, profil ou modèle)"
     };
+    if !run.can_resume {
+        let reason = run.unavailable_reason.as_deref().unwrap_or("état incompatible");
+        if !run.abandonable {
+            let next = if run.locked {
+                "attends la fin de l'autre commande, puis consulte `nemo digest runs list`"
+            } else {
+                "annule son job avec `nemo jobs cancel <job>`, puis consulte \
+                 `nemo digest runs list`"
+            };
+            return format!(
+                "un run Digest incomplet ({}, profil {} / {}, job {}) existe pour cette séance \
+                 {scope} et ne peut pas être repris ni abandonné maintenant : {reason} ; {next}",
+                run.run_reference, run.provider_profile_id, run.model, run.job_reference
+            );
+        }
+        return format!(
+            "un run Digest incomplet ({}, profil {} / {}) existe pour cette séance {scope} et ne \
+             peut pas être repris : {reason} ; utilise `--abandon` pour l'abandonner et générer \
+             sur les entrées actuelles",
+            run.run_reference, run.provider_profile_id, run.model
+        );
+    }
     format!(
         "un run Digest incomplet ({}, profil {} / {}) existe pour cette séance {scope} ; \
          choisis `--resume {}` pour le reprendre avec ses entrées d'origine, ou `--abandon` \
@@ -80,7 +102,7 @@ fn decide_digest_run(
             }),
         },
         DigestRunMode::Abandon => {
-            if let Some(run) = blocking.find(|run| !run.can_resume) {
+            if let Some(run) = blocking.find(|run| !run.abandonable) {
                 return Err(CoreError::Conflict(format!(
                     "le run Digest {} ne peut pas être abandonné maintenant : {}",
                     run.run_reference,
@@ -171,6 +193,8 @@ impl NemoApp {
                 legacy_pipeline: summary.legacy_pipeline,
                 validated_steps: summary.validated_steps,
                 can_resume: summary.can_resume,
+                abandonable: summary.abandonable,
+                locked: summary.locked,
                 unavailable_reason: summary.unavailable_reason,
             })
             .collect();
@@ -216,6 +240,8 @@ impl NemoApp {
                 legacy_pipeline: false,
                 validated_steps: 0,
                 can_resume: false,
+                abandonable: false,
+                locked: false,
                 unavailable_reason: None,
             });
         }
@@ -523,7 +549,18 @@ mod tests {
             legacy_pipeline: legacy,
             validated_steps: 0,
             can_resume,
+            abandonable: can_resume,
+            locked: !can_resume,
             unavailable_reason: (!can_resume).then(|| "verrou tenu".to_owned()),
+        }
+    }
+
+    /// Run vide : non reprenable mais abandonnable.
+    fn empty_run(reference: &str) -> DigestExistingRun {
+        DigestExistingRun {
+            abandonable: true,
+            unavailable_reason: Some("le résultat était vide".to_owned()),
+            ..existing(reference, false, false, false)
         }
     }
 
@@ -588,6 +625,47 @@ mod tests {
         let message = conflict_message(decide_digest_run(&state, &DigestRunMode::Auto));
         assert!(message.contains("--resume stale"), "{message}");
         assert!(message.contains("--abandon"), "{message}");
+    }
+
+    #[test]
+    fn an_empty_blocking_run_advertises_abandon_but_not_resume() {
+        let state = preflight(None, vec![empty_run("vide")]);
+        for mode in [DigestRunMode::Recompute, DigestRunMode::Auto] {
+            let message = conflict_message(decide_digest_run(&state, &mode));
+            assert!(!message.contains("--resume"), "{message}");
+            assert!(message.contains("le résultat était vide"), "{message}");
+            assert!(message.contains("--abandon"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_blocking_run_in_an_incompatible_state_points_to_jobs_cancel() {
+        let state = preflight(
+            None,
+            vec![DigestExistingRun {
+                locked: false,
+                unavailable_reason: Some("état incompatible".to_owned()),
+                ..existing("fige", false, false, false)
+            }],
+        );
+        let message = conflict_message(decide_digest_run(&state, &DigestRunMode::Auto));
+        assert!(!message.contains("attends"), "{message}");
+        assert!(!message.contains("--abandon"), "{message}");
+        assert!(message.contains("nemo jobs cancel"), "{message}");
+        assert!(message.contains("et ne peut pas"), "{message}");
+    }
+
+    #[test]
+    fn a_locked_blocking_run_does_not_advertise_abandon() {
+        let state = preflight(None, vec![existing("occupe", false, false, false)]);
+        for mode in [DigestRunMode::Recompute, DigestRunMode::Auto] {
+            let message = conflict_message(decide_digest_run(&state, &mode));
+            assert!(!message.contains("--resume"), "{message}");
+            assert!(!message.contains("--abandon"), "{message}");
+            assert!(message.contains("verrou tenu"), "{message}");
+            assert!(message.contains("attends la fin"), "{message}");
+            assert!(message.contains("nemo digest runs list"), "{message}");
+        }
     }
 
     #[test]

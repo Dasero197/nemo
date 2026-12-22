@@ -127,6 +127,7 @@ mod review_iterations;
 mod search;
 mod sessions;
 mod source_questions_strategy;
+mod strategy_error;
 mod topic_suggestions;
 mod topic_suggestions_strategy;
 mod topics;
@@ -215,7 +216,7 @@ use digest_review_support::{
     diff_digest_items, diff_digest_source_coverage, digest_evidence_sources, digest_origin_label,
     digest_run_summary, export_reviewed_items, render_approved_digest_markdown,
     validate_digest_correction_fields, validate_digest_review_reason, validate_digest_topics,
-    validate_review_item_ids, validate_stored_review_items,
+    validate_fragment_topics, validate_review_item_ids, validate_stored_review_items,
 };
 use digest_storage::acquire_digest_run_lock;
 #[cfg(test)]

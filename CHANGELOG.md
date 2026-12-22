@@ -828,9 +828,11 @@
   supprimé ; un dossier de ressource retirée garde ce seul fichier.
 - `nemo jobs retry` sur une transcription, une extraction ou une capture la
   remettait en file sans rien relancer, et le job ne pouvait plus être
-  récupéré ni le cours archivé ; seuls les digests sont remis en file, les
-  autres types refusent et nomment la commande qui fait le travail
-  (`nemo transcribe <ressource> --recompute` ou `nemo transcript recover <job>`,
+  récupéré ni le cours archivé ; la même commande remettait aussi un digest en
+  file sans rien relancer, et `nemo digest resume` refusait ensuite le run.
+  `nemo jobs retry` ne remet plus aucun job en file : il refuse et nomme la
+  commande qui fait le travail (`nemo digest resume <run>` pour un digest,
+  `nemo transcribe <ressource> --recompute` ou `nemo transcript recover <job>`,
   `nemo extract <ressource>`, `nemo ingest recover`). `nemo transcript recover`
   dit qu'il n'y a rien à récupérer quand le JSON brut manque (au lieu d'une
   erreur d'entrée-sortie), accepte un job annulé, et pour un job resté « en
@@ -1697,6 +1699,33 @@
   refusée comme « hors de la fenêtre temporelle ». La réponse est datée au plus
   tôt du début de la session, et la fin d'une session n'est jamais antérieure
   à son début.
+- Un digest dont un élément Map portait un `topic_ids` non vide n'était refusé
+  qu'à la toute fin : tous les appels étaient payés, puis `nemo digest resume`
+  rejouait les unités déjà validées et échouait à l'identique. Le refus a
+  maintenant lieu à l'unité, avant son enregistrement : le run échoue dès cette
+  unité et `nemo digest resume` ne rejoue que celle-là.
+- Un digest dont le résultat final ne contenait aucun élément (cas que les
+  consignes données au modèle permettent) échouait sans issue : le run restait
+  annoncé reprenable, `nemo digest resume` rejouait le même résultat vide et
+  `--recompute` était refusé. L'échec porte le code `digest_empty`, le message
+  nomme la sortie (`nemo doc list`, `--instructions`, puis
+  `nemo digest run <séance> --abandon`), `nemo digest runs list` (tableau et
+  JSON, `can_resume` à faux) ne propose plus de reprise, le diagnostic du run ne
+  la conseille plus et `nemo digest resume` la refuse en disant pourquoi.
+- Les erreurs de résultat invalide du modèle répétaient « résultat métier
+  invalide » deux fois (digest, enrichissement, questions, topics,
+  compaction). Un seul préfixe reste, par une conversion partagée.
+- Le schéma d'enrichissement envoyé au fournisseur n'exigeait ni `latex` ni
+  `explanation` pour une formule, ni l'unicité de `topic_ids`, alors que
+  Nemo refuse ces cas : une seule formule incomplète faisait échouer tout
+  l'enrichissement sans que le modèle en ait été prévenu. Le schéma annonce
+  maintenant les mêmes règles, et un test les confronte.
+- La note Markdown adoptée recopiait le texte du modèle tel quel : un bloc de
+  code non refermé, un titre `#`, un commentaire `<!--` ou une ligne `$$` dans
+  un élément cassait la structure de tous les éléments suivants. Les débuts de
+  ligne structurants (dont `$$`) sont neutralisés, tous les sauts de ligne
+  (`\r`, U+2028, U+2029) sont normalisés et une formule ne peut ni fermer son
+  bloc `$$` ni ouvrir un bloc de code.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

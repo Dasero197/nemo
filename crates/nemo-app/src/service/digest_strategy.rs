@@ -6,6 +6,7 @@
 //! One-Shot et Map/Reduce, regroupe ou subdivise les unités, checkpointe chaque
 //! étape validée et reprend une opération interrompue.
 
+use super::strategy_error::ai_error;
 use super::*;
 use crate::ai_contracts::{
     DIGEST_FRAGMENT_PROMPT_VERSION, DigestFragment, DigestFragmentItem, digest_fragment_schema,
@@ -29,6 +30,13 @@ pub(crate) const DIGEST_SEMANTIC_VERSION: &str =
     "digest-v6+map-fragment-v4+reduce-fragment-v5+strategy-2";
 const MAP_PROMPT: &str = include_str!("../../../../prompts/digest-map-fragment-v4.md");
 const REDUCE_PROMPT: &str = include_str!("../../../../prompts/digest-reduce-fragment-v5.md");
+/// Code d'échec d'un digest dont le résultat final ne contient aucun élément : reprendre
+/// rejouerait les mêmes unités validées et échouerait à l'identique.
+pub(crate) const EMPTY_DIGEST_FAILURE_CODE: &str = "digest_empty";
+/// Raison affichée pour un run dont le résultat était vide : le reprendre ne changerait rien.
+pub(crate) const EMPTY_DIGEST_UNRESUMABLE_REASON: &str = "le résultat était vide : le reprendre rejouerait le même résultat ; vérifie les sources avec `nemo doc list`, puis relance avec `nemo digest run <séance> --abandon`";
+/// Message de cet échec ; il nomme la sortie.
+pub(crate) const EMPTY_DIGEST_MESSAGE: &str = "le modèle n'a extrait aucun élément pédagogique des sources ; vérifie-les avec `nemo doc list`, précise au besoin `--instructions`, puis relance avec `nemo digest run <séance> --abandon` (reprendre le run rejouerait le même résultat vide)";
 /// Part maximale (en octets) de la première moitié reprise comme contexte de
 /// continuité au début de la seconde lors d'une subdivision.
 const OVERLAP_DIVISOR: usize = 4;
@@ -264,6 +272,23 @@ impl DigestStrategy {
             AiError::InvalidResult(format!("réponse Digest illisible : {error}"))
         })?;
         let resolved = resolve_digest_chunk_evidence(&raw, &self.packet).map_err(ai_error)?;
+        let allowed_refs = self
+            .evidence_sources
+            .iter()
+            .map(|source| source.resource_id.clone())
+            .collect::<Vec<_>>();
+        let unwrapped =
+            nemo_ai::unwrap_model_outcome(&resolved, &allowed_refs).map_err(ai_error)?;
+        let has_no_item =
+            serde_json::from_str::<serde_json::Value>(unwrapped.as_deref().unwrap_or(&resolved))
+                .ok()
+                .and_then(|body| {
+                    body.get("items").and_then(serde_json::Value::as_array).map(Vec::is_empty)
+                })
+                == Some(true);
+        if has_no_item {
+            return Err(AiError::InvalidResult(EMPTY_DIGEST_MESSAGE.to_owned()));
+        }
         let draft = crate::ai_contracts::parse_digest_draft(&resolved, &self.evidence_sources)
             .map_err(ai_error)?;
         validate_digest_topics(&draft).map_err(ai_error)?;
@@ -290,6 +315,7 @@ impl DigestStrategy {
             &identity.input_chunk_ids,
         )
         .map_err(ai_error)?;
+        validate_fragment_topics(&fragment).map_err(ai_error)?;
         self.validate_map_evidence(&fragment, &segments)?;
         Ok(DigestStageValue::Fragment { fragment })
     }
@@ -412,9 +438,7 @@ impl DigestStrategy {
     /// résolues en ressource, page ou intervalle temporel.
     fn draft_from_fragment(&self, fragment: &DigestFragment) -> Result<DigestDraft, AiError> {
         if fragment.items.is_empty() {
-            return Err(AiError::InvalidResult(
-                "aucun élément pédagogique n'a été extrait des sources".to_owned(),
-            ));
+            return Err(AiError::InvalidResult(EMPTY_DIGEST_MESSAGE.to_owned()));
         }
         let mut items = Vec::with_capacity(fragment.items.len());
         for source_item in &fragment.items {
@@ -718,13 +742,6 @@ impl AiOperationStrategy for DigestStrategy {
     }
 }
 
-fn ai_error(error: LlmError) -> AiError {
-    match error {
-        LlmError::ModelOutcomeIssue(issue) => AiError::ModelOutcome(issue),
-        other => AiError::InvalidResult(other.to_string()),
-    }
-}
-
 fn short_hash<'a>(ids: impl Iterator<Item = &'a str>) -> String {
     let mut hasher = Sha256::new();
     for id in ids {
@@ -841,6 +858,17 @@ fn segment_of(
         boundary_before: boundary_before.to_owned(),
         text: text.to_owned(),
     })
+}
+
+/// Vrai si l'erreur finale de la génération est le refus « digest vide ». Le
+/// code d'échec du run se déduit de l'erreur elle-même, jamais d'un état
+/// partagé : une erreur de transport survenue après une tentative vide ne
+/// rend pas le run non reprenable.
+pub(crate) fn is_empty_digest_error(error: &AppError) -> bool {
+    matches!(
+        error,
+        AppError::Llm(nemo_ai::LlmError::InvalidResult(message)) if message == EMPTY_DIGEST_MESSAGE
+    )
 }
 
 #[cfg(test)]

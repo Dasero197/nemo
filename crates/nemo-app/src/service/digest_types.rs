@@ -152,6 +152,10 @@ pub struct DigestExistingRun {
     pub legacy_pipeline: bool,
     pub validated_steps: usize,
     pub can_resume: bool,
+    /// Le run peut être abandonné : il est libre, même quand le reprendre est inutile.
+    pub abandonable: bool,
+    /// Le verrou du run est tenu par une autre commande : attendre sa fin suffit.
+    pub locked: bool,
     pub unavailable_reason: Option<String>,
 }
 
@@ -279,6 +283,10 @@ pub struct DigestResumableRunSummary {
     /// Empreinte métier des entrées du run (absente pour l'ancien pipeline).
     pub digest_input_fingerprint: Option<String>,
     pub can_resume: bool,
+    /// Le run peut être abandonné : il est libre, même quand le reprendre est inutile.
+    pub abandonable: bool,
+    /// Le verrou du run est tenu par une autre commande : attendre sa fin suffit.
+    pub locked: bool,
     pub unavailable_reason: Option<String>,
     /// Charge acceptée, consignée dans les options du job (absente si aucune
     /// n'a été demandée) : un run non abouti n'a pas de manifeste qui la porte.
@@ -286,6 +294,9 @@ pub struct DigestResumableRunSummary {
     /// Diagnostic de l'échec de la dernière tentative, exposé sans corps brut fournisseur.
     pub failure_code: Option<String>,
     pub failure_message: Option<String>,
+    /// La dernière tentative a échoué faute d'aucun élément dans le résultat : reprendre
+    /// rejouerait le même résultat, seul un nouveau run (`--abandon`) peut changer l'issue.
+    pub empty_result: bool,
 }
 
 /// Run Digest remplacé par une reprise plus récente du même job.

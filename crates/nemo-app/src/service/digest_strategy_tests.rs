@@ -324,6 +324,59 @@ fn map_results_must_cite_exactly_the_transmitted_text() -> TestResult {
 }
 
 #[test]
+fn map_refuses_topic_ids_before_the_unit_is_checkpointed() -> TestResult {
+    let pdf_chunk = format!("{PDF_ID}:p1");
+    let strategy =
+        DigestStrategy::new(input(vec![chunk(&pdf_chunk, PDF_ID, "pdf_page", paragraph(1))]), 0.0)?;
+    let items = map_items(&strategy)?;
+    let identity = DigestStrategy::map_identity(&items)?;
+    let context = AiStageContext { unit_id: "map-test", input: AiStageInput::Map(&items) };
+    let mut value = fragment_value(&identity, &pdf_chunk, Some("La dérivée"));
+    value["items"][0]["topic_ids"] = serde_json::json!(["bogus-topic"]);
+    let error = strategy
+        .accept_stage_result(&context, value)
+        .err()
+        .ok_or_else(|| std::io::Error::other("un topic_ids non vide doit être refusé au Map"))?;
+    assert!(matches!(error, AiError::InvalidResult(_)), "{error}");
+    let shown = crate::AppError::from(error).to_string();
+    assert_eq!(shown.matches("résultat métier invalide").count(), 1, "{shown}");
+    Ok(())
+}
+
+#[test]
+fn an_empty_final_digest_names_the_way_out() -> TestResult {
+    let pdf_chunk = format!("{PDF_ID}:p1");
+    let strategy =
+        DigestStrategy::new(input(vec![chunk(&pdf_chunk, PDF_ID, "pdf_page", paragraph(1))]), 0.0)?;
+    let items = map_items(&strategy)?;
+    let identity = DigestStrategy::map_identity(&items)?;
+    let context = AiStageContext { unit_id: "map-test", input: AiStageInput::Map(&items) };
+    let mut value = fragment_value(&identity, &pdf_chunk, Some("La dérivée"));
+    value["items"] = serde_json::json!([]);
+    let accepted = strategy.accept_stage_result(&context, value)?;
+    let error = strategy
+        .finalize(AiStageResult { id: "root".to_owned(), value: accepted })
+        .err()
+        .ok_or_else(|| std::io::Error::other("un digest vide doit échouer"))?;
+    let shown = error.to_string();
+    assert!(shown.contains("nemo digest run <séance> --abandon"), "{shown}");
+    assert!(matches!(&error, AiError::InvalidResult(message) if message == EMPTY_DIGEST_MESSAGE));
+    Ok(())
+}
+
+#[test]
+fn only_a_final_empty_digest_error_gives_the_empty_failure_code() {
+    let empty = crate::AppError::from(AiError::InvalidResult(EMPTY_DIGEST_MESSAGE.to_owned()));
+    assert!(is_empty_digest_error(&empty));
+    let transport = crate::AppError::from(AiError::Provider(nemo_ai::LlmError::Provider(
+        "connexion refusée".to_owned(),
+    )));
+    assert!(!is_empty_digest_error(&transport));
+    let other = crate::AppError::from(AiError::InvalidResult("autre refus".to_owned()));
+    assert!(!is_empty_digest_error(&other));
+}
+
+#[test]
 fn reduce_cannot_introduce_evidence_absent_from_its_children() -> TestResult {
     let pdf_chunk = format!("{PDF_ID}:p1");
     let strategy =

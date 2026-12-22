@@ -168,6 +168,14 @@ l'enrichissement du run source ; le run source n'est pas modifié. Aucune
 limite métier de tentatives ne s'applique ; le nombre d'exécutions reste
 visible. `--no-fallback` limite la reprise au profil principal.
 
+Quand le modèle ne renvoie aucun élément pour toutes les sources, le run échoue
+avec le code `digest_empty` : le reprendre rejouerait le même résultat vide.
+`nemo digest runs list` l'annonce, `nemo digest resume` le refuse et nomme la
+sortie : vérifier les sources (`nemo doc list`), préciser au besoin
+`--instructions`, puis `nemo digest run <session-ref> --abandon`. De même,
+`nemo jobs retry` ne remet aucun job en file : pour un digest, il nomme
+`nemo digest resume <run-ref>`.
+
 ## Mécanismes de budget
 
 ### Profils provider

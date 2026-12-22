@@ -1419,7 +1419,18 @@ fn processing_job_commands_share_the_persisted_lifecycle() -> Result<(), Box<dyn
     assert_eq!(details.runs.len(), 1);
     assert_eq!(details.runs[0].state, nemo_domain::ProcessingRunState::Failed);
 
-    let retried = app.retry_processing_job(&job.id.short_ref())?;
+    let refused = app
+        .retry_processing_job(&job.id.short_ref())
+        .err()
+        .ok_or_else(|| std::io::Error::other("jobs retry doit refuser un digest"))?
+        .to_string();
+    assert!(refused.contains("nemo digest resume"), "{refused}");
+    assert_eq!(
+        app.show_processing_job(&job.id.short_ref())?.job.state,
+        nemo_domain::JobState::Failed,
+        "le refus ne change pas l'état du job",
+    );
+    let retried = app.requeue_processing_job(&job.id.short_ref())?;
     assert_eq!(retried.state, nemo_domain::JobState::Queued);
     assert_eq!(retried.attempt_count, 1);
     let cancelled = app.cancel_processing_job(&job.id.short_ref())?;

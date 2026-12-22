@@ -17,6 +17,7 @@ use crate::ai_contracts::{
     source_compaction_schema, source_compaction_system_prompt,
 };
 use crate::digest::segmentation::split_point;
+use crate::service::strategy_error::ai_error;
 use nemo_ai::{
     AiCapability, AiError, AiOperationStrategy, AiPromptTemplate, AiReduction, AiStageContext,
     AiStageInput, AiStageResult, AiWorkItem, LlmError,
@@ -408,13 +409,6 @@ pub(crate) fn stage_value(value: &serde_json::Value) -> Result<CompactionStageVa
     CompactionStageValue::deserialize(value).map_err(|error| {
         AiError::Strategy(format!("lot de compaction checkpointé illisible : {error}"))
     })
-}
-
-fn ai_error(error: LlmError) -> AiError {
-    match error {
-        LlmError::ModelOutcomeIssue(issue) => AiError::ModelOutcome(issue),
-        other => AiError::InvalidResult(other.to_string()),
-    }
 }
 
 /// Recolle les morceaux compactés d'une unité dans l'ordre de la source.

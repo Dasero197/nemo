@@ -7,6 +7,7 @@
 //! propres éléments avant checkpoint, puis les lots sont consolidés localement
 //! et tronqués au plafond global.
 
+use super::strategy_error::ai_error;
 use super::*;
 use crate::ai_contracts::{
     QUESTION_DRAFT_GENERATION_PROMPT_VERSION, QUESTION_DRAFT_GENERATION_SCHEMA_VERSION,
@@ -14,7 +15,7 @@ use crate::ai_contracts::{
 };
 use nemo_ai::{
     AiCapability, AiError, AiOperationStrategy, AiPromptTemplate, AiReduction, AiStageContext,
-    AiStageInput, AiStageResult, AiWorkItem, LlmError,
+    AiStageInput, AiStageResult, AiWorkItem,
 };
 use serde::Deserialize;
 
@@ -242,13 +243,6 @@ fn item_ids(items: &[AiWorkItem]) -> Vec<String> {
     items.iter().map(|item| item.id.clone()).collect()
 }
 
-fn ai_error(error: LlmError) -> AiError {
-    match error {
-        LlmError::ModelOutcomeIssue(issue) => AiError::ModelOutcome(issue),
-        other => AiError::InvalidResult(other.to_string()),
-    }
-}
-
 pub(super) fn stage_batch(value: &serde_json::Value) -> Result<QuestionDraftBatch, AiError> {
     QuestionDraftBatch::deserialize(value).map_err(|error| {
         AiError::Strategy(format!("lot de questions checkpointé illisible : {error}"))
@@ -259,8 +253,8 @@ pub(super) fn stage_batch(value: &serde_json::Value) -> Result<QuestionDraftBatc
 mod tests {
     use super::*;
     use nemo_ai::{
-        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, NoopAiEventSink,
-        ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
+        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, LlmError,
+        NoopAiEventSink, ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
     };
     use nemo_domain::digest::{
         DigestEvidence, DigestImportance, DigestItemKind, DigestPurpose, DigestReviewState,

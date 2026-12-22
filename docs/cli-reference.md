@@ -3992,7 +3992,7 @@ Usage: nemo jobs [OPTIONS] <COMMAND>
 Commands:
   list    Liste les jobs récents
   show    Affiche un job et son historique de tentatives
-  retry   Remet en file un ou plusieurs jobs échoués ou interrompus (digests uniquement)
+  retry   Indique la commande qui relance un job échoué ou interrompu (aucun job n'est remis en file)
   cancel  Annule un ou plusieurs jobs en attente ou en cours
 ```
 
@@ -4022,7 +4022,7 @@ Arguments:
 ## `nemo jobs retry`
 
 ```text
-Remet en file un ou plusieurs jobs échoués ou interrompus (digests uniquement)
+Indique la commande qui relance un job échoué ou interrompu (aucun job n'est remis en file)
 
 Usage: nemo jobs retry [OPTIONS] <JOB>...
 

@@ -416,6 +416,22 @@ fn embedded_digest_prompt_and_schema_are_versioned_and_parseable() -> Result<(),
     Ok(())
 }
 
+/// Le schéma envoyé au fournisseur doit annoncer les règles que le validateur Rust applique :
+/// une formule sans latex ni explication et des topics dupliqués sont refusés.
+#[test]
+fn enrichment_schema_declares_the_rules_the_validator_enforces() -> Result<(), LlmError> {
+    let schema = digest_enrichment_schema()?;
+    let item = &schema["$defs"]["enrichment_item"];
+    assert_eq!(item["properties"]["topic_ids"]["uniqueItems"], serde_json::json!(true));
+    let rule = &item["allOf"][0];
+    assert_eq!(rule["if"]["properties"]["kind"]["const"], serde_json::json!("formula"));
+    assert_eq!(rule["then"]["required"], serde_json::json!(["latex", "explanation"]));
+    // Même règle que celle des schémas de fragment et de digest.
+    let fragment = digest_generation_schema()?;
+    assert_eq!(fragment["$defs"]["item"]["allOf"][0]["then"], rule["then"]);
+    Ok(())
+}
+
 #[test]
 fn topic_suggestion_schema_and_prompt_are_versioned() {
     assert_eq!(TOPIC_SUGGESTION_SCHEMA_VERSION, 1);

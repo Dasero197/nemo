@@ -11,6 +11,7 @@ use super::source_questions_strategy::{
     ChunkSlice, find_chunk, item_payloads, slices_evidence_sources, split_chunk_slice,
     whole_chunk_slices, work_item,
 };
+use super::strategy_error::ai_error;
 use super::*;
 use crate::ai_contracts::{
     MAX_TOPIC_SUGGESTION_EVIDENCE, MAX_TOPIC_SUGGESTIONS, TopicSuggestionDraft,
@@ -18,7 +19,7 @@ use crate::ai_contracts::{
 };
 use nemo_ai::{
     AiCapability, AiError, AiOperationStrategy, AiPromptTemplate, AiReduction, AiStageContext,
-    AiStageInput, AiStageResult, AiWorkItem, LlmError,
+    AiStageInput, AiStageResult, AiWorkItem,
 };
 use serde::Deserialize;
 
@@ -261,13 +262,6 @@ fn merge_proposals(proposals: Vec<TopicSuggestionProposal>) -> Vec<TopicSuggesti
     merged.into_iter().map(|(_, proposal)| proposal).take(MAX_TOPIC_SUGGESTIONS).collect()
 }
 
-fn ai_error(error: LlmError) -> AiError {
-    match error {
-        LlmError::ModelOutcomeIssue(issue) => AiError::ModelOutcome(issue),
-        other => AiError::InvalidResult(other.to_string()),
-    }
-}
-
 pub(super) fn stage_draft(value: &serde_json::Value) -> Result<TopicSuggestionDraft, AiError> {
     TopicSuggestionDraft::deserialize(value).map_err(|error| {
         AiError::Strategy(format!("lot de suggestions checkpointé illisible : {error}"))
@@ -278,8 +272,8 @@ pub(super) fn stage_draft(value: &serde_json::Value) -> Result<TopicSuggestionDr
 mod tests {
     use super::*;
     use nemo_ai::{
-        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, NoopAiEventSink,
-        ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
+        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, LlmError,
+        NoopAiEventSink, ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
     };
     use std::sync::Mutex;
 

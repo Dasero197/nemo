@@ -104,6 +104,7 @@ impl NemoApp {
             };
             let mut unavailable_reason = None;
             let mut can_resume = false;
+            let mut locked = false;
             if !engine_run {
                 unavailable_reason = Some(
                     "run créé par l'ancien pipeline Digest : relance `nemo digest run`".to_owned(),
@@ -123,7 +124,10 @@ impl NemoApp {
                                 let _ = FileExt::unlock(&lock);
                                 can_resume = true;
                             }
-                            Err(error) => unavailable_reason = Some(error.to_string()),
+                            Err(error) => {
+                                locked = true;
+                                unavailable_reason = Some(error.to_string());
+                            }
                         }
                     }
                     _ => {
@@ -134,6 +138,17 @@ impl NemoApp {
                 }
             }
             let failure = run.failure.as_ref().or(details.job.failure.as_ref());
+            let empty_result = failure.is_some_and(|failure| {
+                failure.code == super::digest_strategy::EMPTY_DIGEST_FAILURE_CODE
+            });
+            // Abandonner reste possible tant que le run est libre ; le reprendre rejouerait
+            // le même résultat vide.
+            let abandonable = can_resume;
+            if empty_result && can_resume {
+                can_resume = false;
+                unavailable_reason =
+                    Some(super::digest_strategy::EMPTY_DIGEST_UNRESUMABLE_REASON.to_owned());
+            }
             summaries.push(DigestResumableRunSummary {
                 job_reference: details.job.id.short_ref(),
                 run_id: run.id.to_string(),
@@ -164,10 +179,13 @@ impl NemoApp {
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned),
                 can_resume,
+                abandonable,
+                locked,
                 unavailable_reason,
                 workload: run.options.get("workload").cloned(),
                 failure_code: failure.map(|failure| failure.code.clone()),
                 failure_message: failure.map(|failure| failure.message.clone()),
+                empty_result,
             });
         }
         summaries.sort_by(|left, right| right.run_id.cmp(&left.run_id));

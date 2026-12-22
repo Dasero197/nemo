@@ -99,6 +99,12 @@ fn digest_resume_candidate(
             bail!("référence de run ambiguë `{run_reference}` ; utilise une référence plus longue")
         }
     };
+    if candidate.empty_result {
+        bail!(
+            "le run {} a échoué faute d'aucun élément dans le résultat ; le reprendre rejouerait le même résultat vide. Vérifie les sources avec `nemo doc list`, précise au besoin `--instructions`, puis relance avec `nemo digest run <séance> --abandon`",
+            candidate.run_reference
+        );
+    }
     if !candidate.can_resume {
         bail!(
             "le run {} n'est pas reprenable : {}",
@@ -878,10 +884,13 @@ mod tests {
             legacy_pipeline: false,
             digest_input_fingerprint: None,
             can_resume: true,
+            abandonable: true,
+            locked: false,
             unavailable_reason: None,
             workload: None,
             failure_code: None,
             failure_message: None,
+            empty_result: false,
         }
     }
 

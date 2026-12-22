@@ -405,7 +405,7 @@ pub(crate) fn emit_resumable_digest_runs(
 
     let notes = runs
         .iter()
-        .filter(|run| !run.can_resume)
+        .filter(|run| !run.can_resume && !run.empty_result)
         .filter_map(|run| {
             run.unavailable_reason
                 .as_deref()
@@ -415,9 +415,20 @@ pub(crate) fn emit_resumable_digest_runs(
     if !notes.is_empty() {
         model.add_list(PresentationList::bullet(notes));
     }
-    model.add_paragraph(
-        "Reprendre : `nemo digest resume <run-ref>` ; seules les étapes non validées sont rejouées.",
-    );
+    let empty = runs.iter().filter(|run| run.empty_result).collect::<Vec<_>>();
+    if !empty.is_empty() {
+        model.add_list(PresentationList::bullet(empty.iter().map(|run| {
+            format!(
+                "{} : aucun élément dans le résultat, inutile de le reprendre ; vérifie les sources avec `nemo doc list`, puis relance avec `nemo digest run <séance> --abandon`",
+                run.run_reference
+            )
+        })));
+    }
+    if runs.iter().any(|run| !run.empty_result) {
+        model.add_paragraph(
+            "Reprendre : `nemo digest resume <run-ref>` ; seules les étapes non validées sont rejouées.",
+        );
+    }
     emit_presentation(json, &model)
 }
 

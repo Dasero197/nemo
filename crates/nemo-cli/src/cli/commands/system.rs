@@ -358,7 +358,7 @@ pub(crate) enum JobsCommand {
         /// Job : identifiant complet ou préfixe
         reference: String,
     },
-    /// Remet en file un ou plusieurs jobs échoués ou interrompus (digests uniquement).
+    /// Indique la commande qui relance un job échoué ou interrompu (aucun job n'est remis en file).
     Retry {
         /// Jobs : identifiant complet ou préfixe
         #[arg(value_name = "JOB", required = true, num_args = 1..)]

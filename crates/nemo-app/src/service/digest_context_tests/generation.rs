@@ -1166,6 +1166,98 @@ fn failed_enrichment_keeps_source_questions_and_records_failed_run()
 }
 
 #[test]
+fn an_empty_digest_run_is_recorded_as_empty_and_is_not_resumable()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Digest vide", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("support.txt");
+    std::fs::write(&source_path, "Source présente.")?;
+    app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    /// Répond « aucun élément », comme les consignes du modèle le permettent.
+    struct EmptyFragmentProvider;
+    impl LlmProvider for EmptyFragmentProvider {
+        fn manages_retry_policy(&self) -> bool {
+            true
+        }
+
+        fn id(&self) -> &'static str {
+            "openai-compatible"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: true,
+                json_schema: false,
+                streaming: false,
+                max_context_tokens: Some(32_768),
+            }
+        }
+
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            let output_text = if request.prompt_version == "source-questions-v2" {
+                r#"{"schema_version":1,"questions":[]}"#.to_owned()
+            } else {
+                serde_json::json!({"schema_version": 3, "items": []}).to_string()
+            };
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: None,
+                model: request.model.clone(),
+                output_text,
+                raw_response: Some(serde_json::json!({"mock": true}).to_string()),
+                usage: None,
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+    }
+    let provider = EmptyFragmentProvider;
+    let mut profile = ProviderProfile::new(
+        "test-compatible".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+    assert!(
+        app.run_digest(
+            &session.id.short_ref(),
+            Some(&packet.packet_id),
+            digest_route(&profile, &provider),
+        )
+        .is_err()
+    );
+    let candidates = app.list_resumable_digest_runs(10)?;
+    assert_eq!(candidates.len(), 1);
+    let candidate = &candidates[0];
+    assert_eq!(candidate.failure_code.as_deref(), Some("digest_empty"), "{candidate:?}");
+    assert!(candidate.empty_result);
+    assert!(!candidate.can_resume);
+    assert!(candidate.abandonable, "un run vide reste abandonnable");
+    assert!(
+        candidate.unavailable_reason.as_deref().is_some_and(|reason| reason.contains("--abandon"))
+    );
+    let diagnostics = app.digest_run_diagnostics(&candidate.run_reference)?;
+    assert_eq!(diagnostics["can_resume"], false, "{diagnostics}");
+    assert!(!diagnostics["diagnostic"].to_string().contains("digest resume"), "{diagnostics}");
+    Ok(())
+}
+
+#[test]
 fn digest_run_rejects_unreferenced_evidence_and_keeps_failed_attempt()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;

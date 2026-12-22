@@ -183,7 +183,7 @@ impl NemoApp {
             if source_job.attempt_count >= source_job.max_attempts {
                 self.extend_digest_job_attempt_limit(&resume.job_reference)?;
             }
-            self.retry_processing_job(&resume.job_reference)?;
+            self.requeue_processing_job(&resume.job_reference)?;
             let run = self.start_processing_attempt(&resume.job_reference, metadata)?;
             let job = self.show_processing_job(&resume.job_reference)?.job;
             (resume.job_reference.clone(), run, job)
@@ -350,9 +350,14 @@ impl NemoApp {
                     }
                 }
                 if !interrupted_by_cancellation.get() {
+                    let code = if super::digest_strategy::is_empty_digest_error(&error) {
+                        super::digest_strategy::EMPTY_DIGEST_FAILURE_CODE
+                    } else {
+                        "digest_generation_failed"
+                    };
                     let _ = self.fail_processing_job(
                         &job_reference,
-                        "digest_generation_failed",
+                        code,
                         &truncate_failure_message(&error.to_string()),
                     );
                 }
