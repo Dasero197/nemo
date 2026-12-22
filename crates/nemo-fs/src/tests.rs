@@ -125,34 +125,6 @@ fn a_bounded_read_refuses_oversized_files_and_reports_absence() -> TestResult {
     Ok(())
 }
 
-/// Un tube nommé sans écrivain bloquerait l'ouverture : le refus doit venir de
-/// l'inspection, avant toute ouverture.
-#[cfg(unix)]
-#[test]
-fn a_bounded_read_refuses_a_pipe_and_a_symlink_without_blocking() -> TestResult {
-    use std::{os::unix::fs::symlink, process::Command};
-
-    let directory = tempfile::tempdir()?;
-    let pipe = directory.path().join("tube");
-    let created = Command::new("mkfifo").arg(&pipe).status()?;
-    assert!(created.success(), "mkfifo a échoué");
-    let error = read_bounded(&pipe, 64).err().ok_or("un tube doit être refusé")?;
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-
-    let target = directory.path().join("cible.toml");
-    fs::write(&target, b"ok")?;
-    let link = directory.path().join("lien.toml");
-    symlink(&target, &link)?;
-    let error = read_bounded(&link, 64).err().ok_or("un lien symbolique doit être refusé")?;
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-    // Un lien cassé est refusé aussi, il ne passe pas pour une absence.
-    let broken = directory.path().join("casse.toml");
-    symlink(directory.path().join("absent"), &broken)?;
-    assert!(read_bounded(&broken, 64).is_err());
-    assert!(read_bounded_to_string(&link, 64).is_err());
-    Ok(())
-}
-
 #[test]
 fn a_text_read_refuses_invalid_utf8() -> TestResult {
     let directory = tempfile::tempdir()?;

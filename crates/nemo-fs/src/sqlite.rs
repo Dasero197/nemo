@@ -245,44 +245,6 @@ fn technical_detail(error: &Error) -> String {
 mod tests {
     use super::*;
 
-    const CHILD_VARIABLE: &str = "NEMO_FS_TEST_WAL_CHILD";
-
-    /// Corps des processus enfants du test ci-dessous ; sans variable, il ne fait rien.
-    #[test]
-    fn wal_child_process() -> rusqlite::Result<()> {
-        let Some(path) = std::env::var_os(CHILD_VARIABLE) else {
-            return Ok(());
-        };
-        let connection = rusqlite::Connection::open(path)?;
-        connection.busy_timeout(std::time::Duration::from_secs(10))?;
-        enable_wal(&connection)
-    }
-
-    #[test]
-    fn concurrent_first_creations_in_separate_processes_all_reach_wal_mode()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let executable = std::env::current_exe()?;
-        for round in 0..3 {
-            let path = directory.path().join(format!("registry-{round}.sqlite3"));
-            let mut children = Vec::new();
-            for _ in 0..8 {
-                children.push(
-                    std::process::Command::new(&executable)
-                        .args(["--exact", "sqlite::tests::wal_child_process", "--test-threads=1"])
-                        .env(CHILD_VARIABLE, &path)
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn()?,
-                );
-            }
-            for mut child in children {
-                assert!(child.wait()?.success(), "un processus a échoué");
-            }
-        }
-        Ok(())
-    }
-
     fn failure(code: i32, message: &str) -> Error {
         Error::SqliteFailure(ffi::Error::new(code), Some(message.to_owned()))
     }

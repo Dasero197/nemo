@@ -2014,6 +2014,28 @@ mod tests {
         Ok(())
     }
 
+    /// Ligne de journal d'un faux outil : les chemins qu'elle contient portent des
+    /// identifiants aléatoires, qui peuvent contenir « -af » ou « -ar ». On compare donc
+    /// des arguments entiers, jamais des morceaux de texte.
+    fn has_argument(line: &str, argument: &str) -> bool {
+        line.split_whitespace().any(|candidate| candidate == argument)
+    }
+
+    fn has_argument_pair(line: &str, option: &str, value: &str) -> bool {
+        let arguments = line.split_whitespace().collect::<Vec<_>>();
+        arguments.windows(2).any(|pair| pair == [option, value])
+    }
+
+    #[test]
+    fn a_log_line_is_searched_by_whole_arguments_not_by_text_fragments() {
+        let line = "-i /tmp/x/01a2-afe7/cours.m4a -ar 48000 /tmp/x/01a2-afe7/source.wav";
+        assert!(line.contains("-af"), "le chemin d'un identifiant contient « -af »");
+        assert!(!has_argument(line, "-af"));
+        assert!(has_argument(line, "-ar"));
+        assert!(has_argument_pair(line, "-ar", "48000"));
+        assert!(!has_argument_pair(line, "-ar", "16000"));
+    }
+
     #[test]
     fn deep_filter_runs_between_a_48_khz_conversion_and_the_end_of_the_chain()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2040,10 +2062,13 @@ mod tests {
         let ffmpeg_calls = ffmpeg_calls.lines().collect::<Vec<_>>();
         assert_eq!(ffmpeg_calls.len(), 2, "{ffmpeg_calls:?}");
         let (to_48k, end) = (ffmpeg_calls[0], ffmpeg_calls[1]);
-        assert!(to_48k.contains("-ar 48000") && !to_48k.contains("-af"), "{to_48k}");
+        assert!(
+            has_argument_pair(to_48k, "-ar", "48000") && !has_argument(to_48k, "-af"),
+            "{to_48k}"
+        );
         assert!(to_48k.ends_with("/source.wav"), "{to_48k}");
         assert!(end.contains("/denoised/source.wav -map"), "{end}");
-        assert!(end.contains("-ar 16000"), "{end}");
+        assert!(has_argument_pair(end, "-ar", "16000"), "{end}");
         assert!(end.contains(
             "-af aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono,highpass"
         ));
