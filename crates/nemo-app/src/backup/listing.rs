@@ -193,10 +193,13 @@ pub(crate) fn verify_backup(path: impl AsRef<Path>) -> Result<BackupVerification
         ));
     }
 
+    let missing_originals = missing_database_files(&payload_root, manifest.media_included)?;
+
     Ok(BackupVerification {
         backup_id: manifest.backup_id,
         files_checked: manifest.files.len(),
         total_bytes: manifest.total_bytes,
         database_present: true,
+        missing_originals,
     })
 }

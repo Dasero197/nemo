@@ -116,6 +116,22 @@ impl SqliteStore {
             .execute("DELETE FROM question_topics WHERE topic_id=?1", params![source.to_string()])
             .map_err(map_sql_error)?;
 
+        // Les versions de questions (immuables) citent encore la notion absorbée dans leur
+        // contenu : la redirection permet de les lire vers la notion conservée.
+        transaction
+            .execute(
+                "UPDATE topic_redirects SET kept_topic_id=?1 WHERE kept_topic_id=?2",
+                params![target.to_string(), source.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "INSERT OR REPLACE INTO topic_redirects(absorbed_topic_id,kept_topic_id)
+                 VALUES (?1,?2)",
+                params![source.to_string(), target.to_string()],
+            )
+            .map_err(map_sql_error)?;
+
         // Les liens directs source↔cible deviendraient des auto-relations : ils sont écartés.
         transaction
             .execute(

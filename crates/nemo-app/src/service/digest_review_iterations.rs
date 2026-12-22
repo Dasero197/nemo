@@ -19,10 +19,7 @@ impl NemoApp {
         run_reference: &str,
     ) -> Result<ReviewIteration, AppError> {
         if let Some(current) = self.repository.current_review_iteration()? {
-            return Err(CoreError::Conflict(format!(
-                "une itération {} est déjà {} ; reprenez-la ou terminez-la avant d'en démarrer une autre",
-                current.id.short_ref(), current.state
-            )).into());
+            return Err(super::review_iterations::review_iteration_already_open(&current).into());
         }
         self.resolve_digest_run_location_for_write(run_reference)?;
         let review = self.load_digest_review(run_reference)?;

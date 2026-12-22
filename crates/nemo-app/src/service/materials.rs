@@ -137,13 +137,28 @@ impl NemoApp {
         let material = self.resolve_material(material_reference)?;
         ensure_course_accepts_sources(&self.course_of(material.course_id)?)?;
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
-        let source_fingerprint = Vault::fingerprint_file(&source_path)?;
-        if source_fingerprint.sha256 != material.sha256
-            || source_fingerprint.size_bytes != material.size_bytes
-        {
-            return Err(CoreError::Conflict(
-                "la ressource a changé depuis son import ; suppression refusée pour éviter une perte accidentelle".to_owned(),
-            ).into());
+        // Un original déjà disparu (supprimé à la main) ne doit pas bloquer le retrait : il n'y a
+        // plus rien à protéger, la ligne du catalogue est simplement archivée.
+        let original_is_missing = match std::fs::symlink_metadata(&source_path) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => {
+                return Err(nemo_vault::VaultError::Io {
+                    path: source_path.clone(),
+                    source: error,
+                }
+                .into());
+            }
+        };
+        if !original_is_missing {
+            let source_fingerprint = Vault::fingerprint_file(&source_path)?;
+            if source_fingerprint.sha256 != material.sha256
+                || source_fingerprint.size_bytes != material.size_bytes
+            {
+                return Err(CoreError::Conflict(
+                    "la ressource a changé depuis son import ; suppression refusée pour éviter une perte accidentelle".to_owned(),
+                ).into());
+            }
         }
         let archived_at = Utc::now();
         if !self.repository.archive_material(material.id, &archived_at)? {

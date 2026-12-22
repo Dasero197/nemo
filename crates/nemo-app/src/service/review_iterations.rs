@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Refus de démarrer une revue quand une itération est déjà ouverte : une seule à la fois
+/// dans le vault. Même message quel que soit le type de revue.
+pub(super) fn review_iteration_already_open(current: &ReviewIteration) -> CoreError {
+    CoreError::Conflict(format!(
+        "une itération {} est déjà {} ; reprends-la avec `nemo iter resume` ou annule-la avec `nemo iter cancel` avant d'en démarrer une autre",
+        current.id.short_ref(),
+        current.state
+    ))
+}
+
 impl NemoApp {
     /// Cas d'usage typé de choix provisoire sur un élément d'une itération de revue.
     #[tracing::instrument(skip_all, fields(operation = "topics.choose_review_item"))]

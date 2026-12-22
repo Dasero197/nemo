@@ -288,10 +288,7 @@ impl NemoApp {
         course_reference: Option<&str>,
     ) -> Result<ReviewIteration, AppError> {
         if let Some(current) = self.repository.current_review_iteration()? {
-            return Err(CoreError::Conflict(format!(
-                "une itération {} est déjà {} ; reprenez-la, terminez-la ou annulez-la avant d'en démarrer une autre",
-                current.id.short_ref(), current.state
-            )).into());
+            return Err(super::review_iterations::review_iteration_already_open(&current).into());
         }
 
         let course = self.resolve_course_for_context(course_reference)?;

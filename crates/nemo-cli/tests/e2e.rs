@@ -430,6 +430,35 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     assert_eq!(active_questions.as_array().map(Vec::len), Some(1));
     assert_eq!(active_questions[0]["question"]["id"], question_id);
 
+    // Une fusion de notions ne doit pas rendre la question introuvable par la notion conservée.
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["topics", "new", "Kept workflows", "--course", course_id]),
+    )?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["--yes", "topics", "merge", "Search workflows", "Kept workflows"]),
+    )?;
+    let by_kept_topic = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "quiz",
+            "--course",
+            course_id,
+            "--topic",
+            "Kept workflows",
+            "--count",
+            "1",
+            "--answer",
+            "a",
+        ]),
+    )?;
+    assert_eq!(by_kept_topic["session"]["state"], "completed");
+    assert_eq!(by_kept_topic["answers"].as_array().map(Vec::len), Some(1));
+
     let quiz = run_nemo(
         &vault,
         &config_home,
@@ -503,9 +532,12 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
         &config_home,
         string_args(&["quiz", "sessions", "--course", course_id]),
     )?;
-    assert_eq!(restored_quizzes.as_array().map(Vec::len), Some(1));
-    assert_eq!(restored_quizzes[0]["id"], quiz_session_id);
-    assert_eq!(restored_quizzes[0]["state"], "completed");
+    assert_eq!(restored_quizzes.as_array().map(Vec::len), Some(2));
+    let restored_quiz = restored_quizzes
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == quiz_session_id))
+        .context("la séance de quiz sauvegardée manque après restauration")?;
+    assert_eq!(restored_quiz["state"], "completed");
     let unknown_key = run_nemo(
         &vault,
         &config_home,
@@ -5223,6 +5255,93 @@ fn a_vault_whose_database_vanished_is_refused_and_never_recreated_empty() -> Res
     let (_code, stdout, _stderr) = run_nemo_raw_human(&vault, &config_home, &["doctor"])?;
     assert!(stdout.contains("` est vide alors"), "{stdout}");
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_names_a_symlinked_original_instead_of_calling_it_missing() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let original = walkdir_find(&vault, "original.txt")?;
+    fs::remove_file(&original)?;
+    std::os::unix::fs::symlink(workspace.path().join("absent"), &original)?;
+    let doctor = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
+    let detail = doctor["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["name"] == "material_originals"))
+        .and_then(|check| check["detail"].as_str())
+        .ok_or_else(|| anyhow::anyhow!("contrôle des originaux absent : {doctor}"))?;
+    assert!(detail.contains("lien symbolique"), "{detail}");
+    assert!(!detail.contains("sans original"), "{detail}");
+    Ok(())
+}
+
+#[test]
+fn a_document_whose_original_vanished_can_be_removed_and_the_vault_still_backs_up() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let original = walkdir_find(&vault, "original.txt")?;
+    fs::remove_file(&original)?;
+
+    // Le diagnostic nomme la commande qui répare.
+    let doctor = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
+    let detail = doctor["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["name"] == "material_originals"))
+        .and_then(|check| check["detail"].as_str())
+        .ok_or_else(|| anyhow::anyhow!("contrôle des originaux absent : {doctor}"))?;
+    assert!(detail.contains("sans original") && detail.contains("nemo doc remove"), "{detail}");
+
+    // La sauvegarde, sa vérification et la restauration réussissent en avertissant.
+    let (code, stdout, stderr) = run_nemo_raw_human(&vault, &config_home, &["backup"])?;
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("n'avaient déjà plus leur original"), "{stdout}");
+    assert!(stdout.contains("`nemo doctor` donne la référence"), "{stdout}");
+    let backup_id = fs::read_dir(vault.join(".nemo/backups"))?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("aucune sauvegarde créée"))??
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+    let (code, stdout, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["backup", "verify", &backup_id[..8]])?;
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("n'avaient déjà plus leur original"), "{stdout}");
+    let target = workspace.path().join("restaure");
+    let target_text = target.to_string_lossy().into_owned();
+    let (code, stdout, stderr) = run_nemo_raw_human(
+        &vault,
+        &config_home,
+        &["restore", &backup_id[..8], "--to", &target_text],
+    )?;
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+
+    // Le retrait fonctionne malgré l'original absent.
+    let listing = run_nemo(&vault, &config_home, string_args(&["doc", "list"]))?;
+    let id = required_string(&listing[0], "id")?.to_owned();
+    let (code, stdout, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["--yes", "doc", "remove", &id])?;
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let listing = run_nemo(&vault, &config_home, string_args(&["doc", "list"]))?;
+    assert_eq!(listing.as_array().map(Vec::len), Some(0));
+    Ok(())
+}
+
+fn walkdir_find(root: &Path, name: &str) -> Result<PathBuf> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.file_name().is_some_and(|value| value == name) {
+                return Ok(path);
+            }
+        }
+    }
+    Err(anyhow::anyhow!("fichier `{name}` introuvable"))
 }
 
 #[test]

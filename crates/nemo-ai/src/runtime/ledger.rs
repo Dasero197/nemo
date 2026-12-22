@@ -210,7 +210,7 @@ impl ProviderRuntimeManager {
         let at = |error: rusqlite::Error| ledger_error_at(&error, Some(path));
         let connection = Connection::open(path).map_err(at)?;
         connection.busy_timeout(Duration::from_secs(10)).map_err(at)?;
-        connection.pragma_update(None, "journal_mode", "WAL").map_err(at)?;
+        nemo_fs::sqlite::enable_wal(&connection).map_err(at)?;
         let owners = path.parent().unwrap_or_else(|| Path::new(".")).join("runtime-owners");
         let owner = match RuntimeOwner::acquire(owners) {
             Ok(owner) => {

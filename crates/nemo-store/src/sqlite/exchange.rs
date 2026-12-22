@@ -117,6 +117,13 @@ impl ExchangeRepository for SqliteStore {
             )));
         }
         let order = table.key_columns().join(",");
+        // Les versions de questions citent leurs notions par identifiant : un package
+        // ne doit jamais citer une notion fusionnée, absente de son contenu.
+        let redirects = if matches!(table, ExchangeTable::QuestionVersions) {
+            load_topic_redirects(&connection)?
+        } else {
+            TopicRedirects::new()
+        };
         let mut rows = Vec::new();
         for chunk in values.chunks(IN_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(",");
@@ -137,6 +144,7 @@ impl ExchangeRepository for SqliteStore {
                         to_json(sql_row.get_ref(index).map_err(map_sql_error)?)?,
                     );
                 }
+                redirect_exchange_row(&redirects, &mut row);
                 rows.push(row);
             }
         }
@@ -153,6 +161,8 @@ impl ExchangeRepository for SqliteStore {
         let mut applied = ExchangeApplied::default();
         let mut schema: std::collections::BTreeMap<ExchangeTable, Vec<String>> =
             std::collections::BTreeMap::new();
+        let redirects = load_topic_redirects(&transaction)?;
+        let mut absorbed_local_ids = std::collections::HashSet::<String>::new();
         let mut versions = Vec::new();
         let mut questions = Vec::new();
         let mut inserted_ids: Vec<(ExchangeTable, String)> = Vec::new();
@@ -173,11 +183,23 @@ impl ExchangeRepository for SqliteStore {
                     table.table_name()
                 )));
             }
-            if row_exists(&transaction, *table, row)? {
+            // Une notion fusionnée dans ce vault reste fusionnée : le package ne la recrée pas,
+            // ses liens et sa parenté visent la notion conservée (une notion ne peut pas à la
+            // fois exister et être redirigée).
+            let mut row = row.clone();
+            if !absorb_topic_references(&redirects, *table, &mut row) {
+                if matches!(table, ExchangeTable::Topics)
+                    && let Some(id) = text(&row, "id")
+                {
+                    absorbed_local_ids.insert(id);
+                }
                 applied.already_present = applied.already_present.saturating_add(1);
                 continue;
             }
-            let mut row = row.clone();
+            if row_exists(&transaction, *table, &row)? {
+                applied.already_present = applied.already_present.saturating_add(1);
+                continue;
+            }
             match table {
                 // La contrainte SQL ne vérifie que l'alphabet : une portion de pages
                 // importée doit être canonique, sinon elle casserait les lectures.
@@ -195,6 +217,7 @@ impl ExchangeRepository for SqliteStore {
                     }
                 }
                 ExchangeTable::QuestionVersions => {
+                    redirect_exchange_row(&redirects, &mut row);
                     let id = text(&row, "id").unwrap_or_default();
                     let state = text(&row, "state").unwrap_or_else(|| "draft".to_owned());
                     versions.push((id, state, row.get("approved_at").cloned()));
@@ -292,7 +315,10 @@ impl ExchangeRepository for SqliteStore {
                 ],
             )
             .map_err(map_sql_error)?;
-        for origin in &batch.origins {
+        for origin in batch.origins.iter().filter(|origin| {
+            !(origin.entity_type == ExchangeTable::Topics.entity_type()
+                && absorbed_local_ids.contains(&origin.local_id))
+        }) {
             transaction
                 .execute(
                     "INSERT OR IGNORE INTO import_entity_origins(import_id,entity_type,local_id,origin_id)

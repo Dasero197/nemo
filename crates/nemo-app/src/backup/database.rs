@@ -6,7 +6,7 @@ pub(super) fn validate_database_in_temporary_directory(
 ) -> Result<(i64, usize), BackupError> {
     let temporary = TemporaryRestoreDirectory::create("nemo-restore-check")?;
     let database = temporary.path.join("state.sqlite3");
-    fs::copy(source_database, &database).map_err(|source| io_error(&database, source))?;
+    copy_private_file(source_database, &database)?;
     migrate_and_rebuild_database(&database)
 }
 
@@ -58,14 +58,42 @@ pub(super) fn ensure_database_health(store: &SqliteStore) -> Result<(), BackupEr
     Ok(())
 }
 
+/// Chemins des originaux cités par la base d'une sauvegarde et absents de son contenu. La
+/// base est prise avant la copie des fichiers : un fichier est toujours écrit avant sa ligne
+/// en base. Un fichier absent est donc soit une copie faite pendant un import (à la création,
+/// l'appelant le distingue en regardant le vault), soit une perte déjà présente dans le vault
+/// d'origine : la sauvegarde la reproduit fidèlement et la signale, elle ne la refuse pas.
+pub(super) fn missing_database_files(
+    payload_root: &Path,
+    media_included: bool,
+) -> Result<Vec<String>, BackupError> {
+    let database = payload_root.join(DATABASE_RELATIVE_PATH);
+    let mut missing = Vec::new();
+    for stored in SqliteStore::referenced_material_paths(&database)? {
+        let relative = parse_manifest_path(&stored)?;
+        if !media_included && is_media_file(&relative) {
+            continue;
+        }
+        let present = fs::symlink_metadata(payload_root.join(&relative))
+            .is_ok_and(|metadata| metadata.is_file());
+        if !present {
+            missing.push(stored);
+        }
+    }
+    missing.sort();
+    Ok(missing)
+}
+
 struct TemporaryRestoreDirectory {
     path: PathBuf,
 }
 
 impl TemporaryRestoreDirectory {
     fn create(prefix: &str) -> Result<Self, BackupError> {
+        // Dossier privé (création refusée si le nom existe) : la copie de la base contient les titres, les
+        // textes indexés et les transcriptions, qu'aucun autre compte ne doit lire.
         let path = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::now_v7()));
-        fs::create_dir(&path).map_err(|source| io_error(&path, source))?;
+        create_private_directory(&path).map_err(|source| io_error(&path, source))?;
         Ok(Self { path })
     }
 }
@@ -73,5 +101,54 @@ impl TemporaryRestoreDirectory {
 impl Drop for TemporaryRestoreDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+/// Copie un fichier en créant la destination en mode 0600 (la copie standard
+/// conserverait les droits, parfois plus larges, de la source).
+fn copy_private_file(source: &Path, destination: &Path) -> Result<(), BackupError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut input = fs::File::open(source).map_err(|error| io_error(source, error))?;
+    let mut output = options.open(destination).map_err(|error| io_error(destination, error))?;
+    std::io::copy(&mut input, &mut output).map_err(|error| io_error(destination, error))?;
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod private_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn temporary_restore_directory_and_copy_are_private() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let source = tempfile::tempdir()?;
+        let database = source.path().join("state.sqlite3");
+        fs::write(&database, b"contenu")?;
+        fs::set_permissions(&database, fs::Permissions::from_mode(0o644))?;
+        let temporary = TemporaryRestoreDirectory::create("nemo-restore-check")?;
+        assert_eq!(fs::metadata(&temporary.path)?.permissions().mode() & 0o777, 0o700);
+        let copy = temporary.path.join("state.sqlite3");
+        copy_private_file(&database, &copy)?;
+        assert_eq!(fs::metadata(&copy)?.permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&copy)?, b"contenu");
+        Ok(())
     }
 }

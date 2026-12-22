@@ -1,4 +1,5 @@
-use super::{BackupError, BackupOptions, create_backup, verify_backup};
+use super::create::split_racing_files;
+use super::{BackupError, BackupOptions, create_backup, restore_backup, verify_backup};
 use chrono::NaiveDate;
 use nemo_core::{AcademicRepository, SearchRepository};
 use nemo_domain::AcademicYear;
@@ -738,5 +739,83 @@ fn a_backup_is_published_whole_and_abandoned_partials_are_swept()
         .ok_or("dossier provisoire non listé")?;
     assert!(entry.issue.as_deref().is_some_and(|issue| issue.contains("en cours")));
     drop(guard);
+    Ok(())
+}
+
+fn register_material(
+    store: &SqliteStore,
+    stored_path: &str,
+) -> Result<nemo_domain::Material, Box<dyn std::error::Error>> {
+    use nemo_core::{AcademicRepository, MaterialRepository};
+    use nemo_domain::{Course, MediaKind, SourceKind};
+    let year = store.list_years()?.remove(0);
+    let course = Course::new(year.id, "Cours", "cours")?;
+    store.create_course(&course)?;
+    let material = nemo_domain::Material::new(
+        course.id,
+        SourceKind::PersonalNote,
+        MediaKind::Text,
+        "notes.txt",
+        stored_path,
+        "a".repeat(64),
+        5,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None, None)?;
+    Ok(material)
+}
+
+#[test]
+fn backup_accepts_a_removed_document_whose_original_is_gone()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_core::MaterialRepository;
+    let (_directory, vault, store) = fixture()?;
+    let material =
+        register_material(&store, "academic-years/y/courses/c/materials/n/original.txt")?;
+    // `nemo doc remove` supprime le fichier et garde la ligne archivée.
+    assert!(store.archive_material(material.id, &chrono::Utc::now())?);
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    verify_backup(&summary.path)?;
+    Ok(())
+}
+
+#[test]
+fn backup_keeps_and_reports_an_original_already_lost_in_the_vault()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    register_material(&store, "academic-years/2026-2027/courses/cours/materials/n/original.txt")?;
+    // L'original manque dans le vault lui-même : la sauvegarde se fait et le signale.
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    assert_eq!(
+        summary.missing_originals,
+        ["academic-years/2026-2027/courses/cours/materials/n/original.txt"]
+    );
+    let verification = verify_backup(&summary.path)?;
+    assert_eq!(verification.missing_originals, summary.missing_originals);
+    // Une sauvegarde déjà dans cet état (créée par 0.5.2) se restaure en avertissant.
+    let target = tempfile::tempdir()?;
+    let report = restore_backup(&summary.path, target.path().join("restored"), false)?;
+    assert_eq!(report.missing_originals, summary.missing_originals);
+
+    // Le fichier présent : plus aucun avertissement ; sans médias, un original absent
+    // n'est pas signalé.
+    let material_dir = vault.root().join("academic-years/2026-2027/courses/cours/materials/n");
+    fs::create_dir_all(&material_dir)?;
+    fs::write(material_dir.join("original.txt"), b"notes")?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    assert!(summary.missing_originals.is_empty());
+    assert!(verify_backup(&summary.path)?.missing_originals.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_file_present_in_the_vault_but_absent_from_the_copy_is_a_race()
+-> Result<(), Box<dyn std::error::Error>> {
+    let vault = tempfile::tempdir()?;
+    fs::write(vault.path().join("a.txt"), b"x")?;
+    let (racing, lost) =
+        split_racing_files(vault.path(), vec!["a.txt".to_owned(), "b.txt".to_owned()]);
+    assert_eq!(racing, ["a.txt"]);
+    assert_eq!(lost, ["b.txt"]);
     Ok(())
 }

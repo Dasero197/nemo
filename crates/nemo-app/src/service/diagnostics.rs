@@ -61,6 +61,52 @@ impl NemoApp {
             )),
             Err(error) => checks.push(error_check("sqlite_foreign_keys", error.to_string())),
         }
+        match self.repository.list_materials(None) {
+            Ok(materials) => {
+                let mut missing: Vec<String> = Vec::new();
+                let mut unsafe_paths: Vec<String> = Vec::new();
+                for material in &materials {
+                    match self.vault.resolve_relative(&material.stored_path) {
+                        Ok(path) => {
+                            if std::fs::symlink_metadata(path).is_err() {
+                                missing.push(material.id.short_ref());
+                            }
+                        }
+                        Err(_) => unsafe_paths.push(material.id.short_ref()),
+                    }
+                }
+                if !unsafe_paths.is_empty() {
+                    checks.push(DoctorCheck {
+                        name: "material_originals".to_owned(),
+                        status: CheckStatus::Warning,
+                        detail: format!(
+                            "{} document(s) actif(s) dont le chemin de l'original est un lien symbolique ou sort du vault ({}) ; supprime ce lien à la main, puis remets l'original en place ou retire le document avec `nemo doc remove <référence> --yes`",
+                            unsafe_paths.len(),
+                            unsafe_paths.join(", ")
+                        ),
+                    });
+                }
+                if missing.is_empty() {
+                    if unsafe_paths.is_empty() {
+                        checks.push(ok_check(
+                            "material_originals",
+                            "tous les originaux des documents actifs sont présents",
+                        ));
+                    }
+                } else {
+                    checks.push(DoctorCheck {
+                        name: "material_originals".to_owned(),
+                        status: CheckStatus::Warning,
+                        detail: format!(
+                            "{} document(s) actif(s) sans original sur le disque ({}) ; retire chacun avec `nemo doc remove <référence> --yes`, puis réimporte-le si besoin",
+                            missing.len(),
+                            missing.join(", ")
+                        ),
+                    });
+                }
+            }
+            Err(error) => checks.push(error_check("material_originals", error.to_string())),
+        }
         match self.store.fts5_available() {
             Ok(true) => checks.push(ok_check("sqlite_fts5", "FTS5 disponible")),
             Ok(false) => checks.push(error_check("sqlite_fts5", "FTS5 indisponible")),

@@ -23,7 +23,8 @@ const MIGRATION_13: &str = include_str!("../../migrations/0013_package_imports.s
 const MIGRATION_14: &str = include_str!("../../migrations/0014_question_evidence_unique.sql");
 const MIGRATION_15: &str = include_str!("../../migrations/0015_session_material_page_ranges.sql");
 const MIGRATION_16: &str = include_str!("../../migrations/0016_course_lifecycle.sql");
-const LATEST_MIGRATION_VERSION: i64 = 16;
+const MIGRATION_17: &str = include_str!("../../migrations/0017_topic_redirects.sql");
+const LATEST_MIGRATION_VERSION: i64 = 17;
 
 /// Refuse an incomplete or newer migration ledger before changing the schema.
 /// A database with an unsupported version must be opened by a compatible Nemo
@@ -53,7 +54,7 @@ fn validate_migration_history(connection: &Connection) -> Result<(), StoreError>
 /// Étapes du schéma, dans l'ordre. Les migrations qui reconstruisent des tables (9, 12 et 16)
 /// s'exécutent clés étrangères désactivées puis vérifient toutes les références avant
 /// d'être enregistrées.
-const MIGRATIONS: [(i64, &str, Option<&str>); 16] = [
+const MIGRATIONS: [(i64, &str, Option<&str>); 17] = [
     (1, MIGRATION_1, None),
     (2, MIGRATION_2, None),
     (3, MIGRATION_3, None),
@@ -82,6 +83,7 @@ const MIGRATIONS: [(i64, &str, Option<&str>); 16] = [
         MIGRATION_16,
         Some("la migration du cycle de vie des cours a détecté des références invalides"),
     ),
+    (17, MIGRATION_17, None),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {

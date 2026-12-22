@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// Signale les documents actifs dont l'original manquait déjà dans le vault d'origine.
+fn add_missing_originals_notice(model: &mut PresentationModel, missing: &[String]) {
+    if missing.is_empty() {
+        return;
+    }
+    model.add_paragraph(format!(
+        "Attention : {} document(s) actif(s) n'avaient déjà plus leur original dans le vault (chemins : {}). La copie reproduit cet état ; `nemo doctor` donne la référence de chaque document concerné : retire-le avec `nemo doc remove <référence> --yes` ou remets son fichier en place.",
+        missing.len(),
+        missing.join(", ")
+    ));
+}
+
 pub(crate) fn emit_restore_report(
     json: bool,
     report: &nemo_app::BackupRestoreReport,
@@ -28,6 +40,7 @@ pub(crate) fn emit_restore_report(
             ),
         );
     model.add_key_values(kv);
+    add_missing_originals_notice(&mut model, &report.missing_originals);
     if report.dry_run {
         model.add_paragraph("Aucun fichier n'a été restauré ; la destination n'a pas été créée.");
     }
@@ -200,6 +213,7 @@ pub(crate) fn emit_backup_verification(
         )
         .add("Base SQLite", "présente");
     model.add_key_values(kv);
+    add_missing_originals_notice(&mut model, &verification.missing_originals);
     emit_presentation(json, &model)
 }
 
@@ -233,5 +247,6 @@ pub(crate) fn emit_backup_created(
         );
     }
     model.add_key_values(kv);
+    add_missing_originals_notice(&mut model, &summary.missing_originals);
     emit_presentation(json, &model)
 }

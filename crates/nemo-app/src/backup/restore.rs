@@ -7,7 +7,7 @@ pub(crate) fn restore_backup(
     dry_run: bool,
 ) -> Result<BackupRestoreReport, BackupError> {
     let backup_root = backup_path.as_ref();
-    let _verification = verify_backup(backup_root)?;
+    let verification = verify_backup(backup_root)?;
     let manifest = read_backup_manifest(backup_root)?;
     const RESTORE_MARKER: &str = ".nemo-restore-in-progress";
     if manifest.files.iter().any(|entry| entry.path == RESTORE_MARKER) {
@@ -34,6 +34,7 @@ pub(crate) fn restore_backup(
             media_included: manifest.media_included,
             database_migration_version: migration_version,
             search_documents_reindexed: reindexed_documents,
+            missing_originals: verification.missing_originals.clone(),
         });
     }
 
@@ -106,6 +107,7 @@ pub(crate) fn restore_backup(
             media_included: manifest.media_included,
             database_migration_version: final_migration_version,
             search_documents_reindexed: final_reindexed_documents,
+            missing_originals: verification.missing_originals.clone(),
         })
     })();
 

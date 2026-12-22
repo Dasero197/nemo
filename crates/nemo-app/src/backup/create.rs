@@ -73,6 +73,13 @@ pub(crate) fn create_backup(
         let payload_root = partial_root.join("payload");
         fs::create_dir(&payload_root).map_err(|source| io_error(&payload_root, source))?;
 
+        // La base est prise AVANT les fichiers : un fichier est toujours écrit avant sa
+        // ligne en base, donc tout ce que la base référence existe déjà quand on copie
+        // les fichiers. Dans l'autre ordre, un import lancé entre les deux donnait une
+        // base qui citait des fichiers absents de la sauvegarde.
+        let database_destination = payload_root.join(DATABASE_RELATIVE_PATH);
+        store.backup_to(&database_destination)?;
+
         let mut files = Vec::new();
         let mut excluded_media_count = 0_usize;
         copy_directory(
@@ -83,9 +90,18 @@ pub(crate) fn create_backup(
             &mut files,
             &mut excluded_media_count,
         )?;
+        // Un original absent de la copie mais présent dans le vault trahit une course avec un
+        // import : la sauvegarde est refusée. Absent du vault lui-même, c'est une perte déjà
+        // présente : elle est sauvegardée telle quelle et signalée.
+        let missing = missing_database_files(&payload_root, !options.exclude_media)?;
+        let (racing, missing_originals) = split_racing_files(vault.root(), missing);
+        if let Some(example) = racing.first() {
+            return Err(BackupError::DatabaseFilesMissing {
+                count: racing.len(),
+                example: example.clone(),
+            });
+        }
 
-        let database_destination = payload_root.join(DATABASE_RELATIVE_PATH);
-        store.backup_to(&database_destination)?;
         files.push(fingerprint_entry(&database_destination, DATABASE_RELATIVE_PATH)?);
         files.sort_by(|left, right| left.path.cmp(&right.path));
 
@@ -118,6 +134,7 @@ pub(crate) fn create_backup(
             excluded_media_count,
             total_bytes,
             media_included: !options.exclude_media,
+            missing_originals: missing_originals.clone(),
         })
     })();
 
@@ -191,4 +208,17 @@ fn sweep_abandoned_partial_backups(backups_directory: &Path) {
             let _ = fs::remove_file(partial_lock_path(&path));
         }
     }
+}
+
+/// Sépare les fichiers absents de la copie en (présents dans le vault : course avec un
+/// import, absents du vault : perte déjà présente).
+pub(super) fn split_racing_files(
+    vault_root: &Path,
+    missing: Vec<String>,
+) -> (Vec<String>, Vec<String>) {
+    missing.into_iter().partition(|stored| {
+        parse_manifest_path(stored).is_ok_and(|relative| {
+            fs::symlink_metadata(vault_root.join(relative)).is_ok_and(|metadata| metadata.is_file())
+        })
+    })
 }

@@ -73,7 +73,7 @@ impl SqliteStore {
         let prepare = |connection: &Connection| -> Result<(), StoreError> {
             connection.busy_timeout(Duration::from_secs(5))?;
             connection.pragma_update(None, "foreign_keys", "ON")?;
-            connection.pragma_update(None, "journal_mode", "WAL")?;
+            nemo_fs::sqlite::enable_wal(connection)?;
             connection.pragma_update(None, "synchronous", "NORMAL")?;
             migrations::migrate(connection)
         };
@@ -145,6 +145,22 @@ impl SqliteStore {
         result
     }
 
+    /// Chemins (relatifs au vault) des fichiers d'origine des documents actifs que
+    /// référence une base, lue en lecture seule (un document retiré n'a plus de fichier). Sert à vérifier qu'une copie de la base et celle des fichiers
+    /// du vault décrivent le même état.
+    pub fn referenced_material_paths(
+        database: impl AsRef<Path>,
+    ) -> Result<Vec<String>, StoreError> {
+        let connection = Connection::open_with_flags(
+            database.as_ref(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let mut statement =
+            connection.prepare("SELECT stored_path FROM materials WHERE archived_at IS NULL")?;
+        let paths = statement.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(paths.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Version de migration courante.
     pub fn migration_version(&self) -> Result<i64, StoreError> {
         let connection = self.lock_store().map_err(StoreError::Migration)?;
@@ -207,7 +223,9 @@ mod questions;
 mod quiz;
 mod review_iterations;
 mod search;
+mod topic_redirects;
 mod topics;
+use self::topic_redirects::*;
 
 #[cfg(test)]
 mod tests;

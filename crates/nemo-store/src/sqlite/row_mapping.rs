@@ -474,6 +474,14 @@ pub(super) fn map_sql_error(error: SqlError) -> CoreError {
                         .to_owned(),
                 );
             }
+            // Deux démarrages simultanés : le second perd la course sur l'index unique.
+            [index] if index.contains("idx_review_iterations_single_current") => {
+                return CoreError::Conflict(
+                    "une itération de revue est déjà ouverte ; reprends-la avec `nemo iter \
+                     resume` ou annule-la avec `nemo iter cancel` avant d'en démarrer une autre"
+                        .to_owned(),
+                );
+            }
             _ => {}
         }
     }

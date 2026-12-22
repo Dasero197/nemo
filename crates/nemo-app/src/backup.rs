@@ -32,13 +32,13 @@ pub(crate) use listing::{list_backups, resolve_backup_reference, verify_backup};
 pub(crate) use restore::restore_backup;
 
 use database::{
-    ensure_database_health, migrate_and_rebuild_database, open_backup_database,
-    validate_database_in_temporary_directory,
+    ensure_database_health, migrate_and_rebuild_database, missing_database_files,
+    open_backup_database, validate_database_in_temporary_directory,
 };
 use filesystem::{
     collect_payload_files, copy_directory, copy_restore_directory, estimate_backup_payload,
-    estimated_space_with_overhead, fingerprint_entry, optional_file_size, parse_manifest_path,
-    validate_restore_destination, verify_payload_tree,
+    estimated_space_with_overhead, fingerprint_entry, is_media_file, optional_file_size,
+    parse_manifest_path, validate_restore_destination, verify_payload_tree,
 };
 use manifest::{read_backup_manifest, write_manifest};
 
@@ -69,6 +69,8 @@ pub struct BackupSummary {
     pub excluded_media_count: usize,
     pub total_bytes: u64,
     pub media_included: bool,
+    /// Originaux de documents actifs déjà absents du vault au moment de la sauvegarde.
+    pub missing_originals: Vec<String>,
 }
 
 /// État du manifest affiché par `nemo backup list`.
@@ -103,6 +105,8 @@ pub struct BackupVerification {
     pub files_checked: usize,
     pub total_bytes: u64,
     pub database_present: bool,
+    /// Originaux cités par la base mais absents de la sauvegarde (perte antérieure à la copie).
+    pub missing_originals: Vec<String>,
 }
 
 /// Résultat d'une prévalidation ou d'une restauration effective.
@@ -117,6 +121,8 @@ pub struct BackupRestoreReport {
     pub media_included: bool,
     pub database_migration_version: i64,
     pub search_documents_reindexed: usize,
+    /// Originaux cités par la base mais absents de la sauvegarde, restaurés tels quels.
+    pub missing_originals: Vec<String>,
 }
 
 /// Erreur de création, de vérification ou de restauration d'une sauvegarde.
@@ -166,6 +172,10 @@ pub enum BackupError {
         "la destination `{destination}` se trouve dans le vault `{vault}` : les sauvegardes de ce vault la recopieraient en entier ; choisis un dossier hors de tout vault avec `nemo restore <sauvegarde> --to <dossier>`"
     )]
     DestinationInsideVault { destination: PathBuf, vault: PathBuf },
+    #[error(
+        "la base de la sauvegarde référence {count} fichier(s) présent(s) dans le vault mais absent(s) de la copie, par exemple `{example}` : un import a sans doute eu lieu pendant la copie ; relance `nemo backup`"
+    )]
+    DatabaseFilesMissing { count: usize, example: String },
     #[error("l'identité du vault dans le manifest ne correspond pas à sa configuration")]
     VaultIdentityMismatch,
     #[error("la base restaurée ne passe pas les contrôles SQLite : {0}")]

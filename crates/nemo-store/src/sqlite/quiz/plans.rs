@@ -98,6 +98,7 @@ impl SqliteStore {
             }
         }
 
+        let redirects = load_topic_redirects(&transaction)?;
         for planned in &record.plan.ordered_questions {
             let stored: Option<StoredQuizQuestionVersion> = transaction.query_row(
                 "SELECT q.course_id,q.active_state,v.version_no,v.state,v.payload_json,v.approved_at,v.created_at
@@ -140,13 +141,14 @@ impl SqliteStore {
                     planned.question_id
                 )));
             }
-            let stored_payload: QuestionPayload =
+            let mut stored_payload: QuestionPayload =
                 serde_json::from_str(&payload_json).map_err(|error| {
                     CoreError::Persistence(format!(
                         "lecture du payload de {} : {error}",
                         planned.question_id
                     ))
                 })?;
+            redirect_payload_topics(&redirects, &mut stored_payload);
             stored_payload.validate()?;
             if stored_payload != planned.payload {
                 return Err(CoreError::Conflict(format!(

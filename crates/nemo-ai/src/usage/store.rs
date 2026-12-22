@@ -29,7 +29,7 @@ impl AiUsageStore {
         let at = |error: rusqlite::Error| sql_error_at(&error, Some(path.as_ref()));
         let connection = Connection::open(path.as_ref()).map_err(at)?;
         connection.busy_timeout(std::time::Duration::from_secs(10)).map_err(at)?;
-        connection.pragma_update(None, "journal_mode", "WAL").map_err(at)?;
+        nemo_fs::sqlite::enable_wal(&connection).map_err(at)?;
         Self::initialize(connection)
     }
 

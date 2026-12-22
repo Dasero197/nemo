@@ -178,7 +178,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
     }
 
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 16);
+    assert_eq!(store.migration_version()?, 17);
     let connection = rusqlite::Connection::open(&path)?;
     let attempt_count: i64 = connection.query_row(
         "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
@@ -217,7 +217,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
 fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
-    assert_eq!(store.migration_version()?, 16);
+    assert_eq!(store.migration_version()?, 17);
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
     assert!(store.fts5_available()?);
@@ -305,7 +305,8 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
              DROP TABLE import_entity_origins;
              DROP TABLE imported_packages;
              ALTER TABLE session_materials DROP COLUMN page_ranges;
-             DELETE FROM schema_migrations WHERE version IN (12, 13, 14, 15, 16);",
+             DROP TABLE topic_redirects;
+             DELETE FROM schema_migrations WHERE version IN (12, 13, 14, 15, 16, 17);",
         )?;
         // Avant la migration 14, une preuve sans plage temporelle pouvait être
         // enregistrée deux fois : les NULL de la clé primaire sont distincts.
@@ -319,7 +320,7 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
     }
 
     let migrated = SqliteStore::open_or_create(&path)?;
-    assert_eq!(migrated.migration_version()?, 16);
+    assert_eq!(migrated.migration_version()?, 17);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_question(question.id)?.as_ref(), Some(&question));
     assert_eq!(migrated.get_question_version(version.id)?.as_ref(), Some(&version));
@@ -403,7 +404,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
         )?;
         connection.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (17, 'future')",
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (18, 'future')",
             [],
         )?;
     }
@@ -412,7 +413,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
         Ok(_) => return Err("une version de migration future a été acceptée".into()),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("ne prend en charge que jusqu'à 16"));
+    assert!(error.to_string().contains("ne prend en charge que jusqu'à 17"));
 
     let connection = rusqlite::Connection::open(&path)?;
     let academic_schema_exists: i64 = connection.query_row(
@@ -426,7 +427,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
         statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?
     };
-    assert_eq!(versions, vec![17]);
+    assert_eq!(versions, vec![18]);
     Ok(())
 }
 
@@ -472,7 +473,7 @@ fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::
     }
 
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 16);
+    assert_eq!(store.migration_version()?, 17);
     let hits = store.search_documents("regularisation", 10)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "legacy-support.pdf");
@@ -527,7 +528,7 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
     }
 
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 16);
+    assert_eq!(store.migration_version()?, 17);
     assert_eq!(store.foreign_key_violations()?, 0);
     let connection = store.lock_store().map_err(std::io::Error::other)?;
     let (source_kind, original_name): (String, String) = connection.query_row(
@@ -671,7 +672,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
         )?;
     }
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 16);
+    assert_eq!(store.migration_version()?, 17);
     assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
     Ok(())
 }
@@ -1979,7 +1980,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
         )?;
     }
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 16);
+    assert_eq!(store.migration_version()?, 17);
     let connection = rusqlite::Connection::open(&path)?;
     let state: String = connection.query_row(
         "SELECT state FROM quiz_sessions WHERE id=?1",
@@ -2226,7 +2227,16 @@ fn review_iteration_persists_choices_cursor_and_enforces_single_open_iteration()
         "Autre revue",
         vec![make_item("item-3")?],
     )?;
-    assert!(store.create_review_iteration(&competing).is_err());
+    let refusal = store
+        .create_review_iteration(&competing)
+        .err()
+        .ok_or("une seconde itération ouverte a été acceptée")?;
+    let message = refusal.to_string();
+    assert!(
+        message.contains("déjà ouverte") && message.contains("`nemo iter cancel`"),
+        "{message}"
+    );
+    assert!(!message.contains("UNIQUE") && !message.contains("idx_"), "{message}");
 
     iteration.choose("item-1", "accept", None)?;
     let saved = store.save_review_iteration(&iteration)?;
@@ -2327,7 +2337,7 @@ fn concurrent_processes_migrate_the_same_database_without_failing()
     let connection = rusqlite::Connection::open(&database)?;
     let versions: i64 =
         connection.query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))?;
-    assert_eq!(versions, 16);
+    assert_eq!(versions, 17);
     Ok(())
 }
 
@@ -2383,13 +2393,14 @@ fn migrations_v15_v16_keep_courses_and_links_and_accept_the_ended_state()
              ALTER TABLE courses_v14 RENAME TO courses;
              CREATE INDEX idx_courses_year_status ON courses(academic_year_id, status);
              ALTER TABLE session_materials DROP COLUMN page_ranges;
-             DELETE FROM schema_migrations WHERE version IN (15, 16);",
+             DROP TABLE topic_redirects;
+             DELETE FROM schema_migrations WHERE version IN (15, 16, 17);",
         )?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
     }
 
     let migrated = SqliteStore::open_or_create(&path)?;
-    assert_eq!(migrated.migration_version()?, 16);
+    assert_eq!(migrated.migration_version()?, 17);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_course(active.id)?.as_ref(), Some(&active));
     assert_eq!(
@@ -2579,5 +2590,225 @@ fn an_unreadable_stored_value_names_its_table_and_row() -> Result<(), Box<dyn st
     assert!(message.contains("table `sessions`"), "{message}");
     assert!(message.contains(&format!("ligne `{}`", session.id)), "{message}");
     assert!(!message.contains("lance `nemo doctor`"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn merged_topics_are_redirected_in_question_versions() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course = Course::new(year.id, "Mathématiques", "mathematiques")?;
+    store.create_course(&course)?;
+    let absorbed = Topic::new(course.id, "Dérivées", "derivees", None, Vec::new(), None)?;
+    let kept = Topic::new(course.id, "Calcul", "calcul", None, Vec::new(), None)?;
+    let last = Topic::new(course.id, "Analyse", "analyse", None, Vec::new(), None)?;
+    store.create_topic(&absorbed)?;
+    store.create_topic(&kept)?;
+    store.create_topic(&last)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "courses/mathematiques/materials/support.pdf",
+        "c".repeat(64),
+        128,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None, None)?;
+    let payload = |topics: Vec<TopicId>| -> Result<QuestionPayload, Box<dyn std::error::Error>> {
+        Ok(QuestionPayload::new(
+            QuestionType::SingleChoice,
+            "Quelle est la dérivée de x² ?",
+            vec![QuestionOption::new("a", "2x", true)?, QuestionOption::new("b", "x", false)?],
+            "La règle de puissance donne 2x.",
+            topics,
+            vec![QuestionEvidence::new(
+                material.id,
+                Some(1),
+                None,
+                None,
+                Some("règle".to_owned()),
+            )?],
+        )?)
+    };
+    let (question, version) =
+        store.create_question_draft(course.id, &payload(vec![absorbed.id, kept.id])?)?;
+
+    store.merge_topics(absorbed.id, kept.id)?;
+
+    // Un package ne cite jamais la notion fusionnée, et la ligne d'origine reste intacte.
+    let exported = nemo_core::ExchangeRepository::exchange_rows(
+        &store,
+        nemo_core::ExchangeTable::QuestionVersions,
+        "id",
+        &[version.id.to_string()],
+    )?;
+    let exported_payload = exported[0]
+        .get("payload_json")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("payload absent")?;
+    assert!(!exported_payload.contains(&absorbed.id.to_string()));
+    assert!(exported_payload.contains(&kept.id.to_string()));
+    let stored: String = store.lock_store().map_err(nemo_core::CoreError::Persistence)?.query_row(
+        "SELECT payload_json FROM question_versions",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(stored.contains(&absorbed.id.to_string()), "l'original immuable est conservé");
+
+    let read = store.get_question_version(version.id)?.ok_or("version absente")?;
+    assert_eq!(read.payload.topic_ids, vec![kept.id], "sans doublon, vers la notion conservée");
+    assert_eq!(store.list_question_versions(question.id)?[0].payload.topic_ids, vec![kept.id]);
+
+    // Fusion en chaîne : la redirection d'origine suit la notion conservée.
+    store.merge_topics(kept.id, last.id)?;
+    let read = store.get_question_version(version.id)?.ok_or("version absente")?;
+    assert_eq!(read.payload.topic_ids, vec![last.id]);
+
+    // Une révision qui cite encore une notion absorbée est acceptée et normalisée.
+    let revision = store.create_question_revision(question.id, &payload(vec![absorbed.id])?)?;
+    assert_eq!(revision.payload.topic_ids, vec![last.id]);
+    Ok(())
+}
+
+#[test]
+fn merged_topics_are_redirected_when_a_package_travels_between_vaults()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_core::{
+        ExchangeBatch, ExchangeRepository, ExchangeRow, ExchangeTable, ImportedPackage,
+    };
+    let batch = |rows: Vec<(ExchangeTable, ExchangeRow)>, import_id: &str| ExchangeBatch {
+        rows,
+        package: ImportedPackage {
+            import_id: import_id.to_owned(),
+            package_id: "paquet".to_owned(),
+            archive_sha256: "b".repeat(64),
+            source_vault_id: "source".to_owned(),
+            scope_kind: "course".to_owned(),
+            root_origin_id: "origine".to_owned(),
+            target_key: "course:test".to_owned(),
+            format_version: "1".to_owned(),
+            imported_at: Utc::now().to_rfc3339(),
+            report_json: "{}".to_owned(),
+        },
+        origins: Vec::new(),
+        reactivate_materials: Vec::new(),
+    };
+    let rows_of = |store: &SqliteStore,
+                   table: ExchangeTable,
+                   ids: &[String]|
+     -> Result<Vec<(ExchangeTable, ExchangeRow)>, Box<dyn std::error::Error>> {
+        Ok(store.exchange_rows(table, "id", ids)?.into_iter().map(|row| (table, row)).collect())
+    };
+
+    let dir = tempfile::tempdir()?;
+    let source = SqliteStore::open_or_create(dir.path().join("source.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    source.create_year(&year)?;
+    let course = Course::new(year.id, "Mathématiques", "mathematiques")?;
+    source.create_course(&course)?;
+    let absorbed = Topic::new(course.id, "Dérivées", "derivees", None, Vec::new(), None)?;
+    let kept = Topic::new(course.id, "Calcul", "calcul", None, Vec::new(), None)?;
+    source.create_topic(&absorbed)?;
+    source.create_topic(&kept)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "courses/mathematiques/materials/support.pdf",
+        "c".repeat(64),
+        128,
+        serde_json::json!({}),
+    )?;
+    source.register_material(&material, None, None)?;
+    let payload = QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Quelle est la dérivée de x² ?",
+        vec![QuestionOption::new("a", "2x", true)?, QuestionOption::new("b", "x", false)?],
+        "La règle de puissance donne 2x.",
+        vec![absorbed.id, kept.id],
+        vec![QuestionEvidence::new(material.id, Some(1), None, None, Some("règle".to_owned()))?],
+    )?;
+    let (question, version) = source.create_question_draft(course.id, &payload)?;
+    let ids = |value: String| vec![value];
+    let base = |topics: &[&Topic]| -> Result<_, Box<dyn std::error::Error>> {
+        let mut rows = rows_of(&source, ExchangeTable::AcademicYears, &ids(year.id.to_string()))?;
+        rows.extend(rows_of(&source, ExchangeTable::Courses, &ids(course.id.to_string()))?);
+        rows.extend(rows_of(&source, ExchangeTable::Materials, &ids(material.id.to_string()))?);
+        let topic_ids = topics.iter().map(|topic| topic.id.to_string()).collect::<Vec<_>>();
+        rows.extend(rows_of(&source, ExchangeTable::Topics, &topic_ids)?);
+        rows.extend(rows_of(&source, ExchangeTable::QuizQuestions, &ids(question.id.to_string()))?);
+        Ok(rows)
+    };
+    let version_rows =
+        rows_of(&source, ExchangeTable::QuestionVersions, &ids(version.id.to_string()))?;
+
+    let absorbed_row = rows_of(&source, ExchangeTable::Topics, &ids(absorbed.id.to_string()))?;
+
+    // Vault qui a lui-même fusionné les deux notions avant l'import : la version importée,
+    // qui cite encore la notion absorbée, est redirigée à l'écriture.
+    let target = SqliteStore::open_or_create(dir.path().join("target.sqlite3"))?;
+    target.exchange_apply(&batch(base(&[&absorbed, &kept])?, "import-base"))?;
+    target.merge_topics(absorbed.id, kept.id)?;
+    target.exchange_apply(&batch(version_rows, "import-version"))?;
+    let imported = target.get_question_version(version.id)?.ok_or("version absente")?;
+    assert_eq!(imported.payload.topic_ids, vec![kept.id]);
+    let stored: String = target
+        .lock_store()
+        .map_err(nemo_core::CoreError::Persistence)?
+        .query_row("SELECT payload_json FROM question_versions", [], |row| row.get(0))?;
+    assert!(!stored.contains(&absorbed.id.to_string()), "{stored}");
+
+    // Aller-retour : la source fusionne, exporte, un vault neuf importe.
+    source.merge_topics(absorbed.id, kept.id)?;
+    let exported = rows_of(&source, ExchangeTable::QuestionVersions, &ids(version.id.to_string()))?;
+    let fresh = SqliteStore::open_or_create(dir.path().join("fresh.sqlite3"))?;
+    let mut rows = base(&[&kept])?;
+    rows.extend(exported);
+    fresh.exchange_apply(&batch(rows, "import-all"))?;
+    let imported = fresh.get_question_version(version.id)?.ok_or("version absente")?;
+    assert_eq!(imported.payload.topic_ids, vec![kept.id]);
+
+    // Package d'avant la fusion importé dans un vault qui a fusionné depuis : la notion
+    // absorbée n'est pas recréée (elle resterait redirigée), ses liens visent la conservée.
+    let merged = SqliteStore::open_or_create(dir.path().join("merged.sqlite3"))?;
+    let mut first = base(&[&kept])?;
+    first.extend(absorbed_row.clone());
+    merged.exchange_apply(&batch(first, "import-first"))?;
+    merged.merge_topics(absorbed.id, kept.id)?;
+    let mut old_package = absorbed_row;
+    old_package.extend(rows_of(
+        &source,
+        ExchangeTable::QuestionVersions,
+        &ids(version.id.to_string()),
+    )?);
+    let mut link = ExchangeRow::new();
+    link.insert("question_id".to_owned(), question.id.to_string().into());
+    link.insert("topic_id".to_owned(), absorbed.id.to_string().into());
+    old_package.push((ExchangeTable::QuestionTopics, link));
+    merged.exchange_apply(&batch(old_package, "import-old"))?;
+    let connection = merged.lock_store().map_err(nemo_core::CoreError::Persistence)?;
+    let recreated: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM topics WHERE id=?1",
+        [absorbed.id.to_string()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(recreated, 0);
+    let both: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM topic_redirects r JOIN topics t ON t.id=r.absorbed_topic_id",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(both, 0);
+    let linked: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM question_topics WHERE topic_id=?1",
+        [absorbed.id.to_string()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(linked, 0);
     Ok(())
 }

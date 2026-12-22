@@ -473,6 +473,9 @@
   s'importe avec la 0.5.2. Les trousseaux (Secret Service, Keychain, Windows)
   ne se testent pas hors de ces systèmes : leur compatibilité reste à confirmer
   par les retours des utilisateurs.
+- La base SQLite passe à la migration 17 (table `topic_redirects`, créée vide) :
+  une base de la 0.5.2 est migrée à l'ouverture, et une base migrée ne s'ouvre
+  plus avec la 0.5.2.
 - Transcribe Sets : `schema_version` reste à 1, mais les nouvelles options
   (`vad_parameters`, `best_of`, `repetition_penalty`, `no_repeat_ngram_size`,
   `hallucination_silence_threshold`, `entropy_threshold`, `log_prob_threshold`,
@@ -1227,6 +1230,44 @@
   publié d'un seul renommage ; la sauvegarde suivante retire les dossiers
   provisoires abandonnés, et `nemo backup list` indique quoi faire d'un dossier
   sans `manifest.json`.
+- Fusionner deux notions (`nemo topics merge`) rendait invisibles les questions
+  qui citaient la notion absorbée : le tirage de `nemo quiz --topic`, les
+  statistiques par notion et la révision cherchaient une notion supprimée. Les
+  contenus de questions restant immuables, la fusion enregistre maintenant une
+  redirection (migration SQLite 17) que toutes les lectures appliquent, y
+  compris après plusieurs fusions successives ; une révision qui cite encore une
+  notion absorbée est acceptée et rattachée à la notion conservée. Un package
+  d'avant la fusion importé ensuite ne recrée pas la notion absorbée : ses liens
+  et sa parenté visent la notion conservée.
+- `nemo backup` copiait les fichiers du vault puis la base : un import lancé
+  entre les deux donnait une sauvegarde dont la base citait des originaux
+  absents, que `backup verify` et `restore` annonçaient pourtant comme valide.
+  La base est maintenant prise avant les fichiers, et la création contrôle que
+  chaque original cité par la base figure dans la sauvegarde (hors médias
+  exclus) : un original présent dans le vault mais absent de la copie fait
+  échouer la sauvegarde en disant de relancer `nemo backup`. Un original déjà
+  perdu dans le vault lui-même ne bloque rien : la sauvegarde le reproduit et
+  `backup`, `backup verify` et `restore` listent les documents concernés en
+  avertissement.
+- La validation d'une sauvegarde par `nemo restore` (essai à blanc compris)
+  copiait la base du vault dans un dossier temporaire lisible par les autres
+  comptes de la machine. Ce dossier est maintenant privé (droits 0700) et la
+  copie aussi (0600).
+- Deux commandes d'IA lancées ensemble à la toute première utilisation pouvaient
+  échouer sur « base occupée » parce que le passage de `runtime.sqlite3` (et du
+  catalogue d'usage) en mode WAL n'attendait pas l'autre processus. Ce passage
+  réessaie maintenant pendant quelques secondes.
+- Deux `nemo iter start` simultanés faisaient échouer le second sur une erreur
+  SQL brute (« UNIQUE constraint failed »). Il reçoit maintenant le message
+  habituel, qui indique de reprendre l'itération avec `nemo iter resume` ou de
+  l'annuler avec `nemo iter cancel`, et les trois démarrages de revue (digest,
+  notions, questions) tutoient et nomment ces commandes.
+- Un document dont l'original avait été supprimé à la main restait coincé dans
+  le catalogue : `nemo doc remove` échouait sur une erreur système brute et
+  `nemo doctor` ne disait rien. Le retrait archive maintenant le document
+  quand son fichier a disparu (il refuse toujours un fichier présent mais
+  modifié), et `nemo doctor` liste les documents actifs sans original avec la
+  commande qui les retire.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié
