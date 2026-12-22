@@ -2891,6 +2891,25 @@ fn french_course_names_produce_readable_ascii_slugs() {
 }
 
 #[test]
+fn folder_names_never_collide_with_windows_reserved_names() {
+    assert_eq!(super::resource_helpers::year_directory_name("Aux", "01a2", |_| false), "aux-01a2");
+    assert_eq!(
+        super::resource_helpers::year_directory_name("COM1", "01a2", |_| false),
+        "com1-01a2"
+    );
+    assert_eq!(super::resource_helpers::year_directory_name("Aux", "01a2", |_| true), "aux");
+    // « Aux » et « Aux dossier » ne partagent jamais leur dossier.
+    assert_ne!(
+        super::resource_helpers::year_directory_name("Aux", "01a2", |_| false),
+        super::resource_helpers::year_directory_name("Aux dossier", "01b3", |_| false)
+    );
+    assert_eq!(super::safe_path_segment("2026-2027"), "2026-2027");
+    assert_eq!(super::safe_path_segment("Café"), "caf");
+    let path = super::material_storage_path("lpt1-01a2", "aux", "01a2", "m1", "txt");
+    assert!(path.starts_with("academic-years/lpt1-01a2"), "{path:?}");
+}
+
+#[test]
 fn short_reference_resolver_accepts_canonical_and_legacy_refs() {
     let id = "01a1b4db-686b-7070-bbb2-b163fd385b85";
     assert!(super::id_matches(id, "01a1b163fd385b85"));
@@ -4144,4 +4163,13 @@ fn open_refuses_a_vault_whose_database_vanished_but_recreates_an_empty_vault()
         assert_eq!(std::fs::metadata(&database).map(|metadata| metadata.len()).unwrap_or(0), 0);
     }
     Ok(())
+}
+
+#[test]
+fn package_names_cannot_forge_report_lines() {
+    assert_eq!(
+        super::exchange::display_line("COURSE\u{1b}[41mBG\ninjected line"),
+        "COURSE [41mBG injected line"
+    );
+    assert_eq!(super::exchange::display_line("Maths\t\r\n"), "Maths");
 }

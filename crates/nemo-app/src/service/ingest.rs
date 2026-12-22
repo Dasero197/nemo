@@ -215,8 +215,9 @@ impl NemoApp {
         // Réimporter un fichier archivé réactive son identité et ses runs antérieurs.
         let material_id =
             matching_material.as_ref().map_or_else(MaterialId::new, |existing| existing.id);
+        let year_directory = self.year_directory(&year.label, &year.id.short_ref());
         let relative_path = material_storage_path(
-            &year.label,
+            &year_directory,
             &course.slug,
             &course.id.short_ref(),
             &material_id.to_string(),

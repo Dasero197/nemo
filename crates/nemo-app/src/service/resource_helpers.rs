@@ -125,13 +125,13 @@ pub(super) fn ensure_paginated(
 }
 
 pub(super) fn material_storage_path(
-    year_label: &str,
+    year_directory: &str,
     course_slug: &str,
     course_reference: &str,
     material_id: &str,
     extension: &str,
 ) -> std::path::PathBuf {
-    let year = safe_path_segment(year_label);
+    let year = year_directory;
     let course = safe_path_segment(course_slug);
     let extension = if extension.bytes().all(|value| value.is_ascii_alphanumeric()) {
         extension
@@ -166,6 +166,52 @@ pub(super) fn safe_path_segment(value: &str) -> String {
         }
     }
     if output.is_empty() { "item".to_owned() } else { output }
+}
+
+/// Nom du dossier d'une année sous `academic-years/`. Un libellé dont le nom est
+/// réservé par Windows (`aux`, `com1`…) reçoit la référence courte de l'année, pour
+/// que le dossier reste exportable et distinct de tout autre ; un dossier déjà créé
+/// sous l'ancien nom réservé est réutilisé, pour ne jamais couper une année en deux.
+pub(super) fn year_directory_name(
+    label: &str,
+    year_reference: &str,
+    legacy_exists: impl FnOnce(&str) -> bool,
+) -> String {
+    let plain = safe_path_segment(label);
+    if !is_windows_reserved(&plain) || legacy_exists(&plain) {
+        plain
+    } else {
+        format!("{plain}-{year_reference}")
+    }
+}
+
+impl NemoApp {
+    /// Dossier d'une année dans ce vault (voir [`year_directory_name`]).
+    pub(super) fn year_directory(&self, label: &str, year_reference: &str) -> String {
+        year_directory_name(label, year_reference, |plain| {
+            self.vault
+                .resolve_relative(format!("academic-years/{plain}"))
+                .is_ok_and(|path| path.is_dir())
+        })
+    }
+}
+
+/// Noms que Windows réserve à ses périphériques, quelle que soit l'extension.
+const WINDOWS_RESERVED: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// Vrai si le segment est un nom réservé par Windows (`aux`, `con.txt`, `COM1`…).
+pub(super) fn is_windows_reserved(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    WINDOWS_RESERVED.contains(&lower.split('.').next().unwrap_or_default())
+}
+
+/// Nom portable d'un ancien dossier d'année réservé par Windows (`aux` devient
+/// `aux-dossier`) : chemin virtuel d'un package, jamais un dossier du vault.
+pub(super) fn unreserved_segment(segment: &str) -> String {
+    if is_windows_reserved(segment) { format!("{segment}-dossier") } else { segment.to_owned() }
 }
 
 pub(super) fn slugify(value: &str) -> String {

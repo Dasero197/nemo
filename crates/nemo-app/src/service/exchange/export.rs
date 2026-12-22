@@ -505,10 +505,19 @@ impl NemoApp {
                     return Err(package_error(nemo_package::PackageError::Cancelled));
                 }
                 let id = origin_id(*table, row);
+                let mut data = row.clone();
+                if *table == ExchangeTable::Materials
+                    && let Some(stored) = column_text(row, "stored_path")
+                {
+                    data.insert(
+                        "stored_path".to_owned(),
+                        serde_json::Value::String(super::portable::portable_vault_path(&stored)),
+                    );
+                }
                 let mut record = nemo_package::PackageRecord::new(
                     table.entity_type(),
                     &id,
-                    serde_json::Value::Object(row.clone()),
+                    serde_json::Value::Object(data),
                 );
                 for (fk_table, column, targets) in FOREIGN_KEYS {
                     if fk_table != table {
@@ -555,6 +564,7 @@ impl NemoApp {
                     _ => Vec::new(),
                 };
                 for (path, relative, role) in files {
+                    let relative = super::portable::portable_vault_path(&relative);
                     // Mêmes règles que l'import : un package que le destinataire
                     // refuserait n'est pas produit, et le fichier fautif est nommé.
                     let refused = if !super::portable::well_formed(&relative) {

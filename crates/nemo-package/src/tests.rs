@@ -578,3 +578,40 @@ fn a_selected_extraction_writes_only_the_chosen_contents_but_verifies_all() -> T
     }
     Ok(())
 }
+
+#[test]
+fn unreadable_plain_packages_get_distinct_french_messages() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = sample(directory.path(), CompressionProfile::Balanced)?;
+    let bytes = fs::read(&path)?;
+    let message = |bytes: &[u8]| -> Result<String, Box<dyn std::error::Error>> {
+        let file = directory.path().join("candidat.nemo-pack");
+        fs::write(&file, bytes)?;
+        let error = PackageReader::open(&file)?
+            .verify(&mut no_progress())
+            .err()
+            .ok_or("la vérification aurait dû échouer")?;
+        Ok(error.to_string())
+    };
+
+    let empty = message(b"")?;
+    assert!(empty.contains("vide"), "{empty}");
+    let text = message(b"ceci est un simple texte, pas un package")?;
+    assert!(text.contains("n'est pas un package Nemo"), "{text}");
+    let zip = message(b"PK\x03\x04 pas du tout du zstd")?;
+    assert!(zip.contains("n'est pas un package Nemo"), "{zip}");
+
+    let mut flipped = bytes.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 0x01;
+    let altered = message(&flipped)?;
+    assert!(altered.contains("altéré"), "{altered}");
+
+    let incomplete = message(&bytes[..bytes.len() - 10])?;
+    assert!(incomplete.contains("incomplet") || incomplete.contains("altéré"), "{incomplete}");
+    for text in [&empty, &text, &zip, &altered, &incomplete] {
+        assert!(!text.contains("frame") && !text.contains("checksum"), "{text}");
+        assert!(!text.contains("tronqué ("), "{text}");
+    }
+    Ok(())
+}

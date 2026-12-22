@@ -36,20 +36,20 @@ impl NemoApp {
         let mut destination = Destination::default();
         match scope {
             ExchangeScope::AcademicYear => {
-                if target.into_course.is_some() || target.into_session.is_some() {
-                    return Err(conflict(
-                        "une année s'importe avec --into-year (fusion) ou sans destination",
-                    ));
-                }
-                let label = column_text(&data, "label").unwrap_or_default();
+                Self::check_target_compatibility(scope, target)?;
+                let label = column_label(&data, "label").unwrap_or_default();
                 if let Some(reference) = &target.into_year {
                     let year = self.resolve_year(reference)?;
                     if year.id.to_string() != root_id {
                         tokens.insert(root_id.clone(), year.id.to_string());
-                        merges.push(format!("année « {label} » fusionnée dans « {} »", year.label));
+                        merges.push(format!(
+                            "année « {label} » fusionnée dans « {} »",
+                            display_line(&year.label)
+                        ));
                     }
                     destination.year = Some(year.id.to_string());
-                    destination.description = format!("année existante « {} »", year.label);
+                    destination.description =
+                        format!("année existante « {} »", display_line(&year.label));
                 } else {
                     let already = existing(ExchangeTable::AcademicYears)?.is_some();
                     if !already
@@ -76,10 +76,8 @@ impl NemoApp {
                     format!("academic_year:{}", destination.year.clone().unwrap_or_default());
             }
             ExchangeScope::Course => {
-                if target.into_session.is_some() {
-                    return Err(conflict("--into-session ne s'applique qu'à un document"));
-                }
-                let name = column_text(&data, "name").unwrap_or_default();
+                Self::check_target_compatibility(scope, target)?;
+                let name = column_label(&data, "name").unwrap_or_default();
                 let slug = column_text(&data, "slug").unwrap_or_default();
                 if let Some(reference) = &target.into_course {
                     let course = self.resolve_course(reference)?;
@@ -90,11 +88,15 @@ impl NemoApp {
                     }
                     if course.id.to_string() != root_id {
                         tokens.insert(root_id.clone(), course.id.to_string());
-                        merges.push(format!("cours « {name} » fusionné dans « {} »", course.name));
+                        merges.push(format!(
+                            "cours « {name} » fusionné dans « {} »",
+                            display_line(&course.name)
+                        ));
                     }
                     destination.course = Some(course.id.to_string());
                     destination.year = Some(course.academic_year_id.to_string());
-                    destination.description = format!("cours existant « {} »", course.name);
+                    destination.description =
+                        format!("cours existant « {} »", display_line(&course.name));
                 } else if let Some(local) = existing(ExchangeTable::Courses)? {
                     let year = column_text(&local, "academic_year_id").unwrap_or_default();
                     if let Some(reference) = &target.into_year
@@ -127,20 +129,13 @@ impl NemoApp {
                     destination.course = Some(root_id.clone());
                     destination.year = Some(year.id.to_string());
                     destination.description =
-                        format!("nouveau cours « {name} » dans « {} »", year.label);
+                        format!("nouveau cours « {name} » dans « {} »", display_line(&year.label));
                 }
                 destination.target_key =
                     format!("course:{}", destination.course.clone().unwrap_or_default());
             }
             ExchangeScope::Session | ExchangeScope::Document => {
-                if scope == ExchangeScope::Session && target.into_session.is_some() {
-                    return Err(conflict(
-                        "la fusion de deux séances n'est pas prise en charge : la séance est importée comme séance du cours choisi",
-                    ));
-                }
-                if target.into_year.is_some() {
-                    return Err(conflict("--into-year ne s'applique qu'à une année ou un cours"));
-                }
+                Self::check_target_compatibility(scope, target)?;
                 let table = if scope == ExchangeScope::Session {
                     ExchangeTable::Sessions
                 } else {
@@ -166,13 +161,14 @@ impl NemoApp {
                     && let Some(local) = &local
                     && column_text(local, "course_id") != Some(course.id.to_string())
                 {
-                    return Err(conflict(
-                        "cette séance existe déjà dans un autre cours de ce vault",
-                    ));
+                    let holder = self.course_label_of(column_text(local, "course_id"))?;
+                    return Err(conflict(&format!(
+                        "cette séance existe déjà dans {holder} ; importe le package sans --into-course pour la compléter à sa place"
+                    )));
                 }
                 destination.course = Some(course.id.to_string());
                 destination.year = Some(course.academic_year_id.to_string());
-                destination.description = format!("cours « {} »", course.name);
+                destination.description = format!("cours « {} »", display_line(&course.name));
                 if let Some(reference) = &target.into_session {
                     let session = self.resolve_session(reference)?;
                     if session.course_id != course.id {
@@ -197,7 +193,66 @@ impl NemoApp {
         Ok(destination)
     }
 
-    /// Année (libellé) et cours (slug, référence courte) d'un cours de destination, local
+    /// Options de destination incompatibles avec la portée du package.
+    fn check_target_compatibility(
+        scope: ExchangeScope,
+        target: &ImportTargetInput,
+    ) -> Result<(), AppError> {
+        let conflict =
+            |message: &str| -> AppError { CoreError::Conflict(message.to_owned()).into() };
+        match scope {
+            ExchangeScope::AcademicYear
+                if target.into_course.is_some() || target.into_session.is_some() =>
+            {
+                Err(conflict("une année s'importe avec --into-year (fusion) ou sans destination"))
+            }
+            ExchangeScope::Course if target.into_session.is_some() => {
+                Err(conflict("--into-session ne s'applique qu'à un document"))
+            }
+            ExchangeScope::Session if target.into_session.is_some() => Err(conflict(
+                "la fusion de deux séances n'est pas prise en charge : la séance est importée comme séance du cours choisi",
+            )),
+            ExchangeScope::Session | ExchangeScope::Document if target.into_year.is_some() => {
+                Err(conflict("--into-year ne s'applique qu'à une année ou un cours"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Contrôle, sans lire le contenu du package, que la portée accepte les options
+    /// de destination et que les références `--into-*` existent.
+    pub(super) fn precheck_destination(
+        &self,
+        scope: ExchangeScope,
+        target: &ImportTargetInput,
+    ) -> Result<(), AppError> {
+        Self::check_target_compatibility(scope, target)?;
+        if let Some(reference) = &target.into_year {
+            self.resolve_year(reference)?;
+        }
+        if let Some(reference) = &target.into_course {
+            self.resolve_course(reference)?;
+        }
+        if let Some(reference) = &target.into_session {
+            self.resolve_session(reference)?;
+        }
+        Ok(())
+    }
+
+    /// « le cours « Maths » » pour le cours qui porte une ligne locale, « un autre
+    /// cours de ce vault » si le cours est introuvable.
+    pub(super) fn course_label_of(&self, course_id: Option<String>) -> Result<String, AppError> {
+        let course = match course_id.and_then(|id| CourseId::from_str(&id).ok()) {
+            Some(id) => self.repository.get_course(id)?,
+            None => None,
+        };
+        Ok(course.map_or_else(
+            || "un autre cours de ce vault".to_owned(),
+            |course| format!("le cours « {} »", display_line(&course.name)),
+        ))
+    }
+
+    /// Dossier d'année et cours (slug, référence courte) d'un cours de destination, local
     /// ou créé par ce même import.
     pub(super) fn course_path_parts(
         &self,
@@ -214,7 +269,11 @@ impl NemoApp {
                     reference: course.academic_year_id.to_string(),
                 }
             })?;
-            return Ok((year.label, course.slug, course.id.short_ref()));
+            return Ok((
+                self.year_directory(&year.label, &year.id.short_ref()),
+                course.slug,
+                course.id.short_ref(),
+            ));
         }
         let record = indexed
             .records(ExchangeTable::Courses)
@@ -227,20 +286,23 @@ impl NemoApp {
             .map(|year| year.origin_id.clone())
             .or_else(|| destination.year.clone())
             .unwrap_or_default();
-        let label = match indexed
+        let (label, year_reference) = match indexed
             .records(ExchangeTable::AcademicYears)
             .into_iter()
             .find(|year| year.origin_id == year_id)
         {
-            Some(year) => column_text(&object(year), "label").unwrap_or_default(),
+            Some(year) => (
+                column_text(&object(year), "label").unwrap_or_default(),
+                nemo_domain::short_ref_from_str(&year.origin_id).unwrap_or_default(),
+            ),
             None => YearId::from_str(&year_id)
                 .ok()
                 .and_then(|id| self.repository.get_year(id).ok().flatten())
-                .map(|year| year.label)
+                .map(|year| (year.label, year.id.short_ref()))
                 .unwrap_or_default(),
         };
         Ok((
-            label,
+            self.year_directory(&label, &year_reference),
             column_text(&row, "slug").unwrap_or_default(),
             nemo_domain::short_ref_from_str(course_id).unwrap_or_default(),
         ))

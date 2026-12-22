@@ -1370,3 +1370,174 @@ fn sizes_use_a_decimal_comma() {
     assert_eq!(human_bytes(1_572_864), "1,5 Mio");
     assert_eq!(human_bytes(512), "512 o");
 }
+
+#[test]
+fn a_session_held_by_another_course_is_refused_naming_that_course() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let session = directory.path().join("seance.nemo-pack");
+    export(&source.app, ExchangeScope::Session, &source.session_ref, &session)?;
+
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let year = destination.create_year("2025-2026", None, None, None)?;
+    destination.use_year(&year.label)?;
+    let first = destination.create_course("Statistiques", None)?;
+    let other = destination.create_course("Algèbre", None)?;
+    let plan = destination.plan_import(
+        &session,
+        &target(None, Some(&first.id.short_ref())),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+
+    let error = destination
+        .plan_import(
+            &session,
+            &target(None, Some(&other.id.short_ref())),
+            &ImportPackageOptions::default(),
+            &mut |_| {},
+        )
+        .err()
+        .ok_or("l'import dans un autre cours aurait dû être refusé")?;
+    let message = error.to_string();
+    assert!(message.contains("« Statistiques »"), "{message}");
+    assert!(message.contains("sans --into-course"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn a_mistyped_destination_fails_before_any_extraction() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("cours.nemo-pack");
+    export(&source.app, ExchangeScope::Course, &source.course_ref, &package)?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let year = destination.create_year("2025-2026", None, None, None)?;
+    destination.use_year(&year.label)?;
+
+    let mut steps = Vec::new();
+    for wrong in [target(None, Some("inexistant")), target(Some("inexistante"), None)] {
+        let result = destination.plan_import(
+            &package,
+            &wrong,
+            &ImportPackageOptions::default(),
+            &mut |event| steps.push(format!("{event:?}")),
+        );
+        assert!(result.is_err());
+    }
+    let mut into_session = target(Some(&year.label), None);
+    into_session.into_session = Some("x".to_owned());
+    assert!(
+        destination
+            .plan_import(&package, &into_session, &ImportPackageOptions::default(), &mut |event| {
+                steps.push(format!("{event:?}"));
+            })
+            .is_err()
+    );
+    assert!(steps.is_empty(), "aucune extraction ni calcul avant l'erreur : {steps:?}");
+    let staging = destination.vault().root().join(".nemo/imports");
+    let leftovers = std::fs::read_dir(&staging).map_or(0, |entries| entries.count());
+    assert_eq!(leftovers, 0);
+    Ok(())
+}
+
+#[test]
+fn a_year_folder_created_before_reserved_names_were_avoided_is_exported_portably() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("source"), None)?;
+    let year = app.create_year("Aux", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Maths", None)?;
+    let text = directory.path().join("notes.txt");
+    std::fs::write(&text, "Des notes.")?;
+    let material = app.ingest_add(&text, "other", Some(&course.id.short_ref()), None)?;
+    let reserved_free = format!("academic-years/aux-{}/", year.id.short_ref());
+    assert!(
+        material.material.stored_path.starts_with(&reserved_free),
+        "{}",
+        material.material.stored_path
+    );
+
+    // Vault d'une version antérieure : le dossier s'appelait `aux`.
+    let root = app.vault().root().to_path_buf();
+    nemo_fs::rename_dir_no_replace(
+        &root.join(format!("academic-years/aux-{}", year.id.short_ref())),
+        &root.join("academic-years/aux"),
+    )?;
+    // Le dossier existant est réutilisé : l'année n'est jamais coupée en deux.
+    assert_eq!(app.year_directory("Aux", &year.id.short_ref()), "aux");
+    let second = directory.path().join("autres.txt");
+    std::fs::write(&second, "D'autres notes.")?;
+    let later = app.ingest_add(&second, "other", Some(&course.id.short_ref()), None)?;
+    assert!(later.material.stored_path.starts_with("academic-years/aux/"));
+    assert!(!root.join(&reserved_free).exists());
+    connection_rewrite(&root, &reserved_free)?;
+    let package = directory.path().join("annee.nemo-pack");
+    export(&app, ExchangeScope::AcademicYear, "Aux", &package)?;
+    let other = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let plan = other.plan_import(
+        &package,
+        &target(None, None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    other.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    let materials = other.list_materials(None, None)?;
+    assert_eq!(materials.len(), 2);
+    assert!(materials.iter().all(|item| item.stored_path.starts_with("academic-years/aux-")));
+    assert!(other.vault().root().join(&materials[0].stored_path).is_file());
+    Ok(())
+}
+
+/// Les chemins déjà enregistrés pointent sous l'ancien dossier réservé.
+fn connection_rewrite(root: &std::path::Path, from: &str) -> TestResult {
+    let connection = rusqlite::Connection::open(root.join(".nemo/state.sqlite3"))?;
+    connection.execute(
+        "UPDATE materials SET stored_path = replace(stored_path, ?1, 'academic-years/aux/')",
+        [from],
+    )?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn inspecting_a_package_reached_through_a_symbolic_link_works() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("cours.nemo-pack");
+    export(&source.app, ExchangeScope::Course, &source.course_ref, &package)?;
+    let link = directory.path().join("lien.nemo-pack");
+    std::os::unix::fs::symlink(&package, &link)?;
+    for verify in [false, true] {
+        let inspection = source.app.inspect_package(
+            &link,
+            verify,
+            &ImportPackageOptions::default(),
+            &mut |_| {},
+        )?;
+        assert_eq!(inspection.scope, ExchangeScope::Course);
+    }
+    Ok(())
+}
+
+#[test]
+fn package_labels_cannot_forge_lines_in_plan_or_outline() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = NemoApp::initialize(directory.path().join("source"), None)?;
+    let year = source.create_year("Ann\nDéjà présent : 99 forged", None, None, None)?;
+    let package = directory.path().join("annee.nemo-pack");
+    export(&source, ExchangeScope::AcademicYear, &year.label, &package)?;
+
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let report = destination.plan_import(&package, &target(None, None), &options(), &mut |_| {})?;
+    let label = report.label.unwrap_or_default();
+    assert!(!label.chars().any(char::is_control), "{label:?}");
+    assert!(label.contains("forged"), "{label:?}");
+
+    let inspection = destination.inspect_package(&package, false, &options(), &mut |_| {})?;
+    for node in &inspection.contents {
+        assert!(!node.label.chars().any(char::is_control), "{:?}", node.label);
+    }
+    Ok(())
+}

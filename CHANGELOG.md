@@ -1370,6 +1370,33 @@
 - `nemo ingest add --upload` : après un Ctrl+C confirmé, Nemo pouvait sortir
   avant d'afficher « aucun fichier n'a été reçu » et la commande à relancer.
   Il attend maintenant d'avoir écrit ce message, puis sort avec le code 130.
+- Une année dont le libellé donne un nom réservé par Windows (`Aux`, `Con`,
+  `Nul`, `Com1`…) créait un dossier `academic-years/aux/` que `nemo export`
+  refusait ensuite pour toujours, en conseillant de renommer un dossier géré
+  par Nemo. Le dossier d'une telle année reçoit maintenant sa référence courte
+  (`aux-01a2`), un dossier déjà créé sous l'ancien nom est réutilisé pour que
+  l'année ne soit jamais coupée en deux, et l'export d'un vault qui contient
+  déjà un tel dossier le range sous un nom portable dans le package.
+- `nemo import inspect` et `nemo import verify` refusaient un package atteint
+  par un lien symbolique alors que `nemo import plan` l'acceptait ; les trois
+  résolvent maintenant le lien.
+- Un fichier qui n'est pas un package, vide, altéré ou incomplet affichait le
+  message en anglais de la bibliothèque de compression sous l'étiquette
+  « tronqué ». Nemo dit maintenant en français lequel des cas se présente :
+  pas un package, fichier vide, contenu altéré, package incomplet ou fenêtre
+  de compression refusée.
+- Importer une séance (ou un cours qui en contient une) vers un cours alors
+  qu'elle existe déjà dans un autre cours du vault était refusé sans nommer ce
+  cours. Le message nomme le cours qui la porte et indique d'importer sans
+  `--into-course` pour la compléter à sa place, ou d'exclure la séance avec
+  `--only`.
+- `nemo import plan` vérifiait et extrayait tout le package avant de signaler
+  une destination fautive (`--into-course` inconnu, `--into-year` avec un
+  document…). Les options de destination sont contrôlées avant l'extraction.
+- Un nom de cours, d'année ou de document venu d'un package pouvait contenir un
+  saut de ligne et forger de fausses lignes dans le plan d'import
+  (« Déjà présent »…). Les retours à la ligne et caractères de contrôle de ces
+  noms deviennent des espaces dans le compte rendu.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

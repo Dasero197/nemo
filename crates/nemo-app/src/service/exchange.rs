@@ -333,6 +333,22 @@ fn column_text(row: &ExchangeRow, column: &str) -> Option<String> {
     row.get(column).and_then(serde_json::Value::as_str).map(str::to_owned)
 }
 
+/// Texte d'une colonne destinée à une ligne du compte rendu : un nom venu d'un
+/// package ne peut pas y glisser de saut de ligne ni de caractère de contrôle,
+/// il ne forge donc pas de ligne du plan (« Déjà présent », « Fichiers »…).
+fn column_label(row: &ExchangeRow, column: &str) -> Option<String> {
+    column_text(row, column).map(|text| display_line(&text))
+}
+
+/// Une seule ligne : chaque suite de caractères de contrôle devient une espace.
+pub(super) fn display_line(text: &str) -> String {
+    text.split(char::is_control)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Pourcentage entier borné.
 fn percent(done: u64, total: u64) -> u8 {
     if total == 0 {
@@ -533,6 +549,13 @@ impl NemoApp {
             }
             .into());
         }
+        // Comme `plan_import` : un lien symbolique est résolu ici, le lecteur refuse
+        // toujours un lien qui apparaîtrait après coup.
+        let resolved = fs::canonicalize(path).map_err(|_| CoreError::NotFound {
+            entity: "package",
+            reference: path.display().to_string(),
+        })?;
+        let path = resolved.as_path();
         let (archive_sha256, _) = nemo_package::sha256_file(path)
             .map_err(|error| package_error(nemo_package::PackageError::Io(error)))?;
         let check_code = nemo_package::check_code(&archive_sha256);
@@ -585,7 +608,7 @@ impl NemoApp {
                 manifest.format_version.major, manifest.format_version.minor
             ),
             scope,
-            label: manifest.scope.label.clone(),
+            label: manifest.scope.label.as_deref().map(display_line),
             created_at: manifest.created_at.to_rfc3339(),
             created_by: format!(
                 "{} {}",

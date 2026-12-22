@@ -502,7 +502,7 @@ impl NemoApp {
             )
             .into());
         }
-        let year_segment = safe_path_segment(&location.year.label);
+        let year_segment = self.year_directory(&location.year.label, &location.year.id.short_ref());
         let course_segment = format!(
             "{}_{}",
             location.course.id.short_ref(),

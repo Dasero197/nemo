@@ -137,7 +137,7 @@ impl NemoApp {
                     skip.insert(record.id.clone());
                     merges.push(format!(
                         "cours « {} » fusionné avec le cours local du même nom",
-                        column_text(&row, "name").unwrap_or_default()
+                        column_label(&row, "name").unwrap_or_default()
                     ));
                 }
             }
@@ -165,7 +165,7 @@ impl NemoApp {
                 skip.insert(record.id.clone());
                 merges.push(format!(
                     "notion « {} » rapprochée de la notion locale du même nom",
-                    column_text(&row, "name").unwrap_or_default()
+                    column_label(&row, "name").unwrap_or_default()
                 ));
             }
         }
@@ -192,11 +192,11 @@ impl NemoApp {
                 .chain(record.files.iter().filter_map(|file| file.name.clone()));
             for path in paths {
                 let Some(prefix) = course_prefix(&path) else { continue };
-                let (year_label, slug, short) =
+                let (year_directory, slug, short) =
                     self.course_path_parts(&indexed, &course, &destination)?;
                 let directory = format!(
                     "academic-years/{}/courses/{short}_{}/",
-                    super::super::resource_helpers::safe_path_segment(&year_label),
+                    year_directory,
                     super::super::resource_helpers::safe_path_segment(&slug)
                 );
                 if let Some(previous) = course_dirs.insert(prefix.clone(), directory.clone())
@@ -230,7 +230,7 @@ impl NemoApp {
             let course = final_course(record, &tokens).unwrap_or_default();
             let sha = column_text(&row, "sha256").unwrap_or_default();
             let stored = column_text(&row, "stored_path").unwrap_or_default();
-            let name = column_text(&row, "original_name").unwrap_or_default();
+            let name = column_label(&row, "original_name").unwrap_or_default();
             let same_content = local_by_sha.iter().find(|local| {
                 column_text(local, "course_id").as_deref() == Some(course.as_str())
                     && column_text(local, "sha256").as_deref() == Some(sha.as_str())
@@ -260,10 +260,10 @@ impl NemoApp {
                     ));
                 }
                 let id = derived_id(&origin, &course);
-                let (year_label, course_slug, course_short) =
+                let (year_directory, course_slug, course_short) =
                     self.course_path_parts(&indexed, &course, &destination)?;
                 let stored_path = super::super::resource_helpers::material_storage_path(
-                    &year_label,
+                    &year_directory,
                     &course_slug,
                     &course_short,
                     &id,
@@ -372,9 +372,10 @@ impl NemoApp {
                     });
                 if differs {
                     if table == ExchangeTable::Sessions {
-                        return Err(CoreError::Conflict(
-                            "une séance du package existe déjà dans un autre cours de ce vault ; import refusé".to_owned(),
-                        )
+                        let holder = self.course_label_of(column_text(local, "course_id"))?;
+                        return Err(CoreError::Conflict(format!(
+                            "une séance du package existe déjà dans {holder} ; importe le package sans --into-course ni --into-year pour la compléter à sa place, ou exclus cette séance avec --only"
+                        ))
                         .into());
                     }
                     tokens.insert(record.origin_id.clone(), derived_id(&record.origin_id, &seed));
@@ -677,7 +678,7 @@ impl NemoApp {
             plan_id: String::new(),
             package_id: manifest.package_id.clone(),
             scope,
-            label: manifest.scope.label.clone(),
+            label: manifest.scope.label.as_deref().map(super::display_line),
             selection,
             destination: destination.description,
             creates,
@@ -754,12 +755,19 @@ impl NemoApp {
         let encrypted = reader.is_encrypted().map_err(package_error)?;
         // Avec `--only`, la sélection est contrôlée avant toute extraction, sur les seuls
         // enregistrements (début de l'archive), et seuls ses contenus seront écrits.
-        let needed_bytes = if target.only.is_empty() {
-            reader.manifest().map_err(package_error)?.uncompressed_bytes()
+        // La destination l'est aussi : une faute de frappe ne coûte pas la
+        // vérification complète d'un gros package.
+        let (scope_kind, needed_bytes) = if target.only.is_empty() {
+            let manifest = reader.manifest().map_err(package_error)?;
+            (manifest.scope.kind.clone(), manifest.uncompressed_bytes())
         } else {
             let (manifest, records) = reader.records().map_err(package_error)?;
-            super::select::narrow(&manifest, &records, &target.only)?.manifest.uncompressed_bytes()
+            let narrowed = super::select::narrow(&manifest, &records, &target.only)?;
+            (narrowed.manifest.scope.kind.clone(), narrowed.manifest.uncompressed_bytes())
         };
+        if let Some(scope) = ExchangeScope::from_entity_type(&scope_kind) {
+            self.precheck_destination(scope, target)?;
+        }
         self.vault.ensure_available_space(needed_bytes.saturating_mul(2))?;
         let _lock = self.acquire_import_lock()?;
         self.recover_interrupted_imports(progress)?;
