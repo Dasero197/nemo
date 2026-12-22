@@ -5,7 +5,9 @@ mod guided;
 
 #[cfg(test)]
 pub(crate) use guided::vault_section as guided_vault_section;
-pub(crate) use guided::{SetupSession, final_downloads, offer_downloads, run_setup_section};
+pub(crate) use guided::{
+    DownloadsOutcome, SetupSession, final_downloads, offer_downloads, run_setup_section,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct SetupProviderOptions {
@@ -222,8 +224,7 @@ pub(crate) fn run_setup_with_config_directory(
             timezone.as_deref().unwrap_or(nemo_app::default_timezone()),
             allow_non_empty_directory,
         )?;
-        let absolute_vault_path = vault_path
-            .canonicalize()
+        let absolute_vault_path = readable_canonical_path(&vault_path)
             .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
         defaults.set("vault.path", &absolute_vault_path.to_string_lossy())?;
         save_defaults(&defaults_path, &defaults)?;

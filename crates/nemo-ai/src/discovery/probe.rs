@@ -131,7 +131,13 @@ pub struct ProbeReport {
     pub elapsed_ms: u64,
 }
 
-pub(super) fn run(target: &DiscoveryTarget, model: &str, capability: AiCapability) -> ProbeReport {
+pub(super) fn run(
+    target: &DiscoveryTarget,
+    model: &str,
+    capability: AiCapability,
+    timeout: Option<Duration>,
+) -> ProbeReport {
+    let timeout = timeout.unwrap_or_else(|| probe_timeout(target.kind()));
     let started = Instant::now();
     let (outcome, rate_limits) = if !DiscoverySupport::for_kind(target.kind()).can_probe(capability)
     {
@@ -143,9 +149,11 @@ pub(super) fn run(target: &DiscoveryTarget, model: &str, capability: AiCapabilit
         )
     } else {
         let exchange = match capability {
-            AiCapability::TextGeneration | AiCapability::Decision => generation(target, model),
-            AiCapability::Embeddings => embeddings(target, model),
-            AiCapability::Transcription => transcription(target, model),
+            AiCapability::TextGeneration | AiCapability::Decision => {
+                generation(target, model, timeout)
+            }
+            AiCapability::Embeddings => embeddings(target, model, timeout),
+            AiCapability::Transcription => transcription(target, model, timeout),
         };
         match exchange {
             Ok((exchange, check)) => {
@@ -181,22 +189,25 @@ fn probe_adapter(
     target: &DiscoveryTarget,
     model: &str,
     capability: AiCapability,
+    timeout: Duration,
 ) -> Result<ProviderAdapter, crate::LlmError> {
     let mut profile =
         ProviderProfile::new("nemo-probe".to_owned(), target.kind(), model.to_owned());
     profile.capabilities = vec![capability];
     profile.base_url = Some(target.base_url().to_owned());
     profile.allow_insecure_http = target.allow_insecure_http();
-    profile.timeout_seconds = probe_timeout(target.kind()).as_secs();
+    profile.timeout_seconds = timeout.as_secs().max(1);
     profile.temperature = 0.0;
-    ProviderAdapter::new(profile, target.credential().map(str::to_owned))
+    ProviderAdapter::new(profile, target.credential().map(str::to_owned))?
+        .with_http_timeout(timeout)
 }
 
 fn generation(
     target: &DiscoveryTarget,
     model: &str,
+    timeout: Duration,
 ) -> Result<(RawExchange, SuccessCheck), crate::LlmError> {
-    let adapter = probe_adapter(target, model, AiCapability::TextGeneration)?;
+    let adapter = probe_adapter(target, model, AiCapability::TextGeneration, timeout)?;
     let request = StructuredRequest {
         model: model.to_owned(),
         prompt_version: PROBE_PROMPT_VERSION.to_owned(),
@@ -230,6 +241,7 @@ fn generation(
 fn embeddings(
     target: &DiscoveryTarget,
     model: &str,
+    timeout: Duration,
 ) -> Result<(RawExchange, SuccessCheck), crate::LlmError> {
     let base = target.base_url();
     let (url, body) = match target.kind() {
@@ -251,7 +263,7 @@ fn embeddings(
             return Err(crate::LlmError::Unsupported("embeddings".to_owned()));
         }
     };
-    let client = provider_http_client(probe_timeout(target.kind()))?;
+    let client = provider_http_client(timeout)?;
     let builder = authorize(client.post(&url), target.kind(), target.credential(), target.owner())?;
     let response = builder.json(&body).send().map_err(map_transport_error)?;
     let exchange = RawExchange::read(response)?;
@@ -277,8 +289,9 @@ pub(super) fn embedding_dimensions(body: &str) -> Option<usize> {
 fn transcription(
     target: &DiscoveryTarget,
     model: &str,
+    timeout: Duration,
 ) -> Result<(RawExchange, SuccessCheck), crate::LlmError> {
-    let adapter = probe_adapter(target, model, AiCapability::Transcription)?;
+    let adapter = probe_adapter(target, model, AiCapability::Transcription, timeout)?;
     let request = AudioTranscriptionRequest {
         model: model.to_owned(),
         audio: AudioPayload {
@@ -467,7 +480,7 @@ pub(super) fn api_key_rejected(body: &str) -> bool {
         .any(|reason| matches!(reason, "API_KEY_INVALID" | "API_KEY_EXPIRED"))
 }
 
-fn unreachable_outcome(error: &crate::LlmError) -> ProbeOutcome {
+pub(super) fn unreachable_outcome(error: &crate::LlmError) -> ProbeOutcome {
     match error {
         crate::LlmError::MissingCredential { .. } => ProbeOutcome::Unauthorized { http_status: 0 },
         crate::LlmError::Unsupported(_) => ProbeOutcome::Unsupported,

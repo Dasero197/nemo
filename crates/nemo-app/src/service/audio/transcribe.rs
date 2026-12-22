@@ -514,12 +514,7 @@ impl NemoApp {
                             let coverage = recovered
                                 .recovery_report
                                 .as_ref()
-                                .map(|report| {
-                                    format!(
-                                        "{:.1} % de couverture temporelle cumulée",
-                                        report.covered_timeline_percent
-                                    )
-                                })
+                                .map(|report| coverage_sentence(report.covered_timeline_percent))
                                 .unwrap_or_else(|| "couverture temporelle indisponible".to_owned());
                             progress(ExecutionProgress::warning(format!(
                                 "Une sortie exploitable a été récupérée sans relancer le moteur : {coverage}. Le job ASR d'origine reste marqué en échec et son JSON brut est conservé."
@@ -583,6 +578,11 @@ impl NemoApp {
     }
 }
 
+/// Part de la timeline couverte par une sortie récupérée, avec la virgule du français.
+fn coverage_sentence(percent: f64) -> String {
+    format!("{percent:.1} % de couverture temporelle cumulée").replace('.', ",")
+}
+
 /// Verrou partagé sur chaque fichier auxiliaire, puis contrôle qu'il n'a pas
 /// changé depuis le préflight : la vérification et l'usage portent sur le même
 /// fichier.
@@ -623,4 +623,14 @@ fn ensure_auxiliary_unchanged(
         .into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::coverage_sentence;
+
+    #[test]
+    fn the_coverage_uses_a_decimal_comma() {
+        assert_eq!(coverage_sentence(87.5), "87,5 % de couverture temporelle cumulée");
+    }
 }

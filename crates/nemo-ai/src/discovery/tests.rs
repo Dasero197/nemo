@@ -12,7 +12,9 @@ use super::listing::{
     NextPage, Page, enrich_from_llama_props, enrich_from_ollama_show, paginated,
     parse_anthropic_page, parse_gemini_page, parse_ollama_tags, parse_openai_list,
 };
-use super::probe::{api_key_rejected, classify, embedding_dimensions, probe_route, silent_wav};
+use super::probe::{
+    api_key_rejected, classify, embedding_dimensions, probe_route, silent_wav, unreachable_outcome,
+};
 use super::rate_limits::{gemini_quota_violations, limits_from_violations};
 use super::*;
 use crate::adapters::RawExchange;
@@ -1357,8 +1359,168 @@ fn a_rate_limited_listing_keeps_the_advised_delay_and_names_the_quota_page() {
 }
 
 #[test]
+fn a_per_minute_429_reports_its_window_and_the_published_delay_only() {
+    let per_minute = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[
+        {"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[
+            {"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier","quotaValue":"10"}]},
+        {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"31s"}]}}"#;
+    let (outcome, limits) = classify_generation(
+        ProviderKind::Gemini,
+        &exchange(429, per_minute, &[]),
+        Box::new(available),
+    );
+    assert_eq!(
+        outcome,
+        ProbeOutcome::QuotaExhausted {
+            limit: Some(10),
+            window: Some(QuotaWindow::Minute),
+            retry_after_seconds: Some(31)
+        }
+    );
+    assert_eq!(limits.requests_per_minute, Some(10));
+
+    // Le délai de l'en-tête Retry-After prime sur celui du corps.
+    let (outcome, _) = classify_generation(
+        ProviderKind::Gemini,
+        &exchange(429, per_minute, &[("retry-after", "12")]),
+        Box::new(available),
+    );
+    assert!(
+        matches!(outcome, ProbeOutcome::QuotaExhausted { retry_after_seconds: Some(12), .. }),
+        "{outcome:?}"
+    );
+
+    // Un serveur compatible OpenAI sans corps : délai de l'en-tête, aucune fenêtre inventée.
+    let (outcome, limits) = classify_generation(
+        ProviderKind::OpenAiCompatible,
+        &exchange(429, "", &[("retry-after", "5")]),
+        Box::new(available),
+    );
+    assert_eq!(
+        outcome,
+        ProbeOutcome::QuotaExhausted { limit: None, window: None, retry_after_seconds: Some(5) }
+    );
+    assert_eq!(limits.requests_per_minute, None);
+    let (outcome, _) = classify_generation(
+        ProviderKind::OpenAiCompatible,
+        &exchange(429, "", &[]),
+        Box::new(available),
+    );
+    assert_eq!(
+        outcome,
+        ProbeOutcome::QuotaExhausted { limit: None, window: None, retry_after_seconds: None }
+    );
+}
+
+#[test]
+fn a_probe_that_times_out_is_unavailable_with_a_plain_reason() {
+    assert_eq!(
+        unreachable_outcome(&crate::LlmError::Timeout),
+        ProbeOutcome::Unavailable { http_status: None, detail: "délai dépassé".to_owned() }
+    );
+}
+
+#[test]
 fn a_timeout_is_reported_as_a_timeout_not_an_unreachable_provider() {
     let error = DiscoveryError::from(crate::LlmError::Timeout);
     assert!(matches!(error, DiscoveryError::Timeout), "{error:?}");
     assert!(!error.to_string().contains("injoignable"));
+}
+
+/// Serveur qui accepte les connexions, lit la requête et ne répond jamais.
+/// Il garde les connexions ouvertes jusqu'à la fin du test.
+struct SilentServer {
+    base_url: String,
+    release: mpsc::Sender<()>,
+    handle: JoinHandle<()>,
+}
+
+fn spawn_silent_server() -> Result<SilentServer, Box<dyn Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let (release, released) = mpsc::channel::<()>();
+    let handle = thread::spawn(move || {
+        let mut held = Vec::new();
+        while matches!(released.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = read_request(&mut stream);
+                    held.push(stream);
+                }
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    });
+    Ok(SilentServer { base_url: format!("http://{address}"), release, handle })
+}
+
+fn stop_silent(server: SilentServer) -> TestResult {
+    let _ = server.release.send(());
+    server.handle.join().map_err(|_| "serveur de test interrompu")?;
+    Ok(())
+}
+
+#[test]
+fn a_server_that_never_answers_makes_every_probe_unavailable_on_timeout() -> TestResult {
+    let server = spawn_silent_server()?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::OpenAiCompatible,
+        Some(server.base_url.clone()),
+        true,
+        Some("key".to_owned()),
+    )?;
+    let discovery = ProviderDiscovery::new(target)?.with_timeouts(Duration::from_millis(200))?;
+    for capability in [AiCapability::TextGeneration, AiCapability::Embeddings] {
+        let started = std::time::Instant::now();
+        let report = discovery.probe("small-model", capability);
+        assert!(started.elapsed() < Duration::from_secs(10), "{capability:?}");
+        assert_eq!(
+            report.outcome,
+            ProbeOutcome::Unavailable { http_status: None, detail: "délai dépassé".to_owned() },
+            "{capability:?}"
+        );
+        assert!(!report.outcome.confirms_access() && !report.outcome.denies_model());
+    }
+    stop_silent(server)
+}
+
+#[test]
+fn a_server_that_never_answers_makes_the_listing_time_out() -> TestResult {
+    let server = spawn_silent_server()?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::OpenAiCompatible,
+        Some(server.base_url.clone()),
+        true,
+        Some("key".to_owned()),
+    )?;
+    let discovery = ProviderDiscovery::new(target)?.with_timeouts(Duration::from_millis(200))?;
+    let Err(error) = discovery.list_models() else {
+        return Err("la liste ne peut pas aboutir".into());
+    };
+    assert!(matches!(error, DiscoveryError::Timeout), "{error:?}");
+    assert!(!error.to_string().contains("injoignable"));
+    stop_silent(server)
+}
+
+#[test]
+fn a_server_that_never_answers_makes_the_gemini_transcription_probe_time_out() -> TestResult {
+    let server = spawn_silent_server()?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Gemini,
+        Some(server.base_url.clone()),
+        true,
+        Some("key".to_owned()),
+    )?;
+    let discovery = ProviderDiscovery::new(target)?.with_timeouts(Duration::from_millis(200))?;
+    let started = std::time::Instant::now();
+    let report = discovery.probe("flash", AiCapability::Transcription);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        report.outcome,
+        ProbeOutcome::Unavailable { http_status: None, detail: "délai dépassé".to_owned() }
+    );
+    assert!(!report.outcome.confirms_access() && !report.outcome.denies_model());
+    stop_silent(server)
 }

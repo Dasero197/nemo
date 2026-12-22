@@ -455,3 +455,22 @@ fn store_errors_surface_as_their_message_without_internal_identifiers() {
     assert!(text.contains("une autre opération Nemo modifie déjà"), "{text}");
     assert!(!text.contains("nemo-deps") && !text.contains("rnnoise_models"), "{text}");
 }
+
+#[test]
+fn the_rnnoise_lease_and_the_store_exclude_each_other() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    assert!(crate::voice_enhancement::lease_rnnoise_models(root.path())?.is_none());
+    crate::voice_enhancement::pin_fake_models(root.path())?;
+    let lease = crate::voice_enhancement::lease_rnnoise_models(root.path())?;
+    assert!(lease.is_some());
+    let removal = crate::voice_enhancement::remove_rnnoise_models(root.path());
+    assert!(removal.is_err(), "un retrait doit être refusé sous bail");
+    drop(lease);
+    let store = nemo_deps::ResourceStore::new(root.path().to_path_buf());
+    let key = nemo_deps::ResourceKey::new(crate::voice_enhancement::RNNOISE_STORE_KEY)?;
+    let held = store.lock(&key)?;
+    let refused = crate::voice_enhancement::lease_rnnoise_models(root.path()).err();
+    assert!(matches!(refused, Some(nemo_core::CoreError::Conflict(_))), "{refused:?}");
+    drop(held);
+    Ok(())
+}

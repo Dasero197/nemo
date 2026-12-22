@@ -13,6 +13,7 @@ test-support = []
 
 [dependencies]
 nemo-fs.workspace = true
+nemo-shutdown.workspace = true
 flate2.workspace = true
 fs2.workspace = true
 hex.workspace = true

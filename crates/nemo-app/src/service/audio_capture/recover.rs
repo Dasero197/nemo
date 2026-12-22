@@ -31,9 +31,10 @@ impl NemoApp {
         if manifest_path.is_file() {
             // Un manifeste illisible ou invalide ne prouve aucun import : le staging reste
             // supprimable, sinon la capture serait bloquée à jamais.
-            let manifest = fs::read(&manifest_path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<AudioCaptureManifest>(&bytes).ok());
+            let manifest =
+                nemo_fs::read_bounded_required(&manifest_path, MAX_CAPTURE_MANIFEST_BYTES)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<AudioCaptureManifest>(&bytes).ok());
             if let Some(manifest) = manifest {
                 if manifest.capture_id != capture_id {
                     return Err(CoreError::Conflict(
@@ -87,11 +88,14 @@ impl NemoApp {
         let directory_relative = Path::new(".nemo").join("captures").join(capture_id);
         let manifest_relative = directory_relative.join("capture.json");
         let manifest_path = self.vault.resolve_relative(&manifest_relative)?;
-        let manifest_bytes = fs::read(&manifest_path).map_err(|error| CoreError::External {
-            component: "audio-capture-recovery",
-            operation: "read_manifest_for_import",
-            message: error.to_string(),
-        })?;
+        let manifest_bytes =
+            nemo_fs::read_bounded_required(&manifest_path, MAX_CAPTURE_MANIFEST_BYTES).map_err(
+                |error| CoreError::External {
+                    component: "audio-capture-recovery",
+                    operation: "read_manifest_for_import",
+                    message: error.to_string(),
+                },
+            )?;
         let mut manifest: AudioCaptureManifest =
             serde_json::from_slice(&manifest_bytes).map_err(|error| {
                 CoreError::Persistence(format!("manifeste de capture invalide : {error}"))

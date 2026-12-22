@@ -73,6 +73,14 @@ jobs:
         with:
           shared-key: test
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+      # Clippy sur chaque système : le code propre à Windows et à macOS (verrous,
+      # renommages, signaux, trousseaux, notifications) n'est compilé que là, et
+      # un avertissement qui n'y apparaît qu'à la compilation doit échouer ici.
+      - name: Clippy (-D warnings)
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
       - name: Test workspace
         # --no-fail-fast : un crate en échec ne masque pas les échecs des suivants.
         run: cargo test --locked --workspace --all-features --no-fail-fast

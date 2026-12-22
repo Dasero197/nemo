@@ -112,7 +112,7 @@ pub(super) fn dispatch(
                             emit_cancelled_compaction_advice(cli.json, &resume.to_string());
                         exit_hold.release();
                         advice?;
-                        return Err(error);
+                        return Err(interruption_after_cancellation(&error));
                     }
                     emit_ai_failure_advice(
                         cli.json,

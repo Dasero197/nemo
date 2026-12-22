@@ -50,7 +50,10 @@ impl NemoApp {
 
     /// Extrait les questions déjà présentes dans les sources via le moteur
     /// `nemo-ai`, puis les persiste en brouillons dédupliqués. `policy` suit
-    /// celle du run Digest : un `--recompute` recalcule aussi cette étape.
+    /// celle du run Digest : un run neuf lancé avec `--recompute` recalcule aussi
+    /// cette étape, alors qu'une reprise (`ReuseOrResume`) réutilise l'opération
+    /// déjà terminée, même pour un run démarré avec `--recompute` : une reprise ne
+    /// refait pas un travail validé.
     pub(super) fn extract_and_persist_source_questions(
         &self,
         packet: &DigestPreparedPacket,

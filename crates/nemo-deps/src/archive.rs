@@ -167,7 +167,7 @@ pub fn safe_relative_path(name: &str) -> Result<PathBuf> {
 
 /// Nom réservé par Windows, avec ou sans extension, ou nom que Windows
 /// tronquerait (point ou espace final).
-fn windows_unsafe_name(part: &std::ffi::OsStr) -> bool {
+pub(crate) fn windows_unsafe_name(part: &std::ffi::OsStr) -> bool {
     let name = part.to_string_lossy();
     if name.ends_with(['.', ' ']) {
         return true;

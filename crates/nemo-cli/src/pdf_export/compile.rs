@@ -301,6 +301,7 @@ fn compile_typst(
     command.env_remove("NO_PROXY").env_remove("no_proxy");
     // Ctrl+C n'atteint pas Typst directement : Nemo décide de l'arrêter.
     nemo_shutdown::process::isolate(&mut command);
+    nemo_shutdown::process::scrub_secrets(&mut command);
     let mut child = {
         let mut attempt = 0;
         loop {

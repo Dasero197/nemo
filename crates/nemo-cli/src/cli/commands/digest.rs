@@ -236,7 +236,7 @@ pub(crate) struct DigestRunArgs {
     /// Abandonne les runs incomplets de la séance, puis recalcule sur les entrées actuelles.
     #[arg(long, conflicts_with = "resume")]
     pub(crate) abandon: bool,
-    /// Reprend ce run incomplet avec ses entrées, son profil et son modèle d'origine.
+    /// Reprend ce run incomplet avec ses entrées, son profil et son modèle d'origine ; si les limites du modèle ont changé, aucune étape validée n'est réutilisable et tout est rejoué.
     #[arg(
         long,
         value_name = "RUN",

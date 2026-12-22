@@ -71,6 +71,14 @@ impl AiConfig {
         }
         self.providers.validate()
     }
+
+    /// Noms des variables d'identifiant que la configuration désigne, pour les
+    /// profils comme pour les connexions, sans doublon et sans lire aucune valeur.
+    /// L'appelant s'en sert pour les cacher aux outils qu'il lance.
+    #[must_use]
+    pub fn credential_variable_names(&self) -> Vec<String> {
+        self.providers.credential_variable_names()
+    }
 }
 
 /// Store atomique d'un fichier TOML de configuration des providers, et des

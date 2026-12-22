@@ -688,6 +688,11 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
     let diagnostics = app.digest_run_diagnostics(&first.run_reference)?;
     assert_eq!(diagnostics["ai_operation_id"], ai_operation_id.as_str());
     assert_eq!(diagnostics["validated_steps"].as_array().map(Vec::len), Some(1));
+    // Un run abouti (en attente de revue) se montre par sa référence, sans la note
+    // réservée aux runs non aboutis.
+    assert_eq!(diagnostics["status"], "needs_review", "{diagnostics}");
+    assert_eq!(diagnostics["run_reference"], first.run_reference.as_str(), "{diagnostics}");
+    assert!(diagnostics.get("note").is_none(), "{diagnostics}");
 
     let review = app.load_digest_review(&first.run_reference)?;
     assert_eq!(review.items.len(), 2);
@@ -1363,10 +1368,11 @@ fn a_cancelled_generation_leaves_the_job_interrupted_and_resumable()
     Ok(())
 }
 
-/// Fournisseur qui répond au digest puis subit l'arrêt demandé à l'étape des questions sources.
-struct CancelledAtSourceQuestions(SourceQuestionDigestProvider);
+/// Fournisseur qui répond au digest puis subit l'arrêt demandé à une étape
+/// suivante (questions sources ou enrichissement), désignée par sa version de prompt.
+struct CancelledAtStage(SourceQuestionDigestProvider, &'static str);
 
-impl LlmProvider for CancelledAtSourceQuestions {
+impl LlmProvider for CancelledAtStage {
     fn manages_retry_policy(&self) -> bool {
         true
     }
@@ -1383,7 +1389,7 @@ impl LlmProvider for CancelledAtSourceQuestions {
         &self,
         request: &StructuredRequest,
     ) -> Result<StructuredResponse, LlmError> {
-        if request.prompt_version == "source-questions-v2" {
+        if request.prompt_version == self.1 {
             return Err(LlmError::Cancelled);
         }
         self.0.generate_structured(request)
@@ -1393,6 +1399,22 @@ impl LlmProvider for CancelledAtSourceQuestions {
 #[test]
 fn a_cancelled_source_questions_stage_leaves_the_job_and_manifest_interrupted()
 -> Result<(), Box<dyn std::error::Error>> {
+    interrupted_stage_is_resumable("source-questions-v2", false)
+}
+
+#[test]
+fn a_cancelled_enrichment_stage_leaves_the_job_and_manifest_interrupted()
+-> Result<(), Box<dyn std::error::Error>> {
+    interrupted_stage_is_resumable("digest-enrich-v2", true)
+}
+
+/// Un arrêt confirmé à l'étape `prompt_version` n'est ni un échec ni une perte :
+/// job et manifeste restent « interrompus », aucun fichier d'échec n'est écrit
+/// et le run se reprend.
+fn interrupted_stage_is_resumable(
+    prompt_version: &'static str,
+    enrich: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let vault_path = directory.path().join("vault");
     let app = NemoApp::initialize(&vault_path, None)?;
@@ -1437,10 +1459,10 @@ fn a_cancelled_source_questions_stage_leaves_the_job_and_manifest_interrupted()
         }]
     })
     .to_string();
-    let provider = CancelledAtSourceQuestions(SourceQuestionDigestProvider {
-        digest_output,
-        fail_enrichment: false,
-    });
+    let provider = CancelledAtStage(
+        SourceQuestionDigestProvider { digest_output, fail_enrichment: false },
+        prompt_version,
+    );
     let mut profile = ProviderProfile::new(
         "cancelled-source-questions".to_owned(),
         ProviderKind::OpenAiCompatible,
@@ -1456,9 +1478,10 @@ fn a_cancelled_source_questions_stage_leaves_the_job_and_manifest_interrupted()
             session_reference: session.id.short_ref(),
             packet_reference: Some(packet.packet_id),
             detail_level: crate::DigestDetailLevel::Detailed,
-            user_instructions: None,
+            user_instructions: enrich
+                .then(|| "Ajoute un complément pédagogique hors des sources.".to_owned()),
             mode: crate::DigestRunMode::Auto,
-            enrich: false,
+            enrich,
             workload: None,
         },
         digest_route(&profile, &provider),
@@ -1478,6 +1501,10 @@ fn a_cancelled_source_questions_stage_leaves_the_job_and_manifest_interrupted()
     assert_eq!(manifest["status"], "interrupted", "{manifest}");
     assert!(manifest.get("failure_stage").is_none(), "{manifest}");
     assert!(find_run_manifest(&vault_path, "digest_source_questions_failure").is_none());
+    assert!(find_run_manifest(&vault_path, "digest_enrichment_failure").is_none());
+    let resumable = app.list_resumable_digest_runs(10)?;
+    assert_eq!(resumable.len(), 1, "{resumable:?}");
+    assert!(resumable[0].can_resume, "{:?}", resumable[0].unavailable_reason);
     Ok(())
 }
 

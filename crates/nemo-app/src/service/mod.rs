@@ -72,6 +72,8 @@ mod ai;
 mod ai_engine_call;
 mod approved_transcript;
 mod assistance_runs;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub use ai::{AiRunCheckpointSummary, AiRunInspection};
 pub use search::{SearchContext, SearchKind, SearchResultItem, SearchResults, SearchSelection};
 mod audio;
@@ -169,8 +171,8 @@ pub use digest_types::{
     DigestPreparation, DigestPreparedPacket, DigestResumableRunSummary, DigestReviewDecision,
     DigestReviewDraft, DigestReviewItem, DigestReviewOutcome, DigestRunAssessment,
     DigestRunDiffOutcome, DigestRunDisposition, DigestRunMode, DigestRunOutcome,
-    DigestRunPlanDecision, DigestRunPreflight, DigestRunSummary, DigestSourceCoverageDiff,
-    DigestSourceCoverageSnapshot,
+    DigestRunPlanDecision, DigestRunPreflight, DigestRunReplacement, DigestRunSummary,
+    DigestSourceCoverageDiff, DigestSourceCoverageSnapshot,
 };
 use fs_guard::{read_regular_file_limited, verify_material_fingerprint};
 pub use ingest_types::{IngestOutcome, PdfExtractionOutcome};

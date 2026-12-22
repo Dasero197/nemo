@@ -2,16 +2,15 @@
 
 use super::*;
 
-/// Répertoires utilisateur (configuration, cache) d'une instance. Pendant les tests du
-/// crate, ils sont remplacés par un dossier voisin du vault du test, détruit avec lui :
-/// aucun test ne lit, ne migre ni n'écrit la configuration ou le cache réels.
-#[cfg(not(test))]
-fn user_directories(_vault_root: &Path) -> Result<(PathBuf, PathBuf), AppError> {
-    Ok((nemo_config::user_config_directory()?, nemo_config::user_cache_directory()?))
-}
-
-#[cfg(test)]
-fn user_directories(vault_root: &Path) -> Result<(PathBuf, PathBuf), AppError> {
+/// Répertoires utilisateur (configuration, cache) d'une instance. Une instance
+/// construite pour les tests (ceux du crate, ou ceux d'un autre crate par la
+/// fonctionnalité `test-support`) reçoit à la place un dossier voisin du vault,
+/// détruit avec lui : aucun test ne lit, ne migre ni n'écrit la configuration,
+/// le cache ou les ressources réels, verrous de modèles compris.
+fn user_directories(vault_root: &Path, sandboxed: bool) -> Result<(PathBuf, PathBuf), AppError> {
+    if !sandboxed {
+        return Ok((nemo_config::user_config_directory()?, nemo_config::user_cache_directory()?));
+    }
     let name =
         vault_root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let sandbox = vault_root
@@ -24,8 +23,10 @@ fn user_directories(vault_root: &Path) -> Result<(PathBuf, PathBuf), AppError> {
 /// Racine des modèles ASR, dans le magasin de ressources de l'utilisateur.
 /// Les modèles d'un ancien cache y sont déplacés une fois ; un échec (autre
 /// volume) n'empêche pas d'ouvrir le vault et reste signalé par `nemo doctor`.
-#[cfg(not(test))]
-fn asr_models_root(_cache_directory: &Path) -> Result<PathBuf, AppError> {
+fn asr_models_root(cache_directory: &Path, sandboxed: bool) -> Result<PathBuf, AppError> {
+    if sandboxed {
+        return Ok(cache_directory.join("models").join("asr"));
+    }
     match nemo_asr::migrate_legacy_models() {
         Ok(nemo_asr::LegacyModels::Moved { from, to }) => {
             tracing::info!(from = %from.display(), to = %to.display(), "modèles ASR déplacés");
@@ -34,11 +35,6 @@ fn asr_models_root(_cache_directory: &Path) -> Result<PathBuf, AppError> {
         Err(error) => tracing::warn!(%error, "déplacement des anciens modèles ASR impossible"),
     }
     Ok(nemo_asr::models_root()?)
-}
-
-#[cfg(test)]
-fn asr_models_root(cache_directory: &Path) -> Result<PathBuf, AppError> {
-    Ok(cache_directory.join("models").join("asr"))
 }
 
 #[cfg(test)]
@@ -114,7 +110,7 @@ impl NemoApp {
         Self::from_vault_with_engines(vault, audio_engine, Arc::new(WhisperCliEngine::new()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn from_vault_with_engines(
         vault: Vault,
         audio_engine: Arc<dyn AudioEngine>,
@@ -128,7 +124,7 @@ impl NemoApp {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn from_vault_with_all_engines(
         vault: Vault,
         audio_engine: Arc<dyn AudioEngine>,
@@ -144,7 +140,7 @@ impl NemoApp {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn from_vault_with_test_asr_engine(
         vault: Vault,
         audio_engine: Arc<dyn AudioEngine>,
@@ -184,7 +180,8 @@ impl NemoApp {
         let store = Arc::new(SqliteStore::open(vault.database_path())?);
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
-        let (user_config_directory, user_cache_directory) = user_directories(vault.root())?;
+        let (user_config_directory, user_cache_directory) =
+            user_directories(vault.root(), cfg!(test) || injected.is_some())?;
         let asr_preflight_token = Uuid::now_v7();
         let app = Self {
             vault,
@@ -214,7 +211,8 @@ impl NemoApp {
         engine: Option<Arc<dyn TranscriptionEngine>>,
     ) -> Result<AsrRuntime, AppError> {
         preferences.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
-        let model_cache_root = asr_models_root(&self.user_cache_directory)?;
+        let model_cache_root =
+            asr_models_root(&self.user_cache_directory, cfg!(test) || engine.is_some())?;
         let engine = engine.unwrap_or_else(|| {
             // Morceaux déjà transcrits par le moteur distant, pour la reprise.
             let remote_work_root = self.vault.root().join(".nemo").join("asr-remote");

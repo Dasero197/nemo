@@ -195,8 +195,10 @@ impl WorkerEventValidator {
                         .ok_or_else(|| protocol_error("audio_duration_seconds invalide"))?;
                     if position > duration + 0.001 {
                         if !self.audio_position_warning_emitted {
+                            let position_text = format!("{position:.3}").replace('.', ",");
+                            let duration_text = format!("{duration:.3}").replace('.', ",");
                             warning = Some(format!(
-                                "La position audio de progression ({position:.3} s) dépasse la durée annoncée ({duration:.3} s) ; cette mesure est ignorée et la transcription continue."
+                                "La position audio de progression ({position_text} s) dépasse la durée annoncée ({duration_text} s) ; cette mesure est ignorée et la transcription continue."
                             ));
                             self.audio_position_warning_emitted = true;
                         }
@@ -468,6 +470,8 @@ mod tests {
                 .as_deref()
                 .is_some_and(|message| message.contains("dépasse la durée"))
         );
+        let warning = out_of_range.warning.as_deref().unwrap_or_default();
+        assert!(warning.contains("(10,500 s)") && warning.contains("(10,000 s)"), "{warning}");
 
         let later = validator
             .parse_line(&line(

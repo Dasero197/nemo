@@ -50,6 +50,30 @@ fn newest_run_reference_for_session(
     runs.into_iter().find(|run| run.session_id == session_id).map(|run| run.run_reference)
 }
 
+/// Message d'un run remplacé par une reprise plus récente, avec les commandes
+/// de la tentative la plus récente. `None` si la référence n'est pas celle d'un
+/// run remplacé (ou si la recherche échoue : l'erreur d'origine est conservée).
+fn replaced_run_message(app: &NemoApp, run_reference: &str) -> Option<String> {
+    let replacement = app.digest_run_replacement(run_reference).ok()??;
+    Some(replaced_run_text(&replacement))
+}
+
+fn replaced_run_text(replacement: &nemo_app::DigestRunReplacement) -> String {
+    let show = hints::digest_runs_show(&replacement.newest_reference);
+    let next = if replacement.newest_succeeded {
+        format!("elle a abouti : consulte-la avec `{show}`")
+    } else {
+        format!(
+            "reprends-la avec `{}` ou consulte-la avec `{show}`",
+            hints::digest_resume(&replacement.newest_reference)
+        )
+    };
+    format!(
+        "le run {} a été remplacé par une reprise plus récente, le run {} ; {next}",
+        replacement.replaced_reference, replacement.newest_reference
+    )
+}
+
 /// Run Digest reprenable désigné par l'utilisateur.
 fn digest_resume_candidate(
     app: &NemoApp,
@@ -63,9 +87,14 @@ fn digest_resume_candidate(
     });
     let candidate = match (matching.next(), matching.next()) {
         (Some(candidate), None) => candidate,
-        (None, _) => bail!(
-            "run digest reprenable `{run_reference}` introuvable dans les 100 derniers jobs ; utilise `nemo digest runs list`"
-        ),
+        (None, _) => {
+            if let Some(message) = replaced_run_message(app, run_reference) {
+                bail!("{message}");
+            }
+            bail!(
+                "run digest reprenable `{run_reference}` introuvable dans les 100 derniers jobs ; utilise `nemo digest runs list`"
+            )
+        }
         (Some(_), Some(_)) => {
             bail!("référence de run ambiguë `{run_reference}` ; utilise une référence plus longue")
         }
@@ -477,7 +506,7 @@ pub(super) fn dispatch(
                             let advice = emit_cancelled_digest_advice(cli.json, resume.as_deref());
                             exit_hold.release();
                             advice?;
-                            return Err(error);
+                            return Err(interruption_after_cancellation(&error));
                         }
                         emit_ai_failure_advice(
                             cli.json,
@@ -595,24 +624,31 @@ pub(super) fn dispatch(
             command: DigestCommand::Runs { command: DigestRunsCommand::Show { run_ref, budget } },
         } => {
             {
-                let diagnostics = app
-                    .digest_run_diagnostics_use_case(&DigestRunDiagnosticsInput {
-                        run_reference: run_ref,
-                    })?
-                    .data;
-                let report = if budget {
-                    serde_json::json!({
+                let diagnostics =
+                    match app.digest_run_diagnostics_use_case(&DigestRunDiagnosticsInput {
+                        run_reference: run_ref.clone(),
+                    }) {
+                        Ok(result) => result.data,
+                        Err(error) => {
+                            return Err(match replaced_run_message(app, &run_ref) {
+                                Some(message) => anyhow::anyhow!(message),
+                                None => error.into(),
+                            });
+                        }
+                    };
+                if budget {
+                    let report = serde_json::json!({
                         "run_reference": diagnostics["run_reference"],
                         "provider_profile_id": diagnostics["provider_profile_id"],
                         "model": diagnostics["model"],
                         "generation_mode": diagnostics["generation_mode"],
                         "calibrated_output_percent": diagnostics["calibrated_output_percent"],
                         "ai_report": diagnostics["ai_run"]["report"],
-                    })
+                    });
+                    emit(cli.json, &report)?;
                 } else {
-                    diagnostics
-                };
-                emit(cli.json, &report)?;
+                    emit_digest_run_diagnostics(cli.json, &diagnostics)?;
+                }
             };
             Ok(None)
         }
@@ -710,7 +746,7 @@ pub(super) fn dispatch(
                             let advice = emit_cancelled_digest_advice(cli.json, resume.as_deref());
                             exit_hold.release();
                             advice?;
-                            return Err(error);
+                            return Err(interruption_after_cancellation(&error));
                         }
                         let resume = newest_resumable_run_reference(app, &candidate.session_id)
                             .map(|reference| hints::digest_resume(&reference).to_string())
@@ -843,6 +879,7 @@ mod tests {
             digest_input_fingerprint: None,
             can_resume: true,
             unavailable_reason: None,
+            workload: None,
             failure_code: None,
             failure_message: None,
         }
@@ -854,6 +891,30 @@ mod tests {
         let listed = vec![summary("other", "S2"), summary("new", "S1")];
         assert_eq!(newest_run_reference_for_session(listed.clone(), "S1").as_deref(), Some("new"));
         assert_eq!(newest_run_reference_for_session(listed, "S3"), None);
+    }
+
+    #[test]
+    fn a_replaced_run_names_the_newest_attempt_and_its_commands() {
+        let incomplete = replaced_run_text(&nemo_app::DigestRunReplacement {
+            replaced_reference: "old1".to_owned(),
+            newest_reference: "new2".to_owned(),
+            newest_succeeded: false,
+        });
+        assert!(incomplete.contains("remplacé par une reprise plus récente"), "{incomplete}");
+        assert!(
+            incomplete.contains("`nemo digest resume new2`")
+                && incomplete.contains("`nemo digest runs show new2`"),
+            "{incomplete}"
+        );
+        let finished = replaced_run_text(&nemo_app::DigestRunReplacement {
+            replaced_reference: "old1".to_owned(),
+            newest_reference: "new2".to_owned(),
+            newest_succeeded: true,
+        });
+        assert!(
+            finished.contains("`nemo digest runs show new2`") && !finished.contains("resume"),
+            "{finished}"
+        );
     }
 
     #[test]

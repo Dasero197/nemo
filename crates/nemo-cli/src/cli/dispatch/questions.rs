@@ -57,6 +57,10 @@ pub(super) fn dispatch(
                     {
                         return Ok(None);
                     }
+                    // Après un arrêt confirmé, le processus attend que le conseil de reprise
+                    // soit affiché avant de quitter.
+                    let exit_hold =
+                        super::shutdown::ExitHold::arm("Annonce de la reprise des questions");
                     let outcome = match run_with_cli_operation_events(
                         "questions.generate",
                         cli.json,
@@ -76,6 +80,16 @@ pub(super) fn dispatch(
                     ) {
                         Ok(outcome) => outcome,
                         Err(error) => {
+                            if is_ai_cancelled(&error) {
+                                let advice = emit_cancelled_generation_advice(
+                                    cli.json,
+                                    "Génération des questions",
+                                    &hints::questions_generate(&args.run).to_string(),
+                                );
+                                exit_hold.release();
+                                advice?;
+                                return Err(interruption_after_cancellation(&error));
+                            }
                             emit_ai_failure_advice(
                                 cli.json,
                                 &error,

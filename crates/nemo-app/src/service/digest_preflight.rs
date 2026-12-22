@@ -176,7 +176,7 @@ impl NemoApp {
             .collect();
 
         let mut completed: Option<DigestExistingRun> = None;
-        for job in self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)? {
+        for job in self.digest_jobs_of_session(&session_id)? {
             if job.job_type != ProcessingJobType::Digest
                 || job.state != JobState::Succeeded
                 || job.target.target_id() != session_id

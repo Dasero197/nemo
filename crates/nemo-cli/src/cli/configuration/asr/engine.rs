@@ -28,9 +28,9 @@ pub(super) fn show_asr_configuration(json: bool) -> Result<()> {
     local["transcribe_sets_directory"] = serde_json::json!(set_store.root());
     let mut remote = remote_model_state(&preferences);
     remote["active"] = serde_json::json!(preferences.default_engine == AsrEngineId::Remote);
-    emit(
+    emit_presentation(
         json,
-        &serde_json::json!({
+        &views::overview(&serde_json::json!({
             "status":"ok",
             "engine":preferences.default_engine,
             "language":preferences.language,
@@ -40,7 +40,7 @@ pub(super) fn show_asr_configuration(json: bool) -> Result<()> {
             "legacy_set_upgrades":set_upgrades,
             "migration_guidance":legacy_model_reference.as_ref().map(|_| "ancienne référence inactive : choisis un ID du catalogue avec `nemo config asr local set-model`"),
             "configuration_file":defaults_config_path()?,
-        }),
+        })),
     )
 }
 
@@ -61,13 +61,13 @@ pub(super) fn run_asr_engine_command(command: AsrEngineCommand, json: bool) -> R
                     serde_json::json!({"status":"missing_or_invalid","id":preferences.default_transcribe_set,"error":error.to_string()})
                 }
             };
-            emit(
+            emit_presentation(
                 json,
-                &serde_json::json!({
+                &views::engine(&serde_json::json!({
                     "engine":preferences.default_engine,
                     "model":preferences.default_model,
                     "transcribe_set":set_status,
-                }),
+                })),
             )
         }
         AsrEngineCommand::Set { engine } => {

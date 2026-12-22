@@ -56,6 +56,7 @@ pub(crate) fn run_command_with_progress(
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Ctrl+C n'atteint pas Whisper directement : Nemo décide de l'arrêter.
     nemo_shutdown::process::isolate(&mut command);
+    nemo_shutdown::process::scrub_secrets(&mut command);
     let mut retries_remaining = 10;
     let mut child = loop {
         match command.spawn() {
@@ -102,8 +103,11 @@ pub(crate) fn run_command_with_progress(
         if shutdown.is_requested() {
             guard.terminate();
             let _wait_result = child.wait();
-            let _stdout_result = join_reader(stdout_reader, operation);
-            let _stderr_result = join_reader(stderr_reader, operation);
+            let _wait_readers = nemo_shutdown::process::wait_for_readers(
+                &guard,
+                || stdout_reader.is_finished() && stderr_reader.is_finished(),
+                nemo_shutdown::process::ReaderLimits::standard(),
+            );
             return Err(external_error(operation, "arrêt demandé : processus Whisper interrompu"));
         }
         match child.try_wait() {
@@ -131,8 +135,11 @@ pub(crate) fn run_command_with_progress(
             Err(error) => {
                 let _kill_result = child.kill();
                 let _wait_result = child.wait();
-                let _stdout_result = join_reader(stdout_reader, operation)?;
-                let _stderr_result = join_reader(stderr_reader, operation)?;
+                let _wait_readers = nemo_shutdown::process::wait_for_readers(
+                    &guard,
+                    || stdout_reader.is_finished() && stderr_reader.is_finished(),
+                    nemo_shutdown::process::ReaderLimits::standard(),
+                );
                 return Err(external_error(
                     operation,
                     format!("surveillance de {program} : {error}"),
@@ -140,6 +147,26 @@ pub(crate) fn run_command_with_progress(
             }
         }
     };
+    // Le processus a fini, mais un descendant peut garder ses flux ouverts : l'attente
+    // est bornée et ne retarde jamais un arrêt demandé.
+    let readers_done = || stdout_reader.is_finished() && stderr_reader.is_finished();
+    match nemo_shutdown::process::wait_for_readers(
+        &guard,
+        readers_done,
+        nemo_shutdown::process::ReaderLimits::standard(),
+    ) {
+        nemo_shutdown::process::ReaderWait::Finished => {}
+        nemo_shutdown::process::ReaderWait::Interrupted => {
+            return Err(external_error(operation, "arrêt demandé : processus Whisper interrompu"));
+        }
+        nemo_shutdown::process::ReaderWait::TimedOut
+        | nemo_shutdown::process::ReaderWait::Abandoned => {
+            return Err(external_error(
+                operation,
+                format!("un processus lancé par {program} garde sa sortie ouverte après sa fin"),
+            ));
+        }
+    }
     let stdout = join_reader(stdout_reader, operation)?;
     let stderr = join_reader(stderr_reader, operation)?;
     // Traite les derniers événements reçus juste avant la fermeture du processus.
@@ -153,7 +180,10 @@ pub(crate) fn run_command_with_progress(
     if timed_out {
         return Err(external_error(
             operation,
-            format!("{program} a dépassé le délai de {:.1} s", timeout.as_secs_f64()),
+            format!(
+                "{program} a dépassé le délai de {} s",
+                format!("{:.1}", timeout.as_secs_f64()).replace('.', ",")
+            ),
         ));
     }
     // La sortie standard peut contenir la transcription texte complète : elle est
@@ -235,4 +265,32 @@ fn join_reader(
 
 pub(crate) fn external_error(operation: &'static str, message: impl Into<String>) -> CoreError {
     CoreError::External { component: "whisper.cpp", operation, message: message.into() }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    use super::run_command;
+
+    #[test]
+    fn a_descendant_holding_the_pipes_does_not_hang_the_call()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("fake-whisper");
+        // Le descendant hérite de stdout et stderr puis survit à l'outil.
+        std::fs::write(&tool, "#!/bin/sh\nsleep 30 &\necho transcription\n")?;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))?;
+        let started = Instant::now();
+        let outcome = run_command(std::process::Command::new(&tool), Duration::from_secs(60), "t");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "l'attente des flux doit être bornée, pas suivre le descendant (30 s)"
+        );
+        // Le groupe est terminé après le délai de grâce : la sortie de l'outil est rendue.
+        let output = outcome?;
+        assert_eq!(output.stdout.bytes(), b"transcription\n");
+        Ok(())
+    }
 }

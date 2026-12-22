@@ -74,7 +74,7 @@ impl Default for ProviderModelContract {
             schema_version: defaults.schema_version,
             context_accounting: parse_default_enum(
                 &defaults.context_accounting,
-                "llm.model_contract.context_accounting",
+                "ai.model_contract.context_accounting",
                 ProviderContextAccounting::SharedWindow,
             ),
             context_utilization_percent: defaults.context_utilization_percent,

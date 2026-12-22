@@ -21,8 +21,8 @@ use nemo_core::{
 use crate::voice_enhancement::{
     DEEP_FILTER_SAMPLE_RATE_HZ, VoiceEnhancementInspection, VoiceEnhancementResourceState,
     deep_filter_arguments, inspect_deep_filter_resources, inspect_rnnoise_models,
-    lease_deep_filter, rnnoise_model_version, user_resources_root, verify_deep_filter,
-    verify_rnnoise_model,
+    lease_deep_filter, lease_rnnoise_models, rnnoise_model_version, user_resources_root,
+    verify_deep_filter, verify_rnnoise_model,
 };
 use nemo_shutdown::process::{CapturePolicy, HeadTailCapture, failure_message, spawn_capture};
 use serde_json::Value;
@@ -364,6 +364,12 @@ impl FfmpegAudioEngine {
             );
         }
         let rnnoise = options.voice_enhancement.and_then(VoiceEnhancement::rnnoise);
+        // Le bail couvre toute l'exécution de FFmpeg : `install` et `remove`
+        // refusent de toucher aux modèles pendant qu'il les lit.
+        let _rnnoise_lease = match rnnoise {
+            Some(_) => lease_rnnoise_models(&self.resources_root()?)?,
+            None => None,
+        };
         let mut command = Command::new(&self.ffmpeg_program);
         let (input, temporary_output) = match rnnoise {
             Some(settings) => {
@@ -1236,6 +1242,7 @@ fn run_command_observed(
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Ctrl+C n'atteint pas FFmpeg directement : Nemo décide de l'arrêter.
     nemo_shutdown::process::isolate(&mut command);
+    nemo_shutdown::process::scrub_secrets(&mut command);
     let mut retries_remaining = 10;
     let mut child = loop {
         match command.spawn() {
@@ -1299,8 +1306,11 @@ fn run_command_observed(
         if shutdown.is_requested() {
             guard.terminate();
             let _wait_result = child.wait();
-            let _stdout_result = join_reader(stdout_reader, component, operation);
-            let _stderr_result = join_reader(stderr_reader, component, operation);
+            let _wait_readers = nemo_shutdown::process::wait_for_readers(
+                &guard,
+                || stdout_reader.is_finished() && stderr_reader.is_finished(),
+                nemo_shutdown::process::ReaderLimits::standard(),
+            );
             return Err(external_error(
                 component,
                 operation,
@@ -1335,8 +1345,11 @@ fn run_command_observed(
             Err(error) => {
                 let _kill_result = child.kill();
                 let _wait_result = child.wait();
-                let _stdout_result = join_reader(stdout_reader, component, operation)?;
-                let _stderr_result = join_reader(stderr_reader, component, operation)?;
+                let _wait_readers = nemo_shutdown::process::wait_for_readers(
+                    &guard,
+                    || stdout_reader.is_finished() && stderr_reader.is_finished(),
+                    nemo_shutdown::process::ReaderLimits::standard(),
+                );
                 return Err(external_error(
                     component,
                     operation,
@@ -1346,6 +1359,31 @@ fn run_command_observed(
         }
     };
 
+    // Le processus a fini, mais un descendant peut garder ses flux ouverts : l'attente
+    // est bornée et ne retarde jamais un arrêt demandé.
+    let readers_done = || stdout_reader.is_finished() && stderr_reader.is_finished();
+    match nemo_shutdown::process::wait_for_readers(
+        &guard,
+        readers_done,
+        nemo_shutdown::process::ReaderLimits::standard(),
+    ) {
+        nemo_shutdown::process::ReaderWait::Finished => {}
+        nemo_shutdown::process::ReaderWait::Interrupted => {
+            return Err(external_error(
+                component,
+                operation,
+                format!("arrêt demandé : {program} interrompu"),
+            ));
+        }
+        nemo_shutdown::process::ReaderWait::TimedOut
+        | nemo_shutdown::process::ReaderWait::Abandoned => {
+            return Err(external_error(
+                component,
+                operation,
+                format!("un processus lancé par {program} garde sa sortie ouverte après sa fin"),
+            ));
+        }
+    }
     let stdout = join_reader(stdout_reader, component, operation)?;
     let stderr = join_reader(stderr_reader, component, operation)?;
     for line in progress_receiver.try_iter() {
@@ -1359,7 +1397,7 @@ fn run_command_observed(
         let timeout_description = if timeout.as_millis() < 1_000 {
             format!("{} ms", timeout.as_millis())
         } else {
-            format!("{:.1} s", timeout.as_secs_f64())
+            format!("{:.1} s", timeout.as_secs_f64()).replace('.', ",")
         };
         return Err(external_error(
             component,
@@ -1536,6 +1574,28 @@ mod tests {
         permissions.set_mode(0o755);
         fs::set_permissions(&temporary, permissions)?;
         fs::rename(temporary, path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_descendant_holding_the_pipes_does_not_hang_the_call()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("fake-ffmpeg");
+        // Le descendant hérite de stdout et stderr puis survit à l'outil.
+        write_executable(&tool, "#!/bin/sh\nsleep 30 &\necho ok\n")?;
+        let started = std::time::Instant::now();
+        let outcome = super::run_command(
+            std::process::Command::new(&tool),
+            Duration::from_secs(60),
+            "ffmpeg",
+            "t",
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "l'attente des flux doit être bornée, pas suivre le descendant (30 s)"
+        );
+        outcome?;
         Ok(())
     }
 
@@ -1912,6 +1972,47 @@ mod tests {
             "{call}"
         );
         assert!(arguments.contains("arnndn=m=sh.rnnn"), "{call}");
+        Ok(())
+    }
+
+    /// Une installation ou un retrait en cours tient le verrou exclusif des
+    /// modèles : la normalisation RNNoise échoue tout de suite, sans lancer FFmpeg.
+    #[test]
+    fn rnnoise_normalization_refuses_models_being_installed_or_removed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{RnnoiseSettings, VoiceEnhancement};
+        let dir = tempfile::tempdir()?;
+        let resources = dir.path().join("resources");
+        crate::voice_enhancement::pin_fake_models(&resources)?;
+        let source = dir.path().join("cours.m4a");
+        fs::write(&source, b"source-audio-original")?;
+        let ffprobe = dir.path().join("fake-ffprobe");
+        write_executable(&ffprobe, &format!("#!/bin/sh\ncat <<'JSON'\n{OUTPUT_PROBE}\nJSON\n"))?;
+        let ffmpeg = dir.path().join("fake-ffmpeg");
+        let ffmpeg_log = dir.path().join("ffmpeg.log");
+        write_executable(
+            &ffmpeg,
+            &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", ffmpeg_log.display()),
+        )?;
+        let engine = FfmpegAudioEngine::with_programs(
+            ffmpeg.into_os_string(),
+            ffprobe.into_os_string(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .with_resources_root(&resources);
+        let options = AudioNormalizationOptions {
+            voice_enhancement: Some(VoiceEnhancement::Rnnoise(RnnoiseSettings::default())),
+            ..AudioNormalizationOptions::default()
+        };
+        let store = nemo_deps::ResourceStore::new(resources.clone());
+        let key = nemo_deps::ResourceKey::new(crate::voice_enhancement::RNNOISE_STORE_KEY)?;
+        let held = store.lock(&key)?;
+        let output = dir.path().join("normalized.wav");
+        let refused = engine.normalize(&source, &output, options).err();
+        assert!(matches!(refused, Some(nemo_core::CoreError::Conflict(_))), "{refused:?}");
+        assert!(!ffmpeg_log.exists(), "FFmpeg ne devait pas être lancé");
+        drop(held);
         Ok(())
     }
 

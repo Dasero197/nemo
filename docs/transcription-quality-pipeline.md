@@ -425,4 +425,7 @@ nemo transcript edit RESOURCE
 `jobs retry` ne relance pas une transcription (il le dit et nomme `nemo transcribe
 <ressource> --recompute`) ; `transcript recover` réutilise uniquement les
 artefacts déjà écrits, et accepte un job échoué, interrompu ou annulé. Un job
-resté « en cours » après un arrêt brutal s'annule d'abord (`nemo jobs cancel`).
+resté « en cours » après un arrêt brutal (`kill -9`, coupure de courant) s'annule
+d'abord (`nemo jobs cancel`) : un job de transcription, de normalisation ou
+d'extraction n'est jamais réconcilié automatiquement, contrairement aux captures
+audio.

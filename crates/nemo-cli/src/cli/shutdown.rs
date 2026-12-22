@@ -11,8 +11,22 @@ use super::output::{PresentationEventClass, emit_notice_to_stderr, finish_transi
 
 /// Code de sortie d'une commande interrompue par l'utilisateur (Ctrl+C à une
 /// question, téléchargements interrompus…) ; `None` pour un vrai échec.
+///
+/// Un appel IA annulé après un arrêt confirmé compte aussi comme une
+/// interruption, quel que soit le chemin d'erreur qui l'a remonté : le drapeau
+/// d'arrêt est posé avant que l'annulation atteigne l'appel, donc l'ordre des
+/// événements ne change plus le code (130, jamais 2).
 pub(crate) fn interruption_exit_code(error: &anyhow::Error) -> Option<std::process::ExitCode> {
-    error.chain().any(|cause| cause.is::<nemo_shutdown::Interrupted>()).then(|| {
+    interruption_exit_code_given(error, nemo_shutdown::token().is_requested())
+}
+
+fn interruption_exit_code_given(
+    error: &anyhow::Error,
+    stop_requested: bool,
+) -> Option<std::process::ExitCode> {
+    let interrupted = error.chain().any(|cause| cause.is::<nemo_shutdown::Interrupted>())
+        || (stop_requested && super::support::is_ai_cancelled(error));
+    interrupted.then(|| {
         std::process::ExitCode::from(
             u8::try_from(nemo_shutdown::Interrupted::EXIT_CODE).unwrap_or(130),
         )
@@ -121,50 +135,63 @@ impl ShutdownUi for CliShutdownUi {
             "Ctrl+C",
             BadgeTone::Warning,
         );
-        // Sans réponse lisible, on suit l'intention du Ctrl+C : quitter proprement.
-        super::interactions::prompt_yes_no_on_terminal(
+        follow_the_interrupt_when_unanswered(super::interactions::prompt_yes_no_on_terminal(
             "Quitter Nemo ? Le travail en cours s'arrêtera à son prochain point sûr et restera reprenable.",
-        )
-        .unwrap_or(true)
+        ))
     }
 
     fn report(&self, notice: &ShutdownNotice) {
-        match notice {
-            ShutdownNotice::Declined => self.notice(
-                PresentationEventClass::Notification,
-                "Reprise : le travail continue.",
-                "Continué",
-                BadgeTone::Info,
-            ),
-            ShutdownNotice::Stopping { in_progress } if !in_progress.is_empty() => self.notice(
-                PresentationEventClass::Warning,
-                &format!(
-                    "Arrêt en cours : attente de {}. Ctrl+C à nouveau pour forcer.",
-                    describe(in_progress)
-                ),
-                "Arrêt",
-                BadgeTone::Warning,
-            ),
-            ShutdownNotice::TimedOut { in_progress } => self.notice(
-                PresentationEventClass::Warning,
-                &format!(
-                    "Délai dépassé, arrêt sans attendre : {}. Relance la commande pour reprendre.",
-                    describe(in_progress)
-                ),
-                "Arrêt",
-                BadgeTone::Warning,
-            ),
-            ShutdownNotice::Forced { in_progress } if !in_progress.is_empty() => self.notice(
-                PresentationEventClass::Error,
-                &format!(
-                    "Arrêt forcé pendant : {}. Relance la commande pour reprendre ; `nemo doctor` vérifie le vault.",
-                    describe(in_progress)
-                ),
-                "Forcé",
-                BadgeTone::Error,
-            ),
-            _ => {}
+        if let Some((event, message, label, tone)) = stop_notice(notice) {
+            self.notice(event, &message, label, tone);
         }
+    }
+}
+
+/// Réponse à « Quitter Nemo ? » : sans réponse lisible (pas de terminal, entrée
+/// fermée), on suit l'intention du Ctrl+C et on quitte proprement.
+fn follow_the_interrupt_when_unanswered(answer: anyhow::Result<bool>) -> bool {
+    answer.unwrap_or(true)
+}
+
+/// Avis affiché pour chaque étape de l'arrêt : classe, texte, étiquette et ton.
+fn stop_notice(
+    notice: &ShutdownNotice,
+) -> Option<(PresentationEventClass, String, &'static str, BadgeTone)> {
+    match notice {
+        ShutdownNotice::Declined => Some((
+            PresentationEventClass::Notification,
+            "Reprise : le travail continue.".to_owned(),
+            "Continué",
+            BadgeTone::Info,
+        )),
+        ShutdownNotice::Stopping { in_progress } if !in_progress.is_empty() => Some((
+            PresentationEventClass::Warning,
+            format!(
+                "Arrêt en cours : attente de {}. Ctrl+C à nouveau pour forcer.",
+                describe(in_progress)
+            ),
+            "Arrêt",
+            BadgeTone::Warning,
+        )),
+        ShutdownNotice::TimedOut { in_progress } => Some((
+            PresentationEventClass::Warning,
+            format!(
+                "Délai dépassé, arrêt sans attendre : {}. Relance la commande pour reprendre.",
+                describe(in_progress)
+            ),
+            "Arrêt",
+            BadgeTone::Warning,
+        )),
+        ShutdownNotice::Forced { in_progress } if !in_progress.is_empty() => Some((
+            PresentationEventClass::Error,
+            format!(
+                "Arrêt forcé pendant : {}. Relance la commande pour reprendre ; `nemo doctor` vérifie le vault.",
+                describe(in_progress)
+            ),
+            "Forcé",
+            BadgeTone::Error,
+        )),
+        _ => None,
     }
 }
 
@@ -229,5 +256,74 @@ mod exit_hold_tests {
         assert_eq!(controller.in_progress().protections.len(), 1);
         drop(hold);
         assert!(controller.in_progress().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod stop_notice_tests {
+    use super::{PresentationEventClass, follow_the_interrupt_when_unanswered, stop_notice};
+    use nemo_shutdown::{ExitRequest, ShutdownNotice};
+
+    fn digest_in_progress() -> ExitRequest {
+        ExitRequest {
+            protections: Vec::new(), activities: vec!["Génération du digest".to_owned()]
+        }
+    }
+
+    #[test]
+    fn the_second_ctrl_c_names_the_work_and_how_to_resume_it() -> Result<(), &'static str> {
+        let notice = ShutdownNotice::Forced { in_progress: digest_in_progress() };
+        let (event, message, label, _) = stop_notice(&notice).ok_or("un avis d'arrêt forcé")?;
+        assert!(matches!(event, PresentationEventClass::Error));
+        assert_eq!(label, "Forcé");
+        assert!(message.contains("Génération du digest"), "{message}");
+        assert!(message.contains("Relance la commande pour reprendre"), "{message}");
+        assert!(message.contains("`nemo doctor`"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_forced_stop_with_nothing_running_stays_silent() {
+        let nothing = ShutdownNotice::Forced { in_progress: ExitRequest::default() };
+        assert!(stop_notice(&nothing).is_none());
+        let waiting = ShutdownNotice::Stopping { in_progress: ExitRequest::default() };
+        assert!(stop_notice(&waiting).is_none());
+    }
+
+    #[test]
+    fn the_first_stop_tells_that_a_second_ctrl_c_forces_it() -> Result<(), &'static str> {
+        let notice = ShutdownNotice::Stopping { in_progress: digest_in_progress() };
+        let (_, message, _, _) = stop_notice(&notice).ok_or("un avis d'arrêt en cours")?;
+        assert!(message.contains("Ctrl+C à nouveau pour forcer"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_answer_follows_the_ctrl_c_intent() {
+        let unreadable = Err(anyhow::anyhow!("entrée fermée"));
+        assert!(follow_the_interrupt_when_unanswered(unreadable));
+        assert!(follow_the_interrupt_when_unanswered(Ok(true)));
+        assert!(!follow_the_interrupt_when_unanswered(Ok(false)), "un « non » fait continuer");
+    }
+}
+
+#[cfg(test)]
+mod exit_code_order_tests {
+    use super::interruption_exit_code_given;
+    use nemo_ai::AiError;
+    use std::process::ExitCode;
+
+    #[test]
+    fn a_cancelled_ai_call_after_a_confirmed_stop_exits_130_whatever_the_order() {
+        let cancelled = anyhow::Error::new(AiError::Cancelled).context("digest run");
+        assert_eq!(interruption_exit_code_given(&cancelled, true), Some(ExitCode::from(130)));
+    }
+
+    #[test]
+    fn a_cancelled_ai_call_without_a_stop_request_stays_an_ordinary_failure() {
+        let cancelled = anyhow::Error::new(AiError::Cancelled);
+        assert_eq!(interruption_exit_code_given(&cancelled, false), None);
+        let real = anyhow::anyhow!("échec réel");
+        assert_eq!(interruption_exit_code_given(&real, true), None);
     }
 }

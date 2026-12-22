@@ -73,13 +73,28 @@ fn write_and_publish(
 /// tentatives brèves suffisent.
 #[cfg(windows)]
 fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
-    const ATTEMPTS: u32 = 50;
+    retry_replace(|| fs::rename(from, to), REPLACE_ATTEMPTS, REPLACE_PAUSE)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const REPLACE_ATTEMPTS: u32 = 50;
+#[cfg_attr(not(windows), allow(dead_code))]
+const REPLACE_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Rejoue `rename` tant que l'échec est passager, au plus `attempts` fois. Toute
+/// autre erreur (dont `NotFound`) est rendue aussitôt. Portable pour être testée.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn retry_replace(
+    mut rename: impl FnMut() -> io::Result<()>,
+    attempts: u32,
+    pause: std::time::Duration,
+) -> io::Result<()> {
     let mut attempt = 1;
     loop {
-        match fs::rename(from, to) {
-            Err(error) if is_transient_replace_error(&error) && attempt < ATTEMPTS => {
+        match rename() {
+            Err(error) if is_transient_replace_error(&error) && attempt < attempts => {
                 attempt += 1;
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(pause);
             }
             result => return result,
         }
@@ -159,5 +174,54 @@ mod replace_retry_tests {
         assert!(is_transient_replace_error(&io::Error::from_raw_os_error(33)));
         assert!(!is_transient_replace_error(&io::Error::from(io::ErrorKind::NotFound)));
         assert!(!is_transient_replace_error(&io::Error::from_raw_os_error(2)));
+    }
+
+    #[test]
+    fn a_transient_failure_is_retried_until_it_succeeds() {
+        let mut calls = 0;
+        let result = retry_replace(
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                } else {
+                    Ok(())
+                }
+            },
+            50,
+            std::time::Duration::ZERO,
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn a_persistent_sharing_violation_gives_up_after_the_attempt_limit() {
+        let mut calls = 0;
+        let result = retry_replace(
+            || {
+                calls += 1;
+                Err(io::Error::from_raw_os_error(32))
+            },
+            5,
+            std::time::Duration::ZERO,
+        );
+        assert!(result.is_err());
+        assert_eq!(calls, 5);
+    }
+
+    #[test]
+    fn a_non_transient_failure_is_returned_at_once() {
+        let mut calls = 0;
+        let result = retry_replace(
+            || {
+                calls += 1;
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            },
+            50,
+            std::time::Duration::ZERO,
+        );
+        assert!(matches!(result, Err(ref error) if error.kind() == io::ErrorKind::NotFound));
+        assert_eq!(calls, 1);
     }
 }

@@ -35,6 +35,11 @@ uuid.workspace = true
 tracing.workspace = true
 zip.workspace = true
 
+[features]
+# Montages de test (faux moteurs audio et ASR) pour les tests des couches
+# supérieures ; désactivé par défaut.
+test-support = []
+
 [dev-dependencies]
 nemo-deps = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true

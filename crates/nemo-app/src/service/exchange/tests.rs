@@ -308,6 +308,30 @@ fn abandoned_plans_free_their_staging_and_cannot_be_applied() -> TestResult {
 }
 
 #[test]
+fn an_oversized_plan_file_is_refused_instead_of_loaded() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("annee.nemo-pack");
+    export(&source.app, ExchangeScope::AcademicYear, &source.year_label, &package)?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let plan = destination.plan_import(
+        &package,
+        &target(None, None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    let file =
+        destination.vault().root().join(IMPORTS_DIRECTORY).join(&plan.plan_id).join("plan.json");
+    std::fs::OpenOptions::new().write(true).open(&file)?.set_len(MAX_STORE_JSON_BYTES + 1)?;
+    let message = match destination.load_plan(&plan.plan_id) {
+        Err(error) => error.to_string(),
+        Ok(_) => return Err(invalid("un plan démesuré a été chargé").into()),
+    };
+    assert!(message.contains("plan d'import illisible") && message.contains("limite"), "{message}");
+    Ok(())
+}
+
+#[test]
 fn plans_are_invalidated_when_the_destination_changes() -> TestResult {
     let directory = tempfile::tempdir()?;
     let source = populate(directory.path())?;
@@ -823,6 +847,51 @@ fn an_interrupted_import_is_rolled_back_or_completed_without_touching_other_file
 }
 
 #[test]
+fn an_unreadable_import_journal_names_the_way_out_and_a_torn_utf8_tail_is_tolerated() -> TestResult
+{
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("document.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year("2026-2027")?;
+    let course = destination.create_course("Statistiques", None)?.id.short_ref();
+    let into = target(None, Some(&course));
+    let plan = destination.plan_import(&package, &into, &options(), &mut |_| {})?;
+    let plan_directory = destination.vault().root().join(IMPORTS_DIRECTORY).join(&plan.plan_id);
+    let journal = plan_directory.join("journal.jsonl");
+
+    // En-tête non UTF-8 : l'erreur dit quoi faire et quel dossier supprimer.
+    std::fs::write(&journal, b"{\"bad\":\xff\xfe")?;
+    let error = destination
+        .plan_import(&package, &into, &options(), &mut |_| {})
+        .err()
+        .map(|error| error.to_string())
+        .ok_or("un journal illisible doit arrêter la reprise")?;
+    assert!(error.contains("nemo doctor"), "{error}");
+    assert!(error.contains(&plan.plan_id), "{error}");
+
+    // `import abandon` sort de l'impasse : le journal illisible du plan est supprimé.
+    let abandoned = destination.abandon_import(&plan.plan_id)?;
+    assert_eq!(abandoned.state, "abandoned");
+    assert!(!journal.exists());
+    let plan = destination.plan_import(&package, &into, &options(), &mut |_| {})?;
+    let plan_directory = destination.vault().root().join(IMPORTS_DIRECTORY).join(&plan.plan_id);
+    let journal = plan_directory.join("journal.jsonl");
+
+    // Journal valide dont la dernière ligne est coupée au milieu d'un caractère.
+    let mut bytes = serde_json::json!({ "import_id": uuid::Uuid::now_v7().to_string() })
+        .to_string()
+        .into_bytes();
+    bytes.extend_from_slice(b"\n{\"path\":\"n\xc3");
+    std::fs::write(&journal, bytes)?;
+    destination.plan_import(&package, &into, &options(), &mut |_| {})?;
+    assert!(!journal.exists());
+    Ok(())
+}
+
+#[test]
 fn a_file_appearing_after_the_plan_is_never_overwritten() -> TestResult {
     let directory = tempfile::tempdir()?;
     let source = populate(directory.path())?;
@@ -948,6 +1017,27 @@ fn export_refuses_files_that_the_import_would_refuse_and_names_them() -> TestRes
         &directory.path().join("course-2.nemo"),
     );
     assert!(refused.is_err_and(|error| error.to_string().contains("tp.bin")));
+    Ok(())
+}
+
+#[test]
+fn export_names_a_missing_material_original_without_conflict_prefix() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let original = source.app.vault().resolve_relative(Path::new(&source.material_path))?;
+    std::fs::remove_file(&original)?;
+    let refused = export(
+        &source.app,
+        ExchangeScope::Course,
+        &source.course_ref,
+        &directory.path().join("missing.nemo"),
+    );
+    let message =
+        refused.err().ok_or_else(|| invalid("l'export aurait dû être refusé"))?.to_string();
+    assert!(message.contains("l'original de la ressource"), "{message}");
+    assert!(message.contains("nemo doctor"), "{message}");
+    assert!(!message.contains("conflit :"), "{message}");
+    assert!(!message.contains("erreur de persistance"), "{message}");
     Ok(())
 }
 
@@ -1273,4 +1363,10 @@ fn export_precheck_does_not_guess_write_access_from_folder_attributes() -> TestR
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o755))?;
     assert!(outcome.is_ok(), "{outcome:?}");
     Ok(())
+}
+
+#[test]
+fn sizes_use_a_decimal_comma() {
+    assert_eq!(human_bytes(1_572_864), "1,5 Mio");
+    assert_eq!(human_bytes(512), "512 o");
 }

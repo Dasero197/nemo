@@ -18,8 +18,8 @@ pub(super) fn read_backup_manifest(backup_root: &Path) -> Result<BackupManifest,
     if manifest_metadata.len() > MAX_MANIFEST_BYTES {
         return Err(BackupError::InvalidManifest("manifest trop volumineux".to_owned()));
     }
-    let raw_manifest =
-        fs::read(&manifest_path).map_err(|source| io_error(&manifest_path, source))?;
+    let raw_manifest = nemo_fs::read_bounded_required(&manifest_path, MAX_MANIFEST_BYTES)
+        .map_err(|source| io_error(&manifest_path, source))?;
     let manifest: BackupManifest = serde_json::from_slice(&raw_manifest)
         .map_err(|error| BackupError::InvalidManifest(error.to_string()))?;
 

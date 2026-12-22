@@ -78,7 +78,10 @@ impl NemoApp {
                     continue;
                 }
             };
-            let manifest_bytes = match fs::read(&manifest_path) {
+            let manifest_bytes = match nemo_fs::read_bounded_required(
+                &manifest_path,
+                super::MAX_CAPTURE_MANIFEST_BYTES,
+            ) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     report.issues.push(AudioCaptureRecoveryIssue {

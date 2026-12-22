@@ -37,7 +37,15 @@ pub(super) fn run_command(
         "pdftotext" | "pdfimages" | "pdfinfo" => DOCUMENT_TOOL_TIMEOUT,
         _ => PAGE_TOOL_TIMEOUT,
     };
-    run_command_within(tool, command, Limits { run: limit, reader_grace: READER_GRACE })
+    run_command_within(
+        tool,
+        command,
+        Limits {
+            run: limit,
+            reader_grace: READER_GRACE,
+            shutdown_requested: || nemo_shutdown::token().is_requested(),
+        },
+    )
 }
 
 /// Délais de supervision d'un outil, injectables pour les tests.
@@ -48,6 +56,8 @@ pub(super) struct Limits {
     /// Temps laissé aux flux pour se fermer après la fin de l'outil, avant de
     /// terminer les processus qu'il aurait laissés derrière lui.
     pub(super) reader_grace: std::time::Duration,
+    /// Dit si un arrêt est demandé ; injectable car le jeton d'arrêt est global.
+    pub(super) shutdown_requested: fn() -> bool,
 }
 
 /// Temps laissé aux flux d'un outil terminé avant de terminer son groupe.
@@ -66,6 +76,7 @@ pub(super) fn run_command_within(
 
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     nemo_shutdown::process::isolate(command);
+    nemo_shutdown::process::scrub_secrets(command);
     let mut child = command.spawn().map_err(|source| DocumentError::ToolLaunch { tool, source })?;
     let guard = nemo_shutdown::process::supervise(format!("outil PDF {tool}"), &child);
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -79,11 +90,11 @@ pub(super) fn run_command_within(
     let stdout_reader =
         spawn_capture(stdout, CapturePolicy::Complete { max: MAX_TOOL_STDOUT_BYTES });
     let stderr_reader = spawn_capture(stderr, CapturePolicy::Diagnostic);
-    let shutdown = nemo_shutdown::token();
+    let shutdown_requested = limits.shutdown_requested;
     let limit = limits.run;
     let started = std::time::Instant::now();
     let status = loop {
-        if shutdown.is_requested() {
+        if shutdown_requested() {
             guard.terminate();
             let _status = child.wait();
             return Err(DocumentError::Interrupted { tool });
@@ -106,34 +117,28 @@ pub(super) fn run_command_within(
     // L'outil a fini, mais un processus qu'il a laissé derrière lui peut garder
     // ses flux ouverts : on attend les lecteurs sans jamais ignorer l'arrêt
     // demandé ni la limite de temps.
-    let exited = std::time::Instant::now();
-    let mut group_terminated = false;
-    loop {
-        if stdout_reader.is_finished() && stderr_reader.is_finished() {
-            break;
-        }
-        if shutdown.is_requested() {
-            guard.terminate();
-            wait_readers(&stdout_reader, &stderr_reader, READER_ABANDON);
-            return Err(DocumentError::Interrupted { tool });
-        }
-        if started.elapsed() >= limit {
-            guard.terminate();
-            wait_readers(&stdout_reader, &stderr_reader, READER_ABANDON);
+    use nemo_shutdown::process::{ReaderLimits, ReaderWait, wait_for_readers_until};
+    let readers_done = || stdout_reader.is_finished() && stderr_reader.is_finished();
+    let reader_limits = ReaderLimits {
+        grace: limits.reader_grace,
+        abandon: READER_ABANDON,
+        deadline: Some(started + limit),
+    };
+    match wait_for_readers_until(&guard, readers_done, reader_limits, shutdown_requested) {
+        ReaderWait::Finished => {}
+        ReaderWait::Interrupted => return Err(DocumentError::Interrupted { tool }),
+        ReaderWait::TimedOut => {
             return Err(DocumentError::ToolTimeout { tool, seconds: limit.as_secs() });
         }
-        if !group_terminated && exited.elapsed() >= limits.reader_grace {
-            guard.terminate();
-            group_terminated = true;
-        } else if group_terminated && exited.elapsed() >= limits.reader_grace + READER_ABANDON {
+        ReaderWait::Abandoned => {
             return Err(DocumentError::ToolFailed {
                 tool,
                 message: format!(
-                    "un processus lancé par l'outil {tool} garde sa sortie ouverte après sa fin"
+                    "un processus lancé par l'outil {tool} garde sa sortie ouverte après sa fin ; \
+                     cherche un processus {tool} resté actif, termine-le, puis relance la commande"
                 ),
             });
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
     drop(guard);
     let join = |reader: std::thread::JoinHandle<std::io::Result<_>>| {
@@ -155,17 +160,6 @@ pub(super) fn run_command_within(
         return Err(DocumentError::ToolOutputTooLarge { tool, max: MAX_TOOL_STDOUT_BYTES });
     }
     Ok(Output { status, stdout: stdout.bytes(), stderr: stderr.bytes() })
-}
-
-fn wait_readers<T>(
-    first: &std::thread::JoinHandle<T>,
-    second: &std::thread::JoinHandle<T>,
-    patience: std::time::Duration,
-) {
-    let started = std::time::Instant::now();
-    while !(first.is_finished() && second.is_finished()) && started.elapsed() < patience {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
 }
 
 #[cfg(all(test, unix))]
@@ -226,6 +220,7 @@ mod tests {
         Limits {
             run: std::time::Duration::from_millis(run_ms),
             reader_grace: std::time::Duration::from_millis(grace_ms),
+            shutdown_requested: || false,
         }
     }
 
@@ -274,6 +269,31 @@ mod tests {
         )?;
         let output = run_with("pdftotext", &tool, quick(60_000, 200))?;
         assert_eq!(output.stdout, b"ok\n");
+        Ok(())
+    }
+
+    static SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    #[test]
+    fn a_shutdown_while_a_descendant_holds_the_pipes_interrupts_the_wait()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = fake_tool(dir.path(), "#!/bin/sh\nsleep 600 &\nprintf 'Pages: 3\\n'\n")?;
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            SHUTDOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let limits = Limits {
+            run: std::time::Duration::from_secs(60),
+            reader_grace: std::time::Duration::from_secs(60),
+            shutdown_requested: || SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst),
+        };
+        let started = std::time::Instant::now();
+        let Err(error) = run_with("pdfinfo", &tool, limits) else {
+            return Err("l'arrêt aurait dû interrompre l'attente".into());
+        };
+        assert!(matches!(error, DocumentError::Interrupted { .. }), "{error}");
+        assert!(started.elapsed() < READER_ABANDON + std::time::Duration::from_secs(5));
         Ok(())
     }
 }

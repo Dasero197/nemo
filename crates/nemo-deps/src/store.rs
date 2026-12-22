@@ -310,10 +310,20 @@ impl ResourceStore {
             return Err(DepsError::io(format!("publication de {}", destination.display()), &error));
         }
         staging.published = true;
-        write_json_synced(
+        if let Err(error) = write_json_synced(
             &lock.directory.join(CURRENT_FILE),
             &CurrentPointer { version: version.to_owned() },
-        )?;
+        ) {
+            // Réinstallation de la même version : le pointeur nomme déjà cette
+            // version, donc le contenu neuf, jamais confirmé, serait actif. La
+            // copie mise de côté reprend sa place.
+            if let Some(aside) = &displaced
+                && retire_directory(&destination).is_ok()
+            {
+                let _ = std::fs::rename(aside, &destination);
+            }
+            return Err(error);
+        }
         // La version précédente (ou la copie mise de côté d'une réinstallation de
         // la même version) reste en place : `prune` la retire une fois la nouvelle
         // confirmée, `roll_back` la rétablit sinon.
@@ -740,6 +750,30 @@ mod tests {
     }
 
     #[test]
+    fn a_same_version_reinstall_whose_pointer_write_fails_keeps_the_old_content() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path().join("resources"));
+        let key = ResourceKey::new("typst")?;
+        published(&store, &key)?;
+        let lock = store.lock(&key)?;
+        let pointer = lock.directory.join(CURRENT_FILE);
+        std::fs::remove_file(&pointer)?;
+        std::fs::create_dir(&pointer)?;
+        let staging = stage(&store, &lock, b"new")?;
+        let result = store.publish(&lock, staging, "v1", "t", source(), Some("bin/tool"));
+        assert!(result.is_err(), "l'écriture du pointeur doit échouer");
+        let tool = lock.directory.join("v1/bin/tool");
+        assert_eq!(std::fs::read(&tool)?, b"v1", "le contenu non confirmé ne reste pas actif");
+        assert!(lock.directory.join("v1").join(RECEIPT_FILE).is_file());
+        let leftovers = std::fs::read_dir(&lock.directory)?
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".replaced-"))
+            .count();
+        assert_eq!(leftovers, 0, "la copie mise de côté a repris sa place");
+        Ok(())
+    }
+
+    #[test]
     fn an_existing_path_is_accepted_only_when_it_is_a_real_directory() -> TestResult {
         let root = tempfile::tempdir()?;
         let directory = root.path().join("dir");
@@ -877,7 +911,10 @@ mod tests {
     fn keys_and_versions_are_validated() {
         assert!(ResourceKey::new("typst").is_ok());
         assert!(ResourceKey::new("asr-models/faster-whisper/small").is_ok());
-        for invalid in ["", "Typst", "../x", "a//b", "a/./b", ".hidden", "a b"] {
+        for invalid in [
+            "", "Typst", "../x", "a//b", "a/./b", ".hidden", "a b", "con", "aux.txt", "com1",
+            "lpt9", "a.", "tool.", "a/nul",
+        ] {
             assert!(ResourceKey::new(invalid).is_err(), "{invalid}");
         }
         assert!(validate_version("v0.15.1").is_ok());
@@ -1046,6 +1083,48 @@ mod tests {
         retire_directory(&path)?;
         assert!(!path.exists());
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_pointer_without_a_receipt_reads_as_absent_and_a_new_publication_repairs_it() -> TestResult
+    {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        let key = ResourceKey::new("tool")?;
+        let lock = store.lock(&key)?;
+        let installed = store.publish(
+            &lock,
+            stage(&store, &lock, b"v1")?,
+            "v1",
+            "t",
+            source(),
+            Some("bin/tool"),
+        )?;
+        std::fs::remove_file(installed.directory.join(RECEIPT_FILE))?;
+        assert!(store.current(&key)?.is_none(), "sans reçu, la version n'est pas installée");
+        assert!(store.is_managed(&key), "le pointeur reste une trace à nettoyer");
+        assert!(store.verify(&key)?.is_none());
+
+        let repaired = store.publish(
+            &lock,
+            stage(&store, &lock, b"v1")?,
+            "v1",
+            "t",
+            source(),
+            Some("bin/tool"),
+        )?;
+        assert_eq!(store.current(&key)?.map(|current| current.version), Some("v1".to_owned()));
+        assert!(repaired.directory.join(RECEIPT_FILE).is_file());
+        store.publish(
+            &lock,
+            stage(&store, &lock, b"v2")?,
+            "v2",
+            "t",
+            source(),
+            Some("bin/tool"),
+        )?;
+        assert_eq!(store.current(&key)?.map(|current| current.version), Some("v2".to_owned()));
         Ok(())
     }
 

@@ -6,6 +6,9 @@ use super::*;
 /// de quelques octets.
 const MIN_USEFUL_UNIT_CONTENT_TOKENS: u64 = 128;
 
+/// Nombre maximal de regroupements d'essai pour vérifier la fenêtre suggérée.
+const MAX_WINDOW_PROBES: u32 = 12;
+
 /// Empreinte du contenu d'un élément (charge utile et provenance), pour
 /// distinguer deux éléments de même identifiant.
 fn work_item_content_hash(item: &AiWorkItem) -> Result<u64, AiError> {
@@ -299,54 +302,77 @@ impl AiExecutionEngine {
     /// planification réelle y réussit. Le test n'est pas monotone en la fenêtre
     /// (les budgets dérivent de réserves et de plafonds) : la dichotomie ne
     /// garantit donc pas le minimum, mais la valeur rendue est toujours
-    /// vérifiée. `None` si aucune fenêtre raisonnable ne convient.
+    /// vérifiée. `None` si aucune fenêtre raisonnable ne convient. Chaque
+    /// vérification regroupe la vraie source : le nombre d'essais est borné
+    /// par `MAX_WINDOW_PROBES`, la dichotomie s'arrêtant alors sur la
+    /// dernière valeur vérifiée.
     fn smallest_workable_window(
         &self,
         profile: &ProviderProfile,
         strategy: &dyn AiOperationStrategy,
         source: &[AiWorkItem],
     ) -> Option<u32> {
+        self.smallest_workable_window_counted(profile, strategy, source, MAX_WINDOW_PROBES).0
+    }
+
+    /// Comme `smallest_workable_window`, avec un plafond d'essais explicite ;
+    /// rend aussi le nombre de regroupements d'essai effectués.
+    pub(super) fn smallest_workable_window_counted(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        source: &[AiWorkItem],
+        max_probes: u32,
+    ) -> (Option<u32>, u32) {
         const STEP: u32 = 1_024;
         const CEILING: u32 = 4_194_304;
-        let current = profile.max_context_tokens?;
-        let workable = |window: u32| -> bool {
-            let mut candidate = profile.clone();
-            candidate.max_context_tokens = Some(window);
-            if candidate.max_input_tokens.is_some_and(|input| input >= current) {
-                candidate.max_input_tokens = Some(window);
-            }
-            let Ok(budgets) = candidate.token_budgets() else {
-                return false;
+        let probes = std::cell::Cell::new(0_u32);
+        let found = (|| {
+            let current = profile.max_context_tokens?;
+            let workable = |window: u32| -> bool {
+                probes.set(probes.get() + 1);
+                let mut candidate = profile.clone();
+                candidate.max_context_tokens = Some(window);
+                if candidate.max_input_tokens.is_some_and(|input| input >= current) {
+                    candidate.max_input_tokens = Some(window);
+                }
+                let Ok(budgets) = candidate.token_budgets() else {
+                    return false;
+                };
+                self.pack_map_items_suggesting(
+                    &candidate,
+                    strategy,
+                    source,
+                    budgets.map_input_tokens,
+                    budgets.map_output_tokens,
+                    None,
+                )
+                .is_ok()
             };
-            self.pack_map_items_suggesting(
-                &candidate,
-                strategy,
-                source,
-                budgets.map_input_tokens,
-                budgets.map_output_tokens,
-                None,
-            )
-            .is_ok()
-        };
-        let mut low = current.div_ceil(STEP).max(1).saturating_mul(STEP);
-        let mut high = low;
-        while !workable(high) {
-            low = high;
-            high = high.checked_mul(2).filter(|next| *next <= CEILING)?;
-        }
-        // `low` ne convient pas (ou vaut `high`), `high` convient : dichotomie.
-        while high.saturating_sub(low) > STEP {
-            let middle = low + ((high - low) / 2).div_ceil(STEP) * STEP;
-            if middle >= high {
-                break;
+            let mut low = current.div_ceil(STEP).max(1).saturating_mul(STEP);
+            let mut high = low;
+            while !workable(high) {
+                if probes.get() >= max_probes {
+                    return None;
+                }
+                low = high;
+                high = high.checked_mul(2).filter(|next| *next <= CEILING)?;
             }
-            if workable(middle) {
-                high = middle;
-            } else {
-                low = middle;
+            // `low` ne convient pas (ou vaut `high`), `high` convient : dichotomie.
+            while high.saturating_sub(low) > STEP && probes.get() < max_probes {
+                let middle = low + ((high - low) / 2).div_ceil(STEP) * STEP;
+                if middle >= high {
+                    break;
+                }
+                if workable(middle) {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
             }
-        }
-        Some(high)
+            Some(high)
+        })();
+        (found, probes.get())
     }
 
     /// Erreur « fenêtre trop petite » construite depuis l'unité vide.

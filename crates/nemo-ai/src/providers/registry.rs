@@ -82,6 +82,21 @@ impl Default for ProviderRegistry {
 }
 
 impl ProviderRegistry {
+    /// Noms des variables d'identifiant des profils et des connexions, sans
+    /// doublon, dans l'ordre où le registre les déclare.
+    #[must_use]
+    pub fn credential_variable_names(&self) -> Vec<String> {
+        let profiles = self.providers.iter().map(|p| p.credential_env.as_deref());
+        let connections = self.connections.iter().map(|c| c.credential_env.as_deref());
+        let mut names: Vec<String> = Vec::new();
+        for name in profiles.chain(connections).flatten() {
+            if !names.iter().any(|known| known == name) {
+                names.push(name.to_owned());
+            }
+        }
+        names
+    }
+
     /// Version 1 n'a qu'un défaut unique ; la version 2 introduit les defaults
     /// par capacité et la version 3 le mode de sortie structuré. La version 4
     /// retire le défaut unique : seuls restent les defaults par capacité. La

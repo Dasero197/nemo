@@ -134,6 +134,8 @@ impl SystemRunner {
         if let Some(directory) = &command.cwd {
             process.current_dir(directory);
         }
+        // Les clés d'API de l'utilisateur ne regardent ni sudo ni les gestionnaires.
+        nemo_shutdown::process::scrub_secrets(&mut process);
         for (key, value) in &command.env {
             process.env(key, value);
         }

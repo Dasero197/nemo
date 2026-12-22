@@ -303,6 +303,29 @@ fn the_schema_states_the_url_schemes_the_loader_requires() -> TestResult {
 }
 
 #[test]
+fn the_schema_states_the_shape_of_the_timezone_and_the_tokenizer_hash() -> TestResult {
+    let shipped = parse(EMBEDDED_DEFAULTS)?;
+    for (pointer, value) in
+        [("/app/timezone", ""), ("/app/timezone", "Not A Zone!"), ("/ai/tokenizer/sha256", "zz")]
+    {
+        let mut changed = shipped.clone();
+        *changed.pointer_mut(pointer).ok_or(pointer)? = Value::from(value);
+        assert!(!errors_for(&changed)?.is_empty(), "{pointer} : le schéma doit refuser {value:?}");
+    }
+    for (pointer, value) in [
+        ("/app/timezone", "Etc/GMT+5"),
+        ("/app/timezone", "America/Argentina/Buenos_Aires"),
+        ("/app/timezone", "UTC"),
+        ("/ai/tokenizer/sha256", &"ab".repeat(32)),
+    ] {
+        let mut changed = shipped.clone();
+        *changed.pointer_mut(pointer).ok_or(pointer)? = Value::from(value);
+        assert!(errors_for(&changed)?.is_empty(), "{pointer} : le schéma doit accepter {value}");
+    }
+    Ok(())
+}
+
+#[test]
 fn the_validator_refuses_an_unchecked_keyword() -> TestResult {
     let mut schema = parse(SCHEMA)?;
     schema.as_object_mut().ok_or("racine")?.insert("oneOf".to_owned(), Value::Array(Vec::new()));

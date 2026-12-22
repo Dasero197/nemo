@@ -9,6 +9,19 @@ use super::*;
 /// Profil et modèle que le moteur distant utiliserait, sans appel réseau.
 pub(super) fn remote_model_state(preferences: &AsrPreferences) -> serde_json::Value {
     let resolved = nemo_ai::AiEngine::load_user_default().and_then(|engine| {
+        // Aucun profil ne déclare la capacité : le fait seul, car la phrase de
+        // `guidance` dit déjà quelle commande en déclare un (le message générique
+        // du registre proposerait la même chose en moins précis).
+        if !engine
+            .registry()
+            .providers
+            .iter()
+            .any(|profile| profile.supports(nemo_ai::AiCapability::Transcription))
+        {
+            return Err(nemo_ai::AiError::Configuration(
+                "aucun profil fournisseur ne déclare la capacité `transcription`".to_owned(),
+            ));
+        }
         let resolved = engine.resolve_profile(nemo_ai::AiCapability::Transcription, None)?;
         let profile = resolved.profile;
         if !profile.kind.supports_audio_transcription() {
@@ -46,7 +59,7 @@ pub(super) fn run_asr_remote_command(command: AsrRemoteCommand, json: bool) -> R
             let preferences = resolved_preferences(&defaults)?;
             let mut state = remote_model_state(&preferences);
             state["active"] = serde_json::json!(preferences.default_engine == AsrEngineId::Remote);
-            emit(json, &state)
+            emit_presentation(json, &views::remote(&state))
         }
         AsrRemoteCommand::SetProvider { id } => {
             let state = apply_remote_provider(&id)?;

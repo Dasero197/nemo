@@ -322,7 +322,7 @@ pub(super) fn reject_package_imports(source: &str) -> Result<()> {
         cursor += 1;
         if bytes.get(cursor).is_some_and(u8::is_ascii_alphanumeric) {
             bail!(
-                "les imports de packages Typst (`@namespace/name`) sont désactivés ; utilisez uniquement les modules locaux du thème"
+                "les imports de packages Typst (`@namespace/name`) sont désactivés ; utilise uniquement les modules locaux du thème"
             );
         }
     }

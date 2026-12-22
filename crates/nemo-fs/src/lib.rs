@@ -9,6 +9,7 @@
 //!   libère si le processus meurt.
 //! - [`scratch`] range le travail d'une exécution dans un dossier verrouillé et
 //!   retire ceux dont le propriétaire est mort.
+//! - [`without_verbatim_prefix`] retire le préfixe `\\?\` que `canonicalize` produit sous Windows.
 //! - [`available_space`] mesure l'espace libre du volume qui contient un chemin.
 //!
 //! Les erreurs restent des [`std::io::Error`] au message en français : chaque crate
@@ -22,11 +23,13 @@ mod read;
 mod rename;
 pub mod scratch;
 mod space;
+mod verbatim;
 
 pub use atomic::{Mode, write_atomic};
-pub use read::{read_bounded, read_bounded_to_string};
+pub use read::{read_bounded, read_bounded_required, read_bounded_to_string};
 pub use rename::rename_no_replace;
 pub use space::{available_space, available_space_near};
+pub use verbatim::without_verbatim_prefix;
 
 #[cfg(test)]
 mod tests;

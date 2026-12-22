@@ -205,6 +205,10 @@ pub(super) fn dispatch(
                     {
                         return Ok(None);
                     }
+                    // Après un arrêt confirmé, le processus attend que le conseil de reprise
+                    // soit affiché avant de quitter.
+                    let exit_hold =
+                        super::shutdown::ExitHold::arm("Annonce de la reprise des thèmes");
                     let outcome = match run_with_cli_operation_events(
                         "topics.suggest",
                         cli.json,
@@ -222,6 +226,16 @@ pub(super) fn dispatch(
                     ) {
                         Ok(outcome) => outcome,
                         Err(error) => {
+                            if is_ai_cancelled(&error) {
+                                let advice = emit_cancelled_generation_advice(
+                                    cli.json,
+                                    "Suggestion des thèmes",
+                                    &hints::topics_suggest(&session_reference).to_string(),
+                                );
+                                exit_hold.release();
+                                advice?;
+                                return Err(interruption_after_cancellation(&error));
+                            }
                             emit_ai_failure_advice(
                                 cli.json,
                                 &error,

@@ -105,13 +105,28 @@ fn ai_defaults_are_available_and_legacy_defaults_remain_readable() {
 #[test]
 fn explicit_ai_defaults_are_not_overwritten_by_legacy_llm_values()
 -> Result<(), Box<dyn std::error::Error>> {
+    // Un fichier installé par 0.5.x porte `ai` et `llm` : `ai` fait foi, `llm` est ignoré.
     let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    value["llm"] = value["ai"].clone();
+    let budget =
+        value["llm"].as_object_mut().ok_or("llm")?.remove("token_budget").ok_or("budget")?;
+    value["llm"]["digest_budget"] = budget;
     value["llm"]["generation"]["timeout_seconds"] = serde_json::json!(240);
     value["ai"]["generation"]["timeout_seconds"] = serde_json::json!(90);
 
     let defaults = DefaultsFile::parse(&value.to_string())?;
     assert_eq!(defaults.ai.generation.timeout_seconds, 90);
-    assert_eq!(defaults.llm.generation.timeout_seconds, 240);
+    Ok(())
+}
+
+#[test]
+fn the_shipped_defaults_no_longer_carry_the_llm_block() -> Result<(), Box<dyn std::error::Error>> {
+    let value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    assert!(value.get("llm").is_none());
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/defaults.schema.json"))?;
+    assert!(schema["properties"].get("llm").is_none());
+    assert!(!schema["required"].as_array().ok_or("required")?.iter().any(|key| key == "llm"));
     Ok(())
 }
 

@@ -212,8 +212,10 @@ pub(super) fn run() -> Result<ExitCode> {
             )?;
             let app = NemoApp::initialize(&path, args.timezone.as_deref()).map_err(|error| {
                 let adopt = error.is_vault_already_initialized().then(|| {
-                    let absolute =
-                        path.canonicalize().unwrap_or_else(|_| path.clone()).display().to_string();
+                    let absolute = readable_canonical_path(&path)
+                        .unwrap_or_else(|_| path.clone())
+                        .display()
+                        .to_string();
                     format!(
                         " ; pour l'utiliser, exécute `{}` ou `{}`",
                         crate::cli::hints::setup_vault(&absolute),
@@ -226,8 +228,7 @@ pub(super) fn run() -> Result<ExitCode> {
                     adopt.unwrap_or_default()
                 ))
             })?;
-            let absolute_path = path
-                .canonicalize()
+            let absolute_path = readable_canonical_path(&path)
                 .with_context(|| format!("résolution du chemin du vault {}", path.display()))?;
             let defaults_path = defaults_config_path()?;
             let mut defaults = load_defaults(&defaults_path)?;
@@ -290,7 +291,7 @@ pub(super) fn run() -> Result<ExitCode> {
         Command::Pdf(moved) => return Err(super::moved::Moved::Pdf.error(&moved.args)),
         // Usage et cooldowns sont communs à tous les vaults : aucun vault requis.
         Command::Ai { command: command @ (AiCommand::Usage(_) | AiCommand::Cooldowns { .. }) } => {
-            ai::run_global(command, cli.json)?;
+            ai::run_global(command, cli.json, vault_path.as_deref())?;
         }
         command => {
             let vault_path = vault_path.context(

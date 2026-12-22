@@ -534,10 +534,9 @@ impl NemoApp {
                             collect_files(&self.vault, &directory, &mut files)?;
                         }
                         if !files.iter().any(|(_, relative)| *relative == stored) {
-                            return Err(CoreError::Conflict(format!(
-                                "l'original de la ressource {id} est introuvable dans le vault"
-                            ))
-                            .into());
+                            return Err(AppError::Refused(format!(
+                                "l'original de la ressource {id} est absent du vault ; restaure-le depuis une sauvegarde ou retire cette ressource, puis relance l'export (`nemo doctor` vérifie le vault)"
+                            )));
                         }
                         files
                             .into_iter()

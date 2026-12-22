@@ -1326,7 +1326,7 @@ mod tests {
 
     #[test]
     fn capitalize_first_starts_a_sentence_after_a_full_stop() {
-        assert_eq!(capitalize_first("garde plutôt la clé"), "Garde plutôt la clé");
+        assert_eq!(capitalize_first("garde la clé"), "Garde la clé");
         assert_eq!(capitalize_first("énorme"), "Énorme");
         assert_eq!(capitalize_first(""), "");
     }
@@ -2106,6 +2106,161 @@ mod tests {
                 "{address} {window} : {commands:?}"
             );
         }
+        Ok(())
+    }
+
+    /// Faux serveur Ollama sur la boucle locale : `/api/tags`, `/api/show` et
+    /// `/api/chat`, une requête à la fois, jusqu'à ce qu'on l'arrête.
+    struct OllamaStub {
+        address: String,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl OllamaStub {
+        fn start() -> Result<Self> {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let address = format!("http://{}", listener.local_addr()?);
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = stop.clone();
+            let handle = std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    let Ok(mut stream) = stream else { continue };
+                    let mut request = Vec::new();
+                    let mut chunk = [0_u8; 4096];
+                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(read) => request.extend_from_slice(&chunk[..read]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&request).into_owned();
+                    let body = if head.contains("/api/tags") {
+                        serde_json::json!({ "models": [{ "name": "qwen3:8b" }] })
+                    } else if head.contains("/api/show") {
+                        serde_json::json!({
+                            "capabilities": ["completion"],
+                            "model_info": {
+                                "general.architecture": "qwen3",
+                                "qwen3.context_length": 40_960
+                            }
+                        })
+                    } else {
+                        serde_json::json!({
+                            "message": { "role": "assistant", "content": "{\"ok\":true}" },
+                            "done": true
+                        })
+                    }
+                    .to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+            });
+            Ok(Self { address, stop, handle: Some(handle) })
+        }
+    }
+
+    impl Drop for OllamaStub {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(self.address.trim_start_matches("http://"));
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// Une adresse de la boucle locale où rien n'écoute.
+    fn dead_address() -> Result<String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        Ok(format!("http://{}", listener.local_addr()?))
+    }
+
+    #[test]
+    fn the_guided_flow_runs_connection_listing_test_window_and_one_write() -> Result<()> {
+        let stub = OllamaStub::start()?;
+        let directory = tempfile::tempdir()?;
+        let store = store_in(directory.path());
+        let mut registry = load_provider_registry(&store)?;
+        let mut session = SetupSession::new(directory.path().to_path_buf(), None);
+        // adresse, premier modèle listé, première fenêtre proposée.
+        let answers = format!("{}\n1\n1\n", stub.address);
+        let mut script = Script::new(&answers);
+        configure_provider(&mut script, &mut session, &store, &mut registry, ProviderKind::Ollama)?;
+
+        let on_disk = load_provider_registry(&store)?;
+        let connection = on_disk.connection("ollama").context("connexion enregistrée")?;
+        assert_eq!(connection.base_url.as_deref(), Some(stub.address.as_str()));
+        let profile = on_disk
+            .default_for(AiCapability::TextGeneration)
+            .context("profil par défaut enregistré")?
+            .clone();
+        assert_eq!(profile.model, "qwen3:8b");
+        assert_eq!(profile.connection.as_deref(), Some("ollama"));
+        let window = ollama_window_presets().first().copied();
+        assert_eq!(profile.max_context_tokens, window);
+        assert!(
+            session.recap.iter().any(|(function, choice)| function == "IA"
+                && choice == &format!("{} · qwen3:8b", profile.id)),
+            "{:?}",
+            session.recap
+        );
+        let shown = script.shown();
+        let order = [
+            "Adresse du serveur",
+            "contexte jusqu'à 40 960",
+            "Test de qwen3:8b",
+            "tokens : le maximum",
+        ];
+        let positions: Vec<usize> = order.iter().filter_map(|text| shown.find(text)).collect();
+        assert_eq!(positions.len(), order.len(), "{shown}");
+        assert!(positions.is_sorted(), "{shown}");
+
+        // Les commandes imprimées reconstruisent le même registre.
+        let commands = replay_commands(&ReplayPlan {
+            key_in_keyring: false,
+            refreshed: false,
+            tested: false,
+            listed: false,
+            ..full_plan(connection, &profile)
+        });
+        let second = tempfile::tempdir()?;
+        for command in &commands {
+            replay(second.path(), command)?;
+        }
+        assert_eq!(comparable(&store_in(second.path()))?, comparable(&store)?, "{commands:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_guided_flow_with_a_server_down_takes_the_typed_model_and_writes_a_valid_registry()
+    -> Result<()> {
+        let address = dead_address()?;
+        let directory = tempfile::tempdir()?;
+        let store = store_in(directory.path());
+        let mut registry = load_provider_registry(&store)?;
+        let mut session = SetupSession::new(directory.path().to_path_buf(), None);
+        // adresse, « saisir le nom à la main », nom, « garder ce modèle quand même »,
+        // première fenêtre proposée.
+        let answers = format!("{address}\n2\nqwen3:8b\n2\n1\n");
+        let mut script = Script::new(&answers);
+        configure_provider(&mut script, &mut session, &store, &mut registry, ProviderKind::Ollama)?;
+
+        let on_disk = load_provider_registry(&store)?;
+        let profile = on_disk
+            .default_for(AiCapability::TextGeneration)
+            .context("profil par défaut enregistré")?;
+        assert_eq!(profile.model, "qwen3:8b");
+        profile.validate()?;
+        assert!(on_disk.connection("ollama").is_some());
+        assert_eq!(on_disk.providers.len(), 1);
         Ok(())
     }
 

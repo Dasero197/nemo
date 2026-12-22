@@ -333,8 +333,8 @@ montrent (ligne « Charge »), `nemo digest run` et `nemo digest resume` avertis
 partir de 500 appels ou 20 × (`--yes` hors terminal). Le tableau mesuré et les
 règles sont dans [Budgets adaptatifs](./digest-adaptive-budget.md#charge-dun-digest).
 `nemo compact run` ne demande pas de confirmation, et ces commandes ne
-s'appliquent pas à lui : il fait environ un appel par 300 jetons de
-source, quelle que soit la fenêtre (voir `docs/source-compaction.md`).
+s'appliquent pas à lui : il fait environ un appel par 300 jetons de source avec
+une grande fenêtre, davantage avec une petite (voir `docs/source-compaction.md`).
 
 ### Consolidation (Reduce)
 

@@ -143,7 +143,7 @@ impl AiCheckpointStore {
                             .to_owned(),
                     ));
                 }
-                let bytes = fs::read(&path)
+                let bytes = nemo_fs::read_bounded_required(&path, MAX_CHECKPOINT_BYTES)
                     .map_err(|error| persist_error("lecture du checkpoint", error))?;
                 let checkpoint: AiCheckpoint = serde_json::from_slice(&bytes).map_err(|error| {
                     AiStorageError::Persistence(format!("checkpoint IA illisible : {error}"))
@@ -172,7 +172,7 @@ impl AiCheckpointStore {
         semantic_version: &str,
     ) -> Result<Option<usize>, AiStorageError> {
         let path = self.reduce_fan_in_path(operation_id, stage)?;
-        let bytes = match fs::read(&path) {
+        let bytes = match nemo_fs::read_bounded_required(&path, MAX_CHECKPOINT_BYTES) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(persist_error("lecture du fan-in Reduce", error)),
@@ -277,7 +277,7 @@ impl AiCheckpointStore {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CHECKPOINT_BYTES {
             return Err(AiStorageError::Conflict("checkpoint IA trop volumineux".to_owned()));
         }
-        let existing = match fs::read(&path) {
+        let existing = match nemo_fs::read_bounded_required(&path, MAX_CHECKPOINT_BYTES) {
             Ok(existing) => Some(existing),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(persist_error("lecture du checkpoint existant", error)),
@@ -380,7 +380,8 @@ fn read_checkpoint(
         }
         Ok(_) => {}
     }
-    let bytes = fs::read(path).map_err(|error| persist_error("lecture du checkpoint", error))?;
+    let bytes = nemo_fs::read_bounded_required(path, MAX_CHECKPOINT_BYTES)
+        .map_err(|error| persist_error("lecture du checkpoint", error))?;
     // Un checkpoint illisible est traité comme absent : l'unité est recalculée
     // et le fichier remplacé, au lieu de bloquer toute reprise.
     let checkpoint: AiCheckpoint = match serde_json::from_slice(&bytes) {

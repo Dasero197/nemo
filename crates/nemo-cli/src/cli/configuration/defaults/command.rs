@@ -204,6 +204,13 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
         // Les profils par défaut appartiennent au registre `nemo-ai`, une capacité à la
         // fois (`nemo config providers defaults`) : un reset de defaults n'y touche pas.
         defaults.reset(key.as_deref())?;
+        if let Some(key) = key.as_deref().filter(|key| key.starts_with("workload.")) {
+            // Retrouver la valeur livrée d'un seuil peut la placer au-delà de l'autre seuil
+            // de la paire : même contrôle que pour `set`, avant l'écriture.
+            resolve_workload_thresholds(&defaults).with_context(|| {
+                format!("`{key}` n'est pas réinitialisé : change d'abord l'autre seuil de la paire")
+            })?;
+        }
         save_defaults(&defaults_path, &defaults)?;
         let mut sentences = vec![match key {
             Some(key) => format!("Le réglage `{key}` retrouve sa valeur par défaut."),
@@ -386,6 +393,15 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
         DefaultsCommand::Set { key, value } => {
             validate_default_value(&key, &value)?;
             defaults.set(&key, &value)?;
+            if key.starts_with("workload.") {
+                // Une paire de seuils incohérente ferait échouer chaque digest, suggestion
+                // et génération de questions : elle est refusée ici, avant l'écriture.
+                resolve_workload_thresholds(&defaults).with_context(|| {
+                    format!(
+                        "`{key}` {value} n'est pas enregistré : change d'abord l'autre seuil de la paire"
+                    )
+                })?;
+            }
             save_defaults(&defaults_path, &defaults)?;
             emit_saved(
                 json,

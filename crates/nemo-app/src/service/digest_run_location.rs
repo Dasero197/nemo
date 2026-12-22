@@ -293,24 +293,19 @@ impl NemoApp {
         Ok(location)
     }
 
-    pub(super) fn resolve_digest_run_location(
+    /// Dossiers de runs Digest dont l'identifiant correspond à `query`, avec
+    /// leur séance, par parcours du disque : il ne dépend pas du nombre de jobs
+    /// du dépôt et trouve aussi un run arrêté avant d'avoir écrit son manifeste.
+    pub(super) fn scan_digest_run_directories(
         &self,
-        run_reference: &str,
-    ) -> Result<DigestRunLocation, AppError> {
-        let query = run_reference.trim();
-        if query.is_empty() {
-            return Err(CoreError::Conflict("référence de run digest vide".to_owned()).into());
-        }
+        query: &str,
+    ) -> Result<Vec<(RunId, String, PathBuf)>, AppError> {
         let root_relative = PathBuf::from(".nemo/digests/runs");
         let root = self.vault.resolve_relative(&root_relative)?;
         let root_metadata = match fs::symlink_metadata(&root) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(CoreError::NotFound {
-                    entity: "run digest",
-                    reference: query.to_owned(),
-                }
-                .into());
+                return Ok(Vec::new());
             }
             Err(error) => {
                 return Err(CoreError::Persistence(format!(
@@ -383,6 +378,18 @@ impl NemoApp {
                 }
             }
         }
+        Ok(matches)
+    }
+
+    pub(super) fn resolve_digest_run_location(
+        &self,
+        run_reference: &str,
+    ) -> Result<DigestRunLocation, AppError> {
+        let query = run_reference.trim();
+        if query.is_empty() {
+            return Err(CoreError::Conflict("référence de run digest vide".to_owned()).into());
+        }
+        let matches = self.scan_digest_run_directories(query)?;
         let (run_id, session_id, run_directory) = match matches.as_slice() {
             [] => {
                 return Err(CoreError::NotFound {

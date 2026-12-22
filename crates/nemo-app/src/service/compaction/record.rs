@@ -97,9 +97,10 @@ pub(super) fn load_compaction_record(
         tracing::warn!(path = %relative, "compaction ignorée : fichier irrégulier ou trop grand");
         return Ok(None);
     }
-    let bytes = std::fs::read(&path).map_err(|error| {
-        CoreError::Persistence(format!("lecture de la compaction {relative} : {error}"))
-    })?;
+    let bytes =
+        nemo_fs::read_bounded_required(&path, MAX_COMPACTION_RECORD_BYTES).map_err(|error| {
+            CoreError::Persistence(format!("lecture de la compaction {relative} : {error}"))
+        })?;
     let Ok(record) = serde_json::from_slice::<CompactionRecord>(&bytes) else {
         tracing::warn!(path = %relative, "compaction ignorée : contenu illisible");
         return Ok(None);

@@ -39,7 +39,7 @@ pub(super) fn run_asr_local_command(command: AsrLocalCommand, json: bool) -> Res
     match command {
         AsrLocalCommand::Show => {
             let preferences = resolved_preferences(&defaults_registry()?)?;
-            emit(json, &local_engines_state(&preferences)?)
+            emit_presentation(json, &views::local(&local_engines_state(&preferences)?))
         }
         AsrLocalCommand::SetModel { model } => set_default_model(&model, json),
         AsrLocalCommand::Model(moved) => Err(moved::asr_model(&moved.args)),

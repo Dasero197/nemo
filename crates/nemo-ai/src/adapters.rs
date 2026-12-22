@@ -78,6 +78,13 @@ impl ProviderAdapter {
         Ok(Self { profile, credential, client })
     }
 
+    /// Remplace le délai du client HTTP (sondages : délai propre, plus court ou
+    /// plus long que celui du profil).
+    pub(crate) fn with_http_timeout(mut self, timeout: Duration) -> Result<Self, LlmError> {
+        self.client = provider_http_client(timeout)?;
+        Ok(self)
+    }
+
     /// Identifiant de profil non secret utilisé par les sorties de configuration.
     #[must_use]
     pub fn profile_id(&self) -> &str {

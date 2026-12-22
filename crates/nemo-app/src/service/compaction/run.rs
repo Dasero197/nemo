@@ -548,4 +548,45 @@ mod tests {
         assert_ne!(auto.input_fingerprint, normalised.input_fingerprint);
         Ok(())
     }
+
+    #[test]
+    fn a_window_too_small_for_the_compaction_prompt_is_refused_with_the_fix() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Fenetre compaction", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let path = directory.path().join("cours.txt");
+        std::fs::write(
+            &path,
+            "Alors euh, la régularisation L2 pénalise les coefficients de grande amplitude.",
+        )?;
+        app.ingest_add(
+            &path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
+        let mut profile = ProviderProfile::new(
+            "compaction-tiny".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "compaction-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(1_024);
+        profile.max_supported_output_tokens = Some(256);
+        profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+        let error = app
+            .compact_sources_use_case(
+                &compact_input(&session.id.to_string(), CompactionMode::Nettoyage),
+                route(&profile, &EchoCompactor),
+                &mut |_| {},
+            )
+            .err()
+            .ok_or("une fenêtre minuscule doit être refusée")?
+            .to_string();
+        assert!(error.contains("est trop petite pour cette opération"), "{error}");
+        assert!(error.contains("set-model-limits"), "{error}");
+        Ok(())
+    }
 }

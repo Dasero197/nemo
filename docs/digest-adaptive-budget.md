@@ -319,7 +319,7 @@ qui ne fait aucun appel) :
 
 | Cours (jetons) | Fenêtre | Mode | Map | Reduce | Questions | Appels | Rapport | Niveau |
 | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| 17 000 | 16 384 | refus (fenêtre trop petite) | | | | | | |
+| 17 000 | 16 384 | refus (fenêtre trop petite, voir la lecture ci-dessous) | | | | | | |
 | 32 549 | 24 576 | Map-Reduce | 254 | 37 | 172 | 463 | 51,7 × | accord |
 | 32 549 | 32 768 | Map-Reduce | 126 | 19 | 109 | 254 | 29,5 × | accord |
 | 32 549 | 65 536 | Map-Reduce | 32 | 5 | 42 | 79 | 10,9 × | avertissement |
@@ -343,11 +343,16 @@ Lecture :
   plus ; seule la fenêtre de 64 k sur 276 000 jetons demande l'accord.
 - À 32 k jetons et moins, un cours de 30 000 jetons demande déjà l'accord (254
   appels, 29,5 ×) ; un cours de 276 000 jetons y envoie 2 569 appels.
-- Les fenêtres de 16 k jetons et moins sont refusées avant toute planification
-  (voir « fenêtre trop petite » dans `docs/nemo-ai-engine.md`) : le test
+- Une fenêtre de 16 k jetons ou moins est refusée ou planifiée selon la
+  disposition et la taille des unités des sources : le refus (voir « fenêtre
+  trop petite » dans `docs/nemo-ai-engine.md`) tombe quand la place utile par
+  unité manque, ce qui n'est pas une fonction de la taille du cours seule (la
+  ligne 16 384 jetons ci-dessus est un cas de refus, pas une règle générale).
+  Quand le plan existe, par exemple sur un cours de 30 000 jetons (plus de
+  10 000 appels), c'est le niveau d'accord qui protège l'utilisateur. Le test
   `small_windows_are_refused_or_need_consent_with_the_real_digest_envelope`
-  vérifie 8 k, 12 k et 16 k avec l'enveloppe réelle du digest, et que 24 k est
-  planifiable mais demande l'accord.
+  vérifie 8 k, 12 k et 16 k sur un petit cours avec l'enveloppe réelle du digest,
+  et que 24 k est planifiable mais demande l'accord.
 - Le seuil de place utile par unité (`max(128, budget Map / 4)`) reste inchangé :
   il écarte les fenêtres inutilisables, la charge mesurée ci-dessus encadre le
   reste. À 24 k, le plan existe mais envoie 50 à 60 fois les sources : c'est
@@ -382,10 +387,10 @@ qu'au digest, qui relit toutes les sources. Quand les consignes fixes occupent
 plus de la moitié de la plus grande requête Map, `digest plan` le dit.
 
 Ne sont pas gardés : `nemo compact run` (environ un appel par 300 jetons de
-source, quelle que soit la fenêtre), la transcription, `questions accumulate` et
-le quiz. `digest.timeout_seconds` (1 à 600) reste le délai d'**une** requête ; il
-n'a aucun rapport avec le nombre d'appels d'un digest ni avec le délai des
-transcriptions.
+source avec une grande fenêtre, davantage avec une petite), la transcription,
+`questions accumulate` et le quiz. `digest.timeout_seconds` (1 à 600) reste le
+délai d'**une** requête ; il n'a aucun rapport avec le nombre d'appels d'un
+digest ni avec le délai des transcriptions.
 
 ### Usage et calibration
 

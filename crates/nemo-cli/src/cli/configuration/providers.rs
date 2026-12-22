@@ -40,8 +40,30 @@ pub(crate) fn test_secret_store(
     Arc::clone(stores.entry(config_directory.to_path_buf()).or_default())
 }
 
+/// Cache aux outils lancés par Nemo chaque variable d'identifiant que le
+/// registre désigne, même si aucun appel IA ne l'a encore lue.
+pub(crate) fn register_credential_variables(registry: &ProviderRegistry) {
+    for variable in registry.credential_variable_names() {
+        nemo_shutdown::process::register_secret_env(&variable);
+    }
+}
+
+/// Lit la configuration IA de l'utilisateur et en déclare les variables
+/// d'identifiant. Une configuration illisible n'arrête rien ici : la commande
+/// qui en a besoin la relit et dit pourquoi.
+pub(crate) fn register_user_credential_variables() {
+    if let Ok(store) = provider_config_store()
+        && let Ok(config) = store.load()
+    {
+        register_credential_variables(&config.providers);
+    }
+}
+
 pub(crate) fn load_provider_registry(store: &AiConfigStore) -> Result<ProviderRegistry> {
-    Ok(store.load().context("lecture de la configuration des fournisseurs IA")?.providers)
+    let registry =
+        store.load().context("lecture de la configuration des fournisseurs IA")?.providers;
+    register_credential_variables(&registry);
+    Ok(registry)
 }
 
 /// Modifie le registre des fournisseurs sous verrou. `change` reçoit le registre
@@ -223,6 +245,7 @@ pub(crate) fn update_provider_registry_reporting<T>(
         let value = change(&mut config.providers)?;
         Ok::<_, anyhow::Error>((config.providers.clone(), value))
     })?;
+    register_credential_variables(&saved);
     *snapshot = saved;
     for line in backup_lines(report.backup.as_ref()) {
         crate::nemo_eprintln!("{line}");
@@ -395,5 +418,35 @@ mod tests {
         assert!(
             dropped_transport_lines("Le profil `cloud`", "x", &Transport::default()).is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod credential_variable_tests {
+    use super::*;
+
+    #[test]
+    fn loading_the_registry_hides_its_custom_credential_variable_from_child_processes() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let store = provider_config_store_in(directory.path());
+        let mut registry = ProviderRegistry::default();
+        let mut profile = ProviderProfile::new(
+            "custom".to_owned(),
+            nemo_ai::ProviderKind::Ollama,
+            "qwen-test".to_owned(),
+        );
+        profile.credential_env = Some("NEMO_TEST_CLI_REGISTERED_TOKEN".to_owned());
+        registry.upsert(profile)?;
+        store.update(|config| {
+            config.providers = registry.clone();
+            Ok::<_, anyhow::Error>(())
+        })?;
+        assert!(!nemo_shutdown::process::is_secret_env_name("NEMO_TEST_CLI_REGISTERED_TOKEN"));
+
+        load_provider_registry(&store)?;
+
+        assert!(nemo_shutdown::process::is_secret_env_name("NEMO_TEST_CLI_REGISTERED_TOKEN"));
+        Ok(())
     }
 }

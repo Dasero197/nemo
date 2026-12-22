@@ -36,6 +36,13 @@ pub fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Option<Vec<u8>>> 
     Ok(Some(contents))
 }
 
+/// Comme [`read_bounded`], mais un fichier absent est une erreur `NotFound`.
+pub fn read_bounded_required(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    read_bounded(path, max_bytes)?.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, format!("{} est introuvable", path.display()))
+    })
+}
+
 /// Comme [`read_bounded`], pour un fichier texte UTF-8.
 pub fn read_bounded_to_string(path: &Path, max_bytes: u64) -> io::Result<Option<String>> {
     read_bounded(path, max_bytes)?

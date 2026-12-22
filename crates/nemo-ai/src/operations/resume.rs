@@ -41,11 +41,12 @@ impl AiOperationStore {
                     .to_owned(),
             ));
         }
-        let bytes = fs::read(&raw_path).map_err(|error| {
-            AiStorageError::Persistence(format!(
-                "lecture de la réponse brute IA de la dernière tentative : {error}"
-            ))
-        })?;
+        let bytes =
+            nemo_fs::read_bounded_required(&raw_path, MAX_RAW_RESPONSE_BYTES).map_err(|error| {
+                AiStorageError::Persistence(format!(
+                    "lecture de la réponse brute IA de la dernière tentative : {error}"
+                ))
+            })?;
         let _: Value = serde_json::from_slice(&bytes).map_err(|error| {
             AiStorageError::Persistence(format!(
                 "réponse brute IA de la dernière tentative invalide : {error}"

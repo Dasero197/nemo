@@ -694,3 +694,24 @@ fn literals_are_read_like_the_compiler() {
     let literals: Vec<String> = string_literals(source).into_iter().map(|(_, text)| text).collect();
     assert_eq!(literals, ["nemo doctor --full", "voir `nemo guide`"]);
 }
+
+/// Les champs JSON ajoutés par les commandes de connexion sont décrits dans la
+/// documentation des fournisseurs (un nom renommé dans le code sans la page, ou
+/// l'inverse, se voit ici).
+#[test]
+fn the_connection_json_fields_are_documented() -> std::io::Result<()> {
+    let page = std::fs::read_to_string(workspace_root().join("docs/llm-providers.md"))?;
+    for field in [
+        "dropped_transport",
+        "target_changes",
+        "retargeted_profiles",
+        "credential_cleanup",
+        "next_step_advice",
+        "keyring_failure",
+        "truncation",
+        "skipped",
+    ] {
+        assert!(page.contains(&format!("`{field}`")), "`{field}` n'est pas documenté");
+    }
+    Ok(())
+}

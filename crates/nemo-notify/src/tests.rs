@@ -110,6 +110,12 @@ fn terminal_detection_uses_environment_markers() {
     assert_eq!(detect(&[("TERM", "foot")]), Some(TerminalProtocol::Osc777));
     assert_eq!(detect(&[("VTE_VERSION", "7600"), ("TMUX", "/tmp/s")]), None);
     assert_eq!(detect(&[("TERM", "xterm-256color")]), None);
+    assert_eq!(detect(&[("TERM", "dumb"), ("VTE_VERSION", "7000")]), None);
+    assert_eq!(detect(&[("TERM", "dumb"), ("KITTY_WINDOW_ID", "1")]), None);
+    assert_eq!(
+        detect(&[("TERM", "xterm-256color"), ("VTE_VERSION", "7000")]),
+        Some(TerminalProtocol::Osc777)
+    );
 }
 
 #[test]

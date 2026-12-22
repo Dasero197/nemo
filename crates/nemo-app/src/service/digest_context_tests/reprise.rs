@@ -150,6 +150,10 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
     assert_eq!(failed_diagnostics["can_resume"], true, "{failed_diagnostics}");
     assert_eq!(failed_diagnostics["ai_operation_id"], failed_operation_id.as_str());
     assert!(
+        failed_diagnostics["workload"].is_object(),
+        "la charge acceptée reste visible sur un run échoué : {failed_diagnostics}"
+    );
+    assert!(
         failed_diagnostics["validated_steps"].as_array().is_some_and(|steps| !steps.is_empty())
     );
     let manifest_path = app.vault().resolve_relative(
@@ -185,6 +189,11 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
     let unchanged_details = app.show_processing_job(&job_reference)?;
     assert_eq!(unchanged_details.runs.len(), 1);
     assert_eq!(unchanged_details.job.state, nemo_domain::JobState::Failed);
+    // Une reprise refusée laisse le run listé et reprenable, sous la même référence.
+    let still_resumable = app.list_resumable_digest_runs(10)?;
+    assert_eq!(still_resumable.len(), 1, "{still_resumable:?}");
+    assert_eq!(still_resumable[0].run_reference, original_run_reference);
+    assert!(still_resumable[0].can_resume, "{:?}", still_resumable[0].unavailable_reason);
     assert!(
         mismatch_provider
             .prompt_versions
@@ -464,6 +473,191 @@ fn digest_reduce_step_with_invalid_evidence_is_not_checkpointed_and_replayed_alo
     assert_invalid_evidence_step_is_replayed_alone(&failing, false)
 }
 
+/// Une reprise après un changement de limite rejoue tout et se termine quand même.
+#[test]
+fn a_digest_resume_after_a_limit_change_replays_everything_and_still_completes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Digest reprise limites", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("support-limits.txt");
+    let source_text =
+        "Une phrase pédagogique décrit un principe, son fonctionnement et son application. "
+            .repeat(1_800);
+    std::fs::write(&source_path, &source_text)?;
+    app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let failing_provider = FailFirstReduceDigestProvider {
+        inner: MapReduceDigestProvider {
+            prompt_versions: std::sync::Mutex::new(Vec::new()),
+            max_context_tokens: 32_768,
+        },
+        failed: std::sync::atomic::AtomicBool::new(false),
+    };
+    let mut profile = ProviderProfile::new(
+        "test-limit-change".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens = Some(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+    let accepted = crate::WorkloadRecord {
+        total_calls: 10_000,
+        amplification_tenths: 10_000,
+        confirmed: true,
+        level: crate::WorkloadLevel::ConfirmationRequired,
+    };
+    assert!(
+        app.run_digest_use_case(
+            &crate::RunDigestInput {
+                session_reference: session.id.short_ref(),
+                packet_reference: Some(packet.packet_id.clone()),
+                detail_level: crate::DigestDetailLevel::Detailed,
+                user_instructions: None,
+                mode: crate::DigestRunMode::Auto,
+                enrich: false,
+                workload: Some(accepted),
+            },
+            digest_route(&profile, &failing_provider),
+            &mut |_| {},
+        )
+        .is_err()
+    );
+    let candidates = app.list_resumable_digest_runs(10)?;
+    assert_eq!(candidates.len(), 1);
+    assert!(candidates[0].validated_steps > 1, "des unités Map sont checkpointées");
+    let run_reference = candidates[0].run_reference.clone();
+    let operation_id = candidates[0].ai_operation_id.clone().ok_or("opération absente")?;
+
+    // Le profil change de fenêtre : le découpage change, aucun checkpoint ne correspond.
+    let mut smaller = profile.clone();
+    smaller.max_context_tokens = Some(16_384);
+    smaller.max_supported_output_tokens = Some(2_048);
+    let provider = MapReduceDigestProvider {
+        prompt_versions: std::sync::Mutex::new(Vec::new()),
+        max_context_tokens: 16_384,
+    };
+    let resumed = app.resume_digest_run(&run_reference, digest_route(&smaller, &provider))?;
+    assert_eq!(resumed.disposition, crate::DigestRunDisposition::ResumedReplayed);
+    assert!(resumed.item_count > 0);
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        app.vault().resolve_relative(&resumed.manifest_path)?,
+    )?)?;
+    assert_eq!(manifest["reused_checkpoints"].as_u64(), Some(0), "{manifest}");
+    assert_eq!(manifest["status"], "needs_review", "{manifest}");
+    assert_eq!(manifest["generation_mode"], "map_reduce");
+    // Le run est complet et cohérent : plus rien à reprendre, une seule opération terminée.
+    assert!(app.list_resumable_digest_runs(10)?.is_empty());
+    let ai_run = nemo_ai::AiRunStore::open(app.vault())
+        .get(&operation_id)?
+        .ok_or("opération nemo-ai absente")?;
+    assert_eq!(ai_run.state, nemo_ai::AiRunState::Completed);
+    Ok(())
+}
+
+/// Un run plus ancien que les 100 jobs les plus récents reste repris par sa référence.
+#[test]
+fn an_incomplete_run_older_than_the_hundred_newest_jobs_is_still_resumed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Digest reprise ancienne", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("support-old.txt");
+    std::fs::write(
+        &source_path,
+        "Une phrase pédagogique décrit un principe, son fonctionnement et son application. "
+            .repeat(1_800),
+    )?;
+    app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let failing_provider = FailFirstReduceDigestProvider {
+        inner: MapReduceDigestProvider {
+            prompt_versions: std::sync::Mutex::new(Vec::new()),
+            max_context_tokens: 32_768,
+        },
+        failed: std::sync::atomic::AtomicBool::new(false),
+    };
+    let mut profile = ProviderProfile::new(
+        "test-old-run".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens = Some(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+    let accepted = crate::WorkloadRecord {
+        total_calls: 10_000,
+        amplification_tenths: 10_000,
+        confirmed: true,
+        level: crate::WorkloadLevel::ConfirmationRequired,
+    };
+    assert!(
+        app.run_digest_use_case(
+            &crate::RunDigestInput {
+                session_reference: session.id.short_ref(),
+                packet_reference: Some(packet.packet_id.clone()),
+                detail_level: crate::DigestDetailLevel::Detailed,
+                user_instructions: None,
+                mode: crate::DigestRunMode::Auto,
+                enrich: false,
+                workload: Some(accepted),
+            },
+            digest_route(&profile, &failing_provider),
+            &mut |_| {},
+        )
+        .is_err()
+    );
+    let run_reference = app.list_resumable_digest_runs(10)?[0].run_reference.clone();
+    // Plus de cent jobs plus récents : le run n'est plus dans la fenêtre des jobs récents.
+    for _ in 0..=MAX_DIGEST_RESUME_JOB_SCAN {
+        app.create_processing_job(
+            nemo_domain::ProcessingTarget::Session(session.id),
+            nemo_domain::ProcessingJobType::Transcription,
+        )?;
+    }
+    assert!(app.list_resumable_digest_runs(10)?.is_empty(), "la liste ne montre que les récents");
+    let diagnostics = app.digest_run_diagnostics(&run_reference)?;
+    assert_eq!(diagnostics["run_reference"], run_reference.as_str(), "{diagnostics}");
+    let provider = MapReduceDigestProvider {
+        prompt_versions: std::sync::Mutex::new(Vec::new()),
+        max_context_tokens: 32_768,
+    };
+    let resumed = app.resume_digest_run(&run_reference, digest_route(&profile, &provider))?;
+    assert!(resumed.item_count > 0);
+    let unknown = app.resume_digest_run("ffffffff", digest_route(&profile, &provider));
+    assert!(unknown.is_err());
+    // L'ancienne référence désigne un run remplacé : la plus récente est nommée.
+    let replacement = app
+        .digest_run_replacement(&run_reference)?
+        .ok_or_else(|| std::io::Error::other("run remplacé non reconnu"))?;
+    assert_eq!(replacement.replaced_reference, run_reference);
+    assert_ne!(replacement.newest_reference, run_reference);
+    assert!(replacement.newest_succeeded, "{replacement:?}");
+    // La tentative la plus récente et une référence inconnue ne sont pas remplacées.
+    assert_eq!(app.digest_run_replacement(&replacement.newest_reference)?, None);
+    assert_eq!(app.digest_run_replacement("ffffffff")?, None);
+    Ok(())
+}
+
 /// `digest run` (cas d'usage) : préflight sur l'empreinte métier des entrées.
 #[test]
 fn digest_run_preflight_resumes_reuses_refuses_and_abandons_by_inputs()
@@ -655,5 +849,151 @@ fn digest_run_preflight_resumes_reuses_refuses_and_abandons_by_inputs()
     )?;
     assert_eq!(explicit.disposition, crate::DigestRunDisposition::Resumed);
     assert_eq!(explicit.job_reference, pending[0].job_reference);
+    Ok(())
+}
+
+/// Compte les appels par version de prompt et fait échouer l'enrichissement
+/// tant que `fail_enrichment` est levé.
+struct CountingSourceQuestionProvider {
+    inner: SourceQuestionDigestProvider,
+    fail_enrichment: std::sync::atomic::AtomicBool,
+    prompt_versions: std::sync::Mutex<Vec<String>>,
+}
+
+impl CountingSourceQuestionProvider {
+    fn calls(&self, prompt_version: &str) -> usize {
+        self.prompt_versions
+            .lock()
+            .map(|calls| calls.iter().filter(|call| call.as_str() == prompt_version).count())
+            .unwrap_or_default()
+    }
+}
+
+impl LlmProvider for CountingSourceQuestionProvider {
+    fn manages_retry_policy(&self) -> bool {
+        true
+    }
+
+    fn id(&self) -> &'static str {
+        self.inner.id()
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn generate_structured(
+        &self,
+        request: &StructuredRequest,
+    ) -> Result<StructuredResponse, LlmError> {
+        if let Ok(mut calls) = self.prompt_versions.lock() {
+            calls.push(request.prompt_version.clone());
+        }
+        if request.prompt_version == "digest-enrich-v2"
+            && self.fail_enrichment.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(LlmError::InvalidResponse("enrichissement refusé par le test".to_owned()));
+        }
+        self.inner.generate_structured(request)
+    }
+}
+
+#[test]
+fn resuming_a_recomputed_run_reuses_its_completed_source_questions_operation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Reprise après recalcul", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("source.txt");
+    let quote = "QUESTION: Que faut-il calculer ?";
+    std::fs::write(&source_path, quote)?;
+    let material = app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let digest_output = serde_json::json!({
+        "schema_version": 3,
+        "items": [{
+            "id": "source-summary",
+            "kind": "summary",
+            "subtype": null,
+            "content": "Le support demande un calcul.",
+            "review_state": "needs_review",
+            "topic_ids": [],
+            "evidence": [{
+                "resource_id": material.material.id.to_string(),
+                "session_id": session.id.to_string(),
+                "quote_or_excerpt": quote
+            }],
+            "latex": null,
+            "explanation": null,
+            "purposes": ["understand"],
+            "importance": "important",
+            "presentation": {"compact": null, "detailed": null},
+            "origin": {
+                "type": "source_extracted",
+                "derived_from_item_ids": [],
+                "instruction_ref": null
+            }
+        }]
+    })
+    .to_string();
+    let provider = CountingSourceQuestionProvider {
+        inner: SourceQuestionDigestProvider { digest_output, fail_enrichment: false },
+        fail_enrichment: std::sync::atomic::AtomicBool::new(true),
+        prompt_versions: std::sync::Mutex::new(Vec::new()),
+    };
+    let mut profile = ProviderProfile::new(
+        "recompute-resume-test".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+
+    // Premier lancement avec `--recompute` : les questions sources sont
+    // extraites, puis l'enrichissement échoue.
+    let failed = app.run_digest_use_case(
+        &crate::RunDigestInput {
+            session_reference: session.id.short_ref(),
+            packet_reference: Some(packet.packet_id),
+            detail_level: crate::DigestDetailLevel::Detailed,
+            user_instructions: Some(
+                "Ajoute un complément pédagogique hors des sources.".to_owned(),
+            ),
+            mode: crate::DigestRunMode::Recompute,
+            enrich: true,
+            workload: None,
+        },
+        digest_route(&profile, &provider),
+        &mut |_| {},
+    );
+    assert!(failed.is_err());
+    assert_eq!(provider.calls("source-questions-v2"), 1);
+
+    let candidates = app.list_resumable_digest_runs(10)?;
+    assert_eq!(candidates.len(), 1, "{candidates:?}");
+    assert!(candidates[0].can_resume, "{:?}", candidates[0].unavailable_reason);
+
+    // La reprise ne refait pas le travail validé : aucun second appel pour
+    // les questions sources, et le run se termine.
+    provider.fail_enrichment.store(false, std::sync::atomic::Ordering::SeqCst);
+    let resumed =
+        app.resume_digest_run(&candidates[0].run_reference, digest_route(&profile, &provider))?;
+    assert_ne!(resumed.disposition, crate::DigestRunDisposition::ReusedExisting);
+    assert_eq!(provider.calls("source-questions-v2"), 1, "opération terminée réutilisée");
+    assert!(provider.calls("digest-enrich-v2") >= 2, "l'enrichissement est rejoué");
+    let drafts =
+        app.list_questions(Some(&course.id.short_ref()), Some(QuestionState::Draft), 10)?;
+    assert_eq!(drafts.len(), 1, "aucun doublon après la reprise");
+    assert!(app.list_resumable_digest_runs(10)?.is_empty());
     Ok(())
 }

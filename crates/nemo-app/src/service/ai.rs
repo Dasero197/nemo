@@ -76,11 +76,18 @@ impl NemoApp {
         Ok(AiRunInspection { record, checkpoints })
     }
 
+    /// Vrai si `reference` est un identifiant d'opération complet (UUID
+    /// canonique), qui n'a pas besoin d'être résolu dans le vault.
+    #[must_use]
+    pub fn is_full_ai_run_id(reference: &str) -> bool {
+        uuid::Uuid::parse_str(reference).is_ok_and(|id| id.to_string() == reference)
+    }
+
     /// Identifiant complet d'une opération désignée par sa référence courte
     /// (celle de `nemo ai list`) ou par un préfixe d'au moins quatre caractères.
-    fn resolve_ai_run_reference(&self, reference: &str) -> Result<String, AppError> {
+    pub fn resolve_ai_run_reference(&self, reference: &str) -> Result<String, AppError> {
         let reference = reference.trim();
-        if uuid::Uuid::parse_str(reference).is_ok_and(|id| id.to_string() == reference) {
+        if Self::is_full_ai_run_id(reference) {
             return Ok(reference.to_owned());
         }
         let records = nemo_ai::AiRunStore::open(&self.vault).list()?;

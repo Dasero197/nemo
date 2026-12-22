@@ -359,12 +359,14 @@ impl AiOperationStore {
                 ));
             }
             Ok(_) => {
-                let existing = fs::read(&path).map_err(|error| {
-                    AiStorageError::Persistence(format!(
-                        "lecture de l'artefact intermédiaire IA {} : {error}",
-                        path.display()
-                    ))
-                })?;
+                let existing =
+                    nemo_fs::read_bounded_required(&path, MAX_INTERMEDIATE_ARTIFACT_BYTES)
+                        .map_err(|error| {
+                            AiStorageError::Persistence(format!(
+                                "lecture de l'artefact intermédiaire IA {} : {error}",
+                                path.display()
+                            ))
+                        })?;
                 if existing != serialized {
                     return Err(AiStorageError::Conflict(format!(
                         "l'artefact intermédiaire IA `{name}` de la tentative {attempt_number} existe déjà avec un contenu différent"
@@ -516,12 +518,13 @@ impl AiOperationStore {
                 metadata.len()
             )));
         }
-        let bytes = fs::read(&path).map_err(|error| {
-            AiStorageError::Persistence(format!(
-                "lecture de l'artefact intermédiaire IA {} : {error}",
-                path.display()
-            ))
-        })?;
+        let bytes = nemo_fs::read_bounded_required(&path, MAX_INTERMEDIATE_ARTIFACT_BYTES)
+            .map_err(|error| {
+                AiStorageError::Persistence(format!(
+                    "lecture de l'artefact intermédiaire IA {} : {error}",
+                    path.display()
+                ))
+            })?;
         let value = serde_json::from_slice(&bytes).map_err(|error| {
             AiStorageError::Persistence(format!(
                 "désérialisation de l'artefact intermédiaire IA {} : {error}",
@@ -547,10 +550,12 @@ impl AiOperationStore {
                 "manifeste d'opération IA trop volumineux".to_owned(),
             ));
         }
-        let bytes = fs::read(&path).map_err(|error| AiStorageError::NotFound {
-            entity: "opération IA",
-            reference: format!("{operation_id}: {error}"),
-        })?;
+        let bytes = nemo_fs::read_bounded_required(&path, MAX_OPERATION_ARTIFACT_BYTES).map_err(
+            |error| AiStorageError::NotFound {
+                entity: "opération IA",
+                reference: format!("{operation_id}: {error}"),
+            },
+        )?;
         let mut record: AiOperationRecord = serde_json::from_slice(&bytes).map_err(|error| {
             AiStorageError::Persistence(format!("lecture opération IA {operation_id}: {error}"))
         })?;

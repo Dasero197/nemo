@@ -38,10 +38,8 @@ pub struct DefaultsFile {
     pub document_extraction: DocumentExtractionDefaults,
     pub web_quiz: WebQuizDefaults,
     pub processing: ProcessingDefaults,
-    /// Defaults du moteur IA générique. `llm` reste disponible pendant la migration
-    /// des consommateurs historiques vers `nemo-ai`.
+    /// Defaults du moteur IA générique.
     pub ai: AiDefaults,
-    pub llm: LlmDefaults,
     pub pdf: PdfDefaults,
     /// Profil audio choisi par les clés retirées d'un ancien fichier, à reprendre
     /// une fois dans `audio.profile` ; vide pour le fichier livré. Jamais lu
@@ -180,20 +178,6 @@ pub struct DiscoveryDefaults {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LlmDefaults {
-    pub generation: ProviderGenerationDefaults,
-    pub base_urls: ProviderBaseUrlsDefaults,
-    pub runtime: ProviderRuntimeDefaults,
-    pub tokenizer: ProviderTokenizerDefaults,
-    pub request_accounting: ProviderRequestAccountingDefaults,
-    pub output_estimation: ProviderOutputEstimationDefaults,
-    pub model_contract: ProviderModelContractDefaults,
-    pub digest_budget: ProviderTokenBudgetDefaults,
-    pub retry: RetryDefaults,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProviderGenerationDefaults {
     pub timeout_seconds: u64,
     pub temperature: f32,
@@ -309,9 +293,6 @@ pub struct ProviderTokenBudgetDefaults {
     pub tokens_per_byte_numerator: u32,
     pub tokens_per_byte_denominator: u32,
 }
-
-/// Alias conservé pour les anciens consommateurs de `LlmDefaults`.
-pub type ProviderDigestBudgetDefaults = ProviderTokenBudgetDefaults;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -2,7 +2,10 @@
 
 use std::{fs, sync::Arc, thread, time::Duration};
 
-use crate::{Mode, lock, read_bounded, read_bounded_to_string, rename_no_replace, write_atomic};
+use crate::{
+    Mode, lock, read_bounded, read_bounded_required, read_bounded_to_string, rename_no_replace,
+    write_atomic,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -339,5 +342,19 @@ fn a_move_whose_source_cannot_be_removed_rolls_the_destination_back() -> TestRes
     }
     assert!(!to.exists());
     assert_eq!(fs::read(&from)?, b"data");
+    Ok(())
+}
+
+#[test]
+fn a_required_read_reports_absence_and_oversize() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("store.json");
+    let missing = read_bounded_required(&path, 8).err().ok_or("absent attendu")?;
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    fs::write(&path, "123456789")?;
+    let oversized = read_bounded_required(&path, 8).err().ok_or("limite attendue")?;
+    assert_eq!(oversized.kind(), std::io::ErrorKind::InvalidData);
+    fs::write(&path, "12345678")?;
+    assert_eq!(read_bounded_required(&path, 8)?, b"12345678");
     Ok(())
 }

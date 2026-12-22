@@ -60,7 +60,7 @@ Clés actuellement appliquées :
 | `workload.warn_calls` | Appels IA à partir desquels un digest, une suggestion de topics ou une génération de questions est signalé volumineux (0 à 1000000 ; `0` désactive ; défaut livré : `40`) |
 | `workload.confirm_calls` | Appels IA à partir desquels l'accord est demandé, ou `--yes` exigé hors terminal (0 à 1000000 ; `0` désactive ; défaut livré : `500`) |
 | `workload.warn_amplification` | Jetons envoyés, en multiple de la taille des sources, à partir duquel le traitement est signalé volumineux (0 à 1000 ; `0` désactive ; défaut livré : `8`) |
-| `workload.confirm_amplification` | Multiple à partir duquel l'accord est demandé (0 à 1000 ; `0` désactive ; défaut livré : `20`). Un seuil d'accord non nul ne peut pas être inférieur à son seuil d'avertissement |
+| `workload.confirm_amplification` | Multiple à partir duquel l'accord est demandé (0 à 1000 ; `0` désactive ; défaut livré : `20`). Un seuil d'accord non nul ne peut pas être inférieur à son seuil d'avertissement : `config defaults set` refuse (sans rien enregistrer) un réglage qui rompt cette règle, il faut alors changer d'abord l'autre seuil de la paire |
 
 `nemo config defaults list` affiche ces clés et leurs valeurs acceptées. Elles
 sont déclarées une seule fois dans `nemo-config` (`KEY_SPECS`) : la validation

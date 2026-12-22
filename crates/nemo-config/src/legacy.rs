@@ -1,13 +1,7 @@
-//! Normalisation des anciens `defaults.json` (bloc `llm`, réglages retirés).
+//! Normalisation des anciens `defaults.json` (bloc `llm` retiré, réglages retirés).
 
 use crate::DefaultsError;
 
-/// Normalise les anciens fichiers de defaults qui ne déclarent que `llm`.
-///
-/// `AiDefaults` reprend la structure historique `LlmDefaults`, à l'exception
-/// du nom du budget (`digest_budget` devient `token_budget`). Il faut copier
-/// toutes les valeurs personnalisées plutôt que désérialiser `ai` avec ses
-/// valeurs par défaut, ce qui masquerait les réglages installés par l'utilisateur.
 /// Réglages fournisseur retirés car aucun calcul ne les lisait. Un `defaults.json`
 /// installé par une version antérieure les contient encore : ils sont ignorés à la
 /// lecture au lieu d'empêcher le démarrage.
@@ -72,6 +66,13 @@ pub(crate) fn strip_retired_audio_defaults(value: &mut serde_json::Value) -> Ret
     RetiredAudioProfile { transcription, normalize }
 }
 
+/// Reprend le bloc historique `llm` d'un fichier installé, puis le retire.
+///
+/// Si `ai` est absent, `llm` devient `ai` (`digest_budget` est renommé
+/// `token_budget`) : les valeurs personnalisées sont copiées, pas remplacées par
+/// celles du fichier livré. Si les deux sont présents, `ai` fait foi. Dans tous les cas
+/// `llm` est retiré avant la lecture : le fichier livré ne le déclare plus, et un
+/// fichier installé par une version antérieure le contient encore à côté de `ai`.
 pub(crate) fn migrate_legacy_llm_defaults(
     value: &mut serde_json::Value,
 ) -> Result<(), DefaultsError> {
@@ -80,15 +81,12 @@ pub(crate) fn migrate_legacy_llm_defaults(
             "la racine des valeurs par défaut doit être un objet JSON".to_owned(),
         ));
     };
+    let Some(legacy) = root.remove("llm") else {
+        return Ok(());
+    };
     if root.contains_key("ai") {
         return Ok(());
     }
-
-    let legacy = root.get("llm").ok_or_else(|| {
-        DefaultsError::Invalid(
-            "les valeurs par défaut historiques doivent déclarer le bloc `llm`".to_owned(),
-        )
-    })?;
     let mut migrated = legacy.as_object().cloned().ok_or_else(|| {
         DefaultsError::Invalid("le bloc historique `llm` doit être un objet JSON".to_owned())
     })?;
@@ -105,10 +103,9 @@ pub(crate) fn migrate_legacy_llm_defaults(
 /// Anciens noms de clés encore acceptés dans un `defaults.json` installé :
 /// `(chemin du bloc, ancien nom, nom actuel)`. Ils sont renommés avant de
 /// compléter le fichier, sans quoi l'ancien et le nouveau nom coexisteraient.
-const RENAMED_KEYS: [(&str, &str, &str); 3] = [
+const RENAMED_KEYS: [(&str, &str, &str); 2] = [
     ("/cli", "find_limit", "search_limit"),
     ("/ai/token_budget", "reduce_output_group_balance_divisor", "reduce_fan_in_multiplier"),
-    ("/llm/digest_budget", "reduce_output_group_balance_divisor", "reduce_fan_in_multiplier"),
 ];
 
 pub(crate) fn rename_legacy_keys(value: &mut serde_json::Value) -> Result<(), DefaultsError> {

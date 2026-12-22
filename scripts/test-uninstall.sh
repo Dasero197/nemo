@@ -127,6 +127,8 @@ if [[ "${NEMO_NO_UPDATE_CHECK:-}" != 1 || "${NEMO_NO_ONBOARDING:-}" != 1 ]]; the
 fi
 case "$*" in
   "--no-interactive config providers remove-all-credentials --dry-run --list-only")
+    # Un trousseau qui ne répond pas : l'inventaire échoue sans rien lister.
+    if [[ "${NEMO_STUB_LIST_EXIT:-0}" != 0 ]]; then exit "$NEMO_STUB_LIST_EXIT"; fi
     printf 'Clés de Nemo dans le trousseau : provider:stub\n' ;;
   "--no-interactive config providers remove-all-credentials --dry-run")
     # Sans --list-only, l'aperçu renvoie vers une commande Nemo : les désinstalleurs doivent l'éviter.
@@ -288,6 +290,29 @@ run_scenarios() {
   [[ "$output" == *'restent dans le trousseau système (service « nemo »), listées plus haut'* ]] \
     || fail "--keep-credentials ne rappelle pas les clés laissées"
   assert_uninstalled "--keep-credentials"
+
+  # Inventaire impossible (aucun trousseau ne répond) : avec --keep-credentials, la
+  # désinstallation va au bout, prévient et ne retire aucune clé.
+  new_home list-fails-keep
+  modern_registry
+  output="$(NEMO_STUB_LIST_EXIT=1 run_uninstaller --yes --keep-credentials 2>&1)"
+  if purge_was_called; then fail "--keep-credentials a retiré des clés alors que l'inventaire échouait"; fi
+  [[ "$output" == *"n'ont pas pu être listées"* ]] \
+    || fail "l'échec de l'inventaire des clés n'est pas signalé"
+  [[ "$output" == *'restent dans le trousseau système (service « nemo »). '* ]] \
+    || fail "--keep-credentials ne rappelle pas les clés laissées après un inventaire en échec"
+  assert_uninstalled "inventaire en échec, clés gardées"
+
+  # Sans --keep-credentials, un inventaire en échec n'ouvre aucune porte de sortie :
+  # le retrait reste tenté, et son échec arrête tout (échec fermé).
+  new_home list-fails-purge-fails
+  modern_registry
+  if NEMO_STUB_LIST_EXIT=1 NEMO_STUB_PURGE_EXIT=1 run_uninstaller --yes >/dev/null 2>&1; then
+    fail "la désinstallation a continué sans trousseau et sans --keep-credentials"
+  fi
+  purge_was_called || fail "le retrait des clés n'a pas été tenté après un inventaire en échec"
+  [[ -f "$INSTALL_BIN/nemo" ]] || fail "inventaire en échec : le binaire a été supprimé"
+  assert_untouched "inventaire en échec, retrait en échec"
 
   # Binaire absent : refus avant toute suppression, sauf si l'on garde les clés.
   new_home no-binary

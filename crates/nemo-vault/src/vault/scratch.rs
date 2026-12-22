@@ -53,15 +53,18 @@ impl Vault {
 
     /// Retire les restes de travail audio laissés dans les dossiers de ressources
     /// par les versions sans dossier de travail, quand rien n'y a été écrit
-    /// depuis `min_age`. Ces restes n'ont pas de verrou : l'âge est le seul indice
-    /// d'abandon.
+    /// depuis `min_age`. Un `normalized.wav` sans `normalization.json` à côté
+    /// (arrêt brutal entre la publication du fichier et celle du manifeste) est
+    /// retiré de la même façon. Ces restes n'ont pas de verrou : l'âge est le seul
+    /// indice d'abandon.
     #[must_use]
     pub fn sweep_legacy_audio_scratch(&self, min_age: Duration) -> SweepReport {
         self.legacy_audio_scratch(min_age, true)
     }
 
     /// Compte, sans rien retirer, ce que [`Vault::sweep_legacy_audio_scratch`]
-    /// et le balayage de `.nemo/work/audio` retireraient.
+    /// et le balayage de `.nemo/work/audio` retireraient, y compris un
+    /// `normalized.wav` sans `normalization.json` plus ancien que `legacy_min_age`.
     #[must_use]
     pub fn audio_scratch_inventory(&self, legacy_min_age: Duration) -> SweepReport {
         let current =

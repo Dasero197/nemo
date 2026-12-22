@@ -203,6 +203,32 @@ mod tests {
     }
 
     #[test]
+    fn every_value_error_names_the_key() {
+        let long = "x".repeat(3_000);
+        for (key, value) in [
+            ("audio.profile", ""),
+            ("audio.profile", "a\nb"),
+            ("audio.profile", long.as_str()),
+            ("quiz.count", "abc"),
+        ] {
+            let mut defaults = DefaultsRegistry::default();
+            defaults.values.insert(key.to_owned(), value.to_owned());
+            let message = defaults.validate().err().map(|error| error.to_string());
+            let expected = key.to_owned();
+            assert!(
+                message.as_deref().is_some_and(|text| text.contains(&expected)),
+                "validate {key}={value:.20}: {message:?}"
+            );
+            let mut defaults = DefaultsRegistry::default();
+            let message = defaults.set(key, value).err().map(|error| error.to_string());
+            assert!(
+                message.as_deref().is_some_and(|text| text.contains(&expected)),
+                "set {key}={value:.20}: {message:?}"
+            );
+        }
+    }
+
+    #[test]
     fn audio_preferences_are_checked_value_by_value() -> Result<(), UserDefaultsError> {
         let mut defaults = DefaultsRegistry::default();
         defaults.set("audio.voice_enhancement", "deep-filter")?;

@@ -564,3 +564,65 @@ fn a_removal_without_a_backup_writes_nothing() -> Result<(), Box<dyn std::error:
     assert_eq!(fs::read_to_string(&path)?, before);
     Ok(())
 }
+
+#[test]
+fn a_registry_written_by_0_5_2_loads_and_is_rewritten_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Fichier produit par le vrai binaire 0.5.2 (`config providers add ... --default`).
+    let fixture = include_str!("../../tests/fixtures/v0_5_2/ai-registry.toml");
+    let directory = tempdir()?;
+    let path = directory.path().join("ai").join("providers.toml");
+    fs::create_dir_all(path.parent().ok_or("dossier parent")?)?;
+    fs::write(&path, fixture)?;
+
+    let store = AiConfigStore::new(&path);
+    let config = store.load()?;
+    let profile = config
+        .providers
+        .get("local-ollama")
+        .ok_or_else(|| std::io::Error::other("profil 0.5.2 absent"))?;
+    assert_eq!(profile.model, "qwen");
+    assert_eq!(profile.max_context_tokens, Some(32_768));
+    assert!(profile.supports(AiCapability::TextGeneration));
+    assert_eq!(
+        config
+            .providers
+            .default_for(AiCapability::TextGeneration)
+            .map(|profile| profile.id.as_str()),
+        Some("local-ollama")
+    );
+
+    // Une écriture sans changement laisse le fichier 0.5.2 intact, octet pour octet :
+    // le toml actuel sérialise comme celui de 0.5.2.
+    store.update(|_| Ok::<(), ProviderConfigError>(()))?;
+    assert_eq!(fs::read_to_string(&path)?, fixture);
+    Ok(())
+}
+
+#[test]
+fn a_loaded_config_names_the_credential_variables_it_refers_to()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let path = directory.path().join("ai").join("providers.toml");
+    fs::create_dir_all(directory.path().join("ai"))?;
+    fs::write(
+        &path,
+        r#"
+schema_version = 1
+
+[providers]
+schema_version = 1
+
+[[providers.providers]]
+id = "custom"
+kind = "ollama"
+model = "qwen-test"
+credential_env = "NEMO_TEST_LOAD_REGISTERED_TOKEN"
+"#,
+    )?;
+
+    let config = AiConfigStore::new(&path).load()?;
+
+    assert_eq!(config.credential_variable_names(), vec!["NEMO_TEST_LOAD_REGISTERED_TOKEN"]);
+    Ok(())
+}

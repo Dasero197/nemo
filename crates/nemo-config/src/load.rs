@@ -22,7 +22,7 @@ impl DefaultsFile {
     /// Parse un JSON et valide l'ensemble des valeurs avant de le rendre accessible.
     ///
     /// Un fichier écrit par une version antérieure est d'abord normalisé (réglages
-    /// retirés ignorés, anciens noms renommés, bloc `llm` migré), puis complété
+    /// retirés ignorés, bloc `llm` migré puis retiré, anciens noms renommés), puis complété
     /// par les clés du fichier embarqué qu'il ne contient pas. Un profil audio
     /// personnalisé par des clés retirées est gardé dans
     /// [`DefaultsFile::retired_audio_profile`].
@@ -31,8 +31,8 @@ impl DefaultsFile {
             .map_err(|error| DefaultsError::Invalid(describe_json_error(&error)))?;
         strip_retired_provider_defaults(&mut value);
         let retired_audio_profile = strip_retired_audio_defaults(&mut value);
-        rename_legacy_keys(&mut value)?;
         migrate_legacy_llm_defaults(&mut value)?;
+        rename_legacy_keys(&mut value)?;
         let embedded: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)
             .map_err(|error| DefaultsError::Invalid(format!("defaults embarqués : {error}")))?;
         fill_missing_keys(&mut value, &embedded);

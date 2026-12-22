@@ -25,7 +25,7 @@ pub(super) fn dispatch(
                     )?;
                 }
                 global @ (AiCommand::Usage(_) | AiCommand::Cooldowns { .. }) => {
-                    run_global(global, cli.json)?;
+                    run_global(global, cli.json, None)?;
                 }
             };
             Ok(None)
@@ -35,9 +35,23 @@ pub(super) fn dispatch(
 }
 
 /// Commandes `nemo ai` communes à tous les vaults : usage et cooldowns.
-pub(super) fn run_global(command: AiCommand, json: bool) -> Result<()> {
+///
+/// `vault_path` sert uniquement à résoudre une référence courte donnée à
+/// `--operation` ; l'usage lui-même est lu dans le magasin commun.
+pub(super) fn run_global(
+    command: AiCommand,
+    json: bool,
+    vault_path: Option<&std::path::Path>,
+) -> Result<()> {
     match command {
-        AiCommand::Usage(args) => emit(json, &ai_usage_report(&args)?)?,
+        AiCommand::Usage(mut args) => {
+            args.operation = args
+                .operation
+                .take()
+                .map(|reference| resolve_usage_operation(&reference, vault_path))
+                .transpose()?;
+            emit(json, &ai_usage_report(&args)?)?;
+        }
         AiCommand::Cooldowns { command } => {
             let engine =
                 AiEngine::load(&provider_config_store()?).context("chargement du moteur IA")?;
@@ -88,6 +102,31 @@ pub(super) fn run_global(command: AiCommand, json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Identifiant complet de l'opération désignée par `--operation`, comme
+/// `nemo ai show` : un identifiant complet passe tel quel, une référence
+/// courte est résolue dans le vault (une référence inconnue ou ambiguë est
+/// une erreur, jamais un rapport vide).
+fn resolve_usage_operation(
+    reference: &str,
+    vault_path: Option<&std::path::Path>,
+) -> Result<String> {
+    let reference = reference.trim();
+    if NemoApp::is_full_ai_run_id(reference) {
+        return Ok(reference.to_owned());
+    }
+    let vault_path = vault_path.context(
+        "impossible de résoudre une référence courte sans vault ; passe l'identifiant complet ou --vault PATH",
+    )?;
+    let app = NemoApp::open(vault_path).with_context(|| {
+        format!(
+            "ouverture du vault {} ; exécute `{}`",
+            vault_path.display(),
+            crate::cli::hints::init(&vault_path.display().to_string(), None)
+        )
+    })?;
+    Ok(app.resolve_ai_run_reference(reference)?)
 }
 
 /// Totaux d'usage et, si demandé, agrégats regroupés.

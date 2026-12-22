@@ -151,25 +151,17 @@ pub(super) fn run_onboarding_locked(
         }
     }
     // Un accueil interrompu, repoussé ou refusé par « Ne plus demander » reprend à son étape.
-    let start = match state.resume_step() {
-        Some(step) => step,
-        None => {
-            state = OnboardingState::default();
-            OnboardingStep::Guide
-        }
-    };
-    state.status = OnboardingStatus::InProgress;
-    state.step = Some(start);
+    let start = start_step(&mut state);
     store.save(&state)?;
     emit_presentation(false, &overview(start))?;
 
     let mut session =
         SetupSession::new(nemo_config::user_config_directory()?, vault_path.map(Path::to_path_buf));
-    session.downloads = state.downloads.clone();
+    session.downloads.clone_from(&state.downloads);
     let outcome = run_steps(&mut state, store, start, &mut |step, state| {
         let badge = format!("Étape {}/{}", step.number(), OnboardingStep::ALL.len());
         run_step(step, &badge, &mut session)?;
-        state.downloads = session.downloads.clone();
+        carry_downloads(state, &session);
         Ok(())
     })?;
     if !matches!(outcome, OnboardingOutcome::Completed) {
@@ -193,6 +185,24 @@ pub(super) fn run_onboarding_locked(
     ]));
     emit_presentation(false, &done)?;
     Ok(OnboardingOutcome::Completed)
+}
+
+/// L'étape de départ : un accueil interrompu, repoussé ou refusé reprend à son
+/// étape ; un accueil terminé (ou jamais commencé) repart du guide avec un état
+/// neuf. L'état est marqué « en cours » à cette étape.
+fn start_step(state: &mut OnboardingState) -> OnboardingStep {
+    let start = state.resume_step().unwrap_or_else(|| {
+        *state = OnboardingState::default();
+        OnboardingStep::Guide
+    });
+    state.status = OnboardingStatus::InProgress;
+    state.step = Some(start);
+    start
+}
+
+/// Les téléchargements choisis pendant la session rejoignent l'état enregistré.
+fn carry_downloads(state: &mut OnboardingState, session: &SetupSession) {
+    state.downloads.clone_from(&session.downloads);
 }
 
 /// La réponse à « Le recommencer ? » : Échap vaut « Non » (rien n'est recommencé ni
@@ -289,10 +299,21 @@ fn run_step(step: OnboardingStep, badge: &str, session: &mut SetupSession) -> Re
         }
         None => {
             let downloads = final_downloads(&session.downloads)?;
-            offer_downloads(&downloads, session.vault_path.as_deref())?;
+            downloads_step(offer_downloads(&downloads, session.vault_path.as_deref())?)?;
         }
     }
     Ok(())
+}
+
+/// Une commande de téléchargement qui a échoué laisse l'étape à refaire : sans
+/// erreur, l'accueil se dirait terminé alors qu'il manque des fichiers.
+fn downloads_step(outcome: DownloadsOutcome) -> Result<()> {
+    match outcome {
+        DownloadsOutcome::Failed(command) => Err(anyhow::anyhow!(
+            "`{command}` a échoué ; corrige le problème indiqué, puis `nemo onboarding` reprend ici"
+        )),
+        DownloadsOutcome::Succeeded | DownloadsOutcome::Declined => Ok(()),
+    }
 }
 
 /// Ce que la sortie du guide fait à l'étape : lu ou quitté, elle est faite ; Échap
@@ -534,6 +555,69 @@ mod tests {
             OnboardingStep::Vault.title()
         );
         assert!(text.contains(&expected), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_finished_onboarding_restarts_at_the_guide_with_a_fresh_state() {
+        let mut state = OnboardingState {
+            status: OnboardingStatus::Completed,
+            step: Some(OnboardingStep::Downloads),
+            downloads: vec![vec!["deps".to_owned()]],
+            ..OnboardingState::default()
+        };
+        assert_eq!(start_step(&mut state), OnboardingStep::Guide);
+        assert_eq!(state.status, OnboardingStatus::InProgress);
+        assert_eq!(state.step, Some(OnboardingStep::Guide));
+        assert!(state.downloads.is_empty());
+    }
+
+    #[test]
+    fn a_paused_onboarding_resumes_at_its_step_and_keeps_its_downloads() {
+        let mut state = OnboardingState {
+            status: OnboardingStatus::InProgress,
+            step: Some(OnboardingStep::Downloads),
+            downloads: vec![vec!["deps".to_owned()]],
+            ..OnboardingState::default()
+        };
+        assert_eq!(start_step(&mut state), OnboardingStep::Downloads);
+        assert_eq!(state.downloads.len(), 1);
+        let mut dismissed = OnboardingState {
+            status: OnboardingStatus::Dismissed,
+            step: Some(OnboardingStep::Audio),
+            ..OnboardingState::default()
+        };
+        assert_eq!(start_step(&mut dismissed), OnboardingStep::Audio);
+        assert_eq!(dismissed.status, OnboardingStatus::InProgress);
+    }
+
+    #[test]
+    fn the_session_downloads_are_persisted_into_the_state() {
+        let mut session = SetupSession::new(PathBuf::from("/nonexistent"), None);
+        session.downloads = vec![vec!["deps".to_owned(), "asr-models".to_owned()]];
+        let mut state = OnboardingState::default();
+        carry_downloads(&mut state, &session);
+        assert_eq!(state.downloads, session.downloads);
+    }
+
+    #[test]
+    fn a_failed_download_leaves_the_downloads_step_to_redo() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = OnboardingStore::at(directory.path().join("onboarding.toml"));
+        let mut state = state_at(&store, OnboardingStep::Downloads)?;
+        let outcome = run_steps(&mut state, &store, OnboardingStep::Downloads, &mut |_, _| {
+            downloads_step(DownloadsOutcome::Failed("nemo deps asr-models".to_owned()))
+        })?;
+        let OnboardingOutcome::Failed { step, cause } = outcome else {
+            bail!("l'échec aurait dû sortir en `Failed`");
+        };
+        assert_eq!(step, OnboardingStep::Downloads);
+        assert!(cause.contains("nemo deps asr-models"), "{cause}");
+        let on_disk = saved(&store)?;
+        assert_eq!(on_disk.status, OnboardingStatus::InProgress);
+        assert_eq!(on_disk.step, Some(OnboardingStep::Downloads));
+        assert!(downloads_step(DownloadsOutcome::Succeeded).is_ok());
+        assert!(downloads_step(DownloadsOutcome::Declined).is_ok());
         Ok(())
     }
 }

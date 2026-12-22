@@ -180,7 +180,7 @@ chaîne écarté faute d'identifiant).
 
 ### Transport HTTP
 
-Par défaut, les endpoints distants doivent utiliser HTTPS ; HTTP reste accepté sans option pour les hôtes loopback (`localhost`, `127.0.0.1`, `::1`). Pour un endpoint HTTP supplémentaire explicitement considéré comme fiable (par exemple un reverse proxy sur un réseau local maîtrisé), ajoute `--allow-insecure-http` à `providers add` (alias `--force-http`). Cette dérogation est enregistrée dans le profil (`ai/providers.toml`) sous `allow_insecure_http` et n'affecte aucun autre fournisseur. Elle ne doit être utilisée que sur un réseau de confiance : **HTTP ne chiffre ni les prompts et réponses, ni les en-têtes d'authentification contenant la clé API**. Un reverse proxy ne chiffre pas le tronçon client→proxy lorsqu'il est appelé en HTTP. Préfère HTTPS avec un certificat reconnu dès que possible. `nemo setup` n'a pas cette option : enregistre d'abord le serveur avec `nemo config providers connections add`, puis crée le profil avec `nemo config providers add --connection`, ou laisse `nemo setup --section ai` poser la question pour un serveur du réseau local. Pour revenir au comportement strict, mets à jour le profil avec `--https-only` (son endpoint doit alors être HTTPS ou loopback).
+Par défaut, les endpoints distants doivent utiliser HTTPS ; HTTP reste accepté sans option pour les hôtes loopback (`localhost`, `*.localhost`, `127.0.0.1`, `::1`). Pour un endpoint HTTP supplémentaire explicitement considéré comme fiable (par exemple un reverse proxy sur un réseau local maîtrisé), ajoute `--allow-insecure-http` à `providers add` (alias `--force-http`). Cette dérogation est enregistrée dans le profil (`ai/providers.toml`) sous `allow_insecure_http` et n'affecte aucun autre fournisseur. Elle ne doit être utilisée que sur un réseau de confiance : **HTTP ne chiffre ni les prompts et réponses, ni les en-têtes d'authentification contenant la clé API**. Un reverse proxy ne chiffre pas le tronçon client→proxy lorsqu'il est appelé en HTTP. Préfère HTTPS avec un certificat reconnu dès que possible. `nemo setup` n'a pas cette option : enregistre d'abord le serveur avec `nemo config providers connections add`, puis crée le profil avec `nemo config providers add --connection`, ou laisse `nemo setup --section ai` poser la question pour un serveur du réseau local. Pour revenir au comportement strict, mets à jour le profil avec `--https-only` (son endpoint doit alors être HTTPS ou loopback).
 
 Une mise à jour qui omet `--allow-insecure-http` ou `--api-key-env` garde l'autorisation HTTP et la variable de clé du profil tant que son type et son adresse effective ne changent pas. Accordées à un service, elles ne suivent jamais vers une autre adresse : si la commande change le type ou l'adresse, Nemo les retire, le signale (champ `dropped_target_settings` en JSON) et il faut les redonner pour la nouvelle cible. `--https-only` et `--no-api-key-env` les retirent explicitement, sans changer d'adresse.
 
@@ -282,6 +282,16 @@ l'adresse de son profil à la première modification des fournisseurs.
 Sous Linux, Nemo parle directement au service de secrets par D-Bus, sans bibliothèque système : ni le binaire ni sa compilation ne demandent de paquet D-Bus. L'accès aux clés requiert seulement une session D-Bus et un service de secrets actif et déverrouillé (GNOME Keyring, KWallet). Sans lui (SSH, WSL, conteneur, serveur), garde la clé dans une variable d'environnement (`--api-key-env`).
 
 Vérifie toujours les conditions d'âge, les règles de confidentialité et les limites du fournisseur avant d'utiliser un adaptateur distant.
+
+#### Sortie JSON des commandes de connexion
+
+Avec `--json`, ces commandes ajoutent des champs au résultat. Ils ne servent qu'à l'automatisation : le texte affiché dit la même chose.
+
+- `retargeted_profiles` (`connections add`) : identifiants des profils qui suivent la nouvelle adresse de la connexion.
+- `target_changes` (`connections add`, `connections attach`) : une entrée par profil dont la cible (type, adresse, modèle) change, avec `profile`, `previous`, `target` et `reset`, la liste des valeurs remises à zéro (`capabilities`, `context_window`, `input_limit`, `output_limit`, `model_contract`, `refreshed_values`, `refreshed_quotas`, `pricing`, `structured_output_mode`).
+- `dropped_transport` (`connections attach`) : phrases décrivant ce qu'un profil perd en se rattachant (sa variable de clé, son autorisation HTTP non chiffré), vides quand rien n'est perdu.
+- `credential_cleanup` (`connections add`, `providers add`, `providers remove`, `nemo setup`) : `removed` (clés retirées du trousseau, avec `slot` et `base_url`), `kept` (clés que le trousseau a refusé de retirer, avec `failure` et `reason`) et `left` (clés restées sans propriétaire).
+- `next_step` et `next_step_advice` (`connections add`) : la commande qui reste à lancer, et une phrase qui l'explique, par exemple garder la clé dans une variable d'environnement quand le trousseau est injoignable ; `null` quand rien n'est à faire.
 
 ### Configurer un fournisseur avec `nemo setup`
 

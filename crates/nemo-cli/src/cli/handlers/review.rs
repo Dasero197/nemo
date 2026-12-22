@@ -239,7 +239,7 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                             "approve"
                         } else {
                             anyhow::bail!(
-                                "aucune action positive commune ; utilisez `nemo iter all <option>`"
+                                "aucune action positive commune ; utilise `nemo iter all <option>`"
                             );
                         };
                         let _iteration = app
@@ -329,7 +329,7 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 let pause_index = choices.len();
                 choices.push("Suspendre l'itération".to_owned());
                 let selected_index = prompt_function_key_choice(
-                    &format!("{} · choisissez une action", item.title),
+                    &format!("{} · choisis une action", item.title),
                     &choices,
                 )?;
                 if selected_index == pause_index {
@@ -343,7 +343,7 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 let reuse_previous = keep_previous_index == Some(selected_index);
                 let selected = if reuse_previous {
                     item.selected_option.clone().ok_or_else(|| {
-                        anyhow::anyhow!("aucun choix précédent ; sélectionnez une option")
+                        anyhow::anyhow!("aucun choix précédent ; sélectionne une option")
                     })?
                 } else {
                     item.options
@@ -356,7 +356,7 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 } else {
                     match selected.as_str() {
                         "respond" => {
-                            let response = prompt_line("Votre avis / réponse > ")?;
+                            let response = prompt_line("Ton avis / ta réponse > ")?;
                             if response.trim().is_empty() {
                                 anyhow::bail!("la réponse ne peut pas être vide");
                             }

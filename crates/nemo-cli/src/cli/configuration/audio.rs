@@ -5,6 +5,7 @@
 //! préférences ASR ; `nemo config defaults set` les refuse et renvoie ici. Les
 //! ressources des débruiteurs s'installent avec `nemo deps voice-enhancement`.
 
+use super::asr::views;
 use super::*;
 use nemo_app::voice_enhancement::{
     VoiceEnhancementResourceState, VoiceEnhancementStatus, voice_enhancement_status,
@@ -81,12 +82,12 @@ fn run_voice_enhancement_config(command: VoiceEnhancementConfigCommand, json: bo
             }
             if values.is_empty() {
                 let settings = audio_preferences()?.rnnoise;
-                return emit(
+                return emit_presentation(
                     json,
-                    &serde_json::json!({
+                    &views::rnnoise(&serde_json::json!({
                         "model": settings.model.as_str(),
                         "mix_percent": settings.mix_percent,
-                    }),
+                    })),
                 );
             }
             save_audio_values(&values, None, json)
@@ -101,12 +102,12 @@ fn run_voice_enhancement_config(command: VoiceEnhancementConfigCommand, json: bo
             }
             if values.is_empty() {
                 let settings = audio_preferences()?.deep_filter;
-                return emit(
+                return emit_presentation(
                     json,
-                    &serde_json::json!({
+                    &views::deep_filter(&serde_json::json!({
                         "attenuation_limit_db": settings.attenuation_limit_db,
                         "post_filter": settings.post_filter,
-                    }),
+                    })),
                 );
             }
             save_audio_values(&values, None, json)

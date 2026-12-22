@@ -628,6 +628,23 @@ fn validate_transcript(
     legacy_run_reference: Option<&String>,
     document: Option<&std::path::Path>,
 ) -> Result<()> {
+    let (revision, path, pending) =
+        create_validated_revision(app, cli, reference, legacy_run_reference, document)?;
+    if cli.json {
+        return emit(true, &validation_json(&revision, &path, &pending));
+    }
+    emit_presentation(false, &validation_model(&revision, &path, &pending))
+}
+
+/// Crée la révision approuvée et rend avec elle le document relu et les
+/// segments retirés laissés hors de la révision.
+fn create_validated_revision(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    reference: &str,
+    legacy_run_reference: Option<&String>,
+    document: Option<&std::path::Path>,
+) -> Result<(TranscriptionRevisionOutcome, PathBuf, PendingTranscriptionRemovals)> {
     let (job_reference, run_reference) =
         resolve_transcript_references(app, reference, legacy_run_reference.map(String::as_str))?;
     let draft = app
@@ -637,8 +654,8 @@ fn validate_transcript(
         })?
         .data;
     let default_path = ensure_transcript_edit_document(app, &draft)?;
-    let path = document.unwrap_or(default_path.as_path());
-    let edits = read_transcript_edit_document(path, &draft)?;
+    let path = document.map_or(default_path, std::path::Path::to_path_buf);
+    let edits = read_transcript_edit_document(&path, &draft)?;
     // Des segments retirés automatiquement attendent une décision : la
     // révision les laisserait de côté. En terminal, demander ; sinon, --yes.
     let pending = app.pending_transcription_removals(&draft)?;
@@ -650,10 +667,7 @@ fn validate_transcript(
             leave_pending_removals_out: pending.total > 0,
         })?
         .data;
-    if cli.json {
-        return emit(true, &validation_json(&revision, path, &pending));
-    }
-    emit_presentation(false, &validation_model(&revision, path, &pending))
+    Ok((revision, path, pending))
 }
 
 /// Refuse (ou demande confirmation) quand des segments retirés attendent
@@ -723,7 +737,8 @@ fn validation_model(
 mod tests {
     use super::{
         DispatchOptions, PendingTranscriptionRemovals, TranscriptionRevisionOutcome,
-        confirm_pending_removals, validation_json, validation_model, verify_quarantine_entry_edit,
+        confirm_pending_removals, create_validated_revision, validation_json, validation_model,
+        verify_quarantine_entry_edit,
     };
 
     fn pending(total: usize) -> PendingTranscriptionRemovals {
@@ -814,5 +829,59 @@ mod tests {
         edited["proposal"] = serde_json::json!({"action": "reintegrate"});
         let error = check(2, &edited).err().map(|error| error.to_string()).unwrap_or_default();
         assert!(error.contains("`proposal`"), "{error}");
+    }
+
+    /// Câblage de bout en bout dans le processus : un segment retiré
+    /// automatiquement attend une décision, la validation le refuse sans
+    /// `--yes`, nomme les deux commandes de décision, ne crée aucune révision,
+    /// puis avec `--yes` crée la révision et rapporte le segment laissé hors.
+    #[test]
+    fn validating_with_a_quarantined_removal_is_refused_then_confirmed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let raw = serde_json::json!({"result": {"language": "fr"}, "transcription": [
+            {"offsets": {"from": 0, "to": 3000},
+             "text": " Le professeur cite un proverbe russe pour illustrer la réplication."},
+            {"offsets": {"from": 3000, "to": 5000}, "text": " Доверяй, но проверяй."}
+        ]});
+        let fixture = nemo_app::test_support::transcribe_raw_json(dir.path(), raw)?;
+        let app = &fixture.app;
+        let reference = fixture.material_reference.as_str();
+        let latest_revision = || -> Result<Option<String>, Box<dyn std::error::Error>> {
+            Ok(app
+                .load_transcription_edit_draft(&fixture.job_reference, &fixture.run_reference)?
+                .parent_revision_id)
+        };
+
+        let refusing = DispatchOptions { json: true, no_interactive: true, yes: false };
+        let error = create_validated_revision(app, &refusing, reference, None, None)
+            .err()
+            .ok_or("validation acceptée malgré une décision en attente")?
+            .to_string();
+        assert!(error.contains("transcript edit"), "{error}");
+        assert!(error.contains("transcript reconcile"), "{error}");
+        // Le refus nomme les segments en attente et les commandes exactes à lancer.
+        assert!(error.contains("1 segment(s) retiré(s) automatiquement"), "{error}");
+        assert!(error.contains(&format!("`nemo transcript edit {reference} --quarantine`")));
+        assert!(error.contains(&format!("`nemo transcript reconcile {reference}`")), "{error}");
+        assert!(error.contains("--yes"), "{error}");
+        assert_eq!(latest_revision()?, None, "aucune révision ne devait exister");
+
+        let confirming = DispatchOptions { yes: true, ..refusing };
+        let (revision, path, pending) =
+            create_validated_revision(app, &confirming, reference, None, None)?;
+        assert_eq!(pending.total, 1);
+        assert_eq!(revision.segment_count, 1);
+        assert_eq!(latest_revision()?, Some(revision.revision_id.clone()));
+        let json = validation_json(&revision, &path, &pending);
+        assert_eq!(json["pending_removals"]["total"], 1, "{json}");
+        assert_eq!(json["status"], "validated", "{json}");
+        assert_eq!(json["revision"]["revision_id"], revision.revision_id, "{json}");
+        // Rapport en texte : la révision validée et ce qui reste hors d'elle.
+        let rendered = format!("{:?}", validation_model(&revision, &path, &pending));
+        assert!(rendered.contains("Transcription validée"), "{rendered}");
+        assert!(rendered.contains(&revision.revision_id), "{rendered}");
+        assert!(rendered.contains("Laissés hors de la révision"), "{rendered}");
+        Ok(())
     }
 }

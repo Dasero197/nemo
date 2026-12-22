@@ -350,8 +350,8 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, AiS
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(persistence("lecture d'une opération IA", &error)),
     }
-    let bytes =
-        fs::read(path).map_err(|error| persistence("lecture d'une opération IA", &error))?;
+    let bytes = nemo_fs::read_bounded_required(path, MAX_RUN_ARTIFACT_BYTES)
+        .map_err(|error| persistence("lecture d'une opération IA", &error))?;
     serde_json::from_slice(&bytes).map(Some).map_err(|error| {
         AiStorageError::Persistence(format!("manifeste d'opération IA illisible : {error}"))
     })

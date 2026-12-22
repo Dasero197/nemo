@@ -395,6 +395,18 @@ pub fn remove_rnnoise_models(resources_root: &Path) -> CoreResult<Option<nemo_de
     ResourceStore::new(resources_root).remove(&key).map_err(deps_error)
 }
 
+/// Bail partagé sur les modèles RNNoise pour la durée d'une normalisation :
+/// `install` et `remove` refusent de modifier les modèles pendant que FFmpeg les
+/// lit. `None` quand le magasin ne contient pas de dossier de modèles : rien à
+/// protéger. Échoue tout de suite (`Conflict`) si une installation ou un retrait
+/// est en cours.
+pub fn lease_rnnoise_models(resources_root: &Path) -> CoreResult<Option<nemo_deps::ResourceLease>> {
+    let key = ResourceKey::new(RNNOISE_STORE_KEY).map_err(deps_error)?;
+    ResourceStore::new(resources_root)
+        .lease(&key)
+        .map_err(|error| CoreError::Conflict(error.to_string()))
+}
+
 /// Installe les six modèles RNNoise : téléchargements épinglés et vérifiés,
 /// puis publication atomique dans le magasin. Des modèles déjà installés et
 /// intègres sont seulement revérifiés ; une installation altérée est remplacée.

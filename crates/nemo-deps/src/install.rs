@@ -108,6 +108,12 @@ impl<'a> Installer<'a> {
         self
     }
 
+    /// Vrai si un contrôle fonctionnel est branché sur la publication.
+    #[must_use]
+    pub fn has_publication_check(&self) -> bool {
+        self.publication_check.is_some()
+    }
+
     #[must_use]
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
@@ -677,6 +683,40 @@ mod tests {
             "{report:?}"
         );
         assert!(runner.log.borrow().is_empty(), "aucune commande système");
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_of_a_compiled_tool_names_the_missing_build_prerequisites() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let env = Environment::bare(Target::new(Os::Linux, Arch::X86_64, Abi::Gnu));
+        let runner = ScriptedRunner::new();
+        let store = ResourceStore::new(directory.path());
+        let lock = store.lock(&resource_key(ResourceId::WhisperCli))?;
+        let staging = store.staging(&lock)?;
+        std::fs::write(staging.path().join("marker"), "old")?;
+        let source =
+            ReceiptSource { kind: "test".to_owned(), location: "test".to_owned(), digest: None };
+        store.publish(&lock, staging, "0.0.1", "linux-x86_64-gnu", source, None)?;
+        drop(lock);
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let http = HttpClient::new()?;
+        let report = Installer::new(&inspector, &store, &http).upgrade(
+            &[ResourceId::WhisperCli],
+            &mut Recorder::new(true),
+            &NeverCancelled,
+        );
+        assert_eq!(
+            failure_kind(&report, ResourceId::WhisperCli),
+            Some(ErrorKind::MissingPrerequisite)
+        );
+        let Some(StepOutcome::Failed { message, .. }) = outcome(&report, ResourceId::WhisperCli)
+        else {
+            return Err(format!("échec attendu : {report:?}").into());
+        };
+        assert!(message.contains(ResourceId::Cmake.display_name()), "{message}");
+        assert!(message.contains("nemo deps list"), "{message}");
+        assert!(!message.contains("--all"), "{message}");
         Ok(())
     }
 

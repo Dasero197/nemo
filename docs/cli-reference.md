@@ -257,7 +257,7 @@ Suivi des opérations :
 
 - `nemo ai list [--type <type>] [--limit <n>]` liste les opérations du moteur dans le vault, les plus récentes d'abord (`digest`, `digest_source_questions`, `digest_enrichment`, `question_drafts`, `topic_suggestions`, `source_compaction_cleaning`, `source_compaction_condensation`).
 - `nemo ai show <opération>` (identifiant complet ou référence courte de `nemo ai list`) affiche l'état, le rapport d'exécution et les unités validées (checkpoints) : étape, profil, modèle, version de prompt, appel fournisseur et usage.
-- `nemo ai usage [--days <n>] [--operation <id>] [--type <type>] [--provider <profil>] [--model <modèle>] [--by profile|kind|model|capability|operation|day]` totalise la consommation enregistrée par `nemo-ai` pour tous les vaults (requêtes, jetons estimés et rapportés, durée, attentes de quota, coûts connus) et peut la regrouper. Les coûts n'apparaissent que si une tarification est configurée.
+- `nemo ai usage [--days <n>] [--operation <id>] [--type <type>] [--provider <profil>] [--model <modèle>] [--by profile|kind|model|capability|operation|day]` totalise la consommation enregistrée par `nemo-ai` pour tous les vaults (requêtes, jetons estimés et rapportés, durée, attentes de quota, coûts connus) et peut la regrouper. `--operation` accepte l'identifiant complet ou la référence courte de `nemo ai list` (résolue dans le vault courant ; une référence inconnue est une erreur). Les coûts n'apparaissent que si une tarification est configurée.
 - `nemo digest runs show <run>` donne le diagnostic d'un run Digest précis (étapes, budgets, usage, opération nemo-ai).
 
 ## Comparaison des ressources
@@ -1496,6 +1496,8 @@ Options:
       --api-key-env <API_KEY_ENV>  Nom de variable d'environnement contenant la clé API, jamais la clé elle-même. Omise, celle de la connexion existante reste tant que son adresse ne change pas
       --no-api-key-env             Retire la variable d'environnement de la connexion : seule la clé du trousseau sert
 ```
+
+Avec `--json`, le résultat porte aussi `retargeted_profiles`, `target_changes`, `credential_cleanup`, `next_step` et `next_step_advice` ; `connections attach` porte `target_changes` et `dropped_transport`. Leur forme est décrite dans [llm-providers.md](llm-providers.md).
 
 ## `nemo config providers connections remove`
 
@@ -2886,7 +2888,7 @@ Options:
       --no-fallback                  Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias: --primary-only]
       --recompute                    Recalcule entièrement, même si un run terminé existe aux mêmes entrées
       --abandon                      Abandonne les runs incomplets de la séance, puis recalcule sur les entrées actuelles
-      --resume <RUN>                 Reprend ce run incomplet avec ses entrées, son profil et son modèle d'origine
+      --resume <RUN>                 Reprend ce run incomplet avec ses entrées, son profil et son modèle d'origine ; si les limites du modèle ont changé, aucune étape validée n'est réutilisable et tout est rejoué
       --enrich                       Ajoute des compléments pédagogiques hors sources, marqués et à revoir (default `digest.enrichment`)
       --no-enrich                    Désactive l'enrichissement même si le default `digest.enrichment` l'active
 ```
@@ -2904,7 +2906,7 @@ Avant toute génération, `digest run` calcule sans appel IA l'empreinte métier
 
 **Charge et accord.** Avant tout job, dossier de run ou appel fournisseur, `digest run` mesure la charge du plan (voir `nemo digest plan`) :
 
-- à partir de `workload.warn_calls` appels ou `workload.warn_amplification` × la taille des sources, un avis « Digest volumineux » est écrit sur la sortie d'erreur (masqué par `--quiet`) et le digest se lance, avec ou sans terminal ;
+- à partir de `workload.warn_calls` appels ou `workload.warn_amplification` × la taille des sources (les seuils en × ne comptent qu'à partir de 8 appels), un avis « Digest volumineux » est écrit sur la sortie d'erreur (masqué par `--quiet`) et le digest se lance, avec ou sans terminal ;
 - à partir de `workload.confirm_calls` appels ou `workload.confirm_amplification` ×, un terminal pose la question (réponse par défaut « non » : un refus n'envoie rien et se termine par le code 0) ; sans terminal, avec `--json` ou `--no-interactive`, la commande s'arrête avec le code 2 tant que `--yes` manque, sans rien créer ni envoyer ;
 - une reprise (`--resume`, `digest resume` ou reprise automatique) mesure seulement les étapes qui restent, et ne redemande pas un accord déjà consigné tant que le plan n'a pas grandi ; un run terminé réutilisé n'envoie rien et n'est pas gardé ;
 - l'avis nomme les moyens de réduire (moins de documents avec `digest prepare --exclude`, sources condensées, profil à plus grande fenêtre avec `--provider`, fenêtre déclarée du profil) et rappelle que les petits modèles locaux conviennent mieux à la compaction et à la transcription qu'au digest ;

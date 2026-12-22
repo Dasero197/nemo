@@ -165,16 +165,16 @@ pub(super) fn show(artifact: AuxiliaryArtifact, engine: Option<&str>, json: bool
     check_engine(&artifact, engine)?;
     let cache_root = asr_cache_root()?;
     let state = inspect_auxiliary(&cache_root, &artifact);
-    emit(
+    emit_presentation(
         json,
-        &serde_json::json!({
+        &views::auxiliary_show(&serde_json::json!({
             "artifact": artifact,
             "path": artifact.path(&cache_root),
             "installed": state != AuxiliaryState::Missing,
             "integrity": state.label(),
             "problem": problem(&state),
             "required_by": sets_requiring(&artifact)?,
-        }),
+        })),
     )
 }
 
@@ -187,9 +187,9 @@ pub(super) fn download(
     check_engine(&artifact, engine)?;
     let cache_root = asr_cache_root()?;
     let report = install_with_progress(&artifact, &cache_root, json)?;
-    emit(
+    emit_presentation(
         json,
-        &serde_json::json!({
+        &views::auxiliary_download(&serde_json::json!({
             "status": report.status,
             "id": report.id,
             "engine": artifact.engine,
@@ -198,7 +198,7 @@ pub(super) fn download(
             "path": report.path,
             "size_bytes": report.size_bytes,
             "sha256": report.sha256,
-        }),
+        })),
     )
 }
 
@@ -231,9 +231,9 @@ pub(super) fn verify(artifact: AuxiliaryArtifact, engine: Option<&str>, json: bo
     check_engine(&artifact, engine)?;
     let cache_root = asr_cache_root()?;
     match inspect_auxiliary(&cache_root, &artifact) {
-        AuxiliaryState::Verified { path } => emit(
+        AuxiliaryState::Verified { path } => emit_presentation(
             json,
-            &serde_json::json!({
+            &views::auxiliary_verify(&serde_json::json!({
                 "status": "integrity_valid",
                 "id": artifact.id,
                 "engine": artifact.engine,
@@ -242,7 +242,7 @@ pub(super) fn verify(artifact: AuxiliaryArtifact, engine: Option<&str>, json: bo
                 "revision": artifact.revision,
                 "sha256": artifact.sha256,
                 "size_bytes": artifact.size_bytes,
-            }),
+            })),
         ),
         AuxiliaryState::Missing => bail!(
             "{} n'est pas installé ; installe-le avec `{}`",
@@ -276,12 +276,12 @@ pub(super) fn remove(
     let cache_root = asr_cache_root()?;
     let directory = artifact.directory(&cache_root);
     if inspect_auxiliary(&cache_root, &artifact) == AuxiliaryState::Missing {
-        return emit(
+        return emit_presentation(
             json,
-            &serde_json::json!({
+            &views::removal(&serde_json::json!({
                 "status": "not_installed", "id": artifact.id, "engine": artifact.engine,
                 "path": directory,
-            }),
+            })),
         );
     }
     let required_by = sets_requiring(&artifact)?;
@@ -312,16 +312,16 @@ pub(super) fn remove(
     // Échoue tout de suite si une transcription s'en sert encore.
     let _lock = AsrModelLock::try_lock_exclusive_auxiliary(&cache_root, &artifact)?;
     let removed = nemo_asr::remove_auxiliary(&cache_root, &artifact)?;
-    emit(
+    emit_presentation(
         json,
-        &serde_json::json!({
+        &views::removal(&serde_json::json!({
             "status": if removed {"removed"} else {"not_installed"},
             "id": artifact.id,
             "engine": artifact.engine,
             "path": directory,
             "required_by": required_by,
             "warning": warning,
-        }),
+        })),
     )
 }
 

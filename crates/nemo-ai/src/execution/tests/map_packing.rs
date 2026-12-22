@@ -600,3 +600,22 @@ fn a_32k_window_keeps_the_map_plan_proportional_to_the_source() -> Result<(), Ai
     assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), items.len());
     Ok(())
 }
+
+#[test]
+fn the_window_suggestion_bounds_the_packings_of_a_large_source() {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let mut profile = profile();
+    profile.max_context_tokens = Some(2_048);
+    profile.max_input_tokens = Some(2_048);
+    profile.max_supported_output_tokens = Some(512);
+    let strategy = PackingStrategy { split_behavior: None, fixed_instructions: 9_000 };
+    let source = small_items(400);
+    let (unbounded, used) =
+        engine.smallest_workable_window_counted(&profile, &strategy, &source, 64);
+    assert!(unbounded.is_some() && used > 3, "{unbounded:?} {used}");
+    let (bounded, used) = engine.smallest_workable_window_counted(&profile, &strategy, &source, 3);
+    assert!(used <= 4, "{used} regroupements d'essai pour un plafond de 3");
+    if let (Some(bounded), Some(minimum)) = (bounded, unbounded) {
+        assert!(bounded >= minimum, "{bounded} < {minimum}");
+    }
+}

@@ -99,9 +99,12 @@ pub(super) fn read_optional_json(
             maximum_bytes
         )));
     }
-    let bytes = fs::read(&canonical_artifact).map_err(|error| {
-        AiStorageError::Persistence(format!("lecture JSON d'un artefact d'opération IA: {error}"))
-    })?;
+    let bytes =
+        nemo_fs::read_bounded_required(&canonical_artifact, maximum_bytes).map_err(|error| {
+            AiStorageError::Persistence(format!(
+                "lecture JSON d'un artefact d'opération IA: {error}"
+            ))
+        })?;
     let value = serde_json::from_slice(&bytes).map_err(|error| {
         AiStorageError::Persistence(format!(
             "désérialisation JSON d'un artefact d'opération IA: {error}"
@@ -228,7 +231,8 @@ impl AiOperationStore {
                         "artefact IA immuable existant trop volumineux".to_owned(),
                     ));
                 }
-                let existing = fs::read(path).map_err(|error| {
+                let existing = nemo_fs::read_bounded_required(path, MAX_OPERATION_ARTIFACT_BYTES)
+                    .map_err(|error| {
                     AiStorageError::Persistence(format!(
                         "lecture de l'artefact IA immuable {} : {error}",
                         path.display()

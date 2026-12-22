@@ -48,6 +48,7 @@ mod local;
 mod models;
 mod remote;
 mod transcribe_sets;
+pub(super) mod views;
 
 pub(crate) use auxiliary::{AsrArtifact, asr_auxiliaries_overview, parse_asr_artifact};
 pub(crate) use engine::apply_asr_engine;

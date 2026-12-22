@@ -316,7 +316,7 @@ pub(super) fn dispatch(
                         }
                         if args.theme.is_some() {
                             bail!(
-                                "--theme sélectionne un thème installé pour la compilation PDF ; utilisez --theme-file pour un rendu Typst seul"
+                                "--theme sélectionne un thème installé pour la compilation PDF ; utilise --theme-file pour un rendu Typst seul"
                             );
                         }
                         let output_path = args

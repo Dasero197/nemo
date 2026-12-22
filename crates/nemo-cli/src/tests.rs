@@ -4020,6 +4020,39 @@ fn a_customised_retired_audio_profile_is_kept_once_in_audio_profile()
 }
 
 #[test]
+fn an_unknown_retired_audio_profile_warns_every_time_until_it_is_corrected()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = config_tempdir()?;
+    let config_directory = directory.path();
+    let defaults_path = config_directory.join("defaults.toml");
+    let unknown = nemo_config::RetiredAudioProfile {
+        transcription: None,
+        normalize: Some("nope".to_owned()),
+    };
+    for _ in 0..2 {
+        let notes = super::migrate_retired_audio_profile_from(config_directory, &unknown)?;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("inconnu") && notes[0].contains("set-profile"), "{notes:?}");
+        assert!(!config_directory.join("audio-profile-migrated").exists());
+        assert!(!defaults_path.exists());
+    }
+    // La valeur corrigée est encore reprise, une fois.
+    let corrected = nemo_config::RetiredAudioProfile {
+        transcription: None,
+        normalize: Some("broadcast".to_owned()),
+    };
+    let notes = super::migrate_retired_audio_profile_from(config_directory, &corrected)?;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("lecture-room"), "{notes:?}");
+    assert_eq!(
+        super::load_defaults(&defaults_path)?.values.get("audio.profile").map(String::as_str),
+        Some("lecture-room")
+    );
+    assert!(config_directory.join("audio-profile-migrated").exists());
+    Ok(())
+}
+
+#[test]
 fn a_profile_chosen_before_the_retired_audio_profile_migration_is_never_replaced()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = config_tempdir()?;

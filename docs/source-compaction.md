@@ -55,13 +55,12 @@ avec d'autres options (par exemple avec l'OCR) est un autre texte.
 
 `nemo compact run` ne demande aucune confirmation et n'a ni plan ni estimation :
 `nemo digest plan` et `nemo digest estimate` ne s'appliquent pas à la
-compaction. Le nettoyage et la condensation font environ un appel par 300
-jetons de source, quelle que soit la fenêtre du modèle : la sortie recopie
-l'entrée, donc le budget de sortie d'une unité borne sa taille (environ 870
-jetons de texte pour une sortie de 16 384 jetons). Pour 120 Ko de source, une
-séance fait de l'ordre de 130 appels avec une fenêtre de 65 536 jetons, 250 avec
-32 768, et jusqu'à 480 avec une petite fenêtre ; 480 Ko en font environ quatre
-fois plus. La compaction n'est donc rentable que si le Digest qui suit en
+compaction. Le nettoyage et la condensation recopient l'entrée : le budget de
+sortie d'une unité, qui dépend de la fenêtre du modèle, borne donc sa taille, et
+le nombre d'appels en découle. Pour 120 Ko de source (environ 34 000 jetons),
+une séance fait de l'ordre de 130 appels avec une fenêtre de 65 536 jetons
+(environ 300 jetons de source par appel), 250 avec 32 768, et jusqu'à 480 avec
+une petite fenêtre ; 480 Ko en font environ quatre fois plus. La compaction n'est donc rentable que si le Digest qui suit en
 économise davantage : préfère un modèle à grande fenêtre ou peu cher, et vérifie
 d'abord la taille de la séance avec `nemo compact show`. Une exécution
 interrompue reprend sans refaire les appels déjà payés.

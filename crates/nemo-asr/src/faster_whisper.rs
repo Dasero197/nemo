@@ -531,6 +531,7 @@ fn run_worker_process(
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Ctrl+C n'atteint pas le worker directement : Nemo décide de l'arrêter.
     nemo_shutdown::process::isolate(&mut command);
+    nemo_shutdown::process::scrub_secrets(&mut command);
     // Même garde que les autres lancements de nemo-asr : `ETXTBSY` est transitoire
     // quand l'exécutable vient d'être écrit ; toute autre erreur reste immédiate.
     let mut retries_remaining = 10;
@@ -657,9 +658,9 @@ fn run_worker_process(
                     terminate_worker_tree(&mut child);
                     let _ = child.wait();
                     drop(receiver);
-                    let _ = request_thread.join();
-                    let _ = stdout_thread.join();
-                    let _ = stderr_thread.join();
+                    join_abandoning(request_thread);
+                    join_abandoning(stdout_thread);
+                    join_abandoning(stderr_thread);
                     return Err(external_error(
                         "wait",
                         format!("surveillance du worker : {error}"),
@@ -690,9 +691,9 @@ fn run_worker_process(
             guard.terminate();
             let _ = child.wait();
             drop(receiver);
-            let _ = request_thread.join();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
+            join_abandoning(request_thread);
+            join_abandoning(stdout_thread);
+            join_abandoning(stderr_thread);
             return Err(external_error(
                 "interrupted",
                 "arrêt demandé : worker faster-whisper interrompu",
@@ -707,14 +708,14 @@ fn run_worker_process(
             terminate_worker_tree(&mut child);
             let _ = child.wait();
             drop(receiver);
-            let _ = request_thread.join();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
+            join_abandoning(request_thread);
+            join_abandoning(stdout_thread);
+            join_abandoning(stderr_thread);
             return Err(external_error(
                 "timeout",
                 format!(
-                    "le worker faster-whisper a dépassé le délai de {:.1} secondes",
-                    timeout.as_secs_f64()
+                    "le worker faster-whisper a dépassé le délai de {} secondes",
+                    format!("{:.1}", timeout.as_secs_f64()).replace('.', ",")
                 ),
             ));
         }
@@ -764,6 +765,12 @@ fn run_worker_process(
         ));
     }
     Ok(WorkerRun { completed_payload, observed_segment_count: protocol.segment_count() })
+}
+
+/// Joint un fil après l'arrêt du worker, sans jamais attendre un descendant qui
+/// garderait les tubes ouverts : le fil est abandonné après quelques secondes.
+fn join_abandoning<T>(handle: JoinHandle<T>) {
+    let _ = nemo_shutdown::process::join_within(handle, Duration::from_secs(2));
 }
 
 fn spawn_request_writer<W: Write + Send + 'static>(
@@ -874,7 +881,7 @@ fn emit_worker_progress(callback: &mut ProgressCallback<'_>, event: &WorkerProto
         "model_loaded" => {
             event.payload.get("model_load_seconds").and_then(Value::as_f64).map_or_else(
                 || "Modèle faster-whisper chargé".to_owned(),
-                |seconds| format!("Modèle chargé en {seconds:.1} s"),
+                |seconds| format!("Modèle chargé en {seconds:.1} s").replace('.', ","),
             )
         }
         "transcription_started" => "Transcription faster-whisper en cours".to_owned(),
@@ -1129,6 +1136,10 @@ mod tests {
         assert_eq!(run.observed_segment_count, 1);
         assert!(run.completed_payload.is_some());
         assert!(received.iter().any(|event| event.percent == Some(50)));
+        assert!(
+            received.iter().any(|event| event.message == "Modèle chargé en 0,1 s"),
+            "{received:?}"
+        );
         Ok(())
     }
 

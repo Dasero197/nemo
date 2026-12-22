@@ -12,7 +12,7 @@ pub(super) use ai::validation_message;
 mod downloads;
 mod features;
 
-pub(crate) use downloads::{final_downloads, offer_downloads, show_downloads};
+pub(crate) use downloads::{DownloadsOutcome, final_downloads, offer_downloads, show_downloads};
 
 use nemo_core::presentation::{PresentationPanel, PresentationSection};
 
@@ -329,8 +329,7 @@ pub(crate) fn vault_section(
         timezone.as_deref().unwrap_or(nemo_app::default_timezone()),
         allow_non_empty_directory,
     )?;
-    let absolute = vault_path
-        .canonicalize()
+    let absolute = readable_canonical_path(&vault_path)
         .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
     let defaults_path = session.defaults_path();
     let mut defaults = load_defaults(&defaults_path)?;

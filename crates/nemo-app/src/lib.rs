@@ -42,6 +42,10 @@ pub use operations::{
     OperationActionCallback, OperationContext, OperationJournalRunError, run_with_events,
     run_with_interaction_events, run_with_operation_events, run_with_operation_journal,
 };
+/// Montages hors processus pour les tests des couches supérieures (activés par
+/// la fonctionnalité `test-support`, jamais dans le binaire livré).
+#[cfg(feature = "test-support")]
+pub use service::test_support;
 pub use service::{
     AccumulatedQuestionEntry, AccumulatedQuestionsOutcome, AccumulatedTopicEntry,
     AccumulatedTopicsOutcome, ActiveAudioCapture, AiRunCheckpointSummary, AiRunInspection,
@@ -56,14 +60,14 @@ pub use service::{
     DigestPreparedPacket, DigestResumableRunSummary, DigestReviewDecision, DigestReviewDraft,
     DigestReviewItem, DigestReviewOutcome, DigestRunAssessment, DigestRunDiffOutcome,
     DigestRunDisposition, DigestRunMode, DigestRunOutcome, DigestRunPlanDecision,
-    DigestRunPreflight, DigestRunSummary, DigestSourceCoverageDiff, DigestSourceCoverageSnapshot,
-    DoctorCheck, DoctorReport, DocumentsExportFormat, ExchangeScope, ExistingTranscription,
-    ExportCompression, ExportDocumentsInput, ExportDocumentsReport, ExportPackageInput,
-    ExportPackageReport, ImportConflict, ImportOutcome, ImportPackageOptions, ImportPlanReport,
-    ImportTargetInput, IngestOutcome, NemoApp, PackageInspection, PackageOutlineNode,
-    PdfExtractionOutcome, PendingTranscriptionRemovals, PreviousImport, ProcessingJobDetails,
-    QuestionDetails, QuestionDraftGenerationOutcome, QuestionListEntry, QuizStatistics,
-    SearchContext, SearchKind, SearchResultItem, SearchResults, SearchSelection,
+    DigestRunPreflight, DigestRunReplacement, DigestRunSummary, DigestSourceCoverageDiff,
+    DigestSourceCoverageSnapshot, DoctorCheck, DoctorReport, DocumentsExportFormat, ExchangeScope,
+    ExistingTranscription, ExportCompression, ExportDocumentsInput, ExportDocumentsReport,
+    ExportPackageInput, ExportPackageReport, ImportConflict, ImportOutcome, ImportPackageOptions,
+    ImportPlanReport, ImportTargetInput, IngestOutcome, NemoApp, PackageInspection,
+    PackageOutlineNode, PdfExtractionOutcome, PendingTranscriptionRemovals, PreviousImport,
+    ProcessingJobDetails, QuestionDetails, QuestionDraftGenerationOutcome, QuestionListEntry,
+    QuizStatistics, SearchContext, SearchKind, SearchResultItem, SearchResults, SearchSelection,
     SourceCompactionEntry, SourceCompactionOutcome, SourceCompactionStatus, TodaySummary,
     TopicSuggestionRunOutcome, TranscriptionAutomaticRepair, TranscriptionEditDraft,
     TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,

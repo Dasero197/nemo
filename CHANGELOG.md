@@ -208,7 +208,10 @@
   list|show|download|verify|remove`), apparaît dans `nemo deps list`, et part
   avec le dernier modèle whisper.cpp retiré. Altéré, il est réparé par
   `nemo deps asr-models download silero-vad`, que donnent ses messages
-  d'erreur et `nemo deps verify`. `nemo doctor` contrôle le Transcribe Set par
+  d'erreur et `nemo deps verify`. Si le VAD échoue alors que le modèle est
+  installé, la commande sort en erreur et, avec `--json`, imprime d'abord le
+  modèle vérifié (`status` `installed_companion_failed`, `vad_model.status`
+  `failed`). `nemo doctor` contrôle le Transcribe Set par
   défaut (`asr_transcribe_set`) et ce qu'il exige (`asr_auxiliary_silero_vad`) :
   un set illisible, ou un VAD altéré ou absent alors que le modèle est installé,
   est une erreur. `engine set`, `transcribe-set set-default` et
@@ -276,6 +279,9 @@
   normalisation, `deep-filter` est verrouillé en lecture dans le magasin :
   `install` et `remove` refusent alors de le modifier, et la normalisation
   échoue si l'outil exécuté n'est pas celui vérifié avant le job.
+  Les modèles RNNoise sont verrouillés de la même façon pendant une
+  normalisation RNNoise : `install` et `remove` refusent de les modifier, et la
+  normalisation échoue tout de suite si l'un des deux est en cours.
   Les fichiers de travail de la normalisation (WAV partiel, dossier de
   DeepFilterNet3) vivent sous `.nemo/work/audio/`, dans un dossier verrouillé
   par exécution : une exécution tuée en laisse un, que la normalisation
@@ -310,7 +316,8 @@
   `nemo digest resume` mesurent la charge du digest avant tout appel : appels IA
   (Map, Reduce par le modèle, questions des sources ; l'enrichissement n'est pas
   compté), jetons envoyés et rapport à la taille des sources. Ils avertissent à
-  40 appels ou 8 × les sources et demandent ton accord à 500 appels ou 20 × :
+  40 appels ou 8 × les sources et demandent ton accord à 500 appels ou 20 ×
+  (les seuils en × ne comptent qu'à partir de 8 appels) :
   dans un terminal, une question dont la réponse par défaut est « non » ; sans
   terminal, avec `--json` ou `--no-interactive`, `--yes` est exigé (code 2
   sinon, rien n'est créé ni envoyé). L'avis nomme les moyens de réduire (moins de
@@ -320,8 +327,9 @@
   (`nemo config defaults`, `0` désactive) et viennent d'une mesure sur des cours
   de 30 000 à 276 000 jetons (tableau dans `docs/digest-adaptive-budget.md`).
   Une reprise déjà acceptée ne redemande rien tant que le plan ne grandit pas ;
-  `nemo digest runs show` montre la charge consignée. `nemo topics suggest` et
-  `nemo questions generate` suivent la même règle. `nemo digest plan --json`
+  `nemo digest runs show` montre la charge consignée, y compris pour un run
+  échoué ou interrompu. `nemo topics suggest` et `nemo questions generate`
+  suivent la même règle. `nemo digest plan --json`
   expose `workload`, `assessment` et `source_questions_plan`.
 
 ### Modifié
@@ -367,7 +375,10 @@
   artefacts partagés comme le modèle VAD, avec leur état) et
   `voice_enhancement` à côté de `target` et `resources`, inchangés.
 - `nemo deps asr-models list` affiche un tableau (modèle, statut, format) au
-  lieu de la liste brute des champs ; `data` ne change pas, `title` et
+  lieu de la liste brute des champs ; `show`, `download`, `verify` et `remove`
+  affichent des groupes en français (moteur, format, installé oui ou non,
+  intégrité, chemin) ; `nemo config audio voice-enhancement rnnoise` et
+  `deep-filter` sans option font de même. `data` ne change pas, `title` et
   `sections` suivent désormais l'affichage.
 - Le JSON de la CLI est une enveloppe : `data` est le contrat pour les scripts,
   ses changements sont annoncés ici ; `title`, `badge` et `sections` sont de
@@ -455,6 +466,13 @@
 
 ### Compatibilité et migration
 
+- Les packages (avec ou sans phrase secrète, codes de contrôle compris), la base
+  SQLite, `defaults.toml`, le registre des fournisseurs et `nemo-vault.toml`
+  écrits par la 0.5.2 sont relus sans perte : des fichiers produits par le vrai
+  binaire 0.5.2 sont dans les tests, et un package exporté par cette version
+  s'importe avec la 0.5.2. Les trousseaux (Secret Service, Keychain, Windows)
+  ne se testent pas hors de ces systèmes : leur compatibilité reste à confirmer
+  par les retours des utilisateurs.
 - Transcribe Sets : `schema_version` reste à 1, mais les nouvelles options
   (`vad_parameters`, `best_of`, `repetition_penalty`, `no_repeat_ngram_size`,
   `hallucination_silence_threshold`, `entropy_threshold`, `log_prob_threshold`,
@@ -522,11 +540,12 @@
   20 × la taille des sources exige désormais `--yes` (code de sortie 2 sinon).
   D'après la mesure, les fenêtres de 128 000 jetons et plus n'y arrivent pas
   sur des cours jusqu'à 276 000 jetons, celles de 64 000 jetons à partir d'environ
-  200 000 jetons, celles de 32 000 jetons et moins dès 30 000 jetons : pas
+  170 000 jetons, celles de 32 000 jetons et moins dès 30 000 jetons : pas
   seulement des sources de plusieurs millions de jetons. Pour garder l'ancien
   comportement : `nemo config defaults set workload.confirm_calls 0` et
-  `workload.confirm_amplification 0`. Dès 40 appels ou 8 ×, un avertissement
-  s'ajoute sur la sortie d'erreur ; la sortie standard ne change pas.
+  `workload.confirm_amplification 0`. Dès 40 appels ou 8 × (à partir de
+  8 appels), un avertissement s'ajoute sur la sortie d'erreur ;
+  la sortie standard ne change pas.
 
 ### Corrigé
 
@@ -545,8 +564,8 @@
   ne déclare plus les réglages fournisseur retirés (`multimodal_accounting`,
   `map_overlap_*`, `output_escalation_multiplier` du budget, l'ancien nom
   `reduce_output_group_balance_divisor`) et exige chaque clé livrée. Les limites
-  journalières du bloc historique `llm.runtime` sont livrées (`null`) comme
-  celles de `ai.runtime`. Un test valide le fichier livré contre le schéma.
+  journalières de `ai.runtime` sont livrées (`null`). Un test valide le fichier
+  livré contre le schéma.
 - Un `defaults.json` installé par une version antérieure est complété, à toute
   profondeur, par les clés du fichier embarqué qu'il ne contient pas ; seules
   les valeurs `user_defaults` l'étaient. Les copies Rust de certaines valeurs
@@ -678,7 +697,9 @@
   pouvait les retirer une fois Nemo supprimé. Ils les retirent maintenant dès
   qu'un registre existe, et s'arrêtent sans rien supprimer si le retrait
   échoue. Le binaire appelé ne lit plus l'entrée standard, qui est le script
-  sous `curl … | bash`, et n'interroge plus GitHub (`NEMO_NO_UPDATE_CHECK=1`).
+  sous `curl … | bash`, et n'interroge plus GitHub, n'affiche plus la bannière de
+  mise à jour, n'écrit plus le cache de vérification et ne propose plus l'accueil
+  (`NEMO_NO_UPDATE_CHECK=1`, `NEMO_NO_ONBOARDING=1`).
 - Les désinstalleurs laissaient le dossier `ai` des données de Nemo (suivi
   d'usage, état des exécutions) sur toutes les plateformes et, sous macOS où
   configuration et données partagent un dossier, le registre `ai/`, le verrou
@@ -807,18 +828,21 @@
   récupéré ni le cours archivé ; seuls les digests sont remis en file, les
   autres types refusent et nomment la commande qui fait le travail
   (`nemo transcribe <ressource> --recompute` ou `nemo transcript recover <job>`,
-  `nemo extract <ressource>`, `nemo ingest recover`). `nemo transcript recover` dit qu'il n'y a
-  rien à récupérer quand le JSON brut manque (au lieu d'une erreur
-  d'entrée-sortie), accepte un job annulé, et pour un job resté « en cours »
-  après un arrêt brutal nomme `nemo jobs cancel`. Le message d'archivage d'un
-  cours ne promet plus que les transcriptions interrompues se relancent par
-  `jobs retry`. L'erreur « document de travail obsolète » de `nemo transcript`
-  nomme le fichier à supprimer avant de relancer `nemo transcript path`. Sur
-  un job de normalisation audio tué (il n'a aucun run de transcription),
+  `nemo extract <ressource>`, `nemo ingest recover`). `nemo transcript recover`
+  dit qu'il n'y a rien à récupérer quand le JSON brut manque (au lieu d'une
+  erreur d'entrée-sortie), accepte un job annulé, et pour un job resté « en
+  cours » après un arrêt brutal nomme `nemo jobs cancel`. Le message d'archivage
+  d'un cours ne promet plus que les transcriptions interrompues se relancent par
+  `jobs retry`. Un job de transcription, de normalisation ou d'extraction resté
+  « en cours » après un `kill -9` ou une coupure de courant n'est pas réconcilié
+  automatiquement (seules les captures audio le sont) : `nemo jobs cancel <job>`
+  est la sortie. L'erreur « document de travail obsolète » de `nemo transcript`
+  nomme le fichier à supprimer avant de relancer `nemo transcript path`. Sur un
+  job de normalisation audio tué (il n'a aucun run de transcription),
   `nemo transcript recover` répondait seulement qu'un run ASR était
-  introuvable ; il dit maintenant que ce job est une normalisation, qu'il n'y
-  a rien à récupérer, et nomme `nemo transcribe <ressource>`, comme les
-  messages de `nemo jobs retry`.
+  introuvable ; il dit maintenant que ce job est une normalisation, qu'il n'y a
+  rien à récupérer, et nomme `nemo transcribe <ressource>`, comme les messages
+  de `nemo jobs retry`.
 - `nemo ingest discard` supprime maintenant une capture dont le manifeste est
   illisible (elle restait bloquée et signalée à chaque `nemo ingest recover`),
   et refuse de supprimer l'enregistrement d'un processus Nemo encore actif.
@@ -905,7 +929,13 @@
   d'`nemo export` était annoncé comme « package introuvable : fichier
   absent », comme si la destination était en cause. Le message nomme le
   fichier source, dit de le restaurer depuis une sauvegarde ou de le retirer,
-  puis de relancer l'export.
+  puis de relancer l'export. `nemo export --format zip|folder` fait de même
+  pour un original modifié ou absent, au lieu d'un conflit qui parlait du
+  « paquet digest » : le message nomme le document et l'étape de restauration.
+- `nemo init` et `nemo setup --vault` enregistraient (et affichaient dans la
+  commande d'adoption d'un vault déjà initialisé) le chemin `\\?\C:\…` que
+  rend la résolution du chemin sous Windows ; ils utilisent maintenant le
+  chemin lisible `C:\…`.
 - Le bilan de `nemo transcript recover` écrivait la couverture temporelle avec
   un point décimal (`12.5 %`) ; il utilise la virgule du français (`12,5 %`).
 - L'erreur affichée quand Typst ne peut pas être lancé disait seulement
@@ -952,7 +982,10 @@
 - Un arrêt confirmé pendant `nemo questions generate` laissait l'opération IA
   « running » (visible dans `nemo ai list`), sans manifeste, quand le
   fournisseur ne répondait pas. L'opération passe à « interrompu » et le
-  manifeste de la génération est écrit avec l'état `interrupted`.
+  manifeste de la génération est écrit avec l'état `interrupted`. Après cet
+  arrêt, `nemo questions generate` et `nemo topics suggest` nomment la commande
+  à relancer, attendent que ce conseil soit écrit avant de quitter et rendent le
+  code 130, comme le digest et la compaction.
 - Une réponse HTTP 529 (« overloaded_error » d'Anthropic) n'était ni
   réessayée ni éligible au profil de repli, et s'affichait « HTTP 529 — erreur
   HTTP 529 ». Elle est traitée comme un HTTP 503 : nouvelles tentatives, repli,
@@ -1027,6 +1060,54 @@
   non rejouées ». Quand aucune étape validée n'est réutilisable, le titre et la
   fiche disent que les étapes ont été rejouées et pourquoi (disposition
   `resumed_replayed` en JSON).
+- `nemo digest runs show` affichait les étapes validées dans le tableau
+  générique clé-valeur : des clés coupées au milieu et plus de 600 lignes pour
+  un run avec Reduce. Elles forment maintenant un tableau compact (étape,
+  profil, modèle, jetons), une ligne par étape ; `--json` garde tout.
+- `nemo config asr show`, `config asr local show`, `config asr remote show` et
+  `config asr engine show` affichaient le document JSON dans un tableau
+  « Champ / Valeur » aux clés anglaises coupées (`default model`,
+  `engines[0].qualification`). Ils affichent maintenant des groupes en français
+  (moteur, modèle, format, installé oui ou non, chemin, problème et commande
+  qui le corrige) ; `--json` garde tous ses champs.
+- Un outil lancé par FFmpeg ou Whisper qui laissait un processus derrière lui
+  gardait ses flux ouverts, et Ctrl+C restait suspendu tant que ce processus
+  vivait. L'attente des flux est bornée comme pour les outils PDF : deux
+  secondes de grâce, puis le groupe du processus est terminé, puis les flux
+  sont abandonnés avec une erreur qui nomme l'outil. Un arrêt demandé ne
+  l'attend jamais.
+- Les tailles de fichier (`1,5 Mio`) et la couverture d'une transcription
+  récupérée (`87,5 %`) s'écrivent avec la virgule du français, et les derniers
+  messages au vouvoiement (revue itérative, thèmes PDF, noms invalides) passent
+  au tutoiement.
+- Un terminal annoncé `TERM=dumb` ne reçoit plus de notification par séquence
+  d'écran, même quand une variable d'un terminal graphique traîne dans
+  l'environnement.
+- Le fichier de valeurs par défaut livré portait deux copies des réglages du
+  moteur IA, `ai` et l'ancien bloc `llm`, que personne ne lisait : modifier
+  `llm` n'avait aucun effet. Le bloc `llm` est retiré du fichier livré et du
+  schéma ; un fichier installé qui le contient encore est lu (`ai` fait foi,
+  `llm` seul est migré vers `ai`). Le schéma contrôle aussi la forme de
+  `app.timezone` et de l'empreinte `ai.tokenizer.sha256`.
+- Une clé de ressource pouvait porter un nom réservé par Windows (`con`,
+  `aux`, `com1`) ou finir par un point ; elle est maintenant refusée.
+- `nemo deps tools upgrade` conseillait `nemo deps tools install --all` quand
+  la compilation de whisper-cli manquait de CMake ou d'un compilateur : le
+  message nomme les prérequis et renvoie vers `nemo deps list`.
+- Les outils lancés par Nemo (FFmpeg, Whisper, outils PDF, gestionnaires de
+  paquets) héritaient de tout l'environnement, clés d'API des fournisseurs
+  comprises. Les variables dont le nom finit par `_API_KEY`, `_APIKEY`,
+  `_SECRET_KEY` ou `_SECRET_ACCESS_KEY`, et la variable d'identifiant d'un
+  profil lue par Nemo, ne leur sont plus transmises ; le reste de
+  l'environnement (`PATH`, `HOME`, CUDA, proxys) est inchangé.
+- Le message de progression du chargement du modèle faster-whisper et
+  l'avertissement sur une position audio hors durée écrivaient les secondes
+  avec un point décimal ; ils utilisent la virgule, comme le reste de
+  l'interface.
+- Quand la réinstallation d'un outil dans la même version échouait au dernier
+  moment, à l'écriture de son `current.json`, le contenu neuf, jamais vérifié,
+  restait actif. L'ancienne copie reprend maintenant sa place et la commande
+  signale l'échec.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

@@ -956,6 +956,11 @@ pub(crate) fn digest_resume(run: &str) -> NemoCommand {
     NemoCommand::new(&["digest", "resume"]).value("run", run)
 }
 
+/// `nemo digest runs show`.
+pub(crate) fn digest_runs_show(run: &str) -> NemoCommand {
+    NemoCommand::new(&["digest", "runs", "show"]).value("run", run)
+}
+
 /// `nemo digest prepare`.
 pub(crate) fn digest_prepare(session: &str) -> NemoCommand {
     NemoCommand::new(&["digest", "prepare"]).value("séance", session)
@@ -1251,6 +1256,7 @@ mod tests {
             questions_generate("r1"),
             topics_suggest("a1b2c3"),
             digest_resume("r1"),
+            digest_runs_show("r1"),
             provider_test_profile("gemini-main"),
             provider_set_timeout("gemini-main"),
             review("r1", ReviewStep::Approve),

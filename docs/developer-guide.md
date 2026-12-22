@@ -267,7 +267,11 @@ un contrôle ciblé ou un lot complet :
 > Si l'une de ces commandes échoue, corrige le problème localement avant de pousser.
 > `prepare-release.sh` exécute également les tests des installateurs/désinstallateurs,
 > le build `--release --locked` et un essai de packaging local. Les runners macOS
-> et Windows restent à valider sur GitHub Actions.
+> et Windows restent à valider sur GitHub Actions : le job `platform` y lance Clippy
+> (`-D warnings`) puis les tests sur chaque système. Le comportement à l'exécution du
+> code propre à Windows et à macOS (verrous et renommages de `nemo-fs`, signaux de
+> `nemo-shutdown`, trousseaux, notifications, `uninstall.ps1`) ne se vérifie pas depuis
+> Linux : il reste une vérification manuelle, confirmée par les retours des utilisateurs.
 > Pour installer l'outil de contrôle des licences : `cargo install cargo-deny --locked --version 0.22.0`.
 
 ---

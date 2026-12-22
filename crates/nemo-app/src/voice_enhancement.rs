@@ -324,8 +324,7 @@ fn install_deep_filter(
             let inspector = context.inspector();
             let http = HttpClient::new().map_err(deps_error)?;
             let check = |id: ResourceId, program: &Path| smoke.check(id, program);
-            let installer =
-                Installer::new(&inspector, context.store(), &http).with_publication_check(&check);
+            let installer = deep_filter_installer(&inspector, context.store(), &http, &check);
             let _activity = nemo_shutdown::activity("installation de deep-filter");
             let shutdown = nemo_shutdown::token();
             let cancel = || shutdown.is_requested();
@@ -366,6 +365,18 @@ fn install_deep_filter(
     }
 }
 
+/// Installateur de `deep-filter` : toute publication passe par le test
+/// fonctionnel, qui annule l'installation et rend la version précédente si le
+/// programme ne tourne pas.
+fn deep_filter_installer<'a>(
+    inspector: &'a nemo_deps::Inspector<'a>,
+    store: &'a nemo_deps::ResourceStore,
+    http: &'a HttpClient,
+    check: nemo_deps::install::PublicationCheck<'a>,
+) -> Installer<'a> {
+    Installer::new(inspector, store, http).with_publication_check(check)
+}
+
 /// Installation d'un `deep-filter` absent ou inutilisable par le plan du
 /// catalogue, qui garde le repli sur la procédure manuelle.
 fn install_with_plan(
@@ -389,8 +400,7 @@ fn install_with_plan(
     }
     let http = HttpClient::new().map_err(deps_error)?;
     let check = |id: ResourceId, program: &Path| smoke.check(id, program);
-    let installer =
-        Installer::new(&inspector, context.store(), &http).with_publication_check(&check);
+    let installer = deep_filter_installer(&inspector, context.store(), &http, &check);
     let _activity = nemo_shutdown::activity("installation de deep-filter");
     let shutdown = nemo_shutdown::token();
     let cancel = || shutdown.is_requested();
@@ -553,6 +563,20 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn the_deep_filter_installer_always_carries_the_publication_check() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let environment = nemo_deps::Environment::detect().map_err(|error| error.to_string())?;
+        let runner = nemo_deps::SystemRunner::default();
+        let store = nemo_deps::ResourceStore::new(dir.path());
+        let inspector = Inspector::new(&environment, &runner, Some(&store));
+        let http = HttpClient::new().map_err(|error| error.to_string())?;
+        let check = |_: ResourceId, _: &Path| Ok(());
+        assert!(deep_filter_installer(&inspector, &store, &http, &check).has_publication_check());
+        assert!(!Installer::new(&inspector, &store, &http).has_publication_check());
+        Ok(())
+    }
 
     fn publish_deep_filter(root: &Path, bytes: &[u8], version: &str) -> TestResult {
         let store = nemo_deps::ResourceStore::new(root);

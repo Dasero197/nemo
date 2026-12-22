@@ -85,7 +85,10 @@ fn describe(arguments: &[String]) -> String {
 /// Le `nemo doctor` final vise `vault` (celui de la session) : un `--vault` donné à
 /// `nemo setup` n'est enregistré que si la section Vault a tourné, et l'enfant ne
 /// l'hérite pas de la ligne de commande.
-pub(crate) fn offer_downloads(downloads: &[Vec<String>], vault: Option<&Path>) -> Result<bool> {
+pub(crate) fn offer_downloads(
+    downloads: &[Vec<String>],
+    vault: Option<&Path>,
+) -> Result<DownloadsOutcome> {
     show_downloads(downloads, vault)?;
     let choices = ["Lancer maintenant".to_owned(), "Afficher la commande seulement".to_owned()];
     if prompt_function_key_choice("Téléchargements", &choices)? == 1 {
@@ -94,10 +97,23 @@ pub(crate) fn offer_downloads(downloads: &[Vec<String>], vault: Option<&Path>) -
             "Lance la commande ci-dessus quand tu veux : elle finit par `nemo doctor`, qui dit ce qui est prêt et ce qui manque encore.",
         );
         emit_presentation(false, &later)?;
-        return Ok(false);
+        return Ok(DownloadsOutcome::Declined);
     }
-    run_downloads(downloads, vault)?;
-    Ok(true)
+    Ok(match run_downloads(downloads, vault)? {
+        Some(command) => DownloadsOutcome::Failed(command),
+        None => DownloadsOutcome::Succeeded,
+    })
+}
+
+/// Ce qu'est devenue la proposition de lancer les téléchargements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DownloadsOutcome {
+    /// Rien n'a été lancé : l'utilisateur copie la commande.
+    Declined,
+    /// Toutes les commandes ont réussi.
+    Succeeded,
+    /// Cette commande a échoué : la chaîne s'est arrêtée là.
+    Failed(String),
 }
 
 /// Affiche les téléchargements et la commande à copier, sans rien proposer de lancer.
@@ -133,8 +149,9 @@ pub(crate) fn show_downloads(downloads: &[Vec<String>], vault: Option<&Path>) ->
 
 /// Lance chaque téléchargement au premier plan, s'arrête au premier échec, puis
 /// lance `nemo doctor`. Ctrl+C appartient à la commande en cours : interrompue,
-/// elle arrête la chaîne sans diagnostic, et l'étape reste à refaire.
-fn run_downloads(downloads: &[Vec<String>], vault: Option<&Path>) -> Result<()> {
+/// elle arrête la chaîne sans diagnostic, et l'étape reste à refaire. Rend la
+/// commande qui a échoué, s'il y en a une.
+fn run_downloads(downloads: &[Vec<String>], vault: Option<&Path>) -> Result<Option<String>> {
     let program = std::env::current_exe().context("chemin de l'exécutable nemo introuvable")?;
     run_downloads_with(&program, downloads, vault)
 }
@@ -144,7 +161,7 @@ fn run_downloads_with(
     program: &Path,
     downloads: &[Vec<String>],
     vault: Option<&Path>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     use nemo_shutdown::process::ChildOutcome;
     let run = |arguments: &[String]| -> Result<ChildOutcome> {
         let line = render_nemo(arguments, ShellKind::for_hints());
@@ -156,25 +173,27 @@ fn run_downloads_with(
         crate::cli::child::run_nemo_child(program, &arguments, &line)
             .with_context(|| format!("lancement de `{line}`"))
     };
-    let interrupted = || -> Result<()> {
+    let interrupted = || -> Result<Option<String>> {
         let mut stopped = PresentationModel::with_title("Téléchargements interrompus")
             .with_badge(PresentationBadge::warning("Interrompu"));
         stopped.add_paragraph("Relance la commande ci-dessus quand tu veux.");
         emit_presentation(false, &stopped)?;
         Err(nemo_shutdown::Interrupted.into())
     };
+    let mut failed = None;
     for arguments in downloads {
         match run(arguments)? {
             ChildOutcome::Success => {}
             ChildOutcome::Interrupted => return interrupted(),
             ChildOutcome::Failed(_) => {
+                let line = render_nemo(arguments, ShellKind::for_hints());
                 let mut stopped = PresentationModel::with_title("Téléchargements interrompus")
                     .with_badge(PresentationBadge::warning("Attention"));
                 stopped.add_paragraph(format!(
-                    "`{}` a échoué : les commandes suivantes n'ont pas été lancées. Corrige le problème indiqué, puis relance la commande finale.",
-                    render_nemo(arguments, ShellKind::for_hints())
+                    "`{line}` a échoué : les commandes suivantes n'ont pas été lancées. Corrige le problème indiqué, puis relance la commande finale."
                 ));
                 emit_presentation(false, &stopped)?;
+                failed = Some(line);
                 break;
             }
         }
@@ -184,7 +203,7 @@ fn run_downloads_with(
     if run(&doctor_arguments(vault))? == ChildOutcome::Interrupted {
         return interrupted();
     }
-    Ok(())
+    Ok(failed)
 }
 
 #[cfg(all(test, unix))]
@@ -258,7 +277,8 @@ mod tests {
         let log = dir.path().join("calls.log");
         let nemo = fake_nemo(dir.path(), &log)?;
         let downloads = [command(&["fail"]), command(&["deps", "b"])];
-        run_downloads_with(&nemo, &downloads, None)?;
+        let failed = run_downloads_with(&nemo, &downloads, None)?;
+        assert!(failed.is_some_and(|line| line.contains("fail")));
         assert_eq!(std::fs::read_to_string(&log)?, "fail\ndoctor\n");
         Ok(())
     }
@@ -268,7 +288,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let log = dir.path().join("calls.log");
         let nemo = fake_nemo(dir.path(), &log)?;
-        run_downloads_with(&nemo, &[command(&["deps", "a"])], Some(Path::new("/data/v")))?;
+        let failed =
+            run_downloads_with(&nemo, &[command(&["deps", "a"])], Some(Path::new("/data/v")))?;
+        assert_eq!(failed, None);
         assert_eq!(std::fs::read_to_string(&log)?, "deps a\n--vault /data/v doctor\n");
         Ok(())
     }

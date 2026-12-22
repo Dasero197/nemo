@@ -32,6 +32,9 @@ mod tests;
 
 /// Répertoire de travail des imports, relatif au vault.
 const IMPORTS_DIRECTORY: &str = ".nemo/imports";
+
+/// Taille maximale d'un plan ou d'un journal d'import relu depuis le vault.
+const MAX_STORE_JSON_BYTES: u64 = 64 * 1024 * 1024;
 /// Familles de données jamais exportées par défaut.
 const EXCLUSIONS: &[&str] = &[
     "provider_credentials",
@@ -338,7 +341,7 @@ fn percent(done: u64, total: u64) -> u8 {
     u8::try_from(done.saturating_mul(100) / total).unwrap_or(100).min(100)
 }
 
-/// Taille lisible en unités binaires (`12.3 Mio`).
+/// Taille lisible en unités binaires, avec la virgule du français (`12,3 Mio`).
 #[must_use]
 pub fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["o", "Kio", "Mio", "Gio"];
@@ -348,7 +351,11 @@ pub fn human_bytes(bytes: u64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    if unit == 0 { format!("{bytes} o") } else { format!("{value:.1} {}", UNITS[unit]) }
+    if unit == 0 {
+        format!("{bytes} o")
+    } else {
+        format!("{value:.1} {}", UNITS[unit]).replace('.', ",")
+    }
 }
 
 /// Traduit l'avancement du package en progression applicative ; retourne `false` si un
@@ -626,10 +633,14 @@ impl NemoApp {
             .into());
         }
         let path = self.vault.resolve_relative(imports_relative(plan_id).join("plan.json"))?;
-        let bytes = fs::read(&path).map_err(|_| CoreError::NotFound {
-            entity: "plan d'import",
-            reference: plan_id.to_owned(),
-        })?;
+        let bytes = nemo_fs::read_bounded_required(&path, MAX_STORE_JSON_BYTES).map_err(
+            |error| match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    CoreError::NotFound { entity: "plan d'import", reference: plan_id.to_owned() }
+                }
+                _ => CoreError::Persistence(format!("plan d'import illisible : {error}")),
+            },
+        )?;
         serde_json::from_slice(&bytes).map_err(|error| {
             CoreError::Persistence(format!("plan d'import illisible : {error}")).into()
         })
@@ -669,7 +680,7 @@ impl NemoApp {
     pub fn abandon_import(&self, reference: &str) -> Result<ImportPlanReport, AppError> {
         let plan_id = self.resolve_plan_id(reference)?;
         let _lock = self.acquire_import_lock()?;
-        self.recover_interrupted_imports(&mut |_| {})?;
+        self.recover_imports_except_unreadable(Some(&plan_id), &mut |_| {})?;
         let mut plan = self.load_plan(&plan_id)?;
         if plan.report.state == "applied" {
             return Err(CoreError::Conflict(

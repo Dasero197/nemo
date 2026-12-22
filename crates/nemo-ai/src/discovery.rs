@@ -112,6 +112,8 @@ pub struct ProviderDiscovery {
     client: Client,
     /// Temps accordé aux détails des modèles locaux, une requête par modèle.
     details_budget: Duration,
+    /// Délai d'un sondage imposé à la place du délai par défaut du protocole.
+    probe_timeout: Option<Duration>,
 }
 
 impl ProviderDiscovery {
@@ -119,13 +121,21 @@ impl ProviderDiscovery {
         let client = provider_http_client(LISTING_TIMEOUT)?;
         let details_budget =
             Duration::from_secs(nemo_config::defaults().ai.discovery.local_details_budget_seconds);
-        Ok(Self { target, client, details_budget })
+        Ok(Self { target, client, details_budget, probe_timeout: None })
     }
 
     #[cfg(test)]
     fn with_details_budget(mut self, budget: Duration) -> Self {
         self.details_budget = budget;
         self
+    }
+
+    /// Délais raccourcis pour les tests : liste et sondage.
+    #[cfg(test)]
+    fn with_timeouts(mut self, timeout: Duration) -> Result<Self, DiscoveryError> {
+        self.client = provider_http_client(timeout)?;
+        self.probe_timeout = Some(timeout);
+        Ok(self)
     }
 
     #[must_use]
@@ -160,7 +170,7 @@ impl ProviderDiscovery {
     /// [`ProbeOutcome::Unsupported`] sans aucune requête.
     #[must_use]
     pub fn probe(&self, model: &str, capability: AiCapability) -> ProbeReport {
-        probe::run(&self.target, model, capability)
+        probe::run(&self.target, model, capability, self.probe_timeout)
     }
 
     fn get_json(&self, url: &str) -> Result<Value, DiscoveryError> {

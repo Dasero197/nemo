@@ -66,7 +66,11 @@ pub(crate) fn run_asr_model_command(
                     (false, true) => "absent (par défaut)",
                     (false, false) => "absent",
                 };
-                table.add_row([text("model"), status.to_owned(), text("format")]);
+                table.add_row([
+                    text("model"),
+                    status.to_owned(),
+                    super::views::format_name(&text("format")),
+                ]);
             }
             let (auxiliaries, auxiliary_table) =
                 super::auxiliary::auxiliary_listing(engine, &cache_root)?;
@@ -108,15 +112,15 @@ pub(crate) fn run_asr_model_command(
                 nemo_asr::InstalledModelState::Unverified => "unverified",
                 nemo_asr::InstalledModelState::Missing { .. } => "missing",
             };
-            emit(
+            emit_presentation(
                 json,
-                &serde_json::json!({
+                &views::model_show(&serde_json::json!({
                     "descriptor":descriptor,
                     "path":path,
                     "installed":installed,
                     "is_default":engine == preferences.default_engine && model == preferences.default_model,
                     "integrity":integrity,
-                }),
+                })),
             )
         }
         AsrModelCommand::Download { model, engine } => {
@@ -160,35 +164,34 @@ pub(crate) fn run_asr_model_command(
             for artifact in
                 nemo_asr::AUXILIARY_ARTIFACTS.iter().filter(|artifact| artifact.engine == engine)
             {
-                auxiliaries.push(
-                    super::auxiliary::install_with_progress(artifact, &cache_root, json).map_err(
-                        |error| {
-                            companion_failure(
-                                &model.to_string(),
-                                artifact.id,
-                                engine.as_str(),
-                                &error,
-                            )
-                        },
-                    )?,
-                );
+                match super::auxiliary::install_with_progress(artifact, &cache_root, json) {
+                    Ok(report) => auxiliaries.push(report),
+                    Err(error) => {
+                        // Le modèle, lui, est installé et vérifié : un consommateur
+                        // JSON reçoit son état avant l'échec du fichier annexe.
+                        if json {
+                            emit_presentation(
+                                json,
+                                &views::model_download(&download_record(
+                                    &report,
+                                    None,
+                                    Some((artifact.id, &format!("{error:#}"))),
+                                )),
+                            )?;
+                        }
+                        return Err(companion_failure(
+                            &model.to_string(),
+                            artifact.id,
+                            engine.as_str(),
+                            &error,
+                        ));
+                    }
+                }
             }
-            let vad_model = auxiliaries.first();
-            emit(
+            let vad_model = auxiliaries.first().and_then(|vad| serde_json::to_value(vad).ok());
+            emit_presentation(
                 json,
-                &serde_json::json!({
-                    "status":report.status,
-                    "engine":report.engine,
-                    "model":report.model,
-                    "repository":report.repository,
-                    "revision":report.revision,
-                    "path":report.path,
-                    "size_bytes":report.total_size_bytes,
-                    "manifest_sha256":report.manifest_sha256,
-                    "files":report.files,
-                    "integrity_verified":report.integrity_verified,
-                    "vad_model":vad_model,
-                }),
+                &views::model_download(&download_record(&report, vad_model, None)),
             )
         }
         AsrModelCommand::Verify { model, engine } => {
@@ -220,9 +223,9 @@ pub(crate) fn run_asr_model_command(
             // Le modèle seul ne suffit pas : le set par défaut peut exiger un
             // artefact partagé du moteur.
             let (auxiliaries, warning) = super::auxiliary::verify_required(engine, &cache_root)?;
-            emit(
+            emit_presentation(
                 json,
-                &serde_json::json!({
+                &views::model_verify(&serde_json::json!({
                     "status":"integrity_valid",
                     "engine":engine,
                     "model":model,
@@ -239,7 +242,7 @@ pub(crate) fn run_asr_model_command(
                     "files":report.files,
                     "auxiliary_artifacts":auxiliaries,
                     "warning":warning,
-                }),
+                })),
             )
         }
         AsrModelCommand::Remove { model, engine } => {
@@ -263,11 +266,11 @@ pub(crate) fn run_asr_model_command(
             let path = artifact_path(descriptor, &cache_root);
             let exists = model_artifact_exists(&cache_root, &path)?;
             if !exists {
-                return emit(
+                return emit_presentation(
                     json,
-                    &serde_json::json!({
+                    &views::removal(&serde_json::json!({
                         "status":"not_installed","engine":engine,"model":model,"path":path,
-                    }),
+                    })),
                 );
             }
             let is_default =
@@ -299,9 +302,9 @@ pub(crate) fn run_asr_model_command(
                     companions_removed.push(artifact.id);
                 }
             }
-            emit(
+            emit_presentation(
                 json,
-                &serde_json::json!({
+                &views::removal(&serde_json::json!({
                     "status":if removed {"removed"} else {"not_installed"},
                     "engine":engine,
                     "model":model,
@@ -309,7 +312,7 @@ pub(crate) fn run_asr_model_command(
                     "path":path,
                     "companions_removed":companions_removed,
                     "warning":if is_default {Some("le modèle par défaut a été retiré ; sélectionne un autre modèle ou restaure son artefact avant une transcription")} else {None},
-                }),
+                })),
             )
         }
     }
@@ -552,6 +555,35 @@ pub(super) fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> 
     Ok(true)
 }
 
+/// Enregistrement `download` : l'état du modèle et, selon le cas, son fichier
+/// annexe installé ou l'échec de celui-ci (`installed_companion_failed`).
+fn download_record(
+    report: &nemo_asr::ModelDownloadReport,
+    vad_model: Option<serde_json::Value>,
+    failed_companion: Option<(&str, &str)>,
+) -> serde_json::Value {
+    let (status, vad_model) = match failed_companion {
+        Some((id, error)) => (
+            "installed_companion_failed",
+            Some(serde_json::json!({"status":"failed","id":id,"error":error})),
+        ),
+        None => (report.status, vad_model),
+    };
+    serde_json::json!({
+        "status":status,
+        "engine":report.engine,
+        "model":report.model,
+        "repository":report.repository,
+        "revision":report.revision,
+        "path":report.path,
+        "size_bytes":report.total_size_bytes,
+        "manifest_sha256":report.manifest_sha256,
+        "files":report.files,
+        "integrity_verified":report.integrity_verified,
+        "vad_model":vad_model,
+    })
+}
+
 /// Erreur d'un fichier annexe qui n'a pas pu s'installer alors que le modèle,
 /// lui, l'est : dit l'état réel et la commande qui termine le travail.
 fn companion_failure(
@@ -571,6 +603,32 @@ fn companion_failure(
 mod tests {
     use crate::cli::{Cli, hints};
     use clap::Parser;
+
+    #[test]
+    fn a_failed_companion_keeps_the_verified_model_record_for_json() {
+        let report = nemo_asr::ModelDownloadReport {
+            engine: "whisper.cpp".to_owned(),
+            model: "small".to_owned(),
+            repository: "r".to_owned(),
+            revision: "v".to_owned(),
+            path: "/m/small".into(),
+            total_size_bytes: 1,
+            manifest_sha256: "ab".to_owned(),
+            files: vec!["f".to_owned()],
+            integrity_verified: true,
+            status: "downloaded",
+        };
+        let record = super::download_record(&report, None, Some(("silero-vad", "réseau coupé")));
+        assert_eq!(record["status"], "installed_companion_failed");
+        assert_eq!(record["path"], "/m/small");
+        assert_eq!(record["integrity_verified"], true);
+        assert_eq!(record["vad_model"]["status"], "failed");
+        assert_eq!(record["vad_model"]["id"], "silero-vad");
+        assert_eq!(record["vad_model"]["error"], "réseau coupé");
+        let healthy = super::download_record(&report, None, None);
+        assert_eq!(healthy["status"], "downloaded");
+        assert!(healthy["vad_model"].is_null());
+    }
 
     #[test]
     fn a_failed_companion_says_the_model_is_installed_and_names_the_fix() {

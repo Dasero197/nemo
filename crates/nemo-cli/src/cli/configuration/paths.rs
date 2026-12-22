@@ -37,6 +37,12 @@ pub(crate) fn provider_config_store() -> Result<AiConfigStore> {
     Ok(provider_config_store_in(&user_config_directory()?))
 }
 
+/// Chemin absolu et résolu d'un vault, sous la forme lisible qu'on enregistre et
+/// qu'on affiche : `canonicalize` rend `\\?\C:\…` sous Windows, sans ce préfixe ici.
+pub(crate) fn readable_canonical_path(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(|canonical| nemo_fs::without_verbatim_prefix(&canonical))
+}
+
 pub(crate) fn defaults_config_path() -> Result<PathBuf> {
     Ok(user_config_directory()?.join("defaults.toml"))
 }
@@ -63,4 +69,20 @@ pub(crate) fn resolve_vault_path(explicit: Option<PathBuf>) -> Result<Option<Pat
         bail!("vault.path doit être un chemin absolu : {}", path.display());
     }
     Ok(default_vault_path())
+}
+
+#[cfg(test)]
+mod readable_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_readable_canonical_path_is_the_resolved_path_without_the_verbatim_prefix()
+    -> std::io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let readable = readable_canonical_path(directory.path())?;
+        assert_eq!(readable, nemo_fs::without_verbatim_prefix(&directory.path().canonicalize()?));
+        assert!(!readable.to_string_lossy().starts_with(r"\\?\"));
+        assert!(readable_canonical_path(&directory.path().join("absent")).is_err());
+        Ok(())
+    }
 }

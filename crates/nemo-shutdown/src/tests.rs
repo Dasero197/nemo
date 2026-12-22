@@ -156,6 +156,34 @@ fn second_interrupt_forces_only_while_confirming_or_draining() {
 }
 
 #[test]
+fn a_second_interrupt_during_the_drain_forces_the_exit_and_a_first_one_does_not() {
+    let controller = Controller::new();
+    let protection = controller.protect("commit");
+    let slow = ShutdownPolicy {
+        confirm_interrupt: false,
+        protection_timeout: Duration::from_secs(30),
+        activity_grace: Duration::from_secs(30),
+    };
+    // Le premier Ctrl+C est transmis au superviseur, qui entre dans l'attente.
+    assert_eq!(controller.on_signal(Signal::Interrupt), Immediate::Forward);
+    let supervisor = {
+        let controller = Arc::clone(&controller);
+        std::thread::spawn(move || controller.handle(Signal::Interrupt, &slow, &FakeUi::new(false)))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !controller.is_requested() {
+        assert!(Instant::now() < deadline, "le superviseur n'est pas entré dans l'attente");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!supervisor.is_finished(), "un seul Ctrl+C n'abandonne pas la protection");
+    // Le second Ctrl+C pendant l'attente force la sortie, sans attendre la protection.
+    assert_eq!(controller.on_signal(Signal::Interrupt), Immediate::Force(130));
+    drop(protection);
+    assert_eq!(supervisor.join().ok(), Some(Decision::Exit(130)));
+}
+
+#[test]
 fn subscriptions_are_removed_when_dropped_and_late_ones_fire_immediately() {
     let controller = Controller::new();
     let token = controller.token();

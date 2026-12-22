@@ -421,6 +421,55 @@ pub(crate) fn emit_resumable_digest_runs(
     emit_presentation(json, &model)
 }
 
+/// Diagnostic d'un run Digest : les champs du run en texte, puis les étapes
+/// validées en un tableau compact (une ligne par étape). Le document `--json`
+/// garde toutes les données.
+pub(crate) fn emit_digest_run_diagnostics(
+    json: bool,
+    diagnostics: &serde_json::Value,
+) -> Result<()> {
+    emit_presentation(json, &digest_run_diagnostics_model(diagnostics)?)
+}
+
+fn digest_run_diagnostics_model(diagnostics: &serde_json::Value) -> Result<PresentationModel> {
+    let steps = diagnostics
+        .get("validated_steps")
+        .and_then(serde_json::Value::as_array)
+        .filter(|steps| !steps.is_empty());
+    let Some(steps) = steps else {
+        return Ok(crate::presentation::presentation_model(&presentation_data_value(diagnostics)?));
+    };
+    let mut summary = diagnostics.clone();
+    if let Some(fields) = summary.as_object_mut() {
+        fields.remove("validated_steps");
+    }
+    let mut model = crate::presentation::presentation_model(&presentation_data_value(&summary)?)
+        .with_data(presentation_data_value(diagnostics)?);
+    model.add_heading(format!("Étapes validées ({})", steps.len()));
+    let text = |step: &serde_json::Value, key: &str| {
+        step.get(key).and_then(serde_json::Value::as_str).unwrap_or("-").to_owned()
+    };
+    let tokens = |step: &serde_json::Value, key: &str| {
+        step.get("usage")
+            .and_then(|usage| usage.get(key))
+            .and_then(serde_json::Value::as_u64)
+            .map_or_else(|| "-".to_owned(), workload::format_count)
+    };
+    let mut table =
+        PresentationTable::new(["Étape", "Profil", "Modèle", "Jetons entrée", "Jetons sortie"]);
+    for step in steps {
+        table.add_row([
+            text(step, "stage"),
+            text(step, "provider_profile_id"),
+            text(step, "model"),
+            tokens(step, "input_tokens"),
+            tokens(step, "output_tokens"),
+        ]);
+    }
+    model.add_table(table);
+    Ok(model)
+}
+
 pub(crate) fn emit_digest_notes_adopted(
     json: bool,
     outcome: &nemo_app::DigestNotesAdoptionOutcome,
@@ -667,5 +716,49 @@ mod specialized_output_tests {
             compaction_fallback_notice(&complete, Selection::Only(Mode::Condensation), "s1"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+
+    fn run_with_steps(count: usize) -> serde_json::Value {
+        let steps: Vec<_> = (0..count)
+            .map(|index| {
+                serde_json::json!({
+                    "stage": format!("map-{index}"),
+                    "provider_profile_id": "profil-principal",
+                    "model": "modele-x",
+                    "prompt_version": "v1",
+                    "usage": {"input_tokens": 1200, "output_tokens": 300, "total_tokens": 1500},
+                    "created_at": "2026-12-22T10:00:00Z",
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "run_reference": "abc123",
+            "provider_profile_id": "profil-principal",
+            "model": "modele-x",
+            "status": "needs_review",
+            "validated_steps": steps,
+        })
+    }
+
+    #[test]
+    fn validated_steps_render_as_one_compact_row_each_and_stay_whole_in_json() -> Result<()> {
+        let diagnostics = run_with_steps(40);
+        let model = digest_run_diagnostics_model(&diagnostics)?;
+        let rendered = format!("{model:?}");
+        assert!(!rendered.contains("validated steps["), "{rendered}");
+        assert_eq!(model.data(), Some(&diagnostics), "le JSON garde les étapes complètes");
+        let mut buffer = Vec::new();
+        crate::cli::output::render_model_to(&mut buffer, false, &model, false)?;
+        let text = String::from_utf8(buffer)?;
+        assert!(text.contains("Étapes validées (40)"), "{text}");
+        assert!(text.contains("map-39") && text.contains(&workload::format_count(1_200)), "{text}");
+        assert!(!text.contains("provider_profile_id"), "{text}");
+        assert!(text.lines().count() < 80, "{} lignes", text.lines().count());
+        Ok(())
     }
 }

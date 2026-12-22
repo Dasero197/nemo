@@ -260,10 +260,10 @@ fn variable_advice(variable: &str, declare: Option<NemoCommand>) -> String {
     let set = set_variable_line(variable, ShellKind::for_hints());
     match declare {
         Some(command) => format!(
-            "garde plutôt la clé dans la variable d'environnement {variable}, à déclarer avec `{command}` puis à définir dans ton shell (`{set}`)"
+            "garde la clé dans la variable d'environnement {variable}, à déclarer avec `{command}` puis à définir dans ton shell (`{set}`)"
         ),
         None => format!(
-            "garde plutôt la clé dans la variable d'environnement {variable}, déjà déclarée, à définir dans ton shell (`{set}`)"
+            "garde la clé dans la variable d'environnement {variable}, déjà déclarée, à définir dans ton shell (`{set}`)"
         ),
     }
 }

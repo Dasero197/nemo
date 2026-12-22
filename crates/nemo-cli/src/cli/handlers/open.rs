@@ -48,7 +48,7 @@ pub(crate) fn open_in_system_app(path: &Path) -> Result<PathBuf> {
         // explorer.exe ne comprend pas le préfixe `\\?\` de `canonicalize` et renvoie 1 même
         // quand l'ouverture réussit : seul l'échec du lancement est une erreur. Aucun
         // interpréteur (`cmd /C start`) n'est utilisé, le nom du fichier n'est jamais analysé.
-        let display_path = without_verbatim_prefix(&path);
+        let display_path = nemo_fs::without_verbatim_prefix(&path);
         ProcessCommand::new("explorer.exe")
             .arg(&display_path)
             .status()
@@ -80,18 +80,6 @@ pub(crate) fn try_open_created_file(path: &Path, json: bool) -> bool {
             }
             false
         }
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn without_verbatim_prefix(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) => PathBuf::from(rest),
-        None => path.to_path_buf(),
     }
 }
 

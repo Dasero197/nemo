@@ -40,11 +40,13 @@ use std::sync::Arc;
 use crate::{Activity, Controller};
 
 mod capture;
+mod secrets;
 
 pub use capture::{
     CapturePolicy, DIAGNOSTIC_HEAD_BYTES, DIAGNOSTIC_TAIL_BYTES, HeadTailCapture, exit_phrase,
     failure_message, spawn_capture,
 };
+pub use secrets::{is_secret_env_name, register_secret_env, scrub_secrets};
 
 /// Place l'enfant dans son propre groupe de processus : Ctrl+C dans le terminal
 /// ne l'atteint plus. Réservé aux processus non interactifs ; l'appelant ne doit
@@ -63,6 +65,113 @@ pub fn isolate(command: &mut Command) -> &mut Command {
         command.creation_flags(CREATE_NEW_PROCESS_GROUP);
     }
     command
+}
+
+/// Délais de l'attente des lecteurs de flux d'un enfant terminé.
+#[derive(Debug, Clone, Copy)]
+pub struct ReaderLimits {
+    /// Temps laissé aux flux pour se fermer après la fin de l'enfant, avant de
+    /// terminer les processus qu'il aurait laissés derrière lui.
+    pub grace: std::time::Duration,
+    /// Temps laissé aux flux, une fois le groupe terminé, avant d'y renoncer.
+    pub abandon: std::time::Duration,
+    /// Échéance globale de l'opération, si elle en a une.
+    pub deadline: Option<std::time::Instant>,
+}
+
+impl ReaderLimits {
+    /// Deux secondes de grâce, deux secondes avant d'abandonner, sans échéance.
+    #[must_use]
+    pub const fn standard() -> Self {
+        Self {
+            grace: std::time::Duration::from_secs(2),
+            abandon: std::time::Duration::from_secs(2),
+            deadline: None,
+        }
+    }
+}
+
+/// Issue de [`wait_for_readers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReaderWait {
+    /// Tous les lecteurs ont fini : les joindre est immédiat.
+    Finished,
+    /// Un arrêt a été demandé ; le groupe de l'enfant a été terminé.
+    Interrupted,
+    /// L'échéance est passée ; le groupe de l'enfant a été terminé.
+    TimedOut,
+    /// Un processus laissé derrière l'enfant garde ses flux ouverts malgré la
+    /// fin de son groupe : les lecteurs sont abandonnés, pas attendus.
+    Abandoned,
+}
+
+/// Attend, sans jamais bloquer indéfiniment, que les lecteurs de flux d'un
+/// enfant déjà terminé aient fini (`finished` répond vrai). Un descendant qui
+/// garde les tubes ouverts ne doit pas suspendre Ctrl+C : après
+/// [`ReaderLimits::grace`] le groupe est terminé, puis après
+/// [`ReaderLimits::abandon`] les lecteurs sont abandonnés. Un arrêt demandé ou
+/// l'échéance terminent le groupe aussitôt.
+pub fn wait_for_readers(
+    guard: &ChildGuard,
+    finished: impl Fn() -> bool,
+    limits: ReaderLimits,
+) -> ReaderWait {
+    let shutdown = crate::token();
+    wait_for_readers_until(guard, finished, limits, || shutdown.is_requested())
+}
+
+/// Comme [`wait_for_readers`], mais l'arrêt demandé est lu par `interrupted` :
+/// l'appelant peut ainsi le substituer (tests, jeton propre à une opération).
+pub fn wait_for_readers_until(
+    guard: &ChildGuard,
+    finished: impl Fn() -> bool,
+    limits: ReaderLimits,
+    interrupted: impl Fn() -> bool,
+) -> ReaderWait {
+    let exited = std::time::Instant::now();
+    let poll = std::time::Duration::from_millis(10);
+    let drain = |patience: std::time::Duration| {
+        let started = std::time::Instant::now();
+        while !finished() && started.elapsed() < patience {
+            std::thread::sleep(poll);
+        }
+    };
+    let mut group_terminated = false;
+    loop {
+        if finished() {
+            return ReaderWait::Finished;
+        }
+        if interrupted() {
+            guard.terminate();
+            drain(limits.abandon);
+            return ReaderWait::Interrupted;
+        }
+        if limits.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            guard.terminate();
+            drain(limits.abandon);
+            return ReaderWait::TimedOut;
+        }
+        if !group_terminated && exited.elapsed() >= limits.grace {
+            guard.terminate();
+            group_terminated = true;
+        } else if group_terminated && exited.elapsed() >= limits.grace + limits.abandon {
+            return ReaderWait::Abandoned;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Joint un fil au plus `patience` : `None` si le fil tourne encore (il est
+/// alors laissé de côté, jamais attendu).
+pub fn join_within<T>(
+    handle: std::thread::JoinHandle<T>,
+    patience: std::time::Duration,
+) -> Option<std::thread::Result<T>> {
+    let started = std::time::Instant::now();
+    while !handle.is_finished() && started.elapsed() < patience {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    handle.is_finished().then(|| handle.join())
 }
 
 /// Supervise un enfant lancé sur le contrôleur global ; voir [`Controller::supervise`].

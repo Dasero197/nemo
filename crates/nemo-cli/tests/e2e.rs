@@ -1397,6 +1397,15 @@ fn provider_connections_share_a_target_and_keep_old_registries_readable() -> Res
     nemo(&["config", "providers", "connections", "attach", "local", "solo"])?;
     assert!(fs::read_to_string(&providers_file)?.contains("schema_version = 5"));
 
+    // Un service distant sans clé : la phrase d'aide dit où garder la clé.
+    let remote =
+        nemo(&["config", "providers", "connections", "add", "google", "--kind", "gemini"])?;
+    assert_eq!(remote["status"], "connection_saved", "{remote}");
+    let advice = remote["next_step_advice"].as_str().context("next_step_advice absent")?;
+    assert!(advice.contains("variable") && !advice.contains("plutôt"), "{advice}");
+    assert!(remote["retargeted_profiles"].is_array() && remote["credential_cleanup"].is_object());
+    nemo(&["config", "providers", "connections", "remove", "google"])?;
+
     let listed = nemo(&["config", "providers", "connections", "list"])?;
     assert_eq!(listed["connections"][0]["connection"]["id"], "local");
     assert_eq!(listed["connections"][0]["profiles"], serde_json::json!(["solo", "qwen"]));
@@ -2974,11 +2983,19 @@ fn concurrent_provider_commands_keep_every_profile() -> Result<()> {
             .context("lancement d'un ajout concurrent")
         })
         .collect::<Result<Vec<_>>>()?;
-    for child in children {
+    // Chaque échec dit quelle commande a échoué et pourquoi : un verrou tenu trop
+    // longtemps (`réessaie dans un instant`) se distingue ainsi d'un profil perdu.
+    for (id, child) in ids.iter().zip(children) {
         let output = child.wait_with_output()?;
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "`providers add {id}` a échoué ({}) : {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
     let listed = run_nemo_raw(config_home.path(), &["--json", "config", "providers", "list"])?;
+    assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
     let listed = String::from_utf8_lossy(&listed.stdout);
     for id in &ids {
         assert!(listed.contains(&format!("\"{id}\"")), "{id} perdu : {listed}");
@@ -3422,6 +3439,7 @@ fn a_missing_capability_names_the_command_that_declares_a_profile() -> Result<()
         "{stderr}"
     );
     assert!(stderr.contains("nemo config asr remote set-provider"), "{stderr}");
+    assert!(!stderr.contains("--capability <capacité>"), "{stderr}");
     Ok(())
 }
 
@@ -3453,6 +3471,124 @@ fn removing_the_only_transcription_profile_warns_that_remote_is_unresolved() -> 
     assert!(removed.status.success(), "{stdout}{}", String::from_utf8_lossy(&removed.stderr));
     assert!(stdout.contains("nemo config asr remote set-provider <id>"), "{stdout}");
     assert!(stdout.contains("nemo config asr engine set <moteur>"), "{stdout}");
+    Ok(())
+}
+
+/// Retirer la capacité de transcription du seul profil qui la sert le dit ; un
+/// changement sans rapport, ou fait quand le moteur n'était déjà plus servi, se tait.
+#[cfg(target_os = "linux")]
+#[test]
+fn dropping_the_transcription_capability_warns_once_that_remote_is_unresolved() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let nemo = |args: &[&str]| -> Result<String> {
+        let output = run_nemo_raw(&config_home, args)?;
+        if !output.status.success() {
+            bail!("{args:?} : {}", String::from_utf8_lossy(&output.stderr));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    nemo(&[
+        "config",
+        "providers",
+        "add",
+        "gem-a",
+        "--kind",
+        "gemini",
+        "--model",
+        "gemini-test",
+        "--capability",
+        "transcription",
+    ])?;
+    nemo(&["config", "providers", "add", "loc", "--kind", "ollama", "--model", "qwen3:8b"])?;
+    nemo(&["config", "asr", "engine", "set", "remote"])?;
+    let note = "nemo config asr remote set-provider <id>";
+
+    // Un profil qui ne sert pas la transcription : rien à signaler.
+    let unrelated =
+        nemo(&["config", "providers", "set-capabilities", "loc", "--capability", "decision"])?;
+    assert!(!unrelated.contains(note), "{unrelated}");
+
+    // Le profil qui la sert la perd : le moteur distant n'est plus servi.
+    let dropped = nemo(&[
+        "config",
+        "providers",
+        "set-capabilities",
+        "gem-a",
+        "--capability",
+        "text_generation",
+    ])?;
+    assert!(dropped.contains(note), "{dropped}");
+    assert!(dropped.contains("nemo config asr engine set <moteur>"), "{dropped}");
+
+    // Déjà non servi avant ce changement : pas de note répétée.
+    let again = nemo(&[
+        "config",
+        "providers",
+        "set-capabilities",
+        "loc",
+        "--capability",
+        "text_generation",
+    ])?;
+    assert!(!again.contains(note), "{again}");
+    Ok(())
+}
+
+/// Un `refresh` qui retire le seul profil de transcription le dit, sur la sortie d'erreur.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_retiring_the_only_transcription_profile_warns_that_remote_is_unresolved() -> Result<()>
+{
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let listing = serde_json::json!({ "models": [{ "name": "models/autre-modele" }] }).to_string();
+    let missing = serde_json::json!({
+        "error": { "code": "model_not_found", "message": "The model does not exist" }
+    })
+    .to_string();
+    let (base_url, server) = spawn_fake_server_with(
+        vec![(200, listing), (404, missing.clone()), (404, missing)],
+        |_| {},
+    )?;
+    let nemo = |args: &[&str]| -> Result<Output> {
+        let output =
+            nemo_command(&config_home, args).env("NEMO_TEST_GEMINI_KEY", "cle-de-test").output()?;
+        if !output.status.success() {
+            bail!("{args:?} : {}", String::from_utf8_lossy(&output.stderr));
+        }
+        Ok(output)
+    };
+    nemo(&[
+        "config",
+        "providers",
+        "add",
+        "gem-a",
+        "--kind",
+        "gemini",
+        "--base-url",
+        &base_url,
+        "--model",
+        "gemini-test",
+        "--capability",
+        "transcription",
+        "--api-key-env",
+        "NEMO_TEST_GEMINI_KEY",
+    ])?;
+    nemo(&["config", "asr", "engine", "set", "remote"])?;
+    let refreshed = nemo(&[
+        "--yes",
+        "config",
+        "providers",
+        "refresh",
+        "--remove-missing",
+        "--profile",
+        "gem-a",
+    ])?;
+    // Le serveur attend peut-être encore une requête : on ne l'attend pas.
+    drop(server);
+    let stderr = String::from_utf8_lossy(&refreshed.stderr);
+    let stdout = String::from_utf8_lossy(&refreshed.stdout);
+    assert!(stderr.contains("nemo config asr remote set-provider <id>"), "{stdout}\n{stderr}");
     Ok(())
 }
 
@@ -3719,6 +3855,83 @@ fn provider_request_accounting_prints_a_sentence_and_not_the_registry() -> Resul
     Ok(())
 }
 
+/// `ai usage --operation` accepte la même référence courte que `ai show` et refuse
+/// une référence inconnue au lieu de rendre un rapport vide.
+#[test]
+fn ai_usage_resolves_a_short_operation_reference_like_ai_show() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    let operation_id = "01a298c1-6d14-7632-a276-d53e4205cc11";
+    let run_directory = vault.join("ai").join("runs").join(operation_id);
+    fs::create_dir_all(&run_directory)?;
+    fs::write(
+        run_directory.join("run.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "operation_id": operation_id,
+            "operation_type": "digest",
+            "semantic_version": "1",
+            "input_fingerprint": "f",
+            "state": "completed",
+            "executions": 1,
+            "created_at": "2026-12-22T10:00:00Z",
+            "updated_at": "2026-12-22T10:00:00Z",
+        }))?,
+    )?;
+    // Deux appels pour l'opération, un pour une autre : un filtre mal résolu ou non
+    // transmis ne donnerait pas deux requêtes.
+    let store = nemo_ai::AiUsageStore::open(
+        config_home.join("data").join("nemo").join("ai").join("usage.sqlite3"),
+    )?;
+    for id in [operation_id, operation_id, "01ffffff-0000-7000-8000-000000000000"] {
+        store.record(&nemo_ai::AiUsageEvent {
+            occurred_at: chrono::Utc::now(),
+            operation_id: Some(id.to_owned()),
+            operation_type: "digest".to_owned(),
+            capability: "text_generation".to_owned(),
+            provider_profile_id: "p".to_owned(),
+            provider_kind: "ollama".to_owned(),
+            model: "m".to_owned(),
+            status: "succeeded".to_owned(),
+            estimated_input_tokens: 10,
+            reported_input_tokens: None,
+            reported_output_tokens: None,
+            reported_total_tokens: None,
+            duration_ms: 1,
+            retry_count: 0,
+            record_kind: nemo_ai::AiUsageRecordKind::LogicalCall,
+            stage: None,
+            unit_id: None,
+            attempt_number: None,
+            failure_code: None,
+            quota_wait_ms: 0,
+            finish_reason: None,
+            cost: None,
+            currency: None,
+            pricing_version: None,
+            reserved_output_tokens: None,
+            input_audio_bytes: None,
+            input_audio_ms: None,
+        })?;
+    }
+    drop(store);
+    let full =
+        run_nemo(&vault, &config_home, string_args(&["ai", "usage", "--operation", operation_id]))?;
+    let by_prefix =
+        run_nemo(&vault, &config_home, string_args(&["ai", "usage", "--operation", "01a2"]))?;
+    assert_eq!(full, by_prefix);
+    assert_eq!(full.pointer("/total/request_count"), Some(&serde_json::json!(2)), "{full}");
+    let vault_arg = vault.display().to_string();
+    let unknown =
+        run_nemo_raw(&config_home, &["--vault", &vault_arg, "ai", "usage", "--operation", "ffff"])?;
+    assert!(!unknown.status.success());
+    let stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(stderr.contains("opération IA") && stderr.contains("ffff"), "{stderr}");
+    Ok(())
+}
+
 /// Une sortie humaine de configuration ne montre ni clé interne (`snake_case`,
 /// chemin pointé) ni dump du registre : des phrases, pas un tableau Champ/Valeur.
 fn assert_plain_outcome(shown: &str) {
@@ -3889,6 +4102,745 @@ fn generated_course_text(seed: u64, bytes: usize) -> String {
     text
 }
 
+/// Cours d'une séance avec un fournisseur qui refuse toute requête (HTTP 400,
+/// jamais rejouée) : de quoi vérifier que chaque commande IA affiche le conseil
+/// de reprise de sa propre commande quand la génération échoue.
+fn a_session_with_a_provider_that_rejects_requests(
+    workspace: &Path,
+) -> Result<(PathBuf, PathBuf, String)> {
+    let vault = workspace.join("vault");
+    let config_home = workspace.join("config");
+    let rejection = serde_json::json!({"error": {"message": "context length exceeded"}});
+    let (base_url, _server) =
+        spawn_fake_server_with(vec![(400, rejection.to_string()); 12], |_| {})?;
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    nemo(&["setup", "--timezone", "UTC"])?;
+    nemo(&[
+        "config",
+        "providers",
+        "add",
+        "rejecting",
+        "--kind",
+        "openai-compatible",
+        "--base-url",
+        &format!("{base_url}/v1"),
+        "--model",
+        "petit-modele",
+        "--max-context-tokens",
+        "32768",
+        "--max-supported-output-tokens",
+        "4096",
+        "--default",
+    ])?;
+    nemo(&["year", "new", "2026-2027"])?;
+    let course = nemo(&["course", "new", "Conseil"])?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let session = nemo(&["session", "new", "--course", &course_id, "--date", "2026-11-18"])?;
+    let session_id = required_string(&session, "id")?.to_owned();
+    let source = workspace.join("support.txt");
+    fs::write(&source, generated_course_text(7, 3_000))?;
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(source.as_os_str().to_owned());
+    ingest.extend(string_args(&["--source", "professor_material", "--session", &session_id]));
+    run_nemo(&vault, &config_home, ingest)?;
+    nemo(&["digest", "prepare", &session_id])?;
+    Ok((vault, config_home, session_id))
+}
+
+fn failure_advice_on_stderr(
+    vault: &Path,
+    config_home: &Path,
+    args: &[&str],
+    expected_resume: &str,
+) -> Result<String> {
+    let mut command_args = vec!["--vault", vault.to_str().context("chemin")?];
+    command_args.extend_from_slice(args);
+    let output = run_nemo_raw(config_home, &command_args)?;
+    assert!(!output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Génération interrompue par le fournisseur"), "{stderr}");
+    assert!(stderr.contains("`rejecting`") && stderr.contains("HTTP 400"), "{stderr}");
+    assert!(stderr.contains(expected_resume), "{expected_resume} absent de : {stderr}");
+    Ok(stderr.into_owned())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_digest_run_and_resume_and_topic_suggestions_each_advise_their_own_command() -> Result<()>
+{
+    let workspace = tempfile::tempdir()?;
+    let (vault, config_home, session_id) =
+        a_session_with_a_provider_that_rejects_requests(workspace.path())?;
+
+    failure_advice_on_stderr(
+        &vault,
+        &config_home,
+        &["digest", "run", &session_id],
+        "Relance `nemo digest run` :",
+    )?;
+    let runs = run_nemo(&vault, &config_home, string_args(&["digest", "runs", "list"]))?;
+    let run_reference = runs[0]["run_reference"]
+        .as_str()
+        .with_context(|| format!("run en échec absent : {runs}"))?
+        .to_owned();
+    // Une reprise crée un nouveau run : le conseil nomme celui qu'il faut reprendre
+    // maintenant, jamais un emplacement `<run>`.
+    let stderr = failure_advice_on_stderr(
+        &vault,
+        &config_home,
+        &["digest", "resume", &run_reference],
+        "Relance `nemo digest resume ",
+    )?;
+    let runs = run_nemo(&vault, &config_home, string_args(&["digest", "runs", "list"]))?;
+    let newest = runs[0]["run_reference"].as_str().context("run le plus récent absent")?;
+    assert!(stderr.contains(&format!("`nemo digest resume {newest}`")), "{newest} : {stderr}");
+    assert!(!stderr.contains("<run>"), "{stderr}");
+    failure_advice_on_stderr(
+        &vault,
+        &config_home,
+        &["topics", "suggest", &session_id],
+        &format!("Relance `nemo topics suggest {session_id}`"),
+    )?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_compact_run_advises_its_own_exact_command() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let (vault, config_home, session_id) =
+        a_session_with_a_provider_that_rejects_requests(workspace.path())?;
+    let stderr = failure_advice_on_stderr(
+        &vault,
+        &config_home,
+        &["compact", "run", "--mode", "nettoyage", &session_id],
+        &format!("Relance `nemo compact run --mode nettoyage {session_id}`"),
+    )?;
+    assert!(!stderr.contains("<séance>") && !stderr.contains("--detail-level"), "{stderr}");
+    Ok(())
+}
+
+/// La variable d'identifiant d'un profil, même sans suffixe de clé usuel, est
+/// déclarée au démarrage : un outil lancé avant tout appel IA ne l'hérite pas.
+#[cfg(unix)]
+#[test]
+fn a_custom_credential_variable_is_not_inherited_by_a_tool_launched_before_any_ai_call()
+-> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let bin = workspace.path().join("bin");
+    fs::create_dir_all(&bin)?;
+    let seen = workspace.path().join("seen-names.txt");
+    write_executable(
+        &bin.join("pdftotext"),
+        &format!(
+            "#!/bin/sh\n/usr/bin/env | while IFS= read -r line; do echo \"${{line%%=*}}\"; done > '{}'\nprintf 'Texte de la page.\\n\\f'\n",
+            seen.display()
+        ),
+    )?;
+    let run = |args: &[&str]| -> Result<Value> {
+        let mut command = nemo_command(&config_home, &[]);
+        let output = command
+            .env("PATH", &bin)
+            .env("NEMO_E2E_CUSTOM_TOKEN", "valeur-factice")
+            .env("NEMO_E2E_ORDINARY", "ordinaire")
+            .arg("--vault")
+            .arg(&vault)
+            .arg("--json")
+            .args(args)
+            .output()?;
+        if !output.status.success() {
+            bail!("commande échouée : {}", String::from_utf8_lossy(&output.stderr));
+        }
+        let envelope: Value = serde_json::from_slice(&output.stdout)?;
+        envelope.get("data").cloned().context("sortie JSON sans données métier")
+    };
+    run(&["setup", "--timezone", "UTC"])?;
+    run(&[
+        "config",
+        "providers",
+        "add",
+        "custom",
+        "--kind",
+        "openai-compatible",
+        "--base-url",
+        "http://127.0.0.1:9/v1",
+        "--allow-insecure-http",
+        "--model",
+        "m",
+        "--max-context-tokens",
+        "32768",
+        "--max-supported-output-tokens",
+        "4096",
+        "--api-key-env",
+        "NEMO_E2E_CUSTOM_TOKEN",
+    ])?;
+    run(&["year", "new", "2026-2027"])?;
+    let course = run(&["course", "new", "Outils"])?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let session = run(&["session", "new", "--course", &course_id, "--date", "2026-11-18"])?;
+    let session_id = required_string(&session, "id")?.to_owned();
+    let pdf = workspace.path().join("cours.pdf");
+    fs::write(&pdf, b"%PDF-1.4\n%%EOF\n")?;
+    let pdf_arg = pdf.to_string_lossy().into_owned();
+    let ingested = run(&[
+        "ingest",
+        "add",
+        &pdf_arg,
+        "--source",
+        "professor_material",
+        "--session",
+        &session_id,
+    ])?;
+    let pdf_id = required_string(&ingested["material"], "id")?.to_owned();
+    run(&["extract", &pdf_id, "--no-ocr"])?;
+
+    let names = fs::read_to_string(&seen).context("l'outil factice n'a pas été lancé")?;
+    let names: Vec<&str> = names.lines().collect();
+    assert!(names.contains(&"NEMO_E2E_ORDINARY"), "une variable ordinaire doit passer");
+    assert!(
+        !names.contains(&"NEMO_E2E_CUSTOM_TOKEN"),
+        "la variable d'identifiant du profil ne doit pas atteindre l'outil"
+    );
+    Ok(())
+}
+
+/// Résultats de `providers add` et `providers set-context-limit` : champs JSON et
+/// texte (titre, pastille), dont la valeur ramenée à une fenêtre plus petite.
+#[cfg(target_os = "linux")]
+#[test]
+fn providers_add_and_set_context_limit_report_their_outcome() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+
+    let added = nemo(&[
+        "config",
+        "providers",
+        "add",
+        "qwen",
+        "--kind",
+        "openai-compatible",
+        "--base-url",
+        "http://127.0.0.1:9/v1",
+        "--model",
+        "qwen-test",
+        "--max-context-tokens",
+        "65536",
+        "--max-supported-output-tokens",
+        "16384",
+    ])?;
+    assert_eq!(added["status"], "saved", "{added}");
+    let profiles = added["registry"]["providers"].as_array().context("profils absents")?;
+    assert!(profiles.iter().any(|profile| profile["id"] == "qwen"), "{added}");
+
+    let same = nemo(&["config", "providers", "set-context-limit", "qwen", "--tokens", "131072"])?;
+    assert_eq!(same["status"], "context_limit_saved", "{same}");
+    assert_eq!(same["profile"], "qwen");
+    assert_eq!(same["max_context_tokens"], 131_072);
+    assert_eq!(same["large_context_confirmed"], false);
+    assert_eq!(same["lowered"], serde_json::json!([]), "{same}");
+
+    let lowered = nemo(&["config", "providers", "set-context-limit", "qwen", "--tokens", "8192"])?;
+    assert_eq!(lowered["max_context_tokens"], 8192);
+    let lowered_values = lowered["lowered"].as_array().context("lowered absent")?;
+    assert!(
+        lowered_values.iter().any(|label| label.as_str().is_some_and(|l| l.contains("sortie"))),
+        "{lowered}"
+    );
+
+    let text = run_nemo_raw(
+        &config_home,
+        &[
+            "--vault",
+            vault.to_str().context("chemin")?,
+            "config",
+            "providers",
+            "set-context-limit",
+            "qwen",
+            "--tokens",
+            "4096",
+        ],
+    )?;
+    assert!(text.status.success(), "{}", String::from_utf8_lossy(&text.stderr));
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(stdout.contains("Limite de contexte enregistrée"), "{stdout}");
+    assert!(stdout.contains("ENREGISTRÉ"), "{stdout}");
+    Ok(())
+}
+
+/// Séance prête pour une commande IA, face à un fournisseur qui accepte la
+/// requête sans jamais répondre : la commande attend le réseau jusqu'au signal.
+struct SilentProviderSession {
+    vault: PathBuf,
+    config_home: PathBuf,
+    session_id: String,
+    accepted: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+    server: std::thread::JoinHandle<()>,
+}
+
+fn a_session_with_a_silent_provider(workspace: &Path) -> Result<SilentProviderSession> {
+    a_session_with_a_provider_answering_then_silent(workspace, Vec::new())
+}
+
+/// Réponse scriptée d'un fournisseur de test : reçoit le contexte JSON de la
+/// requête (`CONTEXTE_JSON`) et rend la sortie du modèle.
+type ScriptedAnswer = fn(&serde_json::Value) -> serde_json::Value;
+
+/// Contexte JSON que Nemo place dans le message utilisateur d'une requête.
+fn request_context(body: &str) -> serde_json::Value {
+    let text = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value["messages"].as_array().map(|messages| {
+                messages
+                    .iter()
+                    .filter_map(|message| message["content"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        })
+        .unwrap_or_default();
+    text.split_once("CONTEXTE_JSON\n")
+        .and_then(|(_, rest)| rest.split_once("\nFIN_CONTEXTE_JSON"))
+        .and_then(|(context, _)| serde_json::from_str(context).ok())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// Comme `a_session_with_a_silent_provider`, mais le fournisseur répond d'abord
+/// aux premières requêtes selon `script`, puis devient muet.
+fn a_session_with_a_provider_answering_then_silent(
+    workspace: &Path,
+    script: Vec<ScriptedAnswer>,
+) -> Result<SilentProviderSession> {
+    use std::io::{Read as _, Write as _};
+    let vault = workspace.join("vault");
+    let config_home = workspace.join("config");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    let (accepted_tx, accepted) = std::sync::mpsc::channel::<()>();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    // Chaque connexion est acceptée, signalée puis gardée muette jusqu'à la fin de
+    // la séance : une commande relancée (reprise) retrouve un fournisseur silencieux.
+    listener.set_nonblocking(true)?;
+    let server = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let mut held = Vec::new();
+        let mut script = script.into_iter();
+        while started.elapsed() < std::time::Duration::from_secs(120) {
+            if matches!(release_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)) {
+                return;
+            }
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let mut bytes = Vec::new();
+                    let mut buffer = [0_u8; 4096];
+                    while let Ok(read) = stream.read(&mut buffer) {
+                        if read == 0 {
+                            break;
+                        }
+                        bytes.extend_from_slice(&buffer[..read]);
+                        let text = String::from_utf8_lossy(&bytes);
+                        let Some((head, rest)) = text.split_once("\r\n\r\n") else { continue };
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or_default();
+                        if rest.len() >= length {
+                            break;
+                        }
+                    }
+                    if let Some(answer) = script.next() {
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        let body_text = text.split_once("\r\n\r\n").map_or("", |(_, rest)| rest);
+                        let output = answer(&request_context(body_text));
+                        let body = serde_json::json!({
+                            "choices": [{
+                                "message": { "content": output.to_string() },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": { "prompt_tokens": 100, "completion_tokens": 50 }
+                        })
+                        .to_string();
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        continue;
+                    }
+                    let _ = accepted_tx.send(());
+                    held.push(stream);
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    });
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    nemo(&["setup", "--timezone", "UTC"])?;
+    nemo(&[
+        "config",
+        "providers",
+        "add",
+        "silent",
+        "--kind",
+        "openai-compatible",
+        "--base-url",
+        &format!("{base_url}/v1"),
+        "--model",
+        "petit-modele",
+        "--max-context-tokens",
+        "32768",
+        "--max-supported-output-tokens",
+        "4096",
+        "--default",
+    ])?;
+    nemo(&["year", "new", "2026-2027"])?;
+    let course = nemo(&["course", "new", "Interruption"])?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let session = nemo(&["session", "new", "--course", &course_id, "--date", "2026-11-18"])?;
+    let session_id = required_string(&session, "id")?.to_owned();
+    let source = workspace.join("support.txt");
+    fs::write(&source, generated_course_text(11, 3_000))?;
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(source.as_os_str().to_owned());
+    ingest.extend(string_args(&["--source", "professor_material", "--session", &session_id]));
+    run_nemo(&vault, &config_home, ingest)?;
+    Ok(SilentProviderSession { vault, config_home, session_id, accepted, release, server })
+}
+
+impl SilentProviderSession {
+    /// Lance la commande, attend qu'elle ait atteint le fournisseur, lui envoie
+    /// `signals` SIGINT d'affilée et rend sa sortie une fois le processus terminé,
+    /// en bornant l'attente : un second Ctrl+C ignoré ferait échouer le test.
+    fn interrupt(&self, args: &[&str], signals: u32) -> Result<Output> {
+        let vault_arg = self.vault.to_str().context("chemin")?;
+        let mut command_args = vec!["--vault", vault_arg];
+        command_args.extend_from_slice(args);
+        let mut child = nemo_command(&self.config_home, &command_args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        let reached = self.accepted.recv_timeout(std::time::Duration::from_secs(60));
+        if reached.is_err() {
+            child.kill()?;
+            let output = child.wait_with_output()?;
+            bail!(
+                "la commande n'a jamais atteint le fournisseur : {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        for _ in 0..signals {
+            let signal = Command::new("kill").args(["-INT", &child.id().to_string()]).status()?;
+            assert!(signal.success());
+        }
+        let started = std::time::Instant::now();
+        loop {
+            if child.try_wait()?.is_some() {
+                break;
+            }
+            if started.elapsed() > std::time::Duration::from_secs(30) {
+                child.kill()?;
+                bail!("la commande ne s'est pas arrêtée après {signals} Ctrl+C");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Ok(child.wait_with_output()?)
+    }
+
+    fn finish(self) -> Result<()> {
+        drop(self.release);
+        self.server.join().map_err(|_| anyhow::anyhow!("serveur de test en panne"))
+    }
+}
+
+/// Ctrl+C pendant `compact run` : code 130, conseil de reprise exact, aucune
+/// erreur affichée, et la reprise (même commande) repart sur une base saine.
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_during_compact_run_exits_130_and_advises_the_exact_resume_command() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_silent_provider(workspace.path())?;
+    let session_id = session.session_id.clone();
+    let output = session.interrupt(&["compact", "run", "--mode", "nettoyage", &session_id], 1)?;
+    session.finish()?;
+
+    assert_eq!(output.status.code(), Some(130), "{}", String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Compaction interrompue"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("`nemo compact run --mode nettoyage {session_id}`")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("erreur:") && !stderr.contains("<séance>"), "{stderr}");
+    Ok(())
+}
+
+/// Premier extrait paginé du contexte : seules les preuves paginées ou horodatées
+/// servent à générer des questions.
+fn paged_chunk(context: &serde_json::Value) -> &serde_json::Value {
+    context["chunks"]
+        .as_array()
+        .and_then(|chunks| {
+            chunks.iter().find(|chunk| {
+                chunk["source_format"] == "pdf_page" || chunk["page_number"].is_number()
+            })
+        })
+        .unwrap_or(&serde_json::Value::Null)
+}
+
+/// Réponses du fournisseur pour bâtir un digest approuvé : le digest, les
+/// questions des sources (aucune), puis les suggestions de topics.
+fn scripted_digest_answer(context: &serde_json::Value) -> serde_json::Value {
+    let chunk = paged_chunk(context);
+    let quote: String = chunk["content"].as_str().unwrap_or_default().chars().take(24).collect();
+    serde_json::json!({
+        "schema_version": 3,
+        "items": [{
+            "id": "notion-cle",
+            "kind": "definition",
+            "subtype": null,
+            "content": "Une notion tirée du support.",
+            "review_state": "needs_review",
+            "topic_ids": [],
+            "evidence": [{ "chunk_id": chunk["chunk_id"], "quote_or_excerpt": quote }],
+            "latex": null,
+            "explanation": null,
+            "purposes": ["understand"],
+            "importance": "essential",
+            "presentation": { "compact": null, "detailed": null },
+            "origin": { "type": "source_extracted", "derived_from_item_ids": [], "instruction_ref": null }
+        }]
+    })
+}
+
+fn scripted_no_source_questions(_: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "schema_version": 1, "questions": [] })
+}
+
+fn scripted_topic_suggestion(context: &serde_json::Value) -> serde_json::Value {
+    let chunk = paged_chunk(context);
+    let quote: String = chunk["content"].as_str().unwrap_or_default().chars().take(24).collect();
+    serde_json::json!({
+        "schema_version": 1,
+        "suggestions": [{
+            "topic_id": null,
+            "new_topic_label": "Notion clé",
+            "confidence": 0.8,
+            "reason": "Le support traite de cette notion.",
+            "evidence": [{
+                "resource_id": chunk["resource_id"],
+                "session_id": context["session_id"],
+                "page_number": chunk["page_number"],
+                "quote_or_excerpt": quote
+            }]
+        }]
+    })
+}
+
+/// Lance une commande avec un `PATH` réduit à `bin`, pour de faux outils externes.
+fn nemo_with_path(
+    session: &SilentProviderSession,
+    bin: &Path,
+    args: Vec<OsString>,
+) -> Result<Value> {
+    let mut command = nemo_command(&session.config_home, &[]);
+    let output = command
+        .env("PATH", bin)
+        .arg("--vault")
+        .arg(&session.vault)
+        .arg("--json")
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        bail!("commande échouée : {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    envelope.get("data").cloned().context("sortie JSON sans données métier")
+}
+
+/// Ctrl+C pendant `questions generate` : code 130, conseil de reprise exact, aucune
+/// erreur affichée ; le run approuvé reste intact et la commande, relancée, repart.
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_during_questions_generate_exits_130_and_advises_the_exact_command() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_provider_answering_then_silent(
+        workspace.path(),
+        vec![scripted_digest_answer, scripted_no_source_questions, scripted_topic_suggestion],
+    )?;
+    let nemo = |args: &[&str]| run_nemo(&session.vault, &session.config_home, string_args(args));
+    let session_id = session.session_id.clone();
+    // Fenêtre large : un digest en une passe, donc une seule réponse scriptée.
+    nemo(&[
+        "config",
+        "providers",
+        "set-model-limits",
+        "silent",
+        "--max-context-tokens",
+        "131072",
+        "--max-output-capacity-tokens",
+        "16384",
+    ])?;
+    // Un PDF paginé, lu par de faux outils Poppler : aucun outil réel n'est requis.
+    let bin = workspace.path().join("poppler");
+    fs::create_dir_all(&bin)?;
+    write_executable(
+        &bin.join("pdftotext"),
+        "#!/bin/sh\nprintf 'La fragmentation horizontale repartit les lignes entre sites.\\n\\f'\n",
+    )?;
+    let pdf = workspace.path().join("cours.pdf");
+    fs::write(&pdf, b"%PDF-1.4\n%%EOF\n")?;
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(pdf.as_os_str().to_owned());
+    ingest.extend(string_args(&["--source", "professor_material", "--session", &session_id]));
+    let ingested = nemo_with_path(&session, &bin, ingest)?;
+    let pdf_id = required_string(&ingested["material"], "id")?.to_owned();
+    nemo_with_path(&session, &bin, string_args(&["extract", &pdf_id, "--no-ocr"]))?;
+    nemo(&["digest", "prepare", &session_id])?;
+    let digest = nemo(&["digest", "run", &session_id])?;
+    let run_reference = required_string(&digest, "run_reference")?.to_owned();
+    nemo(&["review", &run_reference, "approve", "notion-cle"])?;
+    let suggested = nemo(&["topics", "suggest", &session_id])?;
+    let suggestion = suggested["suggestions"][0]["id"]
+        .as_str()
+        .or_else(|| suggested["suggestions"][0]["suggestion"]["id"].as_str())
+        .with_context(|| format!("suggestion absente : {suggested}"))?
+        .to_owned();
+    nemo(&["topics", "accept", &suggestion])?;
+
+    let output = session.interrupt(&["questions", "generate", "--run", &run_reference], 1)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(130), "{stderr}");
+    assert!(
+        stderr.contains(&format!("`nemo questions generate --run {run_reference}`")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("erreur:") && !stderr.contains("<run>"), "{stderr}");
+    // Rien de cassé : aucune question n'a été créée, et la commande annoncée,
+    // relancée, repart sur le même run (nouvel arrêt propre, même conseil).
+    let drafts = nemo(&["questions", "list", "--state", "draft"])?;
+    assert_eq!(drafts.as_array().map(Vec::len), Some(0), "{drafts}");
+    let again = session.interrupt(&["questions", "generate", "--run", &run_reference], 1)?;
+    let again_stderr = String::from_utf8_lossy(&again.stderr);
+    assert_eq!(again.status.code(), Some(130), "{again_stderr}");
+    assert!(again_stderr.contains(&format!("--run {run_reference}`")), "{again_stderr}");
+    session.finish()?;
+    Ok(())
+}
+
+/// Ctrl+C pendant `digest run` puis `topics suggest` : code 130, conseil de
+/// reprise affiché en entier avant la sortie du processus.
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_during_digest_run_and_topic_suggestions_exits_130_with_the_resume_advice() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_silent_provider(workspace.path())?;
+    let session_id = session.session_id.clone();
+    run_nemo(
+        &session.vault,
+        &session.config_home,
+        string_args(&["digest", "prepare", &session_id]),
+    )?;
+    let output = session.interrupt(&["digest", "run", &session_id], 1)?;
+
+    assert_eq!(output.status.code(), Some(130), "{}", String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Reprends avec `nemo digest resume "), "{stderr}");
+    assert!(!stderr.contains("erreur:") && !stderr.contains("<run>"), "{stderr}");
+    // Un arrêt confirmé range le run : il n'est plus « en cours » et reste reprenable.
+    let runs =
+        run_nemo(&session.vault, &session.config_home, string_args(&["digest", "runs", "list"]))?;
+    assert_eq!(runs[0]["can_resume"], true, "{runs}");
+    assert_ne!(runs[0]["run_state"], "running", "{runs}");
+    session.finish()?;
+
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_silent_provider(workspace.path())?;
+    let session_id = session.session_id.clone();
+    let output = session.interrupt(&["topics", "suggest", &session_id], 1)?;
+    session.finish()?;
+    assert_eq!(output.status.code(), Some(130), "{}", String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&format!("`nemo topics suggest {session_id}`")), "{stderr}");
+    Ok(())
+}
+
+/// Double Ctrl+C d'affilée pendant `digest run` : le second signal ne perturbe pas
+/// l'arrêt (code d'interruption, run reprenable, aucune erreur affichée). Ce test
+/// ne prouve PAS le chemin d'arrêt forcé : l'annulation coopérative aboutit dès le
+/// premier signal. Le forçage lui-même est couvert par les tests de `nemo-shutdown`
+/// (`second_interrupt_forces_only_while_confirming_or_draining`) et par les avis
+/// de `cli/shutdown.rs` ; faire bloquer l'arrêt de bout en bout reste un test manuel.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_ctrl_c_during_digest_run_does_not_disturb_the_stop_and_leaves_a_resumable_run()
+-> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_silent_provider(workspace.path())?;
+    let session_id = session.session_id.clone();
+    run_nemo(
+        &session.vault,
+        &session.config_home,
+        string_args(&["digest", "prepare", &session_id]),
+    )?;
+    let output = session.interrupt(&["digest", "run", &session_id], 2)?;
+    assert_eq!(output.status.code(), Some(130), "{}", String::from_utf8_lossy(&output.stderr));
+    let runs =
+        run_nemo(&session.vault, &session.config_home, string_args(&["digest", "runs", "list"]))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("erreur:"), "{stderr}");
+    // Selon la course entre les deux signaux, le run peut rester « en cours » :
+    // la reprise le reconnaît (travail interrompu) et doit rester proposée.
+    assert_eq!(runs[0]["can_resume"], true, "{runs}");
+    session.finish()?;
+    Ok(())
+}
+
+/// Deux arrêts successifs (`digest run` puis `digest resume`, chacun interrompu) :
+/// les deux sortent en 130 sans erreur, et le conseil du second nomme la
+/// tentative la plus récente, celle que `digest runs list` annonce reprenable.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_successive_stops_leave_a_resumable_run_and_advise_the_newest_attempt() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_silent_provider(workspace.path())?;
+    let session_id = session.session_id.clone();
+    run_nemo(
+        &session.vault,
+        &session.config_home,
+        string_args(&["digest", "prepare", &session_id]),
+    )?;
+    let first = session.interrupt(&["digest", "run", &session_id], 1)?;
+    assert_eq!(first.status.code(), Some(130), "{}", String::from_utf8_lossy(&first.stderr));
+
+    let listed =
+        run_nemo(&session.vault, &session.config_home, string_args(&["digest", "runs", "list"]))?;
+    let interrupted = required_string(&listed[0], "run_reference")?.to_owned();
+    let second = session.interrupt(&["digest", "resume", &interrupted, "--yes"], 1)?;
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(130), "{stderr}");
+    assert!(!stderr.contains("erreur:") && !stderr.contains("<run>"), "{stderr}");
+    let runs =
+        run_nemo(&session.vault, &session.config_home, string_args(&["digest", "runs", "list"]))?;
+    assert_eq!(runs[0]["can_resume"], true, "{runs}");
+    let newest = required_string(&runs[0], "run_reference")?.to_owned();
+    assert!(stderr.contains(&format!("`nemo digest resume {newest}`")), "{newest}: {stderr}");
+    session.finish()?;
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_digest_of_hundreds_of_calls_asks_for_consent_and_refuses_without_a_terminal() -> Result<()> {
@@ -3971,5 +4923,100 @@ fn a_digest_of_hundreds_of_calls_asks_for_consent_and_refuses_without_a_terminal
     assert!(!human.contains("ACCORD REQUIS"), "{human}");
     let warned = run_nemo(&vault, &config_home, string_args(&["digest", "plan", session_id]))?;
     assert_eq!(warned["assessment"]["level"], "warning", "{warned}");
+
+    // Un seuil d'accord sous son seuil d'avertissement est refusé à l'écriture, pas
+    // seulement à l'usage, et rien n'est enregistré.
+    let refused = run_nemo_raw(
+        &config_home,
+        &[
+            "--vault",
+            vault.to_str().context("chemin")?,
+            "config",
+            "defaults",
+            "set",
+            "workload.confirm_calls",
+            "10",
+        ],
+    )?;
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("workload.warn_calls"), "{stderr}");
+    let still = run_nemo(&vault, &config_home, string_args(&["digest", "plan", session_id]))?;
+    assert_eq!(still["assessment"]["level"], "warning", "{still}");
+
+    // Le reset d'un seuil est contrôlé comme un `set` : retrouver la valeur livrée de
+    // `warn_calls` au-dessus d'un `confirm_calls` explicite est refusé.
+    for (key, value) in [("workload.warn_calls", "5"), ("workload.confirm_calls", "30")] {
+        run_nemo(&vault, &config_home, string_args(&["config", "defaults", "set", key, value]))?;
+    }
+    let refused = run_nemo_raw(
+        &config_home,
+        &[
+            "--vault",
+            vault.to_str().context("chemin")?,
+            "config",
+            "defaults",
+            "reset",
+            "workload.warn_calls",
+        ],
+    )?;
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("workload.confirm_calls"), "{stderr}");
+    Ok(())
+}
+
+/// Les états de la configuration ASR et de `deps asr-models` se lisent en français :
+/// aucune table générique « Champ / Valeur » ni clé JSON brute dans le texte, le
+/// document complet restant dans `--json`.
+#[test]
+fn asr_configuration_states_are_readable_french_without_raw_json_keys() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let raw_keys = [
+        "default_engine",
+        "default_model",
+        "default_transcribe_set",
+        "language_detection",
+        "model_cache_directory",
+        "timeout_seconds",
+        "segment_seconds",
+        "whisper_cpp_program",
+        "transcribe_set",
+        "provider_profile",
+        "mix_percent",
+        "attenuation_limit_db",
+        "post_filter",
+        "ctranslate2_directory",
+        "download_ready",
+        "Champ",
+        "engines[",
+    ];
+    let commands: [&[&str]; 8] = [
+        &["config", "asr", "show"],
+        &["config", "asr", "local", "show"],
+        &["config", "asr", "remote", "show"],
+        &["config", "asr", "engine", "show"],
+        &["deps", "asr-models", "show", "small"],
+        &["deps", "asr-models", "show", "silero-vad"],
+        &["config", "audio", "voice-enhancement", "rnnoise"],
+        &["config", "audio", "voice-enhancement", "deep-filter"],
+    ];
+    for command in commands {
+        let human = run_nemo_human(&vault, &config_home, string_args(command))?;
+        for key in raw_keys {
+            assert!(
+                !human.contains(key),
+                "`{}` affiche la clé brute `{key}` :\n{human}",
+                command.join(" ")
+            );
+        }
+        let document = run_nemo(&vault, &config_home, string_args(command))?;
+        assert!(document.is_object(), "{command:?} : {document}");
+    }
+    // Le document `--json` garde ses clés.
+    let local = run_nemo(&vault, &config_home, string_args(&["config", "asr", "local", "show"]))?;
+    assert!(local.get("default_model").is_some(), "{local}");
     Ok(())
 }

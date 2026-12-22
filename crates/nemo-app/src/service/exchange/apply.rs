@@ -71,6 +71,16 @@ impl NemoApp {
         &self,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<(), AppError> {
+        self.recover_imports_except_unreadable(None, progress)
+    }
+
+    /// Comme `recover_interrupted_imports`, mais le journal illisible du plan `abandoned` est
+    /// supprimé au lieu d'arrêter la reprise : `nemo import abandon` sort ainsi d'une impasse.
+    pub(super) fn recover_imports_except_unreadable(
+        &self,
+        abandoned: Option<&str>,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<(), AppError> {
         let directory = self.vault.resolve_relative(IMPORTS_DIRECTORY)?;
         let Ok(entries) = fs::read_dir(&directory) else {
             return Ok(());
@@ -91,7 +101,15 @@ impl NemoApp {
                 })?;
                 continue;
             }
-            match self.recover_plan(&plan_id)? {
+            let recovery = match self.recover_plan(&plan_id) {
+                Ok(recovery) => recovery,
+                Err(_) if abandoned == Some(plan_id.as_str()) => {
+                    let _ = fs::remove_file(plan_directory.join(JOURNAL_FILE));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            match recovery {
                 Recovery::RolledBack(removed) if removed > 0 => {
                     progress(ExecutionProgress::warning(format!(
                         "Import interrompu (plan {plan_id}) : {removed} fichier(s) incomplet(s) retiré(s)"
@@ -110,17 +128,29 @@ impl NemoApp {
 
     fn recover_plan(&self, plan_id: &str) -> Result<Recovery, AppError> {
         let path = self.vault.resolve_relative(Self::journal_relative(plan_id))?;
-        let Ok(text) = fs::read_to_string(&path) else {
-            return Ok(Recovery::Clean);
+        let way_out = |problem: &str| {
+            AppError::from(CoreError::Persistence(format!(
+                "journal d'import {problem} ({}) ; lance `nemo doctor` pour vérifier le vault, puis lance `nemo import abandon <plan>` (plan `{}`) ou supprime le dossier `{}` du plan pour reprendre",
+                path.display(),
+                plan_id,
+                path.parent().unwrap_or(&path).display()
+            )))
+        };
+        // Une interruption peut couper le journal au milieu d'un caractère : la
+        // dernière ligne est alors tronquée, et ignorée comme toute ligne tronquée.
+        let text = match nemo_fs::read_bounded(&path, super::MAX_STORE_JSON_BYTES) {
+            Ok(Some(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+            Ok(None) => return Ok(Recovery::Clean),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(way_out("trop volumineux"));
+            }
+            Err(_) => return Ok(Recovery::Clean),
         };
         let mut lines = text.lines();
-        let header: JournalHeader =
-            lines.next().and_then(|line| serde_json::from_str(line).ok()).ok_or_else(|| {
-                CoreError::Persistence(format!(
-                    "journal d'import illisible ({}) ; vérifie le vault avant de continuer",
-                    path.display()
-                ))
-            })?;
+        let header: JournalHeader = lines
+            .next()
+            .and_then(|line| serde_json::from_str(line).ok())
+            .ok_or_else(|| way_out("illisible"))?;
         let lines = lines.collect::<Vec<_>>();
         let mut entries = Vec::new();
         for (index, line) in lines.iter().enumerate() {
@@ -129,11 +159,7 @@ impl NemoApp {
                 // Seule la dernière ligne peut être tronquée par une interruption.
                 Err(_) if index.saturating_add(1) == lines.len() => {}
                 Err(_) => {
-                    return Err(CoreError::Persistence(format!(
-                        "journal d'import corrompu ({}) ; vérifie le vault avant de continuer",
-                        path.display()
-                    ))
-                    .into());
+                    return Err(way_out("corrompu"));
                 }
             }
         }

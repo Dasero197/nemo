@@ -280,9 +280,23 @@ pub struct DigestResumableRunSummary {
     pub digest_input_fingerprint: Option<String>,
     pub can_resume: bool,
     pub unavailable_reason: Option<String>,
+    /// Charge acceptée, consignée dans les options du job (absente si aucune
+    /// n'a été demandée) : un run non abouti n'a pas de manifeste qui la porte.
+    pub workload: Option<serde_json::Value>,
     /// Diagnostic de l'échec de la dernière tentative, exposé sans corps brut fournisseur.
     pub failure_code: Option<String>,
     pub failure_message: Option<String>,
+}
+
+/// Run Digest remplacé par une reprise plus récente du même job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DigestRunReplacement {
+    /// Référence courte du run désigné, qui n'est plus la dernière tentative.
+    pub replaced_reference: String,
+    /// Référence courte de la tentative la plus récente du même job.
+    pub newest_reference: String,
+    /// La tentative la plus récente a abouti : il n'y a plus rien à reprendre.
+    pub newest_succeeded: bool,
 }
 
 pub(super) struct DigestResumeContext {

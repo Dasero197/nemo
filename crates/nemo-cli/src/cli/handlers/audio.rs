@@ -68,11 +68,15 @@ fn recovery_report_presentation_model(
                     crate::cli::hints::ingest_recover_import(&candidate.capture_id),
                     crate::cli::hints::ingest_discard(&candidate.capture_id)
                 ));
-            } else if candidate.creator_alive {
+            } else if candidate.creator_alive && candidate.warning.is_none() {
                 model.add_paragraph(format!(
                     "Attends que le processus Nemo qui a créé cette capture se termine, puis lance `{}`",
                     crate::cli::hints::ingest_recover_import(&candidate.capture_id)
                 ));
+            } else if candidate.creator_alive {
+                model.add_paragraph(
+                    "Attends que le processus Nemo qui a créé cette capture se termine, puis relance `nemo ingest recover` : l'avertissement ci-dessus bloque l'import",
+                );
             } else if looks_like_capture_uuid(&candidate.capture_id) {
                 model.add_paragraph(format!(
                     "Pour l'abandonner : `{}`",
@@ -875,6 +879,7 @@ mod presentation_tests {
         assert!(text.contains("nemo ingest discard 22222222-3333-4444-8555-666666666666"));
         assert!(!text.contains("recover --import"));
         blocked.creator_alive = true;
+        let blocked_candidate_without_warning = blocked.clone();
         let alive_report =
             nemo_app::AudioCaptureRecoveryReport { candidates: vec![blocked], issues: Vec::new() };
         let mut text = Cursor::new(Vec::new());
@@ -886,7 +891,22 @@ mod presentation_tests {
         )?;
         let text = String::from_utf8(text.into_inner())?;
         assert!(text.contains("Attends que le processus Nemo"));
+        assert!(text.contains("l'avertissement ci-dessus bloque l'import"));
+        assert!(!text.contains("recover --import"));
         assert!(!text.contains("ingest discard"));
+        let mut clean = blocked_candidate_without_warning;
+        clean.warning = None;
+        let clean_report =
+            nemo_app::AudioCaptureRecoveryReport { candidates: vec![clean], issues: Vec::new() };
+        let mut text = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(
+            &mut text,
+            false,
+            &recovery_report_presentation_model(&clean_report)?,
+            false,
+        )?;
+        let text = String::from_utf8(text.into_inner())?;
+        assert!(text.contains("recover --import"), "{text}");
 
         let mut json_output = Cursor::new(Vec::new());
         crate::cli::output::render_model_to(&mut json_output, true, &model, false)?;

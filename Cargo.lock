@@ -2562,6 +2562,7 @@ dependencies = [
  "hex",
  "lzma-rs",
  "nemo-fs",
+ "nemo-shutdown",
  "reqwest",
  "serde",
  "serde_json",
@@ -2712,6 +2713,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
+ "zstd",
 ]
 
 [[package]]

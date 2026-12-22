@@ -64,7 +64,7 @@ impl QuestionOption {
         }) {
             return Err(DomainError::invalid_field(
                 "question.option.key",
-                "utilisez des caractères ASCII minuscules, chiffres, _ ou -",
+                "utilise des caractères ASCII minuscules, chiffres, _ ou -",
             ));
         }
         let text = non_empty("question.option.text", text.into(), 1_000)?;

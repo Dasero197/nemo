@@ -400,7 +400,8 @@ impl NemoApp {
             .ok_or_else(|| CoreError::Conflict("chemin de normalisation invalide".to_owned()))?
             .join("normalization.json");
         let manifest_absolute = self.vault.resolve_relative(&manifest_relative)?;
-        let manifest_bytes = fs::read(&manifest_absolute).map_err(|error| {
+        let manifest_bytes = nemo_fs::read_bounded_required(&manifest_absolute, 16 * 1024 * 1024)
+            .map_err(|error| {
             CoreError::Persistence(format!(
                 "lecture du manifeste de normalisation impossible : {error}"
             ))

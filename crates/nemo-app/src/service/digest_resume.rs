@@ -46,7 +46,10 @@ impl NemoApp {
     ) -> Result<Vec<DigestResumableRunSummary>, AppError> {
         let ai_runs = nemo_ai::AiRunStore::open(&self.vault);
         let checkpoints = nemo_ai::AiCheckpointStore::open(&self.vault);
-        let jobs = self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)?;
+        let jobs = match session_id {
+            Some(session_id) => self.digest_jobs_of_session(session_id)?,
+            None => self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)?,
+        };
         let mut summaries = Vec::new();
         for job in jobs {
             if job.job_type != ProcessingJobType::Digest
@@ -162,6 +165,7 @@ impl NemoApp {
                     .map(str::to_owned),
                 can_resume,
                 unavailable_reason,
+                workload: run.options.get("workload").cloned(),
                 failure_code: failure.map(|failure| failure.code.clone()),
                 failure_message: failure.map(|failure| failure.message.clone()),
             });
@@ -252,11 +256,23 @@ impl NemoApp {
         run_reference: &str,
     ) -> Result<Option<serde_json::Value>, AppError> {
         let query = run_reference.trim();
-        let mut matches = self
-            .scan_unfinished_digest_runs(None)?
+        // Le disque désigne la séance du run : ses jobs sont lus directement, même
+        // s'ils ne sont plus parmi les 100 plus récents.
+        let mut sessions: Vec<String> = self
+            .scan_digest_run_directories(query)?
             .into_iter()
-            .filter(|run| id_matches(&run.run_id, query))
-            .collect::<Vec<_>>();
+            .map(|(_, session_id, _)| session_id)
+            .collect();
+        sessions.sort();
+        sessions.dedup();
+        let mut matches = Vec::new();
+        for session_id in sessions {
+            matches.extend(
+                self.scan_unfinished_digest_runs(Some(&session_id))?
+                    .into_iter()
+                    .filter(|run| id_matches(&run.run_id, query)),
+            );
+        }
         let run = match matches.len() {
             0 => return Ok(None),
             1 => matches.remove(0),
@@ -315,6 +331,7 @@ impl NemoApp {
             "ai_run": ai_run,
             "validated_steps": validated_steps,
             "can_resume": run.can_resume,
+            "workload": run.workload,
             "diagnostic": format!("{note} ; {advice}"),
         })))
     }
@@ -351,18 +368,67 @@ impl NemoApp {
         )
     }
 
-    /// Retrouve le run à reprendre, vérifie qu'il l'est avec ce profil et verrouille son
-    /// dossier. Renvoie le contexte de reprise, la séance et le paquet d'origine.
-    pub(super) fn locate_digest_resume(
+    /// Dernière tentative d'un job Digest dont une tentative plus ancienne porte
+    /// cette référence : chaque reprise crée un nouveau run dans le même job, et
+    /// la référence du run repris n'est alors plus celle d'un run listé.
+    /// `None` si la référence ne désigne pas un run remplacé par une reprise.
+    pub fn digest_run_replacement(
         &self,
         run_reference: &str,
-        route: nemo_ai::AiRoute<'_>,
-    ) -> Result<(DigestResumeContext, String, String), AppError> {
+    ) -> Result<Option<DigestRunReplacement>, AppError> {
         let query = run_reference.trim();
         if query.is_empty() {
-            return Err(CoreError::Conflict("référence de run digest vide".to_owned()).into());
+            return Ok(None);
         }
-        let jobs = self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)?;
+        let mut sessions: Vec<String> = self
+            .scan_digest_run_directories(query)?
+            .into_iter()
+            .map(|(_, session_id, _)| session_id)
+            .collect();
+        sessions.sort();
+        sessions.dedup();
+        for session_id in sessions {
+            for job in self.digest_jobs_of_session(&session_id)? {
+                let details = self.show_processing_job(&job.id.to_string())?;
+                let Some((newest, older)) = details.runs.split_last() else {
+                    continue;
+                };
+                if let Some(replaced) =
+                    older.iter().find(|run| id_matches(&run.id.to_string(), query))
+                {
+                    return Ok(Some(DigestRunReplacement {
+                        replaced_reference: replaced.id.short_ref(),
+                        newest_reference: newest.id.short_ref(),
+                        newest_succeeded: newest.state == ProcessingRunState::Succeeded,
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Jobs Digest d'une séance, du plus récent au plus ancien, lus directement
+    /// pour cette séance (le dépôt borne la liste à 100).
+    pub(super) fn digest_jobs_of_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ProcessingJob>, AppError> {
+        let Ok(session_id) = session_id.parse::<nemo_domain::SessionId>() else {
+            return Ok(Vec::new());
+        };
+        Ok(self.repository.list_processing_jobs_for_target(
+            nemo_domain::ProcessingTarget::Session(session_id),
+            ProcessingJobType::Digest,
+            MAX_DIGEST_RESUME_JOB_SCAN,
+        )?)
+    }
+
+    /// Jobs Digest de séance dont la dernière tentative correspond à `query`.
+    fn digest_resume_candidates(
+        &self,
+        jobs: Vec<ProcessingJob>,
+        query: &str,
+    ) -> Result<Vec<(ProcessingJobDetails, ProcessingRun)>, AppError> {
         let mut matches = Vec::new();
         for job in jobs {
             if job.job_type != ProcessingJobType::Digest || job.target.target_type() != "session" {
@@ -375,6 +441,40 @@ impl NemoApp {
             if id_matches(&run.id.to_string(), query) {
                 let run = run.clone();
                 matches.push((details, run));
+            }
+        }
+        Ok(matches)
+    }
+
+    /// Retrouve le run à reprendre, vérifie qu'il l'est avec ce profil et verrouille son
+    /// dossier. Renvoie le contexte de reprise, la séance et le paquet d'origine.
+    pub(super) fn locate_digest_resume(
+        &self,
+        run_reference: &str,
+        route: nemo_ai::AiRoute<'_>,
+    ) -> Result<(DigestResumeContext, String, String), AppError> {
+        let query = run_reference.trim();
+        if query.is_empty() {
+            return Err(CoreError::Conflict("référence de run digest vide".to_owned()).into());
+        }
+        let mut matches = self.digest_resume_candidates(
+            self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)?,
+            query,
+        )?;
+        if matches.is_empty() {
+            // Les 100 jobs les plus récents ne contiennent pas ce run : un run plus
+            // ancien reste repris par sa référence. Le disque dit de quelle séance il
+            // est, et les jobs de cette séance sont lus directement.
+            let mut sessions: Vec<String> = self
+                .scan_digest_run_directories(query)?
+                .into_iter()
+                .map(|(_, session_id, _)| session_id)
+                .collect();
+            sessions.sort();
+            sessions.dedup();
+            for session_id in sessions {
+                let jobs = self.digest_jobs_of_session(&session_id)?;
+                matches.extend(self.digest_resume_candidates(jobs, query)?);
             }
         }
         let (details, run) = match matches.len() {

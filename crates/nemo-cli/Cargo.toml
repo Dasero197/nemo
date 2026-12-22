@@ -44,6 +44,7 @@ toml.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+nemo-app = { path = "../nemo-app", features = ["test-support"] }
 nemo-ai = { workspace = true, features = ["test-support"] }
 zip.workspace = true
 

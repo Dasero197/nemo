@@ -165,22 +165,12 @@ fn transcribe_material(
         run_with_cli_operation_events("audio.transcribe.preflight", cli.json, |progress| {
             app.preflight_transcription(args.model.as_deref(), progress)
         })?;
-    let model_label = match preflight.model() {
-        nemo_app::AsrModelRequirement::Local { .. } => {
-            preflight.preferences().default_model.to_string()
-        }
-        nemo_app::AsrModelRequirement::Remote { identity } => {
-            format!("{} (profil {})", identity.model, identity.profile_id)
-        }
-    };
-    if let nemo_app::AsrModelRequirement::Remote { identity } = preflight.model() {
+    let model_label =
+        preflight_model_label(preflight.model(), &preflight.preferences().default_model);
+    if let Some(notice) = remote_audio_notice(preflight.model()) {
         // Le moteur distant envoie l'audio hors de la machine : l'utilisateur
         // le sait avant toute normalisation.
-        crate::nemo_eprintln!(
-            "Transcription distante : l'audio normalisé sera envoyé à {} via le profil `{}`.",
-            identity.provider_kind,
-            identity.profile_id
-        );
+        crate::nemo_eprintln!("{notice}");
     }
     let threads = args.threads.unwrap_or(preflight.transcribe_set().common.execution.threads);
     if !(1..=64).contains(&threads) {
@@ -260,11 +250,10 @@ fn transcribe_material(
             "Version préparée : `{}`",
             crate::cli::hints::audio_play(reference, true)
         ));
-        preview.add_paragraph(format!(
-            "Moteur retenu : {} · modèle {} · Transcribe Set {}",
+        preview.add_paragraph(preflight_engine_line(
             preflight.preferences().default_engine,
-            model_label,
-            preflight.transcribe_set().id,
+            &model_label,
+            &preflight.transcribe_set().id,
         ));
         preview.add_paragraph(format!(
             "Profil audio appliqué : {:?}. Toute nouvelle passe repartira de l'original, jamais de cette dérivation.",
@@ -437,6 +426,84 @@ fn confirm_transcription_recompute(
         ),
     ];
     Ok(prompt_function_key_choice("Retranscrire cette ressource ?", &options)? == 1)
+}
+
+/// Modèle annoncé par le préflight : le modèle local par défaut, ou le modèle
+/// du profil distant avec son identifiant.
+fn preflight_model_label(
+    requirement: &nemo_app::AsrModelRequirement,
+    local_model: &impl std::fmt::Display,
+) -> String {
+    match requirement {
+        nemo_app::AsrModelRequirement::Local { .. } => local_model.to_string(),
+        nemo_app::AsrModelRequirement::Remote { identity } => {
+            format!("{} (profil {})", identity.model, identity.profile_id)
+        }
+    }
+}
+
+/// Avertissement du moteur distant, qui envoie l'audio hors de la machine ;
+/// `None` pour un moteur local.
+fn remote_audio_notice(requirement: &nemo_app::AsrModelRequirement) -> Option<String> {
+    let nemo_app::AsrModelRequirement::Remote { identity } = requirement else {
+        return None;
+    };
+    Some(format!(
+        "Transcription distante : l'audio normalisé sera envoyé à {} via le profil `{}`.",
+        identity.provider_kind, identity.profile_id
+    ))
+}
+
+/// Ligne « moteur retenu » de la vérification avant transcription.
+fn preflight_engine_line(
+    engine: impl std::fmt::Display,
+    model_label: &str,
+    transcribe_set: &str,
+) -> String {
+    format!("Moteur retenu : {engine} · modèle {model_label} · Transcribe Set {transcribe_set}")
+}
+
+#[cfg(test)]
+mod preflight_summary_tests {
+    use super::*;
+
+    fn local() -> nemo_app::AsrModelRequirement {
+        nemo_app::AsrModelRequirement::Local {
+            path: std::path::PathBuf::from("modele.bin"),
+            sha256: "0".repeat(64),
+            size_bytes: 1,
+        }
+    }
+
+    fn remote() -> nemo_app::AsrModelRequirement {
+        nemo_app::AsrModelRequirement::Remote {
+            identity: nemo_core::RemoteModelIdentity {
+                profile_id: "gem-a".to_owned(),
+                provider_kind: "gemini".to_owned(),
+                model: "gemini-test".to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_local_engine_names_its_model_and_warns_of_nothing() {
+        assert_eq!(preflight_model_label(&local(), &"large-v3"), "large-v3");
+        assert_eq!(remote_audio_notice(&local()), None);
+        assert_eq!(
+            preflight_engine_line("whisper-cpp", "large-v3", "defaut"),
+            "Moteur retenu : whisper-cpp · modèle large-v3 · Transcribe Set defaut"
+        );
+    }
+
+    #[test]
+    fn a_remote_engine_names_its_profile_and_warns_that_audio_leaves_the_machine() {
+        assert_eq!(preflight_model_label(&remote(), &"large-v3"), "gemini-test (profil gem-a)");
+        let notice = remote_audio_notice(&remote()).unwrap_or_default();
+        assert_eq!(
+            notice,
+            "Transcription distante : l'audio normalisé sera envoyé à gemini via le profil `gem-a`."
+        );
+    }
 }
 
 #[cfg(test)]

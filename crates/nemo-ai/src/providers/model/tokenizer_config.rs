@@ -108,7 +108,7 @@ impl Default for ProviderTokenizerConfig {
         Self {
             backend: parse_default_enum(
                 &defaults.backend,
-                "llm.tokenizer.backend",
+                "ai.tokenizer.backend",
                 ProviderTokenizerBackend::ProviderEstimate,
             ),
             encoding: defaults.encoding.clone(),
@@ -117,7 +117,7 @@ impl Default for ProviderTokenizerConfig {
             sha256: defaults.sha256.clone(),
             counting_scope: parse_default_enum(
                 &defaults.counting_scope,
-                "llm.tokenizer.counting_scope",
+                "ai.tokenizer.counting_scope",
                 ProviderTokenCountingScope::TextOnly,
             ),
             allow_estimator_fallback: defaults.allow_estimator_fallback,

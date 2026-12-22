@@ -114,12 +114,22 @@ pub(crate) fn ai_failure_advice(
                 "concurrency" => Some(hints::Quota::Concurrency),
                 _ => None,
             }
-            .map_or_else(String::new, |limit| {
-                format!(
-                    " ou relève cette limite avec `{}`",
-                    hints::provider_set_runtime(profile, &[(limit, None)])
-                )
-            });
+            .map_or_else(
+                || {
+                    if quota == "tokens_per_day" {
+                        " ou relève `max_tokens_per_day` dans la table `runtime` du profil de ai/providers.toml"
+                            .to_owned()
+                    } else {
+                        String::new()
+                    }
+                },
+                |limit| {
+                    format!(
+                        " ou relève cette limite avec `{}`",
+                        hints::provider_set_runtime(profile, &[(limit, None)])
+                    )
+                },
+            );
             match retry_after_ms {
                 Some(wait) => format!(
                     "La limite locale du profil `{profile}` ({}) impose d'attendre encore {}, au-delà du maximum accepté. Attends{raise}. {resume_note}",
@@ -225,6 +235,14 @@ pub(crate) fn is_ai_cancelled(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Erreur rendue par une commande dont l'opération IA a été annulée par Ctrl+C,
+/// après son conseil de reprise : une interruption (code 130, aucun message
+/// d'erreur). Sans elle, la sortie dépendait de la course entre le fil principal
+/// (code 2 et « erreur : appel annulé ») et l'arrêt propre (code 130).
+pub(crate) fn interruption_after_cancellation(error: &anyhow::Error) -> anyhow::Error {
+    anyhow::Error::from(nemo_shutdown::Interrupted).context(format!("{error:#}"))
+}
+
 /// Texte affiché après l'interruption d'un Digest ; `resume` est la commande de
 /// reprise quand le run est connu.
 fn cancelled_digest_text(resume: Option<&str>) -> String {
@@ -255,6 +273,30 @@ pub(crate) fn emit_cancelled_compaction_advice(json: bool, resume: &str) -> anyh
         crate::cli::output::PresentationEventClass::Warning,
         &cancelled_compaction_text(resume),
         "Compaction interrompue",
+        nemo_core::BadgeTone::Warning,
+    )
+}
+
+/// Texte affiché après l'interruption d'une génération sans reprise propre
+/// (questions, thèmes) : la commande à relancer.
+fn cancelled_generation_text(subject: &str, resume: &str) -> String {
+    format!("{subject} interrompue par l'utilisateur. Relance `{resume}` pour la reprendre.")
+}
+
+/// Affiche sur stderr comment relancer une génération interrompue par l'utilisateur.
+pub(crate) fn emit_cancelled_generation_advice(
+    json: bool,
+    subject: &str,
+    resume: &str,
+) -> anyhow::Result<()> {
+    if json {
+        return Ok(());
+    }
+    crate::cli::output::emit_notice_to_stderr(
+        false,
+        crate::cli::output::PresentationEventClass::Warning,
+        &cancelled_generation_text(subject, resume),
+        "Génération interrompue",
         nemo_core::BadgeTone::Warning,
     )
 }
@@ -360,6 +402,11 @@ mod tests {
             assert!(!advice.contains("cooldowns clear"), "{quota}: {advice}");
             assert!(advice.contains("`fake`"), "{quota}: {advice}");
             assert_eq!(option.is_some_and(|option| advice.contains(option)), option.is_some());
+            assert_eq!(
+                advice.contains("max_tokens_per_day"),
+                quota == "tokens_per_day",
+                "{advice}"
+            );
             if quota == "concurrency" {
                 assert!(advice.contains("durée d'attente est inconnue"), "{advice}");
                 assert!(!advice.contains("impose d'attendre"), "{advice}");
@@ -506,6 +553,12 @@ mod tests {
         assert!(is_ai_cancelled(&cancelled));
         assert!(is_ai_cancelled(&anyhow::Error::new(nemo_ai::AiError::Cancelled)));
         assert!(!is_ai_cancelled(&wrap(LlmError::Timeout)));
+        // Après le conseil, l'erreur rendue est une interruption : code 130, sans message.
+        let interrupted = interruption_after_cancellation(&cancelled);
+        assert_eq!(
+            crate::cli::interruption_exit_code(&interrupted),
+            Some(std::process::ExitCode::from(130))
+        );
         let text = cancelled_digest_text(Some("nemo digest resume 01a2"));
         assert!(text.contains("`nemo digest resume 01a2`"), "{text}");
         assert!(!text.contains("fournisseur"), "{text}");
@@ -554,5 +607,45 @@ mod tests {
             "nemo digest run",
         );
         assert!(transport.contains("nemo config providers test p"), "{transport}");
+    }
+
+    /// Chaque commande qui lance une génération IA affiche le conseil de reprise
+    /// de sa propre commande. `digest run`, `digest resume` et `topics suggest` sont
+    /// exercées de bout en bout (e2e) ; `questions generate` et `compact run`
+    /// demandent un digest validé ou un document réel : leur branchement est lu ici,
+    /// pour qu'un appel retiré ou un mauvais contexte fasse échouer un test.
+    #[test]
+    fn every_generation_command_wires_its_own_failure_advice() {
+        let sites = [
+            (
+                include_str!("../dispatch/digest.rs"),
+                "FailureContext::DigestRun",
+                "\"nemo digest run\"",
+            ),
+            (include_str!("../dispatch/digest.rs"), "FailureContext::DigestResume", "&resume,"),
+            (
+                include_str!("../dispatch/questions.rs"),
+                "FailureContext::Restart",
+                "hints::questions_generate(&args.run)",
+            ),
+            (
+                include_str!("../dispatch/topics.rs"),
+                "FailureContext::Restart",
+                "hints::topics_suggest(&session_reference)",
+            ),
+            (
+                include_str!("../dispatch/compaction.rs"),
+                "FailureContext::Compaction",
+                "&resume.to_string()",
+            ),
+        ];
+        for (source, context, resume) in sites {
+            let wired = source.match_indices("emit_ai_failure_advice(").any(|(start, _)| {
+                let call = &source[start..source.len().min(start + 400)];
+                let call = call.split_once(")?;").map_or(call, |(call, _)| call);
+                call.contains(context) && call.contains(resume)
+            });
+            assert!(wired, "aucun appel de emit_ai_failure_advice avec {context} et {resume}");
+        }
     }
 }

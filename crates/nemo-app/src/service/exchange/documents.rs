@@ -88,7 +88,7 @@ impl NemoApp {
         for file in &planned {
             let source = self.vault.resolve_relative(&file.material.stored_path)?;
             if verified.insert(file.material.id) {
-                verify_material_fingerprint(&file.material, &source)?;
+                verify_export_original(&file.material, &source)?;
             }
             sources.push(source);
         }
@@ -509,6 +509,32 @@ fn copy_document(source: &Path, partial: &Path, expected: u64) -> Result<(), App
         .map_err(|error| io_error(partial, &error))
 }
 
+/// Vérifie l'original d'un document avant l'export : absent, illisible ou modifié,
+/// il est refusé avec un message qui nomme le document et le correctif, sans les
+/// préfixes « conflit : » ou « erreur de persistance : » réservés aux autres cas.
+fn verify_export_original(material: &Material, source: &Path) -> Result<(), AppError> {
+    let unusable = |detail: String| {
+        AppError::Refused(format!(
+            "l'original de « {} » est absent ou illisible dans le vault ({detail}) ; restaure-le depuis une sauvegarde ou retire ce document, puis relance l'export (`nemo doctor` vérifie le vault)",
+            material.original_name
+        ))
+    };
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|error| unusable(format!("{} : {error}", source.display())))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(unusable(format!("{} n'est plus un fichier régulier", source.display())));
+    }
+    let fingerprint = Vault::fingerprint_file(source)
+        .map_err(|error| unusable(format!("{} : {error}", source.display())))?;
+    if fingerprint.sha256 != material.sha256 || fingerprint.size_bytes != material.size_bytes {
+        return Err(AppError::Refused(format!(
+            "l'original de « {} » a changé dans le vault depuis son import ; restaure-le depuis une sauvegarde, puis relance l'export",
+            material.original_name
+        )));
+    }
+    Ok(())
+}
+
 /// Un original modifié entre sa vérification et sa copie n'est pas exporté.
 fn ensure_complete_copy(source: &Path, copied: u64, expected: u64) -> Result<(), AppError> {
     if copied == expected {
@@ -707,7 +733,19 @@ mod tests {
             &ExportDocumentsInput { overwrite: true, ..input(ExchangeScope::Session, session_ref) },
             &mut |_| {},
         );
-        assert!(tampered.is_err());
+        let message = tampered.err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(message.contains("notes.txt") && message.contains("a changé"), "{message}");
+        assert!(!message.contains("conflit :") && !message.contains("erreur de persistance"));
+
+        // Un original absent est nommé, sans préfixe de conflit ni de persistance.
+        std::fs::remove_file(&stored)?;
+        let missing = app.export_documents(
+            &input(ExchangeScope::Document, second.material.id.short_ref()),
+            &mut |_| {},
+        );
+        let message = missing.err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(message.contains("notes.txt") && message.contains("absent ou illisible"));
+        assert!(!message.contains("conflit :") && !message.contains("erreur de persistance"));
         Ok(())
     }
 
