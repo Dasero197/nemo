@@ -39,7 +39,7 @@ fn run_metadata() -> Result<RunMetadata, nemo_domain::DomainError> {
 fn processing_job_lifecycle_persists_attempts_and_progress_atomically()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Traitements", "traitements")?;
@@ -177,7 +177,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
         }
     }
 
-    let store = SqliteStore::open(&path)?;
+    let store = SqliteStore::open_or_create(&path)?;
     assert_eq!(store.migration_version()?, 16);
     let connection = rusqlite::Connection::open(&path)?;
     let attempt_count: i64 = connection.query_row(
@@ -216,7 +216,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
 #[test]
 fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     assert_eq!(store.migration_version()?, 16);
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
@@ -229,7 +229,7 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state.sqlite3");
-    let store = SqliteStore::open(&path)?;
+    let store = SqliteStore::open_or_create(&path)?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Questions historiques", "questions-historiques")?;
@@ -318,7 +318,7 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
         connection.pragma_update(None, "foreign_keys", "ON")?;
     }
 
-    let migrated = SqliteStore::open(&path)?;
+    let migrated = SqliteStore::open_or_create(&path)?;
     assert_eq!(migrated.migration_version()?, 16);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_question(question.id)?.as_ref(), Some(&question));
@@ -370,7 +370,7 @@ fn migration_runner_rejects_a_gapped_history_without_mutating_the_schema()
         )?;
     }
 
-    let error = match SqliteStore::open(&path) {
+    let error = match SqliteStore::open_or_create(&path) {
         Ok(_) => return Err("un historique de migrations incomplet a été accepté".into()),
         Err(error) => error,
     };
@@ -408,7 +408,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
         )?;
     }
 
-    let error = match SqliteStore::open(&path) {
+    let error = match SqliteStore::open_or_create(&path) {
         Ok(_) => return Err("une version de migration future a été acceptée".into()),
         Err(error) => error,
     };
@@ -471,7 +471,7 @@ fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::
         )?;
     }
 
-    let store = SqliteStore::open(&path)?;
+    let store = SqliteStore::open_or_create(&path)?;
     assert_eq!(store.migration_version()?, 16);
     let hits = store.search_documents("regularisation", 10)?;
     assert_eq!(hits.len(), 1);
@@ -526,7 +526,7 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
         )?;
     }
 
-    let store = SqliteStore::open(&path)?;
+    let store = SqliteStore::open_or_create(&path)?;
     assert_eq!(store.migration_version()?, 16);
     assert_eq!(store.foreign_key_violations()?, 0);
     let connection = store.lock_store().map_err(std::io::Error::other)?;
@@ -619,7 +619,7 @@ fn migration_v9_rolls_back_when_existing_materials_have_broken_foreign_keys()
 fn search_is_accent_insensitive_safe_and_updates_documents()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let id = "01a1b4db-686b-7070-bbb2-b163fd385b85";
     store.index_document(
         "material",
@@ -670,7 +670,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
             [],
         )?;
     }
-    let store = SqliteStore::open(&path)?;
+    let store = SqliteStore::open_or_create(&path)?;
     assert_eq!(store.migration_version()?, 16);
     assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
     Ok(())
@@ -679,7 +679,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
 #[test]
 fn academic_entities_and_current_context_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     store.set_active_year(year.id)?;
@@ -712,7 +712,7 @@ fn academic_entities_and_current_context_round_trip() -> Result<(), Box<dyn std:
 fn selecting_course_or_session_also_activates_its_academic_year()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let first_year = AcademicYear::new("2025-2026", None, None, "Africa/Porto-Novo")?;
     let second_year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&first_year)?;
@@ -740,7 +740,7 @@ fn selecting_course_or_session_also_activates_its_academic_year()
 fn clearing_current_context_keeps_recent_selection_history()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     store.set_active_year(year.id)?;
@@ -764,7 +764,7 @@ fn clearing_current_context_keeps_recent_selection_history()
 fn material_registration_deduplicates_and_links_many_to_many()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Réseaux", "reseaux")?;
@@ -842,7 +842,7 @@ fn material_registration_deduplicates_and_links_many_to_many()
 fn archived_material_is_hidden_but_can_be_reactivated_with_the_same_identity()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Réseaux", "reseaux")?;
@@ -930,7 +930,7 @@ fn archived_material_is_hidden_but_can_be_reactivated_with_the_same_identity()
 fn archive_material_rejects_resources_with_queued_or_running_jobs()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Réseaux", "reseaux")?;
@@ -1002,7 +1002,7 @@ fn archive_material_rejects_resources_with_queued_or_running_jobs()
 fn batch_link_is_atomic_when_a_later_session_is_invalid() -> Result<(), Box<dyn std::error::Error>>
 {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course_a = Course::new(year.id, "Analyse", "analyse")?;
@@ -1040,7 +1040,7 @@ fn archived_course_cannot_receive_new_material_links() -> Result<(), Box<dyn std
     use nemo_domain::CourseStatus;
 
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let mut course = Course::new(year.id, "Analyse", "analyse")?;
@@ -1073,7 +1073,7 @@ fn archived_course_cannot_receive_new_material_links() -> Result<(), Box<dyn std
 fn material_cannot_be_linked_to_a_session_from_another_course()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course_a = Course::new(year.id, "Analyse", "analyse")?;
@@ -1104,7 +1104,7 @@ fn material_cannot_be_linked_to_a_session_from_another_course()
 fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
@@ -1231,7 +1231,7 @@ fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association()
 fn topics_round_trip_associations_relations_and_merge_atomically()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
@@ -1401,7 +1401,7 @@ fn topics_round_trip_associations_relations_and_merge_atomically()
 fn topic_hierarchy_rejects_cycles_and_direct_child_merge_preserves_description()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
@@ -1441,7 +1441,7 @@ fn topic_hierarchy_rejects_cycles_and_direct_child_merge_preserves_description()
 #[test]
 fn archived_course_topic_taxonomy_is_read_only() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let mut course = Course::new(year.id, "Analyse", "analyse")?;
@@ -1462,7 +1462,7 @@ fn archived_course_topic_taxonomy_is_read_only() -> Result<(), Box<dyn std::erro
 fn topic_links_and_relations_cannot_cross_course_boundaries()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course_a = Course::new(year.id, "Analyse", "analyse")?;
@@ -1511,7 +1511,7 @@ fn topic_links_and_relations_cannot_cross_course_boundaries()
 fn question_drafts_and_versions_are_persisted_immutably() -> Result<(), Box<dyn std::error::Error>>
 {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
@@ -1663,7 +1663,7 @@ fn question_drafts_and_versions_are_persisted_immutably() -> Result<(), Box<dyn 
 fn quiz_plans_sessions_answers_and_history_are_persisted_with_exact_versions()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
@@ -1978,7 +1978,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
             rusqlite::params![incomplete_session_id.to_string(), question_id.to_string(), legacy_answered_at.to_rfc3339()],
         )?;
     }
-    let store = SqliteStore::open(&path)?;
+    let store = SqliteStore::open_or_create(&path)?;
     assert_eq!(store.migration_version()?, 16);
     let connection = rusqlite::Connection::open(&path)?;
     let state: String = connection.query_row(
@@ -2018,7 +2018,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
 fn question_review_actions_are_atomic_and_reject_stale_versions()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
@@ -2145,7 +2145,7 @@ fn question_review_actions_are_atomic_and_reject_stale_versions()
 fn question_evidence_and_topics_must_belong_to_question_course()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course_a = Course::new(year.id, "Analyse", "analyse")?;
@@ -2193,7 +2193,7 @@ fn question_evidence_and_topics_must_belong_to_question_course()
 fn review_iteration_persists_choices_cursor_and_enforces_single_open_iteration()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let make_item = |reference: &str| {
         ReviewIterationItem::new(
             reference,
@@ -2283,14 +2283,14 @@ fn sqlite_backup_is_consistent_and_never_overwrites_existing_files()
     let directory = tempfile::tempdir()?;
     let source_path = directory.path().join("source.sqlite3");
     let backup_path = directory.path().join("backups").join("snapshot.sqlite3");
-    let store = SqliteStore::open(&source_path)?;
+    let store = SqliteStore::open_or_create(&source_path)?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
 
     store.backup_to(&backup_path)?;
     assert!(backup_path.is_file());
 
-    let restored = SqliteStore::open(&backup_path)?;
+    let restored = SqliteStore::open_or_create(&backup_path)?;
     let years = restored.list_years()?;
     assert_eq!(years.len(), 1);
     assert_eq!(years[0].id, year.id);
@@ -2336,7 +2336,7 @@ fn migrations_v15_v16_keep_courses_and_links_and_accept_the_ended_state()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state.sqlite3");
-    let store = SqliteStore::open(&path)?;
+    let store = SqliteStore::open_or_create(&path)?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let active = Course::new(year.id, "Optique", "optique")?;
@@ -2388,7 +2388,7 @@ fn migrations_v15_v16_keep_courses_and_links_and_accept_the_ended_state()
         connection.pragma_update(None, "foreign_keys", "ON")?;
     }
 
-    let migrated = SqliteStore::open(&path)?;
+    let migrated = SqliteStore::open_or_create(&path)?;
     assert_eq!(migrated.migration_version()?, 16);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_course(active.id)?.as_ref(), Some(&active));
@@ -2434,7 +2434,7 @@ fn migrations_v15_v16_keep_courses_and_links_and_accept_the_ended_state()
 fn imported_page_ranges_are_canonicalised_or_refused() -> Result<(), Box<dyn std::error::Error>> {
     use nemo_core::{ExchangeBatch, ExchangeRepository, ExchangeTable, ImportedPackage};
     let dir = tempfile::tempdir()?;
-    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     let course = Course::new(year.id, "Optique", "optique")?;
@@ -2485,5 +2485,99 @@ fn imported_page_ranges_are_canonicalised_or_refused() -> Result<(), Box<dyn std
     store.exchange_apply(&batch("3,1-2", "import-2"))?;
     let stored = store.list_session_material_page_ranges(session.id)?;
     assert_eq!(stored.first().map(|(_, pages)| pages.to_string()).as_deref(), Some("1-3"));
+    Ok(())
+}
+
+#[test]
+fn open_existing_refuses_a_missing_or_empty_database_without_creating_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".nemo/state.sqlite3");
+    let error = SqliteStore::open_existing(&path).err().ok_or("base absente acceptée")?;
+    assert!(matches!(error, crate::StoreError::MissingDatabase { empty: false, .. }));
+    assert!(error.to_string().contains("nemo restore"), "{error}");
+    assert!(!path.exists(), "la base absente ne doit pas être créée");
+
+    std::fs::create_dir_all(path.parent().ok_or("parent")?)?;
+    std::fs::write(&path, b"")?;
+    let error = SqliteStore::open_existing(&path).err().ok_or("base vide acceptée")?;
+    assert!(matches!(error, crate::StoreError::MissingDatabase { empty: true, .. }));
+    assert_eq!(std::fs::metadata(&path)?.len(), 0);
+
+    // Une base existante, elle, s'ouvre.
+    std::fs::remove_file(&path)?;
+    drop(SqliteStore::open_or_create(&path)?);
+    SqliteStore::open_existing(&path)?;
+    Ok(())
+}
+
+#[test]
+fn a_damaged_database_is_explained_once_in_french_with_its_path()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    std::fs::write(&path, "pas une base SQLite du tout, juste du texte".repeat(10))?;
+    let error = SqliteStore::open_existing(&path).err().ok_or("base illisible acceptée")?;
+    let message = error.to_string();
+    assert!(message.contains("illisible ou endommagée"), "{message}");
+    assert!(message.contains(&path.display().to_string()), "{message}");
+    assert!(message.contains("nemo restore"), "{message}");
+    assert_eq!(message.matches(&path.display().to_string()).count(), 1, "{message}");
+    assert!(!message.contains("not a database"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn duplicate_years_and_courses_name_the_conflicting_item_in_french()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
+    let first = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&first)?;
+    let duplicate = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    let message = store.create_year(&duplicate).err().ok_or("doublon accepté")?.to_string();
+    assert!(message.contains("`2026-2027` existe déjà"), "{message}");
+    assert!(message.contains("nemo year list"), "{message}");
+    assert!(!message.contains("UNIQUE"), "{message}");
+
+    let second = AcademicYear::new("2027-2028", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&second)?;
+    let mut renamed = second.clone();
+    renamed.label = "2026-2027".to_owned();
+    let message = store.update_year(&renamed).err().ok_or("renommage en doublon")?.to_string();
+    assert!(message.contains("`2026-2027` existe déjà"), "{message}");
+    // Garder son propre libellé n'est pas un conflit.
+    store.update_year(&second)?;
+
+    let course = Course::new(first.id, "Chimie", "chimie")?;
+    store.create_course(&course)?;
+    let twin = Course::new(first.id, "Chimie!", "chimie")?;
+    let message = store.create_course(&twin).err().ok_or("cours en double accepté")?.to_string();
+    assert!(message.contains("`Chimie`") && message.contains("`chimie`"), "{message}");
+    assert!(message.contains("nemo course list"), "{message}");
+    assert!(!message.contains("UNIQUE"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_stored_value_names_its_table_and_row() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = SqliteStore::open_or_create(&path)?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course = Course::new(year.id, "Traitements", "traitements")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
+    let session = Session::new(course.id, date, None)?;
+    store.create_session(&session)?;
+    rusqlite::Connection::open(&path)?.execute("UPDATE sessions SET session_date = 'abc'", [])?;
+
+    let error = store.list_sessions(Some(course.id)).err().ok_or("lecture attendue en échec")?;
+    let message = error.to_string();
+    assert!(message.contains("table `sessions`"), "{message}");
+    assert!(message.contains(&format!("ligne `{}`", session.id)), "{message}");
+    assert!(!message.contains("lance `nemo doctor`"), "{message}");
     Ok(())
 }

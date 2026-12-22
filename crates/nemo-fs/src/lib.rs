@@ -4,12 +4,15 @@
 //!   unique dans le même dossier, synchronisation, renommage, puis synchronisation
 //!   du dossier. Une destination symbolique ou non régulière est refusée.
 //! - [`read_bounded`] lit un fichier régulier sans dépasser une taille donnée.
-//! - [`rename_no_replace`] déplace un fichier sans jamais écraser la destination.
+//! - [`rename_no_replace`] déplace un fichier sans jamais écraser la destination ;
+//!   [`rename_dir_no_replace`] publie de même un dossier construit à côté.
 //! - [`lock`] pose un verrou consultatif sur un fichier dédié ; le système le
 //!   libère si le processus meurt.
 //! - [`scratch`] range le travail d'une exécution dans un dossier verrouillé et
 //!   retire ceux dont le propriétaire est mort.
 //! - [`without_verbatim_prefix`] retire le préfixe `\\?\` que `canonicalize` produit sous Windows.
+//! - [`sqlite`] traduit une erreur SQLite en une phrase française qui nomme la cause
+//!   et la commande qui la résout.
 //! - [`available_space`] mesure l'espace libre du volume qui contient un chemin.
 //!
 //! Les erreurs restent des [`std::io::Error`] au message en français : chaque crate
@@ -23,11 +26,12 @@ mod read;
 mod rename;
 pub mod scratch;
 mod space;
+pub mod sqlite;
 mod verbatim;
 
 pub use atomic::{Mode, write_atomic};
 pub use read::{read_bounded, read_bounded_required, read_bounded_to_string};
-pub use rename::rename_no_replace;
+pub use rename::{rename_dir_no_replace, rename_no_replace};
 pub use space::{available_space, available_space_near};
 pub use verbatim::without_verbatim_prefix;
 

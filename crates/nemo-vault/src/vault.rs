@@ -139,6 +139,88 @@ impl Vault {
         self.root.join(".nemo").join("state.sqlite3")
     }
 
+    /// Témoin écrit une fois la base créée : les années, cours et séances n'existent
+    /// que dans la base, donc ni fichier ni dossier ne prouvent qu'un vault a servi.
+    #[must_use]
+    pub fn database_witness_path(&self) -> PathBuf {
+        self.root.join(".nemo").join("database-created")
+    }
+
+    /// Note que la base de ce vault existe. Sans effet si le témoin est déjà là.
+    pub fn record_database_witness(&self) -> Result<(), VaultError> {
+        let path = self.database_witness_path();
+        if path.exists() {
+            return Ok(());
+        }
+        nemo_fs::write_atomic(
+            &path,
+            "La base state.sqlite3 de ce vault a été créée ; sa disparition n'est jamais un état normal.\n"
+            .as_bytes(),
+            nemo_fs::Mode::Private,
+        )
+        .map_err(|source| io_error(&path, source))
+    }
+
+    /// Indique si le vault a déjà eu une base ou contient autre chose que son
+    /// squelette : le témoin de base, ou au moins un
+    /// fichier ou dossier (année, cours...) hors configuration, `.gitignore`, `.gitattributes`, dépôt Git et
+    /// dossier interne `.nemo` (dont seules les sauvegardes comptent).
+    ///
+    /// Un vault qui n'a jamais reçu de contenu peut recréer sa base sans risque ;
+    /// un vault qui en a ne doit jamais repartir d'une base vide en silence.
+    pub fn holds_content(&self) -> Result<bool, VaultError> {
+        if self.database_witness_path().exists() {
+            return Ok(true);
+        }
+        fn walk(directory: &Path, root: &Path) -> Result<bool, VaultError> {
+            for entry in fs::read_dir(directory).map_err(|source| io_error(directory, source))? {
+                let entry = entry.map_err(|source| io_error(directory, source))?;
+                let path = entry.path();
+                let relative = path.strip_prefix(root).unwrap_or(&path);
+                let top = relative.components().next().and_then(|part| part.as_os_str().to_str());
+                let depth = relative.components().count();
+                if depth == 1
+                    && matches!(
+                        top,
+                        Some(CONFIG_FILE | ".gitignore" | ".gitattributes" | ".git" | ".nemo")
+                    )
+                {
+                    // `.nemo` n'est exploré que pour ses sauvegardes, plus bas.
+                    continue;
+                }
+                let file_type = entry.file_type().map_err(|source| io_error(&path, source))?;
+                // Les années, cours et séances n'existent d'abord que dans la base :
+                // leurs dossiers, même vides, sont déjà du contenu. Seuls les dossiers
+                // du squelette créés par `initialize`, eux-mêmes vides, n'en sont pas.
+                let skeleton_directory = depth == 1
+                    && file_type.is_dir()
+                    && matches!(
+                        top,
+                        Some(
+                            "academic-years"
+                                | "prompts"
+                                | "schemas"
+                                | "glossary"
+                                | "backups-manifests"
+                        )
+                    );
+                if !skeleton_directory || walk(&path, root)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        if walk(&self.root, &self.root)? {
+            return Ok(true);
+        }
+        let backups = self.root.join(".nemo").join("backups");
+        match fs::read_dir(&backups) {
+            Ok(mut entries) => Ok(entries.next().is_some()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(io_error(&backups, source)),
+        }
+    }
+
     /// Résout un chemin relatif en rejetant `..`, les chemins absolus et les symlinks.
     pub fn resolve_relative(&self, relative: impl AsRef<Path>) -> Result<PathBuf, VaultError> {
         let relative = relative.as_ref();
@@ -398,6 +480,35 @@ mod tests {
             vault.ensure_available_space(u64::MAX),
             Err(VaultError::InsufficientSpace { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_fresh_vault_holds_no_content_until_a_file_or_a_backup_appears()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::initialize(temp.path().join("vault"), "Africa/Porto-Novo")?;
+        std::fs::write(vault.database_path(), b"base")?;
+        assert!(!vault.holds_content()?, "la base et le squelette ne sont pas du contenu");
+
+        vault.record_database_witness()?;
+        assert!(vault.holds_content()?, "une base déjà créée est un contenu à protéger");
+        std::fs::remove_file(vault.database_witness_path())?;
+
+        std::fs::create_dir_all(vault.root().join(".nemo/backups/une-sauvegarde"))?;
+        assert!(vault.holds_content()?);
+        std::fs::remove_dir_all(vault.root().join(".nemo/backups"))?;
+        assert!(!vault.holds_content()?);
+
+        std::fs::create_dir_all(vault.root().join("academic-years/2026-2027/maths"))?;
+        assert!(vault.holds_content()?, "une année et un cours vides sont déjà du contenu");
+        std::fs::remove_dir_all(vault.root().join("academic-years/2026-2027"))?;
+        assert!(!vault.holds_content()?);
+
+        let document = vault.root().join("academic-years/2026/cours/note.txt");
+        std::fs::create_dir_all(document.parent().ok_or("parent")?)?;
+        std::fs::write(&document, "contenu")?;
+        assert!(vault.holds_content()?);
         Ok(())
     }
 }

@@ -3,6 +3,7 @@ use super::*;
 impl AcademicRepository for SqliteStore {
     fn create_year(&self, year: &AcademicYear) -> CoreResult<()> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        ensure_year_label_free(&connection, &year.label, &year.id)?;
         connection.execute(
             "INSERT INTO academic_years(id,label,start_date,end_date,timezone,is_active,created_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -14,6 +15,7 @@ impl AcademicRepository for SqliteStore {
 
     fn update_year(&self, year: &AcademicYear) -> CoreResult<()> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        ensure_year_label_free(&connection, &year.label, &year.id)?;
         let changed = connection
             .execute(
                 "UPDATE academic_years SET label=?1,start_date=?2,end_date=?3,timezone=?4,is_active=?5 WHERE id=?6",
@@ -92,6 +94,7 @@ impl AcademicRepository for SqliteStore {
 
     fn create_course(&self, course: &Course) -> CoreResult<()> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        ensure_course_slug_free(&connection, &course.academic_year_id, &course.slug, &course.id)?;
         connection
             .execute(
                 "INSERT INTO courses(id,academic_year_id,name,slug,status,created_at,updated_at,transcription_profile_json)
@@ -115,6 +118,18 @@ impl AcademicRepository for SqliteStore {
 
     fn update_course(&self, course: &Course) -> CoreResult<()> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let year_id: Option<String> = connection
+            .query_row(
+                "SELECT academic_year_id FROM courses WHERE id=?1",
+                [course.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        if let Some(year_id) = year_id {
+            let year_id: YearId = parse_id(&year_id)?;
+            ensure_course_slug_free(&connection, &year_id, &course.slug, &course.id)?;
+        }
         let changed = connection
             .execute(
                 "UPDATE courses SET name=?1,slug=?2,status=?3,updated_at=?4,transcription_profile_json=?5 WHERE id=?6",
@@ -212,5 +227,48 @@ impl AcademicRepository for SqliteStore {
             "SELECT id,course_id,session_date,title,status,summary,created_at,updated_at FROM sessions WHERE id=?1",
             params![id.to_string()], row_to_session,
         ).optional().map_err(map_sql_error)
+    }
+}
+
+/// Refuse un libellé déjà porté par une autre année, en nommant l'année en conflit.
+fn ensure_year_label_free(connection: &Connection, label: &str, own_id: &YearId) -> CoreResult<()> {
+    let taken: Option<String> = connection
+        .query_row(
+            "SELECT label FROM academic_years WHERE label=?1 AND id<>?2",
+            params![label, own_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sql_error)?;
+    match taken {
+        Some(existing) => Err(CoreError::Conflict(format!(
+            "l'année `{existing}` existe déjà ; choisis un autre libellé (`nemo year list` montre \
+             les années)"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuse un dossier de cours déjà occupé dans l'année, en nommant le cours en conflit.
+fn ensure_course_slug_free(
+    connection: &Connection,
+    year_id: &YearId,
+    slug: &str,
+    own_id: &CourseId,
+) -> CoreResult<()> {
+    let taken: Option<String> = connection
+        .query_row(
+            "SELECT name FROM courses WHERE academic_year_id=?1 AND slug=?2 AND id<>?3",
+            params![year_id.to_string(), slug, own_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sql_error)?;
+    match taken {
+        Some(name) => Err(CoreError::Conflict(format!(
+            "le cours `{name}` occupe déjà le dossier `{slug}` dans cette année ; choisis un autre \
+             nom (`nemo course list` montre les cours)"
+        ))),
+        None => Ok(()),
     }
 }

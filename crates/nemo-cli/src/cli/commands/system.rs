@@ -237,7 +237,7 @@ pub(crate) enum BackupCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct RestoreArgs {
-    /// Chemin du dossier de sauvegarde (contenant manifest.json et payload/).
+    /// Chemin du dossier de sauvegarde (contenant manifest.json et payload/) ou référence affichée par `nemo backup list`
     pub(crate) backup_path: PathBuf,
     /// Nouveau dossier de destination ; il doit ne pas exister.
     #[arg(long = "to")]

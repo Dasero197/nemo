@@ -59,6 +59,33 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Publie un dossier complet sous son nom définitif, sans jamais remplacer la destination.
+///
+/// Le dossier est construit à côté sous un nom provisoire puis renommé en une seule
+/// opération : un lecteur voit le dossier entier ou rien, et un arrêt brutal ne
+/// laisse que le dossier provisoire. `from` et `to` doivent être sur le même volume.
+///
+/// # Errors
+/// [`ErrorKind::AlreadyExists`] si `to` existe (même lien brisé) ;
+/// [`ErrorKind::InvalidInput`] si `from` n'est pas un dossier ordinaire.
+pub fn rename_dir_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(from)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("« {} » n'est pas un dossier ordinaire", from.display()),
+        ));
+    }
+    match fs::symlink_metadata(to) {
+        Ok(_) => {
+            return Err(io::Error::new(ErrorKind::AlreadyExists, "la destination existe déjà"));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::rename(from, to)
+}
+
 /// Retire la source ; en cas d'échec, annule la destination créée par l'appel.
 fn finish(from: &Path, to: &Path) -> io::Result<()> {
     if let Err(error) = fs::remove_file(from) {

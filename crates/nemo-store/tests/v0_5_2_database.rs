@@ -25,7 +25,7 @@ fn database_of_0_5_2(directory: &Path) -> Result<PathBuf, Box<dyn std::error::Er
 fn a_database_from_0_5_2_opens_migrates_and_keeps_its_data() -> TestResult {
     let directory = tempfile::tempdir()?;
     let path = database_of_0_5_2(directory.path())?;
-    let store = SqliteStore::open(&path)?;
+    let store = SqliteStore::open_or_create(&path)?;
 
     let years = store.list_years()?;
     assert_eq!(years.len(), 1);
@@ -37,7 +37,7 @@ fn a_database_from_0_5_2_opens_migrates_and_keeps_its_data() -> TestResult {
 
     // Une deuxième ouverture n'a plus rien à migrer et retrouve les mêmes données.
     drop(store);
-    let reopened = SqliteStore::open(&path)?;
+    let reopened = SqliteStore::open_or_create(&path)?;
     assert_eq!(reopened.list_courses(None)?.len(), 1);
     Ok(())
 }
@@ -46,10 +46,10 @@ fn a_database_from_0_5_2_opens_migrates_and_keeps_its_data() -> TestResult {
 fn a_database_from_0_5_2_can_be_backed_up_and_the_copy_opens() -> TestResult {
     let directory = tempfile::tempdir()?;
     let path = database_of_0_5_2(directory.path())?;
-    let store = SqliteStore::open(&path)?;
+    let store = SqliteStore::open_or_create(&path)?;
     let backup = directory.path().join("sauvegarde").join("state.sqlite3");
     store.backup_to(&backup)?;
-    let copy = SqliteStore::open(&backup)?;
+    let copy = SqliteStore::open_or_create(&backup)?;
     assert_eq!(copy.list_years()?.len(), 1);
     assert_eq!(copy.list_courses(None)?.len(), 1);
     Ok(())

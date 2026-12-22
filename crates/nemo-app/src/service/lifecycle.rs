@@ -70,6 +70,26 @@ fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
         .map_err(|error| CoreError::Conflict(error.to_string()).into())
 }
 
+/// Une base absente ou vide dans un vault qui contient des données est un accident
+/// (fichier supprimé ou tronqué) : l'ouvrir en la recréant ferait passer le vault
+/// pour vide. Seul `nemo init` crée une base ; un vault dont la base n'a jamais été
+/// créée (initialisation interrompue) peut encore la recréer.
+fn refuse_missing_database(vault: &Vault) -> Result<(), AppError> {
+    let database = vault.database_path();
+    let empty = match std::fs::metadata(&database) {
+        Ok(metadata) if metadata.len() > 0 => return Ok(()),
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(source) => {
+            return Err(nemo_store::StoreError::Io { path: database, cause: source }.into());
+        }
+    };
+    if vault.holds_content()? {
+        return Err(nemo_store::StoreError::MissingDatabase { path: database, empty }.into());
+    }
+    Ok(())
+}
+
 impl NemoApp {
     /// Initialise un vault et sa base sans écraser un vault existant.
     pub fn initialize(path: impl AsRef<Path>, timezone: Option<&str>) -> Result<Self, AppError> {
@@ -87,7 +107,9 @@ impl NemoApp {
     /// Ouvre un vault et applique les migrations nécessaires.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
         nemo_config::initialize()?;
-        Self::from_vault(Vault::open(path)?)
+        let vault = Vault::open(path)?;
+        refuse_missing_database(&vault)?;
+        Self::from_vault(vault)
     }
 
     pub(super) fn from_vault(vault: Vault) -> Result<Self, AppError> {
@@ -177,7 +199,12 @@ impl NemoApp {
         injected: Option<(AsrPreferences, Arc<dyn TranscriptionEngine>)>,
     ) -> Result<Self, AppError> {
         nemo_config::initialize()?;
-        let store = Arc::new(SqliteStore::open(vault.database_path())?);
+        let store = Arc::new(SqliteStore::open_or_create(vault.database_path())?);
+        // Les années et les cours n'existent que dans la base : ce témoin permet
+        // de reconnaître plus tard un vault dont la base a disparu.
+        if let Err(error) = vault.record_database_witness() {
+            tracing::warn!(target: "nemo::vault", "témoin de base non écrit : {error}");
+        }
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
         let (user_config_directory, user_cache_directory) =
@@ -366,6 +393,35 @@ impl NemoApp {
     ) -> Result<crate::backup::BackupRestoreReport, AppError> {
         let _guard = (!dry_run).then(|| nemo_shutdown::protect("restauration du vault"));
         crate::backup::restore_backup(backup_path, destination, dry_run).map_err(AppError::from)
+    }
+
+    /// Liste les sauvegardes d'un vault sans ouvrir sa base : le catalogue doit rester
+    /// consultable quand la base manque ou est abîmée, c'est lui qui permet de restaurer.
+    pub fn list_backups_at(
+        vault_path: impl AsRef<Path>,
+    ) -> Result<Vec<crate::backup::BackupListEntry>, AppError> {
+        let vault = Vault::open(vault_path)?;
+        crate::backup::list_backups(&vault).map_err(AppError::from)
+    }
+
+    /// Vérifie une sauvegarde locale (UUID ou préfixe) sans ouvrir la base du vault.
+    pub fn verify_backup_reference_at(
+        vault_path: impl AsRef<Path>,
+        reference: &str,
+    ) -> Result<crate::backup::BackupVerification, AppError> {
+        let vault = Vault::open(vault_path)?;
+        let path = crate::backup::resolve_backup_reference(&vault, reference)?;
+        crate::backup::verify_backup(path).map_err(AppError::from)
+    }
+
+    /// Chemin de la sauvegarde locale désignée par son UUID ou un préfixe unique, sans
+    /// ouvrir la base du vault.
+    pub fn resolve_backup_path_at(
+        vault_path: impl AsRef<Path>,
+        reference: &str,
+    ) -> Result<PathBuf, AppError> {
+        let vault = Vault::open(vault_path)?;
+        crate::backup::resolve_backup_reference(&vault, reference).map_err(AppError::from)
     }
 
     /// Crée une sauvegarde cohérente du vault et de sa base SQLite.

@@ -32,7 +32,8 @@ pub(crate) use listing::{list_backups, resolve_backup_reference, verify_backup};
 pub(crate) use restore::restore_backup;
 
 use database::{
-    ensure_database_health, migrate_and_rebuild_database, validate_database_in_temporary_directory,
+    ensure_database_health, migrate_and_rebuild_database, open_backup_database,
+    validate_database_in_temporary_directory,
 };
 use filesystem::{
     collect_payload_files, copy_directory, copy_restore_directory, estimate_backup_payload,
@@ -121,12 +122,10 @@ pub struct BackupRestoreReport {
 /// Erreur de création, de vérification ou de restauration d'une sauvegarde.
 #[derive(Debug, Error)]
 pub enum BackupError {
-    #[error("erreur de fichier `{path}` : {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
+    // Le champ ne s'appelle pas `source` : la cause est déjà dans le message, la
+    // chaîne d'erreurs ne la répéterait pas.
+    #[error("erreur de fichier `{path}` : {cause}")]
+    Io { path: PathBuf, cause: std::io::Error },
     #[error(transparent)]
     Store(#[from] nemo_store::StoreError),
     #[error(transparent)]
@@ -141,6 +140,10 @@ pub enum BackupError {
     UnsafeEntry(PathBuf),
     #[error("le fichier source a changé pendant sa copie : `{0}`")]
     SourceChanged(PathBuf),
+    #[error(
+        "sauvegarde incomplète (manifest.json absent), sans doute interrompue : supprime le dossier {0}"
+    )]
+    MissingManifest(PathBuf),
     #[error("manifest de sauvegarde invalide : {0}")]
     InvalidManifest(String),
     #[error("empreinte ou taille incorrecte pour `{0}`")]
@@ -159,6 +162,10 @@ pub enum BackupError {
     InvalidDestinationParent(PathBuf),
     #[error("la destination ne peut pas se trouver dans la sauvegarde source : `{0}`")]
     DestinationInsideBackup(PathBuf),
+    #[error(
+        "la destination `{destination}` se trouve dans le vault `{vault}` : les sauvegardes de ce vault la recopieraient en entier ; choisis un dossier hors de tout vault avec `nemo restore <sauvegarde> --to <dossier>`"
+    )]
+    DestinationInsideVault { destination: PathBuf, vault: PathBuf },
     #[error("l'identité du vault dans le manifest ne correspond pas à sa configuration")]
     VaultIdentityMismatch,
     #[error("la base restaurée ne passe pas les contrôles SQLite : {0}")]
@@ -193,5 +200,5 @@ struct BackupFileEntry {
 }
 
 fn io_error(path: &Path, source: std::io::Error) -> BackupError {
-    BackupError::Io { path: path.to_path_buf(), source }
+    BackupError::Io { path: path.to_path_buf(), cause: source }
 }

@@ -5153,3 +5153,217 @@ fn build_on_a_session_without_digest_names_the_session_and_the_command_to_run() 
     }
     Ok(())
 }
+
+/// Lance Nemo en mode humain et rend le code de sortie, la sortie standard et la sortie d'erreur.
+fn run_nemo_raw_human(
+    vault: &Path,
+    config_home: &Path,
+    args: &[&str],
+) -> Result<(Option<i32>, String, String)> {
+    let output = isolated_nemo_command(config_home)
+        .arg("--vault")
+        .arg(vault)
+        .args(args)
+        .output()
+        .context("lancement du binaire Nemo")?;
+    Ok((
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
+}
+
+/// Vault initialisé qui contient un cours et un document : il « a du contenu ».
+fn vault_with_content(workspace: &Path, config_home: &Path) -> Result<PathBuf> {
+    let vault = workspace.join("vault");
+    run_nemo(&vault, config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, config_home, string_args(&["year", "new", "2026-2027"]))?;
+    run_nemo(&vault, config_home, string_args(&["course", "new", "Chimie"]))?;
+    let source = workspace.join("note.txt");
+    fs::write(&source, "Une note de cours sur la chimie organique.")?;
+    let mut args = string_args(&["ingest", "add"]);
+    args.push(source.as_os_str().to_owned());
+    args.extend(string_args(&["--source", "professor_material"]));
+    run_nemo(&vault, config_home, args)?;
+    Ok(vault)
+}
+
+#[test]
+fn a_vault_whose_database_vanished_is_refused_and_never_recreated_empty() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let nemo_directory = vault.join(".nemo");
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(nemo_directory.join(format!("state.sqlite3{suffix}")));
+    }
+
+    for args in [&["year", "list"][..], &["course", "list"][..]] {
+        let (code, stdout, stderr) = run_nemo_raw_human(&vault, &config_home, args)?;
+        assert_eq!(code, Some(2), "{stdout}{stderr}");
+        assert!(stderr.contains("introuvable"), "{stderr}");
+        assert!(stderr.contains("nemo backup list"), "{stderr}");
+        assert!(stderr.contains("nemo restore"), "{stderr}");
+        assert!(!stderr.contains("nemo init"), "{stderr}");
+        assert!(!stdout.contains("Aucune année"), "{stdout}");
+    }
+    assert!(
+        !nemo_directory.join("state.sqlite3").exists(),
+        "la base manquante ne doit pas être recréée"
+    );
+
+    // Un fichier vide n'est pas une base non plus.
+    fs::write(nemo_directory.join("state.sqlite3"), b"")?;
+    let (code, _stdout, stderr) = run_nemo_raw_human(&vault, &config_home, &["year", "list"])?;
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("` est vide alors"), "{stderr}");
+    assert_eq!(fs::metadata(nemo_directory.join("state.sqlite3"))?.len(), 0);
+
+    // `nemo doctor` rend l'état visible au lieu d'afficher « tout va bien ».
+    let (_code, stdout, _stderr) = run_nemo_raw_human(&vault, &config_home, &["doctor"])?;
+    assert!(stdout.contains("` est vide alors"), "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn the_backup_catalogue_and_restore_work_while_the_database_is_missing_or_damaged() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let (code, _stdout, stderr) = run_nemo_raw_human(&vault, &config_home, &["backup"])?;
+    assert_eq!(code, Some(0), "{stderr}");
+    let backup_id = fs::read_dir(vault.join(".nemo/backups"))?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("aucune sauvegarde créée"))??
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(vault.join(format!(".nemo/state.sqlite3{suffix}")));
+    }
+
+    for damage in [None, Some(&b""[..]), Some(&b"pas une base SQLite, du texte en plus"[..])] {
+        if let Some(content) = damage {
+            fs::write(vault.join(".nemo/state.sqlite3"), content)?;
+        }
+        let (code, stdout, stderr) = run_nemo_raw_human(&vault, &config_home, &["backup", "list"])?;
+        assert_eq!(code, Some(0), "{stdout}{stderr}");
+        assert!(stdout.contains(&backup_id), "{stdout}");
+        let (code, stdout, stderr) =
+            run_nemo_raw_human(&vault, &config_home, &["backup", "verify", &backup_id[..8]])?;
+        assert_eq!(code, Some(0), "{stdout}{stderr}");
+    }
+
+    // La référence affichée par `backup list` suffit à restaurer.
+    let target = workspace.path().join("restaure");
+    let target_text = target.to_string_lossy().into_owned();
+    let (code, stdout, stderr) = run_nemo_raw_human(
+        &vault,
+        &config_home,
+        &["restore", &backup_id[..8], "--to", &target_text],
+    )?;
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(target.join("nemo-vault.toml").exists());
+    Ok(())
+}
+
+#[test]
+fn a_damaged_database_names_its_cause_and_never_advises_init() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(vault.join(format!(".nemo/state.sqlite3{suffix}")));
+    }
+    fs::write(
+        vault.join(".nemo/state.sqlite3"),
+        "du texte qui n'est pas une base SQLite".repeat(8),
+    )?;
+
+    let (code, _stdout, stderr) = run_nemo_raw_human(&vault, &config_home, &["year", "list"])?;
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("illisible ou endommagée"), "{stderr}");
+    assert!(stderr.contains("nemo restore"), "{stderr}");
+    assert!(!stderr.contains("nemo init"), "{stderr}");
+    assert!(!stderr.contains("not a database"), "{stderr}");
+    assert!(!stderr.contains("Error code"), "{stderr}");
+
+    // Un dossier qui n'est pas un vault garde, lui, le conseil d'initialisation.
+    let empty = workspace.path().join("nothing");
+    fs::create_dir_all(&empty)?;
+    let (_code, _stdout, stderr) = run_nemo_raw_human(&empty, &config_home, &["year", "list"])?;
+    assert!(stderr.contains("nemo init"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn duplicate_years_and_courses_say_what_to_change() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+
+    let (code, _stdout, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["year", "new", "2026-2027"])?;
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("`2026-2027` existe déjà"), "{stderr}");
+    assert!(stderr.contains("nemo year list"), "{stderr}");
+    assert!(!stderr.contains("UNIQUE"), "{stderr}");
+
+    let (code, _stdout, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["course", "new", "chimie"])?;
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("`Chimie`"), "{stderr}");
+    assert!(stderr.contains("nemo course list"), "{stderr}");
+    assert!(!stderr.contains("UNIQUE"), "{stderr}");
+
+    run_nemo(&vault, &config_home, string_args(&["course", "new", "Physique"]))?;
+    let (code, _stdout, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["course", "rename", "Physique", "CHIMIE"])?;
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(!stderr.contains("UNIQUE"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn restore_refuses_a_destination_inside_a_vault_and_backup_never_publishes_a_partial_folder()
+-> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let backup = run_nemo(&vault, &config_home, string_args(&["backup"]))?;
+    let backup_path = PathBuf::from(required_string(&backup["backup"], "path")?);
+
+    let inside = vault.join("sub");
+    let (code, _stdout, stderr) = run_nemo_raw_human(
+        &vault,
+        &config_home,
+        &["restore", &backup_path.to_string_lossy(), "--to", &inside.to_string_lossy()],
+    )?;
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("se trouve dans le vault"), "{stderr}");
+    assert!(!inside.exists(), "aucun vault imbriqué ne doit être créé");
+
+    // Un dossier provisoire abandonné est signalé, puis retiré par la sauvegarde suivante.
+    let partial = vault.join(".nemo/backups/.partial-0194aaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa");
+    fs::create_dir_all(partial.join("payload"))?;
+    fs::write(partial.join("payload/fichier"), "reste")?;
+    // Le verrou de la commande disparue est libre : plus personne n'écrit ce dossier.
+    let partial_lock =
+        vault.join(".nemo/backups/.partial-0194aaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa.lock");
+    fs::write(&partial_lock, "")?;
+    let (_code, stdout, _stderr) = run_nemo_raw_human(&vault, &config_home, &["backup", "list"])?;
+    assert!(stdout.contains("interrompue"), "{stdout}");
+    assert!(stdout.contains("nemo backup"), "{stdout}");
+    run_nemo(&vault, &config_home, string_args(&["backup"]))?;
+    assert!(!partial.exists(), "la sauvegarde suivante retire le dossier provisoire abandonné");
+    assert!(!partial_lock.exists());
+
+    // Une ancienne sauvegarde sans manifest dit quoi faire, sans répéter la cause.
+    let legacy = vault.join(".nemo/backups/0194bbbb-bbbb-7bbb-8bbb-bbbbbbbbbbbb");
+    fs::create_dir_all(legacy.join("payload"))?;
+    let (_code, stdout, _stderr) = run_nemo_raw_human(&vault, &config_home, &["backup", "list"])?;
+    assert!(stdout.contains("manifest.json absent"), "{stdout}");
+    assert!(stdout.contains("supprime le dossier"), "{stdout}");
+    assert!(!stdout.contains("(os error 2): No such"), "{stdout}");
+    Ok(())
+}

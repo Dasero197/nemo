@@ -48,6 +48,30 @@ pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, Backup
             continue;
         }
 
+        if name.starts_with(create::PARTIAL_PREFIX) {
+            let issue = match create::partial_state(&path) {
+                create::PartialState::Running => {
+                    "sauvegarde en cours d'écriture par une autre commande".to_owned()
+                }
+                create::PartialState::Abandoned => format!(
+                    "sauvegarde interrompue avant la fin : la prochaine `nemo backup` retire ce \
+                     dossier ; tu peux aussi le supprimer toi-même : {}",
+                    path.display()
+                ),
+            };
+            backups.push(BackupListEntry {
+                backup_id: name.to_owned(),
+                path,
+                created_at: None,
+                files_count: None,
+                total_bytes: None,
+                media_included: None,
+                manifest_status: BackupManifestStatus::Invalid,
+                issue: Some(issue),
+            });
+            continue;
+        }
+
         match read_backup_manifest(&path) {
             Ok(manifest) => backups.push(BackupListEntry {
                 backup_id: manifest.backup_id,
@@ -61,6 +85,7 @@ pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, Backup
             }),
             Err(error) => backups.push(BackupListEntry {
                 backup_id: name.to_owned(),
+                issue: Some(error.to_string()),
                 path,
                 created_at: None,
                 files_count: None,
@@ -71,7 +96,6 @@ pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, Backup
                 } else {
                     BackupManifestStatus::Invalid
                 },
-                issue: Some(error.to_string()),
             }),
         }
     }

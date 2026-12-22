@@ -4028,7 +4028,7 @@ Prévalide ou restaure une sauvegarde du vault
 Usage: nemo restore [OPTIONS] --to <DESTINATION> <BACKUP_PATH>
 
 Arguments:
-  <BACKUP_PATH>  Chemin du dossier de sauvegarde (contenant manifest.json et payload/)
+  <BACKUP_PATH>  Chemin du dossier de sauvegarde (contenant manifest.json et payload/) ou référence affichée par `nemo backup list`
 
 Options:
       --to <DESTINATION>  Nouveau dossier de destination ; il doit ne pas exister

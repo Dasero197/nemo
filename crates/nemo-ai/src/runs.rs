@@ -361,7 +361,12 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, AiS
 /// le système à la fin du processus, même brutale.
 fn exclusive_lock(path: &Path) -> Result<Option<AiRunLock>, AiStorageError> {
     let lock_error = |error: rusqlite::Error| {
-        AiStorageError::Persistence(format!("verrouillage de l'opération IA : {error}"))
+        let explained =
+            nemo_fs::sqlite::explain(&error, Some(path), nemo_fs::sqlite::Role::Disposable);
+        AiStorageError::Persistence(format!(
+            "verrouillage de l'opération IA : {}",
+            explained.message
+        ))
     };
     let connection = rusqlite::Connection::open(path).map_err(lock_error)?;
     connection.busy_timeout(std::time::Duration::ZERO).map_err(lock_error)?;

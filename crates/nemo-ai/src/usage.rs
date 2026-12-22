@@ -36,7 +36,11 @@ fn from_i64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 fn sql_error(error: rusqlite::Error) -> AiStorageError {
-    AiStorageError::Persistence(format!("catalogue de consommation IA : {error}"))
+    sql_error_at(&error, None)
+}
+fn sql_error_at(error: &rusqlite::Error, file: Option<&std::path::Path>) -> AiStorageError {
+    let explained = nemo_fs::sqlite::explain(error, file, nemo_fs::sqlite::Role::Disposable);
+    AiStorageError::Persistence(format!("catalogue de consommation IA : {}", explained.message))
 }
 
 #[cfg(test)]

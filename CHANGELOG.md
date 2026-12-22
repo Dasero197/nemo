@@ -1192,6 +1192,41 @@
   nommait pas le champ. Chaque cas a maintenant son message précis et indique
   l'option ou la commande qui corrige (`--include`, `--exclude`, `--profile`,
   `nemo build list-elements`, `nemo session rename`).
+- Si `state.sqlite3` disparaissait ou était vidé, la commande suivante recréait
+  en silence une base vide : le vault semblait vide (« Aucune année ») alors
+  que les documents étaient sur le disque. Nemo refuse maintenant d'ouvrir un
+  vault qui contient des données sans sa base, dit si le fichier est introuvable
+  ou vide, et indique `nemo backup list` puis
+  `nemo restore <sauvegarde> --to <dossier>` (le catalogue de sauvegardes, sa
+  vérification et la restauration par référence ne demandent pas la base) ;
+  `nemo doctor` rapporte le même état. Seul `nemo init` crée une base. Comme
+  les années et les cours n'existent que dans la base, Nemo laisse un témoin
+  (`.nemo/database-created`) dès qu'elle est créée ; seul un vault dont
+  l'initialisation a été interrompue avant ce moment peut encore la recréer.
+- Quand la base était illisible, endommagée ou plus récente que Nemo, l'erreur
+  conseillait `nemo init`, que Nemo refuse sur un vault existant, et répétait
+  deux ou trois fois le texte de SQLite. Le conseil `nemo init` n'est donné que
+  si le dossier n'est pas encore un vault ; sinon Nemo nomme la cause (base
+  illisible : `nemo restore`, base trop récente : `nemo upgrade`, droits) une
+  seule fois, en français. Les erreurs de fichier ne répètent plus leur cause.
+- Les erreurs de SQLite s'affichaient telles quelles, en anglais et sans issue :
+  « database is locked », « attempt to write a readonly database », « file is not
+  a database », « UNIQUE constraint failed: academic_years.label ». Une seule
+  traduction, partagée par le vault et par les catalogues d'usage et de registre
+  de l'IA, dit maintenant la cause et la suite à donner : réessayer quand une
+  autre commande écrit, rendre le fichier inscriptible, libérer de l'espace,
+  restaurer une sauvegarde ou supprimer un catalogue recréable. Créer ou
+  renommer une année ou un cours en doublon nomme l'élément en conflit et
+  renvoie vers `nemo year list` ou `nemo course list`.
+- `nemo restore --to` acceptait une destination à l'intérieur d'un vault : le
+  vault restauré était alors recopié en entier par chaque sauvegarde suivante.
+  La destination ne peut plus se trouver dans un vault.
+- Un arrêt brutal pendant `nemo backup` laissait un dossier de sauvegarde à
+  moitié rempli, listé « Invalide » avec une cause répétée et sans moyen de s'en
+  défaire. La sauvegarde se construit maintenant dans un dossier provisoire,
+  publié d'un seul renommage ; la sauvegarde suivante retire les dossiers
+  provisoires abandonnés, et `nemo backup list` indique quoi faire d'un dossier
+  sans `manifest.json`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

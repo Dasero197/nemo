@@ -2612,7 +2612,9 @@ name = "nemo-fs"
 version = "0.5.2"
 dependencies = [
  "fs2",
+ "rusqlite",
  "tempfile",
+ "tracing",
  "uuid",
 ]
 
@@ -2707,6 +2709,7 @@ dependencies = [
  "chrono",
  "nemo-core",
  "nemo-domain",
+ "nemo-fs",
  "nemo-quiz",
  "rusqlite",
  "serde_json",

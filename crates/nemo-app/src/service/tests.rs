@@ -4067,3 +4067,50 @@ fn doctor_reports_orphan_audio_scratch_without_removing_it()
     assert!(orphan.join("output.partial.wav").exists(), "le diagnostic ne retire rien");
     Ok(())
 }
+
+#[test]
+fn open_refuses_a_vault_whose_database_vanished_but_recreates_an_empty_vault()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault_path = dir.path().join("vault");
+    drop(NemoApp::initialize(&vault_path, None)?);
+    let database = vault_path.join(".nemo/state.sqlite3");
+
+    // Initialisation interrompue avant la création de la base (aucun témoin) :
+    // la base peut renaître.
+    std::fs::remove_file(&database)?;
+    std::fs::remove_file(vault_path.join(".nemo/database-created"))?;
+    drop(NemoApp::open(&vault_path)?);
+    assert!(database.is_file());
+
+    // Une base créée puis perdue est un accident, même si le vault n'a ni fichier
+    // ni dossier : les années et les cours n'existent que dans la base.
+    {
+        let app = NemoApp::open(&vault_path)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.create_course("Analyse", Some(&year.label))?;
+    }
+    for empty in [false, true] {
+        let _ = std::fs::remove_file(&database);
+        if empty {
+            std::fs::write(&database, b"")?;
+        }
+        assert!(NemoApp::open(&vault_path).is_err(), "vault avec année et cours accepté sans base");
+        assert!(!database.exists() || std::fs::metadata(&database)?.len() == 0);
+    }
+
+    // Dès qu'un fichier existe, une base absente ou vide est un accident.
+    std::fs::write(vault_path.join("academic-years/note.txt"), "contenu")?;
+    for empty in [false, true] {
+        let _ = std::fs::remove_file(&database);
+        if empty {
+            std::fs::write(&database, b"")?;
+        }
+        let error = NemoApp::open(&vault_path).err().ok_or("vault sans base accepté")?;
+        let message = error.to_string();
+        assert!(message.contains("nemo restore"), "{message}");
+        assert_eq!(message.contains("` est vide alors"), empty, "{message}");
+        assert_eq!(std::fs::metadata(&database).map(|metadata| metadata.len()).unwrap_or(0), 0);
+    }
+    Ok(())
+}

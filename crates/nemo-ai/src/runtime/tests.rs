@@ -851,3 +851,17 @@ fn managed_provider_applies_retry_and_reports_stats() -> TestResult {
     let _ = CooldownMode::Wait;
     Ok(())
 }
+
+#[test]
+fn a_damaged_local_registry_is_not_blamed_on_the_provider() {
+    let error = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+        Some("file is not a database".to_owned()),
+    );
+    let mapped =
+        super::ledger::ledger_error_at(&error, Some(std::path::Path::new("/c/runtime.sqlite3")));
+    assert!(matches!(mapped, crate::LlmError::LocalRegistry(_)), "{mapped:?}");
+    let text = mapped.to_string();
+    assert!(text.contains("supprime-le"), "{text}");
+    assert!(!text.contains("fournisseur LLM a refusé"), "{text}");
+}

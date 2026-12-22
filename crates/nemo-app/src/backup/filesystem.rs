@@ -28,6 +28,16 @@ pub(super) fn validate_restore_destination(
     if destination.starts_with(&source) {
         return Err(BackupError::DestinationInsideBackup(destination));
     }
+    // Un vault restauré dans un vault serait recopié en entier par chaque
+    // sauvegarde de l'autre : aucune destination ne doit se trouver dans un vault.
+    if let Some(vault_root) =
+        parent.ancestors().find(|directory| directory.join("nemo-vault.toml").is_file())
+    {
+        return Err(BackupError::DestinationInsideVault {
+            destination,
+            vault: vault_root.to_path_buf(),
+        });
+    }
     Ok(destination)
 }
 

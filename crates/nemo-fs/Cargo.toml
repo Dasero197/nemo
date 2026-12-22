@@ -9,6 +9,8 @@ description = "Primitives de fichiers : écriture atomique, lecture bornée et v
 
 [dependencies]
 fs2.workspace = true
+rusqlite.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

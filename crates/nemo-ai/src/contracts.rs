@@ -298,6 +298,8 @@ pub enum LlmError {
     Timeout,
     #[error("le fournisseur LLM a refusé la requête : {0}")]
     Provider(String),
+    #[error("registre local de l'IA indisponible : {0}")]
+    LocalRegistry(String),
     #[error("HTTP {status} — {message}")]
     ProviderHttpStatus { status: u16, retry_after: Option<Duration>, message: String },
     #[error("réponse du fournisseur invalide : {0}")]
@@ -350,6 +352,7 @@ impl LlmError {
             Self::InvalidRequest(_)
             | Self::Unsupported(_)
             | Self::Provider(_)
+            | Self::LocalRegistry(_)
             | Self::ProviderFallbackExhausted { .. }
             | Self::ProviderCoolingDown { .. }
             | Self::ProviderQuotaExceeded { .. }
@@ -445,6 +448,7 @@ impl LlmError {
             Self::InvalidRequest(_)
             | Self::Unsupported(_)
             | Self::Provider(_)
+            | Self::LocalRegistry(_)
             | Self::ProviderFallbackExhausted { .. }
             | Self::InvalidResponse(_)
             | Self::InvalidResult(_)
@@ -473,6 +477,7 @@ impl LlmError {
             Self::InvalidRequest(_) => "requête invalide",
             Self::Unsupported(_) => "capacité non prise en charge",
             Self::Provider(_) => "erreur fournisseur non classée",
+            Self::LocalRegistry(_) => "registre local indisponible",
             Self::ProviderFallbackExhausted { .. } => "chaîne fallback épuisée",
             Self::ProviderCoolingDown { .. } => "cooldown actif",
             Self::ProviderQuotaExceeded { quota, .. } => match *quota {

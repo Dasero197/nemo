@@ -29,8 +29,7 @@ use nemo_quiz::{
     QuizSession, QuizSessionDetails, QuizSessionState, TopicPerformance, grade_answer, grade_quiz,
 };
 use rusqlite::{
-    Connection, Error as SqlError, OptionalExtension, Row, TransactionBehavior, ffi::ErrorCode,
-    params, types::Type,
+    Connection, Error as SqlError, OptionalExtension, Row, TransactionBehavior, params, types::Type,
 };
 
 use self::topics::validate_topic_course_active;
@@ -43,19 +42,42 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
-    /// Ouvre la base, active les garde-fous et applique les migrations.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+    /// Ouvre une base qui doit déjà exister : un fichier absent ou vide est refusé
+    /// avec [`StoreError::MissingDatabase`], jamais recréé en silence.
+    ///
+    /// Seules l'initialisation d'un vault et la restauration créent une base
+    /// (voir [`Self::open_or_create`]).
+    pub fn open_existing(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref();
+        match fs::metadata(path) {
+            Ok(metadata) if metadata.len() > 0 => Self::open_or_create(path),
+            Ok(_) => Err(StoreError::MissingDatabase { path: path.to_path_buf(), empty: true }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(StoreError::MissingDatabase { path: path.to_path_buf(), empty: false })
+            }
+            Err(source) => Err(StoreError::Io { path: path.to_path_buf(), cause: source }),
+        }
+    }
+
+    /// Ouvre la base, la crée si elle manque, active les garde-fous et applique
+    /// les migrations. Réservé à l'initialisation d'un vault, à la restauration et
+    /// aux tests : une commande ordinaire passe par [`Self::open_existing`].
+    pub fn open_or_create(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|source| StoreError::Io { path: parent.to_path_buf(), source })?;
+                .map_err(|source| StoreError::Io { path: parent.to_path_buf(), cause: source })?;
         }
-        let connection = Connection::open(&path)?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
-        migrations::migrate(&connection)?;
+        let connection =
+            Connection::open(&path).map_err(|error| StoreError::from(error).at(&path))?;
+        let prepare = |connection: &Connection| -> Result<(), StoreError> {
+            connection.busy_timeout(Duration::from_secs(5))?;
+            connection.pragma_update(None, "foreign_keys", "ON")?;
+            connection.pragma_update(None, "journal_mode", "WAL")?;
+            connection.pragma_update(None, "synchronous", "NORMAL")?;
+            migrations::migrate(connection)
+        };
+        prepare(&connection).map_err(|error| error.at(&path))?;
         Ok(Self { connection: Mutex::new(connection), path })
     }
 
@@ -74,14 +96,14 @@ impl SqliteStore {
         let destination = destination.as_ref();
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)
-                .map_err(|source| StoreError::Io { path: parent.to_path_buf(), source })?;
+                .map_err(|source| StoreError::Io { path: parent.to_path_buf(), cause: source })?;
         }
 
         OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(destination)
-            .map_err(|source| StoreError::Io { path: destination.to_path_buf(), source })?;
+            .map_err(|source| StoreError::Io { path: destination.to_path_buf(), cause: source })?;
 
         let result = (|| {
             let source = self.lock_store().map_err(StoreError::Migration)?;

@@ -119,13 +119,7 @@ fn resolve_usage_operation(
     let vault_path = vault_path.context(
         "impossible de résoudre une référence courte sans vault ; passe l'identifiant complet ou --vault PATH",
     )?;
-    let app = NemoApp::open(vault_path).with_context(|| {
-        format!(
-            "ouverture du vault {} ; exécute `{}`",
-            vault_path.display(),
-            crate::cli::hints::init(&vault_path.display().to_string(), None)
-        )
-    })?;
+    let app = super::open_vault(vault_path)?;
     Ok(app.resolve_ai_run_reference(reference)?)
 }
 

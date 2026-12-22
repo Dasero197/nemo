@@ -26,9 +26,10 @@ impl AiUsageStore {
                 ))
             })?;
         }
-        let connection = Connection::open(path.as_ref()).map_err(sql_error)?;
-        connection.busy_timeout(std::time::Duration::from_secs(10)).map_err(sql_error)?;
-        connection.pragma_update(None, "journal_mode", "WAL").map_err(sql_error)?;
+        let at = |error: rusqlite::Error| sql_error_at(&error, Some(path.as_ref()));
+        let connection = Connection::open(path.as_ref()).map_err(at)?;
+        connection.busy_timeout(std::time::Duration::from_secs(10)).map_err(at)?;
+        connection.pragma_update(None, "journal_mode", "WAL").map_err(at)?;
         Self::initialize(connection)
     }
 

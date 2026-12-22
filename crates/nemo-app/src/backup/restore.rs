@@ -92,7 +92,7 @@ pub(crate) fn restore_backup(
         if final_vault.config().vault_id != manifest.vault_id {
             return Err(BackupError::VaultIdentityMismatch);
         }
-        let final_store = SqliteStore::open(final_vault.database_path())?;
+        let final_store = open_backup_database(&final_vault.database_path())?;
         ensure_database_health(&final_store)?;
         drop(final_store);
 

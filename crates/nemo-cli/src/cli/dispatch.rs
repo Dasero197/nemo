@@ -167,8 +167,15 @@ pub(super) fn run() -> Result<ExitCode> {
             )?;
         }
         Command::Restore(args) => {
+            // `nemo backup list` n'affiche que des références : une référence (UUID ou
+            // préfixe) est résolue dans le catalogue du vault, sans ouvrir sa base.
+            let mut backup_path = args.backup_path.clone();
+            if let (Some(reference), Some(root)) = (backup_reference(&backup_path), &vault_path) {
+                backup_path = NemoApp::resolve_backup_path_at(root, reference)
+                    .map_err(|error| open_vault_error(root, error))?;
+            }
             let restore_input = RestoreBackupInput {
-                backup_path: args.backup_path.clone(),
+                backup_path,
                 destination: args.destination.clone(),
                 dry_run: args.dry_run,
             };
@@ -181,13 +188,7 @@ pub(super) fn run() -> Result<ExitCode> {
             let vault_path = vault_path.context(
                 "impossible de déterminer le répertoire utilisateur ; passe --vault PATH",
             )?;
-            let app = NemoApp::open(&vault_path).with_context(|| {
-                format!(
-                    "ouverture du vault {} ; exécute `{}`",
-                    vault_path.display(),
-                    crate::cli::hints::init(&vault_path.display().to_string(), None)
-                )
-            })?;
+            let app = open_vault(&vault_path)?;
             if let Some(command) = args.command {
                 return history::run(
                     app.vault().root(),
@@ -296,17 +297,21 @@ pub(super) fn run() -> Result<ExitCode> {
         Command::Ai { command: command @ (AiCommand::Usage(_) | AiCommand::Cooldowns { .. }) } => {
             ai::run_global(command, cli.json, vault_path.as_deref())?;
         }
+        // Le catalogue de sauvegardes ne dépend pas de la base : il reste consultable quand
+        // elle manque ou est abîmée, c'est lui qui désigne la sauvegarde à restaurer.
+        Command::Backup(args)
+            if matches!(args.command, Some(BackupCommand::List | BackupCommand::Verify { .. })) =>
+        {
+            let root = vault_path.context(
+                "impossible de déterminer le répertoire utilisateur ; passe --vault PATH",
+            )?;
+            operations::run_backup_catalog(&root, &dispatch_options, args)?;
+        }
         command => {
             let vault_path = vault_path.context(
                 "impossible de déterminer le répertoire utilisateur ; passe --vault PATH",
             )?;
-            let app = NemoApp::open(&vault_path).with_context(|| {
-                format!(
-                    "ouverture du vault {} ; exécute `{}`",
-                    vault_path.display(),
-                    crate::cli::hints::init(&vault_path.display().to_string(), None)
-                )
-            })?;
+            let app = open_vault(&vault_path)?;
             match command {
                 Command::Config { command: ConfigCommand::Show } => emit(cli.json, app.config())?,
                 command => dispatch_vault_command(app, &dispatch_options, command)?,
@@ -519,5 +524,45 @@ fn runs_without_preferences(command: &Command) -> bool {
         | Command::Export(_)
         | Command::Import(_)
         | Command::History(_) => false,
+    }
+}
+
+/// Ouvre le vault d'une commande. La commande `nemo init` n'est proposée que si le
+/// vault n'existe pas encore ; sinon le message dit la vraie cause (base illisible,
+/// absente, trop récente, droits), avec la commande qui la résout.
+pub(crate) fn open_vault(vault_path: &Path) -> Result<NemoApp> {
+    NemoApp::open(vault_path).map_err(|error| open_vault_error(vault_path, error))
+}
+
+/// Une référence de sauvegarde (UUID ou préfixe hexadécimal d'au moins 8 caractères),
+/// et non un chemin : elle ne contient aucun séparateur et ne désigne aucun fichier.
+fn backup_reference(argument: &Path) -> Option<&str> {
+    let text = argument.to_str()?;
+    let looks_like_reference = (8..=36).contains(&text.len())
+        && text.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
+    (looks_like_reference && !argument.exists()).then_some(text)
+}
+
+fn open_vault_error(vault_path: &Path, error: nemo_app::AppError) -> anyhow::Error {
+    // Une sauvegarde illisible n'est pas un vault qui ne s'ouvre pas : son message
+    // se suffit.
+    if matches!(error, nemo_app::AppError::Backup(_)) {
+        return anyhow::Error::new(error);
+    }
+    {
+        let shown = vault_path.display().to_string();
+        let uninitialized = matches!(
+            std::fs::symlink_metadata(vault_path.join("nemo-vault.toml")),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound
+        );
+        let context = if uninitialized {
+            format!(
+                "ouverture du vault {shown} ; exécute `{}`",
+                crate::cli::hints::init(&shown, None)
+            )
+        } else {
+            format!("ouverture du vault {shown}")
+        };
+        anyhow::Error::new(error).context(context)
     }
 }

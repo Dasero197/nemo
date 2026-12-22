@@ -35,13 +35,14 @@ fn validate_migration_history(connection: &Connection) -> Result<(), StoreError>
     for (expected_version, version) in (1_i64..).zip(versions) {
         let version = version?;
         if version > LATEST_MIGRATION_VERSION {
-            return Err(StoreError::Migration(format!(
-                "la base utilise la migration SQLite {version}, mais cette version de Nemo ne prend en charge que jusqu'à {LATEST_MIGRATION_VERSION}; mets Nemo à jour avant d'ouvrir cette base"
-            )));
+            return Err(StoreError::SchemaTooNew {
+                found: version,
+                supported: LATEST_MIGRATION_VERSION,
+            });
         }
         if version != expected_version {
             return Err(StoreError::Migration(format!(
-                "historique des migrations SQLite incomplet ou incohérent : version {expected_version} attendue, version {version} trouvée"
+                "historique des migrations SQLite incomplet ou incohérent : version {expected_version} attendue, version {version} trouvée ; restaure une sauvegarde saine avec `nemo backup list` puis `nemo restore <sauvegarde> --to <dossier>`"
             )));
         }
     }

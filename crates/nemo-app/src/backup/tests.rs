@@ -9,7 +9,7 @@ use std::{fs, path::Path};
 fn fixture() -> Result<(tempfile::TempDir, Vault, SqliteStore), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let vault = Vault::initialize(directory.path().join("vault"), "Africa/Porto-Novo")?;
-    let store = SqliteStore::open(vault.database_path())?;
+    let store = SqliteStore::open_or_create(vault.database_path())?;
     let year = AcademicYear::new(
         "2026-2027",
         Some(NaiveDate::from_ymd_opt(2026, 9, 1).ok_or("date invalide")?),
@@ -55,7 +55,7 @@ fn full_backup_contains_sqlite_and_all_vault_resources() -> Result<(), Box<dyn s
 
     let verification = verify_backup(&summary.path)?;
     assert_eq!(verification.files_checked, summary.files_count);
-    let restored_store = SqliteStore::open(payload.join(".nemo/state.sqlite3"))?;
+    let restored_store = SqliteStore::open_or_create(payload.join(".nemo/state.sqlite3"))?;
     let years = restored_store.list_years()?;
     assert_eq!(years.len(), 1);
     assert_eq!(years[0].label, "2026-2027");
@@ -170,6 +170,20 @@ fn backup_refuses_active_jobs_before_creating_a_snapshot() -> Result<(), Box<dyn
     let error = create_backup(&vault, &store, BackupOptions::default(), &["job-123".to_owned()]);
     assert!(matches!(error, Err(BackupError::ActiveJobs(_))));
     assert!(!vault.root().join(".nemo/backups").exists());
+    Ok(())
+}
+
+#[test]
+fn a_backup_without_manifest_says_to_delete_its_folder() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    fs::remove_file(summary.path.join("manifest.json"))?;
+    let Err(error) = verify_backup(&summary.path) else {
+        return Err("la vérification aurait dû échouer".into());
+    };
+    assert!(matches!(error, BackupError::MissingManifest(_)));
+    let shown = error.to_string();
+    assert!(shown.contains("supprime le dossier"), "{shown}");
     Ok(())
 }
 
@@ -440,7 +454,7 @@ fn restore_copies_vault_migrates_sqlite_and_rebuilds_fts_index()
     assert!(!destination.join(".nemo-restore-in-progress").exists());
 
     let restored_vault = RestoredVault::open(&destination)?;
-    let restored_store = SqliteStore::open(restored_vault.database_path())?;
+    let restored_store = SqliteStore::open_or_create(restored_vault.database_path())?;
     let years = restored_store.list_years()?;
     assert_eq!(years.len(), 1);
     let hits = restored_store.search_documents("restaurationunique", 10)?;
@@ -676,5 +690,53 @@ fn backup_use_cases_keep_listing_creation_verification_and_restore_consistent()
     })?;
     assert!(restored.data.dry_run);
     assert!(!destination.exists());
+    Ok(())
+}
+
+#[test]
+fn restore_refuses_a_destination_inside_any_vault() -> Result<(), Box<dyn std::error::Error>> {
+    let (directory, vault, store) = fixture()?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let inside = vault.root().join("sub");
+    let error = super::restore_backup(&summary.path, &inside, false)
+        .err()
+        .ok_or("destination dans le vault acceptée")?;
+    assert!(matches!(error, BackupError::DestinationInsideVault { .. }), "{error}");
+    assert!(error.to_string().contains("hors de tout vault"), "{error}");
+    assert!(!inside.exists());
+    super::restore_backup(&summary.path, directory.path().join("restored"), true)?;
+    Ok(())
+}
+
+#[test]
+fn a_backup_is_published_whole_and_abandoned_partials_are_swept()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let backups = vault.root().join(".nemo/backups");
+    fs::create_dir_all(backups.join(".partial-old/payload"))?;
+    fs::write(backups.join(".partial-old.lock"), "")?;
+
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    assert!(summary.path.join("manifest.json").is_file());
+    assert!(!backups.join(".partial-old").exists(), "un dossier abandonné est retiré");
+    let names: Vec<String> = fs::read_dir(&backups)?
+        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(names, vec![summary.backup_id.clone()], "aucun reste provisoire : {names:?}");
+
+    // Un dossier dont la commande vit encore n'est ni listé comme valide ni retiré.
+    let running = backups.join(".partial-live");
+    fs::create_dir_all(&running)?;
+    let guard = nemo_fs::lock::try_exclusive(&backups.join(".partial-live.lock"))?
+        .ok_or("verrou indisponible")?;
+    create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    assert!(running.exists());
+    let listed = super::list_backups(&vault)?;
+    let entry = listed
+        .iter()
+        .find(|entry| entry.backup_id == ".partial-live")
+        .ok_or("dossier provisoire non listé")?;
+    assert!(entry.issue.as_deref().is_some_and(|issue| issue.contains("en cours")));
+    drop(guard);
     Ok(())
 }

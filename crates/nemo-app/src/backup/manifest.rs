@@ -10,8 +10,13 @@ pub(super) fn read_backup_manifest(backup_root: &Path) -> Result<BackupManifest,
     }
 
     let manifest_path = backup_root.join(MANIFEST_FILE);
-    let manifest_metadata =
-        fs::symlink_metadata(&manifest_path).map_err(|source| io_error(&manifest_path, source))?;
+    let manifest_metadata = fs::symlink_metadata(&manifest_path).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::NotFound {
+            BackupError::MissingManifest(backup_root.to_path_buf())
+        } else {
+            io_error(&manifest_path, source)
+        }
+    })?;
     if !manifest_metadata.is_file() || manifest_metadata.file_type().is_symlink() {
         return Err(BackupError::UnsafeEntry(manifest_path));
     }

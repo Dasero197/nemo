@@ -49,7 +49,12 @@ pub(super) fn duration_ms(duration: Duration) -> u64 {
 }
 
 pub(super) fn ledger_error(error: rusqlite::Error) -> LlmError {
-    LlmError::Provider(format!("registre runtime IA indisponible : {error}"))
+    ledger_error_at(&error, None)
+}
+
+pub(super) fn ledger_error_at(error: &rusqlite::Error, file: Option<&Path>) -> LlmError {
+    let explained = nemo_fs::sqlite::explain(error, file, nemo_fs::sqlite::Role::Disposable);
+    LlmError::LocalRegistry(explained.message)
 }
 
 /// Comportement face à un cooldown actif.
@@ -199,12 +204,13 @@ impl ProviderRuntimeManager {
     pub fn open(path: &Path) -> Result<Self, LlmError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
-                LlmError::Provider(format!("dossier du registre runtime IA : {error}"))
+                LlmError::LocalRegistry(format!("dossier du registre runtime IA : {error}"))
             })?;
         }
-        let connection = Connection::open(path).map_err(ledger_error)?;
-        connection.busy_timeout(Duration::from_secs(10)).map_err(ledger_error)?;
-        connection.pragma_update(None, "journal_mode", "WAL").map_err(ledger_error)?;
+        let at = |error: rusqlite::Error| ledger_error_at(&error, Some(path));
+        let connection = Connection::open(path).map_err(at)?;
+        connection.busy_timeout(Duration::from_secs(10)).map_err(at)?;
+        connection.pragma_update(None, "journal_mode", "WAL").map_err(at)?;
         let owners = path.parent().unwrap_or_else(|| Path::new(".")).join("runtime-owners");
         let owner = match RuntimeOwner::acquire(owners) {
             Ok(owner) => {
@@ -231,7 +237,7 @@ impl ProviderRuntimeManager {
             return Ok(manager.clone());
         }
         let root = nemo_config::user_data_directory()
-            .map_err(|error| LlmError::Provider(error.to_string()))?;
+            .map_err(|error| LlmError::LocalRegistry(error.to_string()))?;
         let manager = Self::open(&root.join("ai").join("runtime.sqlite3"))?;
         Ok(GLOBAL.get_or_init(|| manager).clone())
     }
@@ -298,10 +304,12 @@ impl ProviderRuntimeManager {
 
     pub(super) fn lock(&self) -> Result<MutexGuard<'_, Option<Connection>>, LlmError> {
         let guard = self.inner.connection.lock().map_err(|_| {
-            LlmError::Provider("verrou du gestionnaire runtime indisponible".to_owned())
+            LlmError::LocalRegistry("verrou du gestionnaire runtime indisponible".to_owned())
         })?;
         if guard.is_none() {
-            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+            return Err(LlmError::LocalRegistry(
+                "verrou interne indisponible ; relance la commande".to_owned(),
+            ));
         }
         Ok(guard)
     }
@@ -327,7 +335,9 @@ impl ProviderRuntimeManager {
     pub fn active_cooldowns(&self) -> Result<Vec<CooldownEntry>, LlmError> {
         let guard = self.lock()?;
         let Some(connection) = guard.as_ref() else {
-            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+            return Err(LlmError::LocalRegistry(
+                "verrou interne indisponible ; relance la commande".to_owned(),
+            ));
         };
         let now = now_ms();
         let mut statement = connection
@@ -357,7 +367,9 @@ impl ProviderRuntimeManager {
     pub fn clear_cooldowns(&self, quota_key: Option<&str>) -> Result<usize, LlmError> {
         let guard = self.lock()?;
         let Some(connection) = guard.as_ref() else {
-            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+            return Err(LlmError::LocalRegistry(
+                "verrou interne indisponible ; relance la commande".to_owned(),
+            ));
         };
         let cleared = match quota_key {
             Some(key) => connection
@@ -410,7 +422,9 @@ impl ProviderRuntimeManager {
             }
             let mut guard = self.lock()?;
             let Some(connection) = guard.as_mut() else {
-                return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+                return Err(LlmError::LocalRegistry(
+                    "verrou interne indisponible ; relance la commande".to_owned(),
+                ));
             };
             match try_reserve(connection, &quota_key, config, tokens, self.inner.owner.as_ref())
                 .map_err(ledger_error)?
@@ -463,7 +477,9 @@ impl ProviderRuntimeManager {
                     }
                     let sleep = wait.clamp(Duration::from_millis(1), POLL_INTERVAL);
                     drop(self.inner.changed.wait_timeout(guard, sleep).map_err(|_| {
-                        LlmError::Provider("verrou du gestionnaire runtime indisponible".to_owned())
+                        LlmError::LocalRegistry(
+                            "verrou du gestionnaire runtime indisponible".to_owned(),
+                        )
                     })?);
                 }
             }
@@ -475,7 +491,9 @@ impl ProviderRuntimeManager {
     pub(crate) fn reservation_counts(&self, quota_key: &str) -> Result<(i64, i64), LlmError> {
         let guard = self.lock()?;
         let Some(connection) = guard.as_ref() else {
-            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+            return Err(LlmError::LocalRegistry(
+                "verrou interne indisponible ; relance la commande".to_owned(),
+            ));
         };
         connection
             .query_row(

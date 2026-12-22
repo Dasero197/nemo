@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn row_to_quiz_session(row: &Row<'_>) -> rusqlite::Result<QuizSession> {
+fn read_quiz_session(row: &Row<'_>) -> rusqlite::Result<QuizSession> {
     let id: String = row.get(0)?;
     let plan_id: String = row.get(1)?;
     let course_id: String = row.get(2)?;
@@ -35,7 +35,7 @@ pub(super) fn row_to_quiz_session(row: &Row<'_>) -> rusqlite::Result<QuizSession
     Ok(session)
 }
 
-pub(super) fn row_to_review_iteration(row: &Row<'_>) -> rusqlite::Result<ReviewIteration> {
+fn read_review_iteration(row: &Row<'_>) -> rusqlite::Result<ReviewIteration> {
     let id: String = row.get(0)?;
     let state: String = row.get(5)?;
     let cursor: i64 = row.get(6)?;
@@ -63,7 +63,7 @@ pub(super) fn row_to_review_iteration(row: &Row<'_>) -> rusqlite::Result<ReviewI
     })
 }
 
-pub(super) fn row_to_processing_job(row: &Row<'_>) -> rusqlite::Result<ProcessingJob> {
+fn read_processing_job(row: &Row<'_>) -> rusqlite::Result<ProcessingJob> {
     let id: String = row.get(0)?;
     let target_type: String = row.get(1)?;
     let target_id: String = row.get(2)?;
@@ -101,7 +101,7 @@ pub(super) fn row_to_processing_job(row: &Row<'_>) -> rusqlite::Result<Processin
     })
 }
 
-pub(super) fn row_to_processing_run(row: &Row<'_>) -> rusqlite::Result<ProcessingRun> {
+fn read_processing_run(row: &Row<'_>) -> rusqlite::Result<ProcessingRun> {
     let id: String = row.get(0)?;
     let job_id: String = row.get(1)?;
     let attempt_number: i64 = row.get(2)?;
@@ -138,6 +138,77 @@ pub(super) fn row_to_processing_run(row: &Row<'_>) -> rusqlite::Result<Processin
     })
 }
 
+/// Lit une ligne ; si une valeur ne se convertit pas, l'erreur nomme la table et
+/// l'identifiant de la ligne (première colonne) pour que le message les cite.
+fn located<T>(
+    table: &'static str,
+    row: &Row<'_>,
+    read: fn(&Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    read(row).map_err(|error| match error {
+        SqlError::FromSqlConversionFailure(index, kind, source) => {
+            let row_id = row.get::<_, String>(0).ok();
+            SqlError::FromSqlConversionFailure(
+                index,
+                kind,
+                Box::new(nemo_fs::sqlite::StoredValueError::new(table, row_id, source)),
+            )
+        }
+        other => other,
+    })
+}
+pub(super) fn row_to_quiz_session(row: &Row<'_>) -> rusqlite::Result<QuizSession> {
+    located("quiz_sessions", row, read_quiz_session)
+}
+
+pub(super) fn row_to_review_iteration(row: &Row<'_>) -> rusqlite::Result<ReviewIteration> {
+    located("review_iterations", row, read_review_iteration)
+}
+
+pub(super) fn row_to_processing_job(row: &Row<'_>) -> rusqlite::Result<ProcessingJob> {
+    located("processing_jobs", row, read_processing_job)
+}
+
+pub(super) fn row_to_processing_run(row: &Row<'_>) -> rusqlite::Result<ProcessingRun> {
+    located("processing_runs", row, read_processing_run)
+}
+
+pub(super) fn row_to_year(row: &Row<'_>) -> rusqlite::Result<AcademicYear> {
+    located("academic_years", row, read_year)
+}
+
+pub(super) fn row_to_course(row: &Row<'_>) -> rusqlite::Result<Course> {
+    located("courses", row, read_course)
+}
+
+pub(super) fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
+    located("sessions", row, read_session)
+}
+
+pub(super) fn row_to_material(row: &Row<'_>) -> rusqlite::Result<Material> {
+    located("materials", row, read_material)
+}
+
+pub(super) fn row_to_question(row: &Row<'_>) -> rusqlite::Result<QuizQuestion> {
+    located("quiz_questions", row, read_question)
+}
+
+pub(super) fn row_to_question_version(row: &Row<'_>) -> rusqlite::Result<QuestionVersion> {
+    located("question_versions", row, read_question_version)
+}
+
+pub(super) fn row_to_topic(row: &Row<'_>) -> rusqlite::Result<Topic> {
+    located("topics", row, read_topic)
+}
+
+pub(super) fn row_to_topic_suggestion(row: &Row<'_>) -> rusqlite::Result<TopicSuggestion> {
+    located("tag_suggestions", row, read_topic_suggestion)
+}
+
+pub(super) fn row_to_topic_relation(row: &Row<'_>) -> rusqlite::Result<TopicRelation> {
+    located("topic_relations", row, read_topic_relation)
+}
+
 pub(super) fn parse_processing_failure(
     index: usize,
     code: Option<String>,
@@ -168,7 +239,7 @@ pub(super) fn collect_rows<T>(
     Ok(values)
 }
 
-pub(super) fn row_to_year(row: &Row<'_>) -> rusqlite::Result<AcademicYear> {
+fn read_year(row: &Row<'_>) -> rusqlite::Result<AcademicYear> {
     let id: String = row.get(0)?;
     let start: Option<String> = row.get(2)?;
     let end: Option<String> = row.get(3)?;
@@ -184,7 +255,7 @@ pub(super) fn row_to_year(row: &Row<'_>) -> rusqlite::Result<AcademicYear> {
     })
 }
 
-pub(super) fn row_to_course(row: &Row<'_>) -> rusqlite::Result<Course> {
+fn read_course(row: &Row<'_>) -> rusqlite::Result<Course> {
     let id: String = row.get(0)?;
     let year: String = row.get(1)?;
     let status: String = row.get(4)?;
@@ -205,7 +276,7 @@ pub(super) fn row_to_course(row: &Row<'_>) -> rusqlite::Result<Course> {
     })
 }
 
-pub(super) fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
+fn read_session(row: &Row<'_>) -> rusqlite::Result<Session> {
     let id: String = row.get(0)?;
     let course: String = row.get(1)?;
     let date: String = row.get(2)?;
@@ -224,7 +295,7 @@ pub(super) fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 
-pub(super) fn row_to_material(row: &Row<'_>) -> rusqlite::Result<Material> {
+fn read_material(row: &Row<'_>) -> rusqlite::Result<Material> {
     let id: String = row.get(0)?;
     let course_id: String = row.get(1)?;
     let source_kind: String = row.get(2)?;
@@ -251,7 +322,7 @@ pub(super) fn row_to_material(row: &Row<'_>) -> rusqlite::Result<Material> {
     })
 }
 
-pub(super) fn row_to_question(row: &Row<'_>) -> rusqlite::Result<QuizQuestion> {
+fn read_question(row: &Row<'_>) -> rusqlite::Result<QuizQuestion> {
     let id: String = row.get(0)?;
     let course_id: String = row.get(1)?;
     let question_type: String = row.get(2)?;
@@ -268,7 +339,7 @@ pub(super) fn row_to_question(row: &Row<'_>) -> rusqlite::Result<QuizQuestion> {
     })
 }
 
-pub(super) fn row_to_question_version(row: &Row<'_>) -> rusqlite::Result<QuestionVersion> {
+fn read_question_version(row: &Row<'_>) -> rusqlite::Result<QuestionVersion> {
     let id: String = row.get(0)?;
     let question_id: String = row.get(1)?;
     let version_no: i64 = row.get(2)?;
@@ -290,7 +361,7 @@ pub(super) fn row_to_question_version(row: &Row<'_>) -> rusqlite::Result<Questio
     })
 }
 
-pub(super) fn row_to_topic(row: &Row<'_>) -> rusqlite::Result<Topic> {
+fn read_topic(row: &Row<'_>) -> rusqlite::Result<Topic> {
     let id: String = row.get(0)?;
     let course_id: String = row.get(1)?;
     let parent_id: Option<String> = row.get(4)?;
@@ -310,7 +381,7 @@ pub(super) fn row_to_topic(row: &Row<'_>) -> rusqlite::Result<Topic> {
     })
 }
 
-pub(super) fn row_to_topic_suggestion(row: &Row<'_>) -> rusqlite::Result<TopicSuggestion> {
+fn read_topic_suggestion(row: &Row<'_>) -> rusqlite::Result<TopicSuggestion> {
     let id: String = row.get(0)?;
     let target_session_id: String = row.get(1)?;
     let suggested_topic_id: Option<String> = row.get(3)?;
@@ -334,7 +405,7 @@ pub(super) fn row_to_topic_suggestion(row: &Row<'_>) -> rusqlite::Result<TopicSu
     })
 }
 
-pub(super) fn row_to_topic_relation(row: &Row<'_>) -> rusqlite::Result<TopicRelation> {
+fn read_topic_relation(row: &Row<'_>) -> rusqlite::Result<TopicRelation> {
     let id: String = row.get(0)?;
     let source_topic_id: String = row.get(1)?;
     let target_topic_id: String = row.get(2)?;
@@ -382,11 +453,33 @@ pub(super) fn conversion_error(
     SqlError::FromSqlConversionFailure(index, Type::Text, Box::new(error))
 }
 
+/// Traduit une erreur SQLite en erreur applicative : une seule voie, jamais le
+/// texte brut de SQLite. Les unicités qu'un utilisateur peut provoquer disent quoi
+/// changer ; les autres contraintes renvoient vers `nemo doctor`.
 pub(super) fn map_sql_error(error: SqlError) -> CoreError {
-    match error {
-        SqlError::SqliteFailure(code, message) if code.code == ErrorCode::ConstraintViolation => {
-            CoreError::Conflict(message.unwrap_or_else(|| "contrainte SQLite violée".to_owned()))
+    if let Some(columns) = nemo_fs::sqlite::unique_constraint_columns(&error) {
+        let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
+        match columns.as_slice() {
+            ["academic_years.label"] => {
+                return CoreError::Conflict(
+                    "une année porte déjà ce libellé ; choisis-en un autre (`nemo year list` \
+                     montre les années)"
+                        .to_owned(),
+                );
+            }
+            ["courses.academic_year_id", "courses.slug"] => {
+                return CoreError::Conflict(
+                    "un cours de cette année occupe déjà le même dossier (nom identique une fois \
+                     simplifié) ; choisis un autre nom (`nemo course list` montre les cours)"
+                        .to_owned(),
+                );
+            }
+            _ => {}
         }
-        other => CoreError::Persistence(other.to_string()),
+    }
+    let explained = nemo_fs::sqlite::explain(&error, None, nemo_fs::sqlite::Role::VaultDatabase);
+    match explained.kind {
+        nemo_fs::sqlite::Kind::Constraint => CoreError::Conflict(explained.message),
+        _ => CoreError::Persistence(explained.message),
     }
 }

@@ -1,6 +1,37 @@
 //! Dispatch des commandes operations de Nemo.
 use super::*;
 
+/// `nemo backup list` et `nemo backup verify` : le vault est lu sans sa base.
+pub(super) fn run_backup_catalog(
+    root: &Path,
+    cli: &DispatchOptions,
+    args: BackupArgs,
+) -> Result<()> {
+    if args.exclude_media || args.verify {
+        bail!("--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande");
+    }
+    match args.command {
+        Some(BackupCommand::Verify { reference }) => {
+            let verification =
+                run_with_cli_operation_events("backup.verify", cli.json, |_progress| {
+                    NemoApp::verify_backup_reference_at(root, &reference)
+                })
+                .map_err(|error| {
+                    match error.downcast::<nemo_app::AppError>() {
+                        Ok(error) => open_vault_error(root, error),
+                        Err(other) => other,
+                    }
+                })?;
+            emit_backup_verification(cli.json, &verification)
+        }
+        _ => {
+            let backups =
+                NemoApp::list_backups_at(root).map_err(|error| open_vault_error(root, error))?;
+            emit_backups_list(cli.json, &backups)
+        }
+    }
+}
+
 pub(super) fn dispatch(
     app: &NemoApp,
     cli: &DispatchOptions,

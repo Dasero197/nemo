@@ -86,3 +86,17 @@ fn legacy_catalogue_is_migrated_additively() -> Result<(), Box<dyn std::error::E
     assert_eq!(store.summary(&AiUsageQuery::default())?.request_count, 2);
     Ok(())
 }
+
+#[test]
+fn a_damaged_usage_catalog_is_explained_in_french_with_its_path()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("usage.sqlite3");
+    std::fs::write(&path, "pas une base SQLite du tout, juste du texte".repeat(10))?;
+    let error = AiUsageStore::open(&path).err().ok_or("catalogue illisible accepté")?;
+    let message = error.to_string();
+    assert!(message.contains("illisible ou endommagé"), "{message}");
+    assert!(message.contains(&path.display().to_string()), "{message}");
+    assert!(!message.contains("not a database"), "{message}");
+    Ok(())
+}

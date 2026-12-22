@@ -10,8 +10,20 @@ pub(super) fn validate_database_in_temporary_directory(
     migrate_and_rebuild_database(&database)
 }
 
+/// Ouvre la base d'une sauvegarde ou d'un vault restauré : elle doit exister et
+/// contenir quelque chose, jamais être recréée vide.
+pub(super) fn open_backup_database(database: &Path) -> Result<SqliteStore, BackupError> {
+    SqliteStore::open_existing(database).map_err(|error| match error {
+        nemo_store::StoreError::MissingDatabase { .. } => BackupError::InvalidDatabase(
+            "la sauvegarde ne contient pas de base SQLite exploitable (fichier absent ou vide)"
+                .to_owned(),
+        ),
+        other => other.into(),
+    })
+}
+
 pub(super) fn migrate_and_rebuild_database(database: &Path) -> Result<(i64, usize), BackupError> {
-    let store = SqliteStore::open(database)?;
+    let store = open_backup_database(database)?;
     ensure_database_health(&store)?;
     if !store.fts5_available()? {
         return Err(BackupError::Fts5Unavailable);
