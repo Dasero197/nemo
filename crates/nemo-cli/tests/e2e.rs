@@ -5589,7 +5589,10 @@ fn duplicate_years_and_courses_say_what_to_change() -> Result<()> {
         run_nemo_raw_human(&vault, &config_home, &["course", "new", "chimie"])?;
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("`Chimie`"), "{stderr}");
-    assert!(stderr.contains("nemo course list"), "{stderr}");
+    assert!(
+        stderr.contains("nemo course list") && stderr.contains("nemo course rename"),
+        "{stderr}"
+    );
     assert!(!stderr.contains("UNIQUE"), "{stderr}");
 
     run_nemo(&vault, &config_home, string_args(&["course", "new", "Physique"]))?;
@@ -5800,5 +5803,40 @@ fn an_interrupted_upload_says_nothing_was_received_and_exits_130() -> Result<()>
     assert_eq!(output.status.code(), Some(130), "{stderr}");
     assert!(stderr.contains("aucun fichier n'a été reçu"), "{stderr}");
     assert!(stderr.contains("nemo ingest add --upload --source <type>"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn non_latin_courses_coexist_and_an_ambiguous_context_names_its_fix() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2030"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "use", "2030"]))?;
+    for name in ["日本語", "中文", "C++", "C#"] {
+        run_nemo(&vault, &config_home, string_args(&["course", "new", name, "--year", "2030"]))?;
+    }
+    // Un libellé qui ne diffère que par la casse est refusé, sans message SQLite.
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "Qq"]))?;
+    let error = run_nemo(&vault, &config_home, string_args(&["year", "new", "qq"]))
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("existe déjà") && !error.contains("UNIQUE"), "{error}");
+    run_nemo(&vault, &config_home, string_args(&["year", "use", "2030"]))?;
+    run_nemo(&vault, &config_home, string_args(&["context", "clear"]))?;
+    // Quatre cours dans l'année et aucun contexte : l'erreur liste les candidats et dit quoi faire.
+    let error = run_nemo(&vault, &config_home, string_args(&["stats"]))
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("référence ambiguë `cours courant`"), "{error}");
+    assert!(error.contains("\n  - 日本語 ("), "{error}");
+    assert!(
+        error.contains("nemo context use <cours>") && error.contains("--course <réf>"),
+        "{error}"
+    );
+    assert!(!error.contains("[\""), "{error}");
     Ok(())
 }

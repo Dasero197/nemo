@@ -69,7 +69,7 @@ impl NemoApp {
                 self.resolve_topic_for_course(course.id, reference).map(|topic| topic.id)
             })
             .transpose()?;
-        let topic = Topic::new(
+        let mut topic = Topic::new(
             course.id,
             name,
             slugify(name),
@@ -77,6 +77,7 @@ impl NemoApp {
             aliases,
             description.map(str::to_owned),
         )?;
+        topic.slug = self.unique_topic_slug(&topic)?;
         self.ensure_topic_terms_unique(&topic, &[])?;
         self.repository.create_topic(&topic)?;
         Ok(topic)
@@ -92,7 +93,9 @@ impl NemoApp {
         let course = self.resolve_course_for_context(course_reference)?;
         ensure_course_accepts_operations(&course)?;
         let mut topic = self.resolve_topic_for_course(course.id, topic_reference)?;
-        topic.rename(name, slugify(name))?;
+        let mut renamed = topic.clone();
+        renamed.name = name.to_owned();
+        topic.rename(name, self.unique_topic_slug(&renamed)?)?;
         self.ensure_topic_terms_unique(&topic, &[topic.id])?;
         self.repository.update_topic(&topic)?;
         Ok(topic)

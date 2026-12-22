@@ -5,7 +5,7 @@ use super::*;
 impl NemoApp {
     pub(super) fn resolve_year(&self, reference: &str) -> Result<AcademicYear, AppError> {
         let query = reference.trim();
-        let matches = self
+        let mut matches = self
             .repository
             .list_years()?
             .into_iter()
@@ -13,6 +13,11 @@ impl NemoApp {
                 year.label.eq_ignore_ascii_case(query) || id_matches(&year.id.to_string(), query)
             })
             .collect::<Vec<_>>();
+        // Une année dont le libellé est exactement celui demandé l'emporte sur les
+        // libellés qui n'en diffèrent que par la casse.
+        if matches.len() > 1 && matches.iter().filter(|year| year.label == query).count() == 1 {
+            matches.retain(|year| year.label == query);
+        }
         match matches.len() {
             0 => Err(CoreError::NotFound {
                 entity: "année académique",
@@ -22,7 +27,10 @@ impl NemoApp {
             1 => take_one(matches, query, "année académique").map_err(Into::into),
             _ => Err(CoreError::AmbiguousReference {
                 reference: query.to_owned(),
-                matches: matches.into_iter().map(|year| year.label).collect(),
+                matches: matches
+                    .into_iter()
+                    .map(|year| format!("{} ({})", year.label, year.id.short_ref()))
+                    .collect(),
             }
             .into()),
         }
@@ -76,7 +84,7 @@ impl NemoApp {
                 Ok(course)
             }
             _ => Err(CoreError::AmbiguousReference {
-                reference: "cours courant".to_owned(),
+                reference: nemo_core::CURRENT_COURSE_REFERENCE.to_owned(),
                 matches: courses
                     .iter()
                     .map(|course| format!("{} ({})", course.name, course.id.short_ref()))
@@ -91,22 +99,13 @@ impl NemoApp {
         candidate: &Topic,
         ignored_ids: &[nemo_domain::TopicId],
     ) -> Result<(), AppError> {
-        let candidate_terms = std::iter::once(candidate.name.as_str())
-            .chain(std::iter::once(candidate.slug.as_str()))
-            .chain(candidate.aliases.iter().map(String::as_str))
-            .map(str::to_lowercase)
-            .collect::<HashSet<_>>();
         for existing in self.repository.list_topics(candidate.course_id)? {
             if ignored_ids.contains(&existing.id) {
                 continue;
             }
-            let mut existing_terms = std::iter::once(existing.name.as_str())
-                .chain(std::iter::once(existing.slug.as_str()))
-                .chain(existing.aliases.iter().map(String::as_str));
-            if existing_terms.any(|term| candidate_terms.contains(&term.to_lowercase())) {
+            if let Some(collision) = candidate.term_collision(&existing) {
                 return Err(CoreError::Conflict(format!(
-                    "le nom, le slug ou un alias du topic entre en collision avec `{}`",
-                    existing.name
+                    "{collision} ; choisis un autre nom ou un autre alias (`nemo topics list` montre les notions)"
                 ))
                 .into());
             }

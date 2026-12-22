@@ -214,7 +214,9 @@ impl NemoApp {
                 reference: "aucune année active ; exécute `nemo year use <ref>`".to_owned(),
             })?,
         };
-        let course = Course::new(year.id, name, slugify(name))?;
+        let mut course = Course::new(year.id, name, "cours")?;
+        self.ensure_course_name_free(&course)?;
+        course.slug = self.unique_course_slug(&course)?;
         self.repository.create_course(&course)?;
         Ok(course)
     }
@@ -256,7 +258,9 @@ impl NemoApp {
     pub fn rename_course(&self, reference: &str, name: &str) -> Result<Course, AppError> {
         let mut course = self.resolve_course(reference)?;
         ensure_course_accepts_operations(&course)?;
-        course.rename(name, slugify(name))?;
+        course.rename(name, "cours")?;
+        self.ensure_course_name_free(&course)?;
+        course.slug = self.unique_course_slug(&course)?;
         self.repository.update_course(&course)?;
         Ok(course)
     }

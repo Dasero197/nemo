@@ -1493,6 +1493,24 @@ fn a_year_folder_created_before_reserved_names_were_avoided_is_exported_portably
     Ok(())
 }
 
+#[test]
+fn year_import_refuses_a_label_sharing_the_folder_of_a_local_year() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("source"), None)?;
+    let year = app.create_year("2025/2026", None, None, None)?;
+    let package = directory.path().join("annee.nemo-pack");
+    export(&app, ExchangeScope::AcademicYear, &year.label, &package)?;
+    let other = NemoApp::initialize(directory.path().join("destination"), None)?;
+    other.create_year("2025-2026", None, None, None)?;
+    let refused = other
+        .plan_import(&package, &target(None, None), &ImportPackageOptions::default(), &mut |_| {})
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(refused.contains("--into-year"), "{refused}");
+    Ok(())
+}
+
 /// Les chemins déjà enregistrés pointent sous l'ancien dossier réservé.
 fn connection_rewrite(root: &std::path::Path, from: &str) -> TestResult {
     let connection = rusqlite::Connection::open(root.join(".nemo/state.sqlite3"))?;

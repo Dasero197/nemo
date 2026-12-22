@@ -39,6 +39,39 @@ impl AcademicYear {
         })
     }
 
+    /// Segment de chemin portable d'un libellé : minuscules, lettres et chiffres ASCII,
+    /// tout le reste devient un séparateur unique. `None` quand il ne reste rien
+    /// (libellé non latin ou fait de symboles). Deux libellés de même segment
+    /// partageraient le même dossier.
+    #[must_use]
+    pub fn folder_key(label: &str) -> Option<String> {
+        let mut output = String::new();
+        let mut separator = false;
+        for character in label.chars().flat_map(char::to_lowercase) {
+            if character.is_ascii_alphanumeric() {
+                if separator && !output.is_empty() {
+                    output.push('-');
+                }
+                separator = false;
+                output.push(character);
+            } else {
+                separator = true;
+            }
+        }
+        (!output.is_empty()).then_some(output)
+    }
+
+    /// Vrai quand deux libellés ne peuvent pas coexister : égaux à la casse près, ou de
+    /// même [`Self::folder_key`] (`2025/2026` et `2025-2026`).
+    #[must_use]
+    pub fn labels_collide(left: &str, right: &str) -> bool {
+        if left.to_lowercase() == right.to_lowercase() {
+            return true;
+        }
+        let key = Self::folder_key(left);
+        key.is_some() && key == Self::folder_key(right)
+    }
+
     /// Renomme une année sans changer son identifiant ni ses dates.
     pub fn rename(&mut self, label: impl Into<String>) -> Result<(), DomainError> {
         self.label = non_empty("label", label.into(), 64)?;

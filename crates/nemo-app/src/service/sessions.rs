@@ -141,7 +141,7 @@ impl NemoApp {
                 }
                 .into()),
                 _ => Err(CoreError::AmbiguousReference {
-                    reference: "cours courant".to_owned(),
+                    reference: nemo_core::CURRENT_COURSE_REFERENCE.to_owned(),
                     matches: courses
                         .iter()
                         .map(|course| format!("{} ({})", course.name, course.id.short_ref()))
@@ -219,7 +219,7 @@ impl NemoApp {
                 reference: "aucune séance dans le contexte courant ; utilise `nemo context use <séance>` ou passe une référence".to_owned(),
             }.into()),
             _ => Err(CoreError::AmbiguousReference {
-                reference: "séance dans le contexte courant".to_owned(),
+                reference: nemo_core::CURRENT_SESSION_REFERENCE.to_owned(),
                 matches: sessions.into_iter().map(|session| format!("{} ({})", session.title, session.id.short_ref())).collect(),
             }.into()),
         }

@@ -41,7 +41,7 @@ pub use audio_preferences::{
     AUDIO_RNNOISE_MIX_PERCENT_KEY, AUDIO_RNNOISE_MODEL_KEY, AUDIO_VOICE_ENHANCEMENT_KEY,
     AudioPreferences, audio_profile_name, parse_audio_profile, voice_enhancement_name,
 };
-pub use error::{CoreError, CoreResult};
+pub use error::{CURRENT_COURSE_REFERENCE, CURRENT_SESSION_REFERENCE, CoreError, CoreResult};
 pub use exchange::{
     EntityOrigin, ExchangeApplied, ExchangeBatch, ExchangeRepository, ExchangeRow, ExchangeTable,
     ImportedPackage, exchange_row_key,

@@ -16,24 +16,16 @@ pub(super) fn id_matches(full_id: &str, query: &str) -> bool {
         return false;
     }
 
-    // Les références affichées sont formées des 4 premiers et 12 derniers
-    // caractères de l'UUID. On accepte aussi leurs préfixes partiels.
-    if normalized_query.len() <= 4 {
-        return normalized_id.starts_with(&normalized_query);
+    // Un préfixe de l'UUID est toujours accepté. Les références affichées sont
+    // formées des 4 premiers et 12 derniers caractères : leurs préfixes partiels
+    // sont acceptés aussi, jusqu'à la référence entière (16 caractères).
+    if normalized_id.starts_with(&normalized_query) {
+        return true;
     }
-    if normalized_query.len() <= 8 {
-        // Compatibilité avec les anciennes références (8 premiers caractères).
-        return normalized_id.starts_with(&normalized_query)
-            || (normalized_id.starts_with(&normalized_query[..4])
-                && normalized_id[20..].starts_with(&normalized_query[4..]));
-    }
-    if normalized_query.len() <= 16 {
-        return normalized_id.starts_with(&normalized_query[..4])
-            && normalized_id[20..].starts_with(&normalized_query[4..]);
-    }
-
-    // Compatibilité avec les UUID complets et leurs préfixes.
-    normalized_id.starts_with(&normalized_query)
+    normalized_query.len() > 4
+        && normalized_query.len() <= 16
+        && normalized_id.starts_with(&normalized_query[..4])
+        && normalized_id[20..].starts_with(&normalized_query[4..])
 }
 pub(super) fn ingest_outcome(registration: MaterialRegistration) -> IngestOutcome {
     IngestOutcome {
@@ -148,24 +140,7 @@ pub(super) fn material_storage_path(
 }
 
 pub(super) fn safe_path_segment(value: &str) -> String {
-    let mut output = String::new();
-    let mut separator = false;
-    for character in value.chars().flat_map(char::to_lowercase) {
-        if character.is_ascii_alphanumeric() {
-            if separator && !output.is_empty() {
-                output.push('-');
-            }
-            separator = false;
-            output.push(character);
-        } else if character.is_ascii() {
-            separator = true;
-        } else {
-            // Labels académiques sont des données, pas des chemins ; les
-            // caractères Unicode sont séparés plutôt que recopiés dans le chemin.
-            separator = true;
-        }
-    }
-    if output.is_empty() { "item".to_owned() } else { output }
+    AcademicYear::folder_key(value).unwrap_or_else(|| "item".to_owned())
 }
 
 /// Nom du dossier d'une année sous `academic-years/`. Un libellé dont le nom est
@@ -177,7 +152,15 @@ pub(super) fn year_directory_name(
     year_reference: &str,
     legacy_exists: impl FnOnce(&str) -> bool,
 ) -> String {
-    let plain = safe_path_segment(label);
+    let Some(plain) = AcademicYear::folder_key(label) else {
+        // Libellé sans lettre latine : la référence courte garde le dossier distinct,
+        // sauf si le dossier `item` d'une année héritée existe déjà.
+        return if legacy_exists("item") {
+            "item".to_owned()
+        } else {
+            format!("item-{year_reference}")
+        };
+    };
     if !is_windows_reserved(&plain) || legacy_exists(&plain) {
         plain
     } else {
@@ -186,13 +169,85 @@ pub(super) fn year_directory_name(
 }
 
 impl NemoApp {
-    /// Dossier d'une année dans ce vault (voir [`year_directory_name`]).
+    /// Dossier d'une année dans ce vault (voir [`year_directory_name`]). Quand une année
+    /// plus ancienne (héritée) a déjà le même dossier, celle-ci reçoit sa référence
+    /// courte : deux années ne partagent jamais un dossier.
     pub(super) fn year_directory(&self, label: &str, year_reference: &str) -> String {
-        year_directory_name(label, year_reference, |plain| {
+        let name = year_directory_name(label, year_reference, |plain| {
             self.vault
                 .resolve_relative(format!("academic-years/{plain}"))
                 .is_ok_and(|path| path.is_dir())
-        })
+        });
+        let key_of =
+            |value: &str| AcademicYear::folder_key(value).unwrap_or_else(|| "item".to_owned());
+        if key_of(label) != name {
+            return name;
+        }
+        let years = self.repository.list_years().unwrap_or_default();
+        let Some(own) = years.iter().find(|year| year.id.short_ref() == year_reference) else {
+            return name;
+        };
+        let older_twin = years.iter().any(|other| {
+            other.id != own.id
+                && key_of(&other.label) == name
+                && (other.created_at, other.id.to_string()) < (own.created_at, own.id.to_string())
+        });
+        if older_twin { format!("{name}-{year_reference}") } else { name }
+    }
+}
+
+impl NemoApp {
+    /// Slug du cours (voir [`course_slug`]) : le nom simplifié, ou ce nom suivi de la
+    /// référence courte quand il est vide, réservé ou déjà pris dans l'année. Un cours
+    /// déjà nommé garde son slug quand le nom simplifié n'a pas changé.
+    pub(super) fn unique_course_slug(&self, course: &Course) -> Result<String, AppError> {
+        let siblings = self.repository.list_courses(Some(course.academic_year_id))?;
+        Ok(course_slug(&course.name, &course.id.short_ref(), |candidate| {
+            siblings.iter().any(|other| other.id != course.id && other.slug == candidate)
+        }))
+    }
+
+    /// Slug de la notion (voir [`topic_slug`]), unique parmi les noms, slugs et alias
+    /// des autres notions du cours.
+    pub(super) fn unique_topic_slug(&self, topic: &Topic) -> Result<String, AppError> {
+        self.unique_topic_slug_among(topic, &[])
+    }
+
+    /// Comme [`Self::unique_topic_slug`], en tenant aussi compte de notions pas encore
+    /// créées (celles qu'un même lot de suggestions va créer avant celle-ci).
+    pub(super) fn unique_topic_slug_among(
+        &self,
+        topic: &Topic,
+        pending: &[Topic],
+    ) -> Result<String, AppError> {
+        let siblings = self.repository.list_topics(topic.course_id)?;
+        Ok(topic_slug(&topic.name, &topic.id.short_ref(), |candidate| {
+            siblings.iter().chain(pending).filter(|other| other.id != topic.id).any(|other| {
+                std::iter::once(other.name.as_str())
+                    .chain(std::iter::once(other.slug.as_str()))
+                    .chain(other.aliases.iter().map(String::as_str))
+                    .any(|term| term.to_lowercase() == candidate)
+            })
+        }))
+    }
+
+    /// Refuse un nom de cours déjà porté (casse ignorée) par un autre cours de l'année :
+    /// seuls des noms différents qui se simplifient pareil reçoivent la référence courte.
+    pub(super) fn ensure_course_name_free(&self, course: &Course) -> Result<(), AppError> {
+        let wanted = course.name.trim().to_lowercase();
+        let siblings = self.repository.list_courses(Some(course.academic_year_id))?;
+        if let Some(other) = siblings
+            .iter()
+            .find(|other| other.id != course.id && other.name.trim().to_lowercase() == wanted)
+        {
+            return Err(CoreError::Conflict(format!(
+                "le cours `{}` existe déjà dans cette année ; choisis un autre nom (`nemo course \
+                 list` montre les cours, `nemo course rename <cours> <nom>` renomme l'existant)",
+                other.name
+            ))
+            .into());
+        }
+        Ok(())
     }
 }
 
@@ -214,7 +269,9 @@ pub(super) fn unreserved_segment(segment: &str) -> String {
     if is_windows_reserved(segment) { format!("{segment}-dossier") } else { segment.to_owned() }
 }
 
-pub(super) fn slugify(value: &str) -> String {
+/// Slug ASCII d'un nom (`None` quand aucune lettre latine ni aucun chiffre ne
+/// reste : noms japonais, grecs, symboles...).
+pub(super) fn slug_base(value: &str) -> Option<String> {
     let mut slug = String::new();
     let mut separator_pending = false;
 
@@ -267,7 +324,41 @@ pub(super) fn slugify(value: &str) -> String {
         }
     }
 
-    if slug.is_empty() { "cours".to_owned() } else { slug }
+    if slug.is_empty() { None } else { Some(slug) }
+}
+
+pub(super) fn slugify(value: &str) -> String {
+    slug_base(value).unwrap_or_else(|| "cours".to_owned())
+}
+
+/// Longueur maximale du slug d'un cours : il entre dans chaque chemin du cours, et
+/// la référence courte garde le dossier unique.
+const COURSE_SLUG_MAX_CHARS: usize = 40;
+
+/// Slug d'un cours. Un nom sans lettre latine, un nom réservé par Windows (`aux`,
+/// `com1`...) ou un slug déjà pris dans l'année reçoit la référence courte du cours
+/// (`cours-01a1b163fd385b85`) ; sinon le slug est le nom simplifié, borné.
+pub(super) fn course_slug(name: &str, reference: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = slug_base(name).map(|slug| {
+        slug.chars()
+            .take(COURSE_SLUG_MAX_CHARS)
+            .collect::<String>()
+            .trim_end_matches('-')
+            .to_owned()
+    });
+    match base {
+        Some(base) if !is_windows_reserved(&base) && !taken(&base) => base,
+        other => format!("{}-{reference}", other.unwrap_or_else(|| "cours".to_owned())),
+    }
+}
+
+/// Slug d'une notion, avec le même principe : la référence courte départage un
+/// nom sans lettre latine ou un slug déjà porté par une autre notion du cours.
+pub(super) fn topic_slug(name: &str, reference: &str, taken: impl Fn(&str) -> bool) -> String {
+    match slug_base(name) {
+        Some(base) if !taken(&base) => base,
+        other => format!("{}-{reference}", other.unwrap_or_else(|| "notion".to_owned())),
+    }
 }
 
 /// Borne un message d'échec avant de l'enregistrer dans un job ou un manifeste.

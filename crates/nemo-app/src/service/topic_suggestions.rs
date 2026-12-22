@@ -283,12 +283,6 @@ impl NemoApp {
             |manifest: &mut serde_json::Value| apply_engine_fields(manifest, &report);
         let suggestions_result = (|| -> Result<Vec<TopicSuggestion>, AppError> {
             let mut suggestions = Vec::with_capacity(draft.suggestions.len());
-            let approved_topics = self
-                .repository
-                .list_topics(course.id)?
-                .into_iter()
-                .filter(|topic| topic.review_state == nemo_domain::TopicReviewState::Approved)
-                .collect::<Vec<_>>();
             let mut suggested_topic_ids = HashSet::new();
             for proposal in draft.suggestions {
                 let mut topic_id = proposal
@@ -297,15 +291,13 @@ impl NemoApp {
                     .transpose()?;
                 let mut suggested_label = proposal.new_topic_label;
                 if let Some(label) = suggested_label.as_deref() {
-                    let candidate =
-                        Topic::new(course.id, label, slugify(label), None, Vec::new(), None)?;
+                    let (candidate, existing) =
+                        self.proposed_topic_for_label(course.id, label, &[])?;
                     // Un « nouveau » label qui existe déjà comme topic approuvé devient un
                     // rattachement : une seule proposition en collision n'invalide plus le run
                     // (dont le résultat, mis en cache, rejouerait sinon le même échec).
-                    if let Some(existing) =
-                        approved_topics.iter().find(|topic| topic_terms_match(topic, &candidate))
-                    {
-                        topic_id = Some(existing.id);
+                    if let Some(existing) = existing {
+                        topic_id = Some(existing);
                         suggested_label = None;
                     } else {
                         self.ensure_topic_terms_unique(&candidate, &[])?;
@@ -492,8 +484,7 @@ impl NemoApp {
         let proposed_topic = if let Some(label) = suggestion.suggested_label.as_deref() {
             let session = self.resolve_session(&suggestion.target_session_id.to_string())?;
             // Le store rattache la séance au topic approuvé qui porte déjà ce label.
-            let topic =
-                Topic::new(session.course_id, label, slugify(label), None, Vec::new(), None)?;
+            let (topic, _) = self.proposed_topic_for_label(session.course_id, label, &[])?;
             Some(topic)
         } else {
             None
@@ -638,6 +629,8 @@ impl NemoApp {
         iteration: &ReviewIteration,
     ) -> Result<(), AppError> {
         let mut actions = Vec::new();
+        // Notions que les actions précédentes du lot vont créer : leurs slugs comptent.
+        let mut created: Vec<Topic> = Vec::new();
         for item in &iteration.items {
             let suggestion_id = item.item_ref.parse::<nemo_domain::TopicSuggestionId>()?;
             match item.selected_option.as_deref() {
@@ -665,14 +658,9 @@ impl NemoApp {
                             })?;
                             let session =
                                 self.resolve_session(&suggestion.target_session_id.to_string())?;
-                            let topic = Topic::new(
-                                session.course_id,
-                                label,
-                                slugify(label),
-                                None,
-                                Vec::new(),
-                                None,
-                            )?;
+                            let (topic, _) =
+                                self.proposed_topic_for_label(session.course_id, label, &created)?;
+                            created.push(topic.clone());
                             (TopicSuggestionReviewActionKind::Accept, Some(topic))
                         };
                     actions.push(TopicSuggestionReviewAction {
@@ -703,14 +691,14 @@ impl NemoApp {
     }
 }
 
-/// Vrai si le nom, le slug ou un alias de `existing` égale (casse ignorée) le nom ou le slug
-/// de `candidate`.
-fn topic_terms_match(existing: &Topic, candidate: &Topic) -> bool {
-    let candidate_terms = [candidate.name.to_lowercase(), candidate.slug.to_lowercase()];
+/// Vrai si le nom ou un alias de `existing` égale (casse ignorée) le nom du label
+/// proposé. Le slug simplifié ne compte pas : `C++` et `C#` partagent le slug `c` sans
+/// être la même notion.
+fn topic_terms_match(existing: &Topic, name: &str) -> bool {
+    let name = name.to_lowercase();
     std::iter::once(existing.name.as_str())
-        .chain(std::iter::once(existing.slug.as_str()))
         .chain(existing.aliases.iter().map(String::as_str))
-        .any(|term| candidate_terms.contains(&term.to_lowercase()))
+        .any(|term| term.to_lowercase() == name)
 }
 
 /// Entrées déterministes d'une suggestion de topics, communes au run et à la
@@ -724,6 +712,34 @@ struct TopicSuggestionContext {
 }
 
 impl NemoApp {
+    /// Topic à créer pour un label proposé, avec l'éventuel topic approuvé qui le porte
+    /// déjà (même nom ou même alias, casse ignorée ; jamais le seul slug simplifié). Dans
+    /// ce cas le store rattache au lieu de créer ; sinon son slug est unique dans le cours
+    /// et parmi les notions `pending` du même lot (référence courte pour un nom sans
+    /// lettre latine ou un slug déjà pris).
+    fn proposed_topic_for_label(
+        &self,
+        course_id: nemo_domain::CourseId,
+        label: &str,
+        pending: &[Topic],
+    ) -> Result<(Topic, Option<nemo_domain::TopicId>), AppError> {
+        let mut topic = Topic::new(course_id, label, slugify(label), None, Vec::new(), None)?;
+        let existing = self.repository.list_topics(course_id)?.into_iter().find(|existing| {
+            existing.review_state == nemo_domain::TopicReviewState::Approved
+                && topic_terms_match(existing, &topic.name)
+        });
+        match existing {
+            Some(existing) => {
+                topic.slug = existing.slug;
+                Ok((topic, Some(existing.id)))
+            }
+            None => {
+                topic.slug = self.unique_topic_slug_among(&topic, pending)?;
+                Ok((topic, None))
+            }
+        }
+    }
+
     fn prepare_topic_suggestion_input(
         &self,
         session_reference: &str,

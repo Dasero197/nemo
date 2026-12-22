@@ -1459,6 +1459,36 @@
   ou était annulée laissait un dossier `run-…` vide sous `derived/`. L'extraction
   PDF ne crée plus son dossier avant d'écrire, et les trois commandes retirent
   le dossier s'il est resté vide.
+- Un nom de cours ou de notion sans lettre latine (japonais, grec, cyrillique,
+  symboles) ou qui se simplifie comme un autre (`C++` et `C#`) recevait le même
+  dossier `cours` : le second échouait sur une contrainte SQLite, et pour une
+  notion l'erreur accusait à tort l'autre notion. Dans ces cas, ou quand le
+  nom simplifié est déjà pris ou réservé par Windows (`aux`, `com1`…), le slug
+  reçoit la référence courte (`cours-01a2…`, `notion-01a2…`), à la création
+  comme au renommage ; les dossiers existants ne sont pas renommés. Deux
+  cours de la même année ne peuvent pas porter le même nom (casse ignorée) :
+  l'erreur cite `nemo course list` et `nemo course rename`. Une
+  collision de nom, de slug ou d'alias entre deux notions dit maintenant lequel
+  des trois est en cause.
+- Le slug d'un cours, repris en entier dans chaque chemin de ses documents,
+  pouvait atteindre 120 caractères et dépasser la limite de 260 caractères de
+  Windows pour les outils externes. Il est borné à 40 caractères pour les
+  nouveaux cours ; la référence courte garde le dossier unique.
+- `nemo year new qq` était accepté à côté de `Qq`, alors que les deux années
+  partagent le même dossier, puis aucune des deux ne se choisissait par son
+  libellé. Un libellé qui donne le même dossier qu'une autre année (casse,
+  ponctuation : `2025/2026` et `2025-2026`) est refusé, y compris à l'import
+  d'une année. Pour les années déjà créées, le libellé exact l'emporte, la
+  plus récente de deux années au même dossier reçoit sa référence courte pour
+  ses nouveaux fichiers, et l'erreur d'ambiguïté donne la référence courte de
+  chaque année.
+- Un préfixe d'identifiant de 9 à 16 caractères (`01a29cf0-6b57`) n'était
+  jamais reconnu, alors que 8 et 17 caractères l'étaient : il est accepté comme
+  préfixe de l'UUID aussi bien que comme début de la référence courte.
+- L'erreur « référence ambiguë » affichait la liste Rust (crochets et guillemets)
+  et ne disait pas quoi faire. Elle liste maintenant un candidat par ligne et
+  indique la correction : `nemo context use <cours>` ou `--course <réf>` quand
+  le cours vient du contexte, la référence courte d'un des candidats sinon.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

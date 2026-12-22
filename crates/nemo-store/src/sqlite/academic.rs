@@ -15,7 +15,19 @@ impl AcademicRepository for SqliteStore {
 
     fn update_year(&self, year: &AcademicYear) -> CoreResult<()> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        ensure_year_label_free(&connection, &year.label, &year.id)?;
+        // Un libellé hérité qui ne diffère que par la casse d'une autre année ne bloque
+        // pas les mises à jour qui ne le changent pas (désactivation, dates...).
+        let current: Option<String> = connection
+            .query_row(
+                "SELECT label FROM academic_years WHERE id=?1",
+                params![year.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        if current.as_deref() != Some(year.label.as_str()) {
+            ensure_year_label_free(&connection, &year.label, &year.id)?;
+        }
         let changed = connection
             .execute(
                 "UPDATE academic_years SET label=?1,start_date=?2,end_date=?3,timezone=?4,is_active=?5 WHERE id=?6",
@@ -231,19 +243,22 @@ impl AcademicRepository for SqliteStore {
 }
 
 /// Refuse un libellé déjà porté par une autre année, en nommant l'année en conflit.
+/// Ni la casse ni la ponctuation ne distinguent deux libellés (`2025/2026` et
+/// `2025-2026`) : ils partageraient le même dossier.
 fn ensure_year_label_free(connection: &Connection, label: &str, own_id: &YearId) -> CoreResult<()> {
-    let taken: Option<String> = connection
-        .query_row(
-            "SELECT label FROM academic_years WHERE label=?1 AND id<>?2",
-            params![label, own_id.to_string()],
-            |row| row.get(0),
-        )
-        .optional()
+    let mut statement = connection
+        .prepare("SELECT label FROM academic_years WHERE id<>?1")
         .map_err(map_sql_error)?;
+    let labels = collect_rows(
+        statement
+            .query_map(params![own_id.to_string()], |row| row.get::<_, String>(0))
+            .map_err(map_sql_error)?,
+    )?;
+    let taken = labels.into_iter().find(|existing| AcademicYear::labels_collide(existing, label));
     match taken {
         Some(existing) => Err(CoreError::Conflict(format!(
-            "l'année `{existing}` existe déjà ; choisis un autre libellé (`nemo year list` montre \
-             les années)"
+            "l'année `{existing}` existe déjà ou donne le même dossier ; choisis un autre \
+             libellé (`nemo year list` montre les années)"
         ))),
         None => Ok(()),
     }

@@ -284,11 +284,6 @@ fn validate_topic_terms_unique(
     candidate: &Topic,
     ignored_ids: &[TopicId],
 ) -> CoreResult<()> {
-    let candidate_terms = std::iter::once(candidate.name.as_str())
-        .chain(std::iter::once(candidate.slug.as_str()))
-        .chain(candidate.aliases.iter().map(String::as_str))
-        .map(str::to_lowercase)
-        .collect::<HashSet<_>>();
     let mut statement = connection
         .prepare(
             "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
@@ -304,13 +299,9 @@ fn validate_topic_terms_unique(
         if ignored_ids.contains(&existing.id) {
             continue;
         }
-        let mut terms = std::iter::once(existing.name.as_str())
-            .chain(std::iter::once(existing.slug.as_str()))
-            .chain(existing.aliases.iter().map(String::as_str));
-        if terms.any(|term| candidate_terms.contains(&term.to_lowercase())) {
+        if let Some(collision) = candidate.term_collision(&existing) {
             return Err(CoreError::Conflict(format!(
-                "le nom, le slug ou un alias du topic entre en collision avec `{}`",
-                existing.name,
+                "{collision} ; choisis un autre nom ou un autre alias (`nemo topics list` montre les notions)"
             )));
         }
     }

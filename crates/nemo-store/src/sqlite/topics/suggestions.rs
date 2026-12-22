@@ -116,7 +116,7 @@ impl SqliteStore {
                             .to_owned(),
                     ));
                 }
-                // Un label déjà porté par un topic approuvé du cours (nom, slug ou alias, casse
+                // Un label déjà porté par un topic approuvé du cours (nom ou alias, casse
                 // ignorée) rattache la séance à ce topic au lieu d'échouer : deux suggestions
                 // du même label, même dans un lot, aboutissent au même topic.
                 match approved_topic_matching(&transaction, topic)? {
@@ -327,7 +327,7 @@ impl SqliteStore {
                             {
                                 return Err(CoreError::Conflict("le nouveau topic ne correspond pas au cours ou au label suggéré".to_owned()));
                             }
-                            // Un label déjà porté par un topic approuvé du cours (nom, slug ou alias, casse
+                            // Un label déjà porté par un topic approuvé du cours (nom ou alias, casse
                             // ignorée) rattache la séance à ce topic au lieu d'échouer : deux suggestions
                             // du même label, même dans un lot, aboutissent au même topic.
                             match approved_topic_matching(&transaction, topic)? {
@@ -385,13 +385,13 @@ impl SqliteStore {
     }
 }
 
-/// Topic approuvé du cours dont le nom, le slug ou un alias égale (casse ignorée) le nom
-/// ou le slug du topic proposé.
+/// Topic approuvé du cours dont le nom ou un alias égale (casse ignorée) le nom du topic
+/// proposé. Le slug ne compte pas : deux noms différents peuvent se simplifier pareil.
 fn approved_topic_matching(
     connection: &Connection,
     proposed: &Topic,
 ) -> CoreResult<Option<TopicId>> {
-    let proposed_terms = [proposed.name.to_lowercase(), proposed.slug.to_lowercase()];
+    let proposed_name = proposed.name.to_lowercase();
     let mut statement = connection
         .prepare(
             "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
@@ -407,9 +407,8 @@ fn approved_topic_matching(
         .into_iter()
         .find(|existing| {
             std::iter::once(existing.name.as_str())
-                .chain(std::iter::once(existing.slug.as_str()))
                 .chain(existing.aliases.iter().map(String::as_str))
-                .any(|term| proposed_terms.contains(&term.to_lowercase()))
+                .any(|term| term.to_lowercase() == proposed_name)
         })
         .map(|existing| existing.id))
 }

@@ -100,6 +100,32 @@ impl Topic {
         Ok(())
     }
 
+    /// Décrit le premier terme (nom, slug ou alias) de cette notion qui égale, casse
+    /// ignorée, un terme d'`other`, en disant de quels champs il s'agit.
+    #[must_use]
+    pub fn term_collision(&self, other: &Self) -> Option<String> {
+        fn terms(topic: &Topic) -> Vec<(&'static str, &str)> {
+            std::iter::once(("le nom", topic.name.as_str()))
+                .chain(std::iter::once(("le slug", topic.slug.as_str())))
+                .chain(topic.aliases.iter().map(|alias| ("l'alias", alias.as_str())))
+                .collect()
+        }
+        let others = terms(other)
+            .into_iter()
+            .map(|(kind, term)| (kind, term.to_lowercase()))
+            .collect::<Vec<_>>();
+        terms(self).into_iter().find_map(|(kind, term)| {
+            let lower = term.to_lowercase();
+            others.iter().find(|(_, existing)| *existing == lower).map(|(existing_kind, _)| {
+                format!(
+                    "{kind} `{term}` de la notion entre en collision avec {existing_kind} \
+                         de la notion `{}`",
+                    other.name
+                )
+            })
+        })
+    }
+
     /// Ajoute un alias sans créer de doublon logique.
     pub fn add_alias(&mut self, alias: impl Into<String>) -> Result<(), DomainError> {
         let alias = non_empty("topic.alias", alias.into(), 120)?;

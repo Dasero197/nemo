@@ -6,7 +6,7 @@
 //! l'application est refusée.
 use aho_corasick::{AhoCorasick, MatchKind};
 use nemo_core::{EntityOrigin, exchange_row_key};
-use nemo_domain::{TopicId, YearId};
+use nemo_domain::{AcademicYear, TopicId, YearId};
 use nemo_package::{ExtractedPackage, PackageRecord, RecordFile};
 
 use super::export::{FOREIGN_KEYS, origin_id};

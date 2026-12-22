@@ -57,7 +57,7 @@ impl NemoApp {
                             .repository
                             .list_years()?
                             .into_iter()
-                            .find(|year| year.label.eq_ignore_ascii_case(&label))
+                            .find(|year| AcademicYear::labels_collide(&year.label, &label))
                     {
                         return Err(CoreError::Conflict(format!(
                             "l'année « {} » existe déjà ; ajoute --into-year \"{}\" pour fusionner",

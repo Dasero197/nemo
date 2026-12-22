@@ -2911,6 +2911,12 @@ fn folder_names_never_collide_with_windows_reserved_names() {
         super::resource_helpers::year_directory_name("Aux", "01a2", |_| false),
         super::resource_helpers::year_directory_name("Aux dossier", "01b3", |_| false)
     );
+    // Un libellé sans lettre latine garde le dossier `item` déjà créé par une année héritée.
+    assert_eq!(
+        super::resource_helpers::year_directory_name("日本", "01a2", |_| false),
+        "item-01a2"
+    );
+    assert_eq!(super::resource_helpers::year_directory_name("日本", "01a2", |_| true), "item");
     assert_eq!(super::safe_path_segment("2026-2027"), "2026-2027");
     assert_eq!(super::safe_path_segment("Café"), "caf");
     let path = super::material_storage_path("lpt1-01a2", "aux", "01a2", "m1", "txt");
@@ -2924,6 +2930,12 @@ fn short_reference_resolver_accepts_canonical_and_legacy_refs() {
     assert!(super::id_matches(id, "01a1b163"));
     assert!(super::id_matches(id, "01a1b4db"));
     assert!(super::id_matches(id, "01a1b4db686b7070bbb2b163fd385b85"));
+    // Les préfixes de 9 à 16 caractères valent pour l'UUID comme pour la référence courte.
+    assert!(super::id_matches(id, "01a1b4db6"));
+    assert!(super::id_matches(id, "01a1b4db-686b"));
+    assert!(super::id_matches(id, "01a1b4db686b7070"));
+    assert!(super::id_matches(id, "01a1b163fd385b"));
+    assert!(!super::id_matches(id, "01a1b4db6870"));
     assert!(!super::id_matches(id, "session:01a1b163fd385b85"));
     assert!(!super::id_matches(id, "réseau"));
 }
@@ -4218,4 +4230,251 @@ fn package_names_cannot_forge_report_lines() {
         "COURSE [41mBG injected line"
     );
     assert_eq!(super::exchange::display_line("Maths\t\r\n"), "Maths");
+}
+
+#[test]
+fn non_latin_course_names_get_distinct_slugs() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2030", None, None, None)?;
+    let names = ["日本語", "中文", "Αλγεβρα", "C++", "C#", "///", "Aux"];
+    let mut slugs = std::collections::BTreeSet::new();
+    for name in names {
+        let course = app.create_course(name, Some("2030"))?;
+        assert!(course.slug.is_ascii(), "{}", course.slug);
+        assert!(slugs.insert(course.slug.clone()), "slug en double : {}", course.slug);
+        if name == "日本語" {
+            assert_eq!(course.slug, format!("cours-{}", course.id.short_ref()));
+        }
+        if name == "Aux" {
+            assert_eq!(course.slug, format!("aux-{}", course.id.short_ref()));
+        }
+    }
+    // Le premier « C » garde son nom simplifié, le second reçoit la référence courte.
+    let courses = app.list_courses(Some("2030"))?;
+    assert!(courses.iter().any(|course| course.slug == "c"));
+    // Renommer vers un nom déjà pris donne aussi un slug distinct, sans erreur SQLite.
+    let other = app.create_course("Autre", Some("2030"))?;
+    let renamed = app.rename_course(&other.id.short_ref(), "C")?;
+    assert_eq!(renamed.slug, format!("c-{}", other.id.short_ref()));
+    // Renommer sans changer le nom simplifié garde le slug.
+    let kept = app.rename_course(&other.id.short_ref(), "C!")?;
+    assert_eq!(kept.slug, renamed.slug);
+    Ok(())
+}
+
+#[test]
+fn course_slugs_are_bounded_for_the_folder_name() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2030", None, None, None)?;
+    let long = format!("{} fin", "mot ".repeat(40));
+    let course = app.create_course(&long, Some("2030"))?;
+    assert!(course.slug.len() <= 40, "{}", course.slug);
+    assert!(!course.slug.ends_with('-'), "{}", course.slug);
+    // Deux noms longs qui ne diffèrent qu'après la coupure restent distincts.
+    let twin = app.create_course(&format!("{} autre fin", "mot ".repeat(40)), Some("2030"))?;
+    assert_ne!(course.slug, twin.slug);
+    Ok(())
+}
+
+#[test]
+fn topics_with_the_same_simplified_slug_are_created_and_collisions_name_the_field()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2030", None, None, None)?;
+    let course = app.create_course("Algèbre", Some("2030"))?;
+    let reference = course.id.short_ref();
+    let mut slugs = std::collections::BTreeSet::new();
+    for name in ["Группа", "Кольцо", "Σ séries", "Ω séries", "Séries"] {
+        let topic = app.create_topic(name, Some(&reference), None, Vec::new(), None)?;
+        assert!(slugs.insert(topic.slug.clone()), "slug en double : {}", topic.slug);
+        if name == "Кольцо" {
+            assert_eq!(topic.slug, format!("notion-{}", topic.id.short_ref()));
+        }
+    }
+    let error = app
+        .create_topic("séries", Some(&reference), None, Vec::new(), None)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("le nom `séries`") && error.contains("de la notion `"), "{error}");
+    let renamed = app.rename_topic("Кольцо", "Ψ séries", Some(&reference))?;
+    assert_eq!(renamed.name, "Ψ séries");
+    assert!(renamed.slug.starts_with("series-"), "{}", renamed.slug);
+    Ok(())
+}
+
+#[test]
+fn year_labels_differing_only_by_case_are_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("Qq", None, None, None)?;
+    let error = app.create_year("qq", None, None, None).err().map(|error| error.to_string());
+    assert!(error.is_some_and(|error| error.contains("existe déjà")));
+    assert_eq!(app.resolve_year("qq")?.label, "Qq");
+    Ok(())
+}
+
+#[test]
+fn a_course_name_already_taken_in_the_year_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2030", None, None, None)?;
+    app.create_year("2031", None, None, None)?;
+    app.create_course("Algèbre", Some("2030"))?;
+    for name in ["Algèbre", "ALGÈBRE", " algèbre "] {
+        let error = app
+            .create_course(name, Some("2030"))
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("nemo course list") && error.contains("nemo course rename"),
+            "{error}"
+        );
+    }
+    // Une autre année, ou un autre nom qui se simplifie pareil, reste permis.
+    app.create_course("Algèbre", Some("2031"))?;
+    app.create_course("Algebre", Some("2030"))?;
+    let other = app.create_course("Analyse", Some("2030"))?;
+    assert!(app.rename_course(&other.id.short_ref(), "algèbre").is_err());
+    // Renommer un cours vers son propre nom (autre casse) reste permis.
+    app.rename_course(&other.id.short_ref(), "ANALYSE")?;
+    Ok(())
+}
+
+#[test]
+fn year_labels_giving_the_same_folder_are_refused_and_legacy_twins_get_distinct_folders()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault_path = dir.path().join("vault");
+    let app = NemoApp::initialize(&vault_path, None)?;
+    app.create_year("2025/2026", None, None, None)?;
+    for label in ["2025-2026", "2025 2026", "2025/2026"] {
+        let error = app.create_year(label, None, None, None).err().map(|error| error.to_string());
+        assert!(error.is_some_and(|error| error.contains("même dossier")), "{label}");
+    }
+    // Deux libellés non latins ne donnent aucun dossier : ils restent acceptés, distincts.
+    let first = app.create_year("日本語", None, None, None)?;
+    let second = app.create_year("中文", None, None, None)?;
+    assert_ne!(
+        app.year_directory(&first.label, &first.id.short_ref()),
+        app.year_directory(&second.label, &second.id.short_ref())
+    );
+
+    // Deux années héritées au même dossier : la plus ancienne le garde, l'autre reçoit sa référence.
+    let older = app.create_year("Hérité", None, None, None)?;
+    let connection = rusqlite::Connection::open(vault_path.join(".nemo/state.sqlite3"))?;
+    let newer_id = nemo_domain::YearId::new();
+    connection.execute(
+        "INSERT INTO academic_years(id,label,timezone,is_active,created_at) VALUES (?1,'H rité','UTC',0,?2)",
+        rusqlite::params![
+            newer_id.to_string(),
+            (older.created_at + chrono::Duration::seconds(5)).to_rfc3339()
+        ],
+    )?;
+    assert_eq!(app.year_directory(&older.label, &older.id.short_ref()), "h-rit");
+    assert_eq!(
+        app.year_directory("H rité", &newer_id.short_ref()),
+        format!("h-rit-{}", newer_id.short_ref())
+    );
+    Ok(())
+}
+
+#[test]
+fn the_exact_year_label_wins_among_legacy_labels_differing_by_case()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault_path = dir.path().join("vault");
+    let app = NemoApp::initialize(&vault_path, None)?;
+    let upper = app.create_year("Qq", None, None, None)?;
+    let connection = rusqlite::Connection::open(vault_path.join(".nemo/state.sqlite3"))?;
+    let lower_id = nemo_domain::YearId::new();
+    connection.execute(
+        "INSERT INTO academic_years(id,label,timezone,is_active,created_at) VALUES (?1,'qq','UTC',0,?2)",
+        rusqlite::params![lower_id.to_string(), chrono::Utc::now().to_rfc3339()],
+    )?;
+    assert_eq!(app.resolve_year("Qq")?.id, upper.id);
+    assert_eq!(app.resolve_year("qq")?.id, lower_id);
+    let error = app.resolve_year("QQ").err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(
+        error.contains(&upper.id.short_ref()) && error.contains(&lower_id.short_ref()),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn topic_suggestions_with_the_same_simplified_slug_stay_distinct_topics()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_core::TopicRepository;
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path(), Some("Europe/Paris"))?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.to_string())?;
+    let course = app.create_course("Langages", None)?;
+    let session = app.create_session(
+        &course.id.to_string(),
+        NaiveDate::from_ymd_opt(2026, 11, 26),
+        Some("Séance".to_owned()),
+    )?;
+    let reference = course.id.short_ref();
+    app.create_topic("C++", Some(&reference), None, Vec::new(), None)?;
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "C++, C#, D++ et D#.")?;
+    let ingested = app.ingest_add(
+        &notes,
+        "personal_note",
+        Some(&course.id.to_string()),
+        Some(&session.id.to_string()),
+    )?;
+    let evidence = vec![TopicSuggestionEvidence {
+        resource_id: ingested.material.id.to_string(),
+        session_id: Some(session.id.to_string()),
+        page_number: Some(1),
+        start_ms: None,
+        end_ms: None,
+        quote_or_excerpt: Some("C++, C#, D++ et D#.".to_owned()),
+    }];
+    let now = Utc::now().to_rfc3339();
+    let labels = ["C#", "D++", "D#"];
+    let suggestions = labels
+        .iter()
+        .map(|label| {
+            TopicSuggestion::new(
+                session.id,
+                None,
+                Some((*label).to_owned()),
+                0.9,
+                evidence.clone(),
+                "Langage",
+                "run-labels",
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    app.store.create_topic_suggestion_run(
+        "run-labels",
+        "mock",
+        "model",
+        "in.json",
+        None,
+        "valid",
+        &now,
+        &suggestions,
+    )?;
+    // Chemin unitaire : `C#` ne se rattache pas à `C++` (slug simplifié commun `c`).
+    app.accept_topic_suggestion(&suggestions[0].id.to_string())?;
+    // Chemin groupé : `D++` et `D#` partagent le slug `d`, calculé avant la création.
+    app.start_topic_suggestion_review_iteration(Some(&session.id.to_string()), None)?;
+    app.choose_all_review_iteration_items("accept")?;
+    app.confirm_review_iteration()?;
+    let topics = app.list_topics(Some(&reference))?;
+    let mut names = topics.iter().map(|topic| topic.name.as_str()).collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["C#", "C++", "D#", "D++"]);
+    let slugs = topics.iter().map(|topic| topic.slug.as_str()).collect::<HashSet<_>>();
+    assert_eq!(slugs.len(), 4);
+    Ok(())
 }
