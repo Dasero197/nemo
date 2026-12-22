@@ -136,14 +136,27 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
     ])?;
     assert!(matches!(
         parsed.command,
-        Command::Search(super::SearchArgs { ref terms, ref kinds, page: 2, limit: 5, use_result: Some(7) })
+        Command::Search(super::SearchArgs { ref terms, ref kinds, page: 2, limit: 5, use_result: Some(Some(7)) })
             if terms == &["audit", "2026"] && kinds.len() == 2
     ));
     let interactive = Cli::try_parse_from(["nemo", "search", "audit", "--use"])?;
     assert!(matches!(
         interactive.command,
-        Command::Search(super::SearchArgs { use_result: Some(0), page: 1, .. })
+        Command::Search(super::SearchArgs { use_result: Some(None), page: 1, .. })
     ));
+    // Valeurs hors bornes : refusées par clap avec le nom de l'option.
+    for (arguments, expected) in [
+        (["nemo", "search", "x", "--use", "0"], "--use"),
+        (["nemo", "search", "x", "--limit", "0"], "--limit"),
+        (["nemo", "search", "x", "--limit", "101"], "--limit"),
+        (["nemo", "search", "x", "--page", "0"], "--page"),
+    ] {
+        let error = Cli::try_parse_from(arguments).err().map(|error| error.to_string());
+        assert!(
+            error.as_deref().is_some_and(|text| text.contains(expected)),
+            "{arguments:?}: {error:?}"
+        );
+    }
     assert!(Cli::try_parse_from(["nemo", "search"]).is_err());
     assert!(Cli::try_parse_from(["nemo", "search", "x", "--type", "topic"]).is_err());
 

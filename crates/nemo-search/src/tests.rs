@@ -53,6 +53,16 @@ fn query_drops_stopwords_unless_nothing_else_remains() -> Result<(), SearchError
 }
 
 #[test]
+fn repeated_terms_count_once_and_long_terms_are_refused() -> Result<(), SearchError> {
+    let repeated = "ab cd ".repeat(18);
+    assert_eq!(SearchQuery::parse(&repeated)?.terms(), ["ab", "cd"]);
+    let long = "a".repeat(65);
+    assert_eq!(SearchQuery::parse(&long), Err(SearchError::TermTooLong { max: 64 }));
+    assert!(SearchQuery::parse(&"a".repeat(64)).is_ok());
+    Ok(())
+}
+
+#[test]
 fn every_term_must_match_but_terms_may_use_different_fields() -> Result<(), SearchError> {
     let query = SearchQuery::parse("audit 2026")?;
     let ranked = rank(

@@ -135,6 +135,9 @@ pub struct SearchResultItem {
     /// Origine d'un extrait de contenu : `material`, `extraction`, `transcript` ou `note`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// État d'une séance (valeur stable, par exemple `archived`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 impl SearchResultItem {
@@ -165,6 +168,8 @@ pub struct SearchIndexRebuild {
     pub documents: usize,
     /// Documents dont l'original n'a pas pu être lu, avec la cause.
     pub unindexed: Vec<String>,
+    /// Textes dont seul le nom est indexé (encodage inconnu, fichier trop gros), avec la cause.
+    pub text_not_indexed: Vec<String>,
 }
 
 /// Page de résultats d'une recherche.
@@ -294,6 +299,7 @@ fn item(
         proximity: Proximity::Other,
         score: None,
         source: None,
+        status: None,
     }
 }
 
@@ -321,6 +327,7 @@ impl NemoApp {
         let materials = self.repository.list_materials(None)?;
         let total = materials.len();
         let mut unindexed = Vec::new();
+        let mut text_not_indexed = Vec::new();
         for (index, material) in materials.iter().enumerate() {
             if shutdown.is_requested() {
                 // Chaque document est indexé dans sa propre transaction : l'index
@@ -339,6 +346,9 @@ impl NemoApp {
                     Err(CoreError::Persistence("chemin de l'original invalide".to_owned()).into())
                 }
             };
+            if let Ok(Some(note)) = &indexed_one {
+                text_not_indexed.push(note.clone());
+            }
             if let Err(error) = indexed_one {
                 tracing::warn!(material = %material.id, %error, "document non indexé");
                 let missing = stored_path.as_ref().map_or(true, |path| !path.exists());
@@ -359,7 +369,7 @@ impl NemoApp {
         }
         let documents = self.search_repository.rebuild_search_index()?;
         progress(ExecutionProgress::percentage(100, "Index de recherche reconstruit"));
-        Ok(SearchIndexRebuild { documents, unindexed })
+        Ok(SearchIndexRebuild { documents, unindexed, text_not_indexed })
     }
 
     /// Cas d'usage typé de reconstruction complète de l'index local.
@@ -388,35 +398,60 @@ impl NemoApp {
                 report.unindexed.join(", ")
             )
         });
-        let result = ApplicationResult::ok(report);
-        Ok(match warning {
-            Some(warning) => result.with_warning(warning),
-            None => result,
-        })
+        let text_notes = report.text_not_indexed.clone();
+        let mut result = ApplicationResult::ok(report);
+        if let Some(warning) = warning {
+            result = result.with_warning(warning);
+        }
+        for note in text_notes {
+            result = result.with_warning(note);
+        }
+        Ok(result)
     }
 
+    /// Indexe le nom d'une ressource et, pour un texte, son contenu. Renvoie la raison pour
+    /// laquelle le contenu d'un texte n'a pas pu l'être (encodage inconnu, fichier trop gros).
+    ///
+    /// Seuls le nom et le texte entrent dans l'index : les étiquettes internes (`text`,
+    /// `exercise`...) feraient trouver des documents par des mots qu'ils ne contiennent pas.
     pub(super) fn index_material(
         &self,
         material: &Material,
         stored_path: &Path,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<String>, AppError> {
         const MAX_INDEXED_TEXT_BYTES: u64 = 2 * 1024 * 1024;
-        let mut content = format!(
-            "{}\n{}\n{}",
-            material.original_name,
-            material.source_kind.as_str(),
-            material.media_kind.as_str(),
-        );
-        if material.media_kind == MediaKind::Text && material.size_bytes <= MAX_INDEXED_TEXT_BYTES {
-            let bytes = std::fs::read(stored_path).map_err(|error| {
-                CoreError::Persistence(format!(
-                    "lecture du texte à indexer de {} : {error}",
-                    material.original_name
-                ))
-            })?;
-            if let Ok(text) = std::str::from_utf8(&bytes) {
-                content.push('\n');
-                content.push_str(text);
+        let mut content = material.original_name.clone();
+        let mut not_indexed = None;
+        // Un fichier au nom de texte que l'inspection n'a pas reconnu (latin-1, UTF-16...) est
+        // aussi examiné : son contenu doit être indexé, ou son absence signalée.
+        const TEXT_EXTENSIONS: [&str; 9] =
+            ["txt", "text", "md", "markdown", "csv", "tsv", "tex", "rst", "log"];
+        let text_like = material.media_kind == MediaKind::Text
+            || (material.media_kind == MediaKind::Other
+                && extension(&material.original_name)
+                    .is_some_and(|extension| TEXT_EXTENSIONS.contains(&extension.as_str())));
+        if text_like {
+            if material.size_bytes > MAX_INDEXED_TEXT_BYTES {
+                not_indexed = Some("il dépasse 2 Mio".to_owned());
+            } else {
+                let bytes = std::fs::read(stored_path).map_err(|error| {
+                    CoreError::Persistence(format!(
+                        "lecture du texte à indexer de {} : {error}",
+                        material.original_name
+                    ))
+                })?;
+                match std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')) {
+                    Some(text) => {
+                        content.push('\n');
+                        content.push_str(text);
+                    }
+                    None => {
+                        not_indexed = Some(
+                            "il n'est pas encodé en UTF-8 ; enregistre-le en UTF-8 puis importe-le à nouveau"
+                                .to_owned(),
+                        );
+                    }
+                }
             }
         }
         self.search_repository.index_document(
@@ -425,7 +460,12 @@ impl NemoApp {
             &material.original_name,
             &content,
         )?;
-        Ok(())
+        Ok(not_indexed.map(|reason| {
+            format!(
+                "le texte de `{}` n'est pas indexé : {reason} ; la recherche ne trouvera que son nom",
+                material.original_name
+            )
+        }))
     }
 
     /// Cas d'usage typé de recherche unifiée.
@@ -680,14 +720,16 @@ fn session_candidates(
             let mut fields =
                 vec![Field::primary(session.title.clone()), Field::secondary(date.clone())];
             fields.extend(context_fields(&context));
+            let mut payload = item(
+                SearchKind::Session,
+                session.id.to_string(),
+                session.title.clone(),
+                Some(date),
+                context,
+            );
+            payload.status = Some(session.status.as_str().to_owned());
             Candidate {
-                payload: item(
-                    SearchKind::Session,
-                    session.id.to_string(),
-                    session.title.clone(),
-                    Some(date),
-                    context,
-                ),
+                payload,
                 fields,
                 proximity: proximities.of(&lineage),
                 recency: session.updated_at.timestamp(),

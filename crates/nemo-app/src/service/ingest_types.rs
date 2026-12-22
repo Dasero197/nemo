@@ -14,6 +14,9 @@ pub struct IngestOutcome {
     /// Portion du document retenue pour la séance ; absente : document entier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_pages: Option<PageRanges>,
+    /// Pourquoi le contenu d'un texte n'est pas indexé pour la recherche, le cas échéant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_index_warning: Option<String>,
 }
 
 /// Résultat d'une extraction PDF reliée à son job, son run et à la ressource source.

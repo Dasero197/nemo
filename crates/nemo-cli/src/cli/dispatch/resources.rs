@@ -16,6 +16,7 @@ pub(super) fn dispatch(
                     })?;
                 }
                 emit(cli.json, &result)?;
+                emit_text_index_warning(cli.json, &result)?;
                 if !cli.json {
                     emit_ingest_next_actions(app, &result.material)?;
                 }
@@ -167,6 +168,7 @@ pub(super) fn dispatch(
                         })?;
                     }
                     emit(cli.json, &result)?;
+                    emit_text_index_warning(cli.json, &result)?;
                     if !cli.json {
                         emit_ingest_next_actions(app, &result.material)?;
                     }
@@ -314,27 +316,64 @@ pub(super) fn dispatch(
                         )
                         .map(|result| result.data)
                     })?;
-                if report.unindexed.is_empty() {
+                if report.unindexed.is_empty() && report.text_not_indexed.is_empty() {
                     emit(
                         cli.json,
                         &serde_json::json!({"status":"rebuilt", "documents":report.documents}),
                     )?;
                 } else {
-                    let sentences = std::iter::once(format!(
-                        "{} document(s) restent hors de l'index ; vérifie leurs fichiers avec `nemo doctor --full`.",
-                        report.unindexed.len()
-                    ))
-                    .chain(report.unindexed.iter().map(|document| format!("Non indexé : {document}.")));
+                    let mut sentences = Vec::new();
+                    if !report.unindexed.is_empty() {
+                        sentences.push(format!(
+                            "{} document(s) restent hors de l'index ; vérifie leurs fichiers avec `nemo doctor --full`.",
+                            report.unindexed.len()
+                        ));
+                        sentences.extend(
+                            report
+                                .unindexed
+                                .iter()
+                                .map(|document| format!("Non indexé : {document}.")),
+                        );
+                    }
+                    if !report.text_not_indexed.is_empty() {
+                        sentences.push(format!(
+                            "{} texte(s) ne sont indexés que par leur nom.",
+                            report.text_not_indexed.len()
+                        ));
+                    }
+                    sentences.extend(report.text_not_indexed.iter().map(|note| {
+                        let mut characters = note.chars();
+                        let first = characters.next().map(char::to_uppercase);
+                        format!(
+                            "{}{}.",
+                            first.into_iter().flatten().collect::<String>(),
+                            characters.as_str()
+                        )
+                    }));
+                    let (status, title, badge) = if report.unindexed.is_empty() {
+                        (
+                            "rebuilt",
+                            "Index de recherche reconstruit",
+                            nemo_core::PresentationBadge::success("Terminé"),
+                        )
+                    } else {
+                        (
+                            "rebuilt_with_gaps",
+                            "Index de recherche reconstruit en partie",
+                            nemo_core::PresentationBadge::warning("INCOMPLET"),
+                        )
+                    };
                     emit_presentation(
                         cli.json,
                         &outcome_model(
-                            "Index de recherche reconstruit en partie",
-                            nemo_core::PresentationBadge::warning("INCOMPLET"),
+                            title,
+                            badge,
                             sentences,
                             &serde_json::json!({
-                                "status": "rebuilt_with_gaps",
+                                "status": status,
                                 "documents": report.documents,
                                 "unindexed": report.unindexed,
+                                "text_not_indexed": report.text_not_indexed,
                             }),
                         )?,
                     )?;

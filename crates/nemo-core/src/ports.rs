@@ -166,6 +166,18 @@ pub trait SearchRepository: Send + Sync {
         content: &str,
     ) -> CoreResult<()>;
 
+    /// Indexe le texte d'un traitement (`extraction` ou `transcript`) sous son run, et retire
+    /// de l'index les textes des runs précédents du même type pour la même ressource :
+    /// seul le plus récent reste cherchable.
+    fn replace_run_documents(
+        &self,
+        target_type: &str,
+        material_id: &str,
+        run_id: &str,
+        title: &str,
+        content: &str,
+    ) -> CoreResult<()>;
+
     /// Recherche tous les termes fournis, sans interpréter de syntaxe FTS venant de l'utilisateur.
     /// `limit` est compris entre 1 et [`MAX_SEARCH_HITS`].
     fn search_documents(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>>;

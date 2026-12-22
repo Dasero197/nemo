@@ -1511,6 +1511,31 @@
 - Deux packages de cours dont le nom n'a aucune lettre latine (ou est réservé
   par Windows) recevaient le même nom de fichier par défaut : la référence
   courte de l'élément exporté est ajoutée au nom.
+- `nemo search` nommait mal ses erreurs : `--use 0` répondait que `--use` sans
+  numéro demande un terminal, et `--limit 0` ou `--page 0` ne citaient pas
+  l'option. Les trois options sont vérifiées avant la recherche, avec leur nom
+  et la borne attendue. Un terme de plus de 64 caractères est refusé pour tous
+  les types (il n'échouait que pour le texte), et un terme répété n'est compté
+  qu'une fois, même s'il ne suit pas son doublon, au lieu de dépasser la limite
+  de 16 termes.
+- Un texte qui n'est pas en UTF-8 (latin-1, UTF-16) ou qui dépasse 2 Mio était
+  importé sans que son contenu soit indexé, sans avertissement, et « Aucun
+  résultat » conseillait `nemo index rebuild`, qui n'y change rien. L'import
+  (`nemo doc add`) et `nemo index rebuild` signalent désormais que seul le nom
+  est trouvé, avec la cause et quoi faire, et le conseil le dit. Les
+  étiquettes internes (`text`, `exercise`...) ne sont plus indexées : chercher
+  `text` ne renvoie plus tous les documents.
+- `nemo search` affichait l'état d'un cours dans sa valeur interne anglaise
+  (`active`, `archived`) et ne distinguait pas une séance archivée. Il affiche
+  les mêmes libellés que `nemo course list` (« en cours », « archivé ») et
+  marque les séances archivées.
+- Chaque `nemo extract` d'un PDF ajoutait un texte à l'index sans retirer les
+  précédents, et `nemo index rebuild` ne les purgeait pas : la recherche
+  renvoyait autant de résultats identiques que d'extractions, textes périmés
+  compris, et le texte d'un document retiré restait trouvable. Seule la
+  dernière extraction (ou transcription) d'une ressource est indexée, la
+  reconstruction retire les textes orphelins ou remplacés, et un document
+  retiré n'est plus trouvé par son texte.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

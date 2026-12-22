@@ -36,6 +36,12 @@ pub enum SearchError {
         /// Nombre maximal de termes.
         max: usize,
     },
+    /// Un terme de la requête est trop long.
+    #[error("un terme de recherche ne peut pas dépasser {max} caractères")]
+    TermTooLong {
+        /// Nombre maximal de caractères d'un terme.
+        max: usize,
+    },
     /// Le numéro de page ou la taille de page est invalide.
     #[error("{0}")]
     InvalidPage(String),

@@ -195,7 +195,7 @@ impl NemoApp {
                 MaterialLinkChanges::default()
             };
             let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
-            self.index_material(existing, &existing_path)?;
+            let text_index_warning = self.index_material(existing, &existing_path)?;
             let session_pages = self.session_pages_of(session.as_ref(), existing.id)?;
             return Ok(IngestOutcome {
                 material: existing.clone(),
@@ -203,6 +203,7 @@ impl NemoApp {
                 session_linked: changes.created > 0,
                 session_pages_updated: changes.pages_updated > 0,
                 session_pages,
+                text_index_warning,
             });
         }
 
@@ -343,9 +344,10 @@ impl NemoApp {
             self.vault.remove_file(&manifest_path)?;
         }
         let indexed_path = self.vault.resolve_relative(&registration.material.stored_path)?;
-        self.index_material(&registration.material, &indexed_path)?;
+        let text_index_warning = self.index_material(&registration.material, &indexed_path)?;
         let material_id = registration.material.id;
         let mut outcome = ingest_outcome(registration);
+        outcome.text_index_warning = text_index_warning;
         outcome.session_pages = self.session_pages_of(session.as_ref(), material_id)?;
         Ok(outcome)
     }

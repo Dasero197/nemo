@@ -22,6 +22,75 @@ fn original_content(stored: &str) -> &str {
     stored.split_once(FOLD_SEPARATOR).map_or(stored, |(original, _)| original)
 }
 
+/// Types de documents d'index dont la cible est un run de traitement.
+const RUN_DOCUMENT_TYPES: &str = "'extraction','transcript'";
+
+/// Supprime les documents d'index de `target_type` dont le run appartient à un traitement
+/// de la ressource, sauf `keep_run_id`.
+pub(super) fn delete_run_documents(
+    connection: &Connection,
+    target_type: &str,
+    material_id: &str,
+    keep_run_id: Option<&str>,
+) -> CoreResult<usize> {
+    connection
+        .execute(
+            "DELETE FROM search_documents
+             WHERE target_type=?1 AND target_id IN (
+               SELECT r.id FROM processing_runs r
+               JOIN processing_jobs j ON j.id=r.job_id
+               WHERE j.target_type IN ('material','resource') AND j.target_id=?2
+             ) AND (?3 IS NULL OR target_id<>?3)",
+            params![target_type, material_id, keep_run_id],
+        )
+        .map_err(map_sql_error)
+}
+
+fn upsert_document(
+    connection: &Connection,
+    target_type: &str,
+    target_id: &str,
+    title: &str,
+    content: &str,
+) -> CoreResult<()> {
+    let target_type = target_type.trim();
+    let target_id = target_id.trim();
+    let title = title.trim();
+    if target_type.is_empty() || target_type.len() > 64 {
+        return Err(CoreError::Conflict("type de cible d'indexation invalide".to_owned()));
+    }
+    if target_id.is_empty() || target_id.len() > 128 {
+        return Err(CoreError::Conflict("identifiant de cible d'indexation invalide".to_owned()));
+    }
+    if title.is_empty() || title.len() > 4096 {
+        return Err(CoreError::Conflict("titre de cible d'indexation invalide".to_owned()));
+    }
+    if content.trim().is_empty() {
+        return Err(CoreError::Conflict("le contenu indexé ne peut pas être vide".to_owned()));
+    }
+    const MAX_INDEX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024 + 16 * 1024;
+    if content.len() > MAX_INDEX_DOCUMENT_BYTES {
+        return Err(CoreError::Conflict(
+            "contenu trop volumineux pour l'index plein texte".to_owned(),
+        ));
+    }
+
+    // Le séparateur ne peut pas apparaître dans le texte d'origine : sinon une
+    // reconstruction de l'index couperait le texte de l'utilisateur à cet endroit.
+    let content = indexed_content(&content.replace(FOLD_SEPARATOR_CHAR, " "));
+    let document_id = format!("{target_type}:{target_id}");
+    connection
+        .execute(
+            "INSERT INTO search_documents(id,target_type,target_id,title,content,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(target_type,target_id) DO UPDATE SET
+               title=excluded.title, content=excluded.content, updated_at=excluded.updated_at",
+            params![document_id, target_type, target_id, title, content, Utc::now().to_rfc3339()],
+        )
+        .map_err(map_sql_error)?;
+    Ok(())
+}
+
 impl SearchRepository for SqliteStore {
     fn index_document(
         &self,
@@ -30,52 +99,25 @@ impl SearchRepository for SqliteStore {
         title: &str,
         content: &str,
     ) -> CoreResult<()> {
-        let target_type = target_type.trim();
-        let target_id = target_id.trim();
-        let title = title.trim();
-        if target_type.is_empty() || target_type.len() > 64 {
-            return Err(CoreError::Conflict("type de cible d'indexation invalide".to_owned()));
-        }
-        if target_id.is_empty() || target_id.len() > 128 {
-            return Err(CoreError::Conflict(
-                "identifiant de cible d'indexation invalide".to_owned(),
-            ));
-        }
-        if title.is_empty() || title.len() > 4096 {
-            return Err(CoreError::Conflict("titre de cible d'indexation invalide".to_owned()));
-        }
-        if content.trim().is_empty() {
-            return Err(CoreError::Conflict("le contenu indexé ne peut pas être vide".to_owned()));
-        }
-        const MAX_INDEX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024 + 16 * 1024;
-        if content.len() > MAX_INDEX_DOCUMENT_BYTES {
-            return Err(CoreError::Conflict(
-                "contenu trop volumineux pour l'index plein texte".to_owned(),
-            ));
-        }
-
-        // Le séparateur ne peut pas apparaître dans le texte d'origine : sinon une
-        // reconstruction de l'index couperait le texte de l'utilisateur à cet endroit.
-        let content = indexed_content(&content.replace(FOLD_SEPARATOR_CHAR, " "));
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let document_id = format!("{target_type}:{target_id}");
-        connection
-            .execute(
-                "INSERT INTO search_documents(id,target_type,target_id,title,content,updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6)
-             ON CONFLICT(target_type,target_id) DO UPDATE SET
-               title=excluded.title, content=excluded.content, updated_at=excluded.updated_at",
-                params![
-                    document_id,
-                    target_type,
-                    target_id,
-                    title,
-                    content,
-                    Utc::now().to_rfc3339()
-                ],
-            )
+        upsert_document(&connection, target_type, target_id, title, content)
+    }
+
+    fn replace_run_documents(
+        &self,
+        target_type: &str,
+        material_id: &str,
+        run_id: &str,
+        title: &str,
+        content: &str,
+    ) -> CoreResult<()> {
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        Ok(())
+        upsert_document(&transaction, target_type, run_id, title, content)?;
+        delete_run_documents(&transaction, target_type, material_id, Some(run_id))?;
+        transaction.commit().map_err(map_sql_error)
     }
 
     fn search_documents(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>> {
@@ -104,6 +146,10 @@ impl SearchRepository for SqliteStore {
                ON d.target_type IN ('extraction','transcript') AND r.id=d.target_id
              LEFT JOIN processing_jobs j ON j.id=r.job_id
              WHERE search_fts MATCH ?1
+               AND (d.target_type NOT IN ('extraction','transcript') OR NOT EXISTS (
+                 SELECT 1 FROM materials m
+                 WHERE m.id=j.target_id AND m.archived_at IS NOT NULL
+               ))
              ORDER BY bm25(search_fts), d.updated_at DESC
              LIMIT ?2",
             )
@@ -129,6 +175,7 @@ impl SearchRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
+        purge_stale_run_documents(&transaction)?;
         // Les documents indexés avant le repli des ligatures n'ont pas leurs mots
         // repliés : on les recalcule ici pour tous les types de cibles.
         let stored = {
@@ -166,6 +213,46 @@ impl SearchRepository for SqliteStore {
         transaction.commit().map_err(map_sql_error)?;
         usize::try_from(count).map_err(|error| CoreError::Persistence(error.to_string()))
     }
+}
+
+/// Retire de l'index les textes de traitements qui ne doivent plus être trouvés : run
+/// disparu ou run remplacé par un plus récent de la même ressource.
+pub(super) fn purge_stale_run_documents(connection: &Connection) -> CoreResult<()> {
+    connection
+        .execute(
+            &format!(
+                "DELETE FROM search_documents
+                 WHERE target_type IN ({RUN_DOCUMENT_TYPES})
+                   AND NOT EXISTS (SELECT 1 FROM processing_runs r WHERE r.id=search_documents.target_id)"
+            ),
+            [],
+        )
+        .map_err(map_sql_error)?;
+    connection
+        .execute(
+            &format!(
+                "DELETE FROM search_documents
+                 WHERE target_type IN ({RUN_DOCUMENT_TYPES}) AND EXISTS (
+                   SELECT 1 FROM processing_runs r
+                   JOIN processing_jobs j ON j.id=r.job_id
+                   WHERE r.id=search_documents.target_id
+                     AND j.target_type IN ('material','resource')
+                     AND EXISTS (
+                       SELECT 1 FROM search_documents d2
+                       JOIN processing_runs r2 ON r2.id=d2.target_id
+                       JOIN processing_jobs j2 ON j2.id=r2.job_id
+                       WHERE d2.target_type=search_documents.target_type
+                         AND j2.target_type IN ('material','resource')
+                         AND j2.target_id=j.target_id
+                         AND (r2.created_at>r.created_at
+                              OR (r2.created_at=r.created_at AND r2.id>r.id))
+                     )
+                 )"
+            ),
+            [],
+        )
+        .map_err(map_sql_error)?;
+    Ok(())
 }
 
 fn query_terms(query: &str) -> Vec<String> {

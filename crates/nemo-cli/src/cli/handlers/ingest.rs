@@ -211,3 +211,20 @@ pub(crate) fn prompt_ingest_source() -> Result<String> {
         .map(|source| (*source).to_owned())
         .context("provenance sélectionnée indisponible")
 }
+
+/// Signale, après l'import, un texte dont seul le nom sera trouvé par `nemo search`.
+pub(crate) fn emit_text_index_warning(
+    json_output: bool,
+    outcome: &nemo_app::IngestOutcome,
+) -> Result<()> {
+    if let Some(warning) = &outcome.text_index_warning {
+        crate::cli::output::emit_notice_to_stderr(
+            json_output,
+            crate::cli::output::PresentationEventClass::Warning,
+            warning,
+            "Texte non indexé",
+            nemo_core::BadgeTone::Warning,
+        )?;
+    }
+    Ok(())
+}

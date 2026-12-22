@@ -178,7 +178,8 @@ Parcours type d'une séance : `nemo context set …` → `nemo ingest add <fichi
 - **Réutilisation.**
   - La colonne `Réf.` (ou `id` en `--json`) et le slug d'un cours s'utilisent dans les autres commandes, par exemple `nemo context use audit-financier`.
   - `--use N` fait du résultat `N` de la page le contexte de travail. Pour un document, un audio ou un extrait, c'est sa séance, sinon son cours.
-  - `--use` sans numéro propose un choix interactif dans un terminal.
+  - `--use` sans numéro propose un choix interactif dans un terminal. Les numéros de résultat, `--page` et `--limit` doivent être des entiers à partir de 1 (`--limit` : 1 à 100).
+  - Le texte d'un fichier qui n'est pas en UTF-8 ou qui dépasse 2 Mio n'est pas indexé : `nemo doc add` et `nemo index rebuild` le signalent, et seul son nom est trouvé.
 
 Exemples :
 

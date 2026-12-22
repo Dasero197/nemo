@@ -260,12 +260,7 @@ impl NemoApp {
                     total.saturating_add(page.text.len().saturating_add(1))
                 });
                 let title = format!("Extraction PDF — {}", material.original_name);
-                let mut search_content = format!(
-                    "{}\n{}\n{}\n",
-                    title,
-                    material.source_kind.as_str(),
-                    material.media_kind.as_str(),
-                );
+                let mut search_content = format!("{title}\n");
                 if text_size <= MAX_INDEXED_EXTRACTION_BYTES {
                     for page in &extraction.pages {
                         search_content.push_str("page ");
@@ -277,8 +272,10 @@ impl NemoApp {
                 } else {
                     search_content.push_str("contenu extrait volumineux non indexé intégralement");
                 }
-                self.search_repository.index_document(
+                // Une seule extraction par ressource reste cherchable : la dernière.
+                self.search_repository.replace_run_documents(
                     "extraction",
+                    &material.id.to_string(),
                     &run.id.to_string(),
                     &title,
                     &search_content,

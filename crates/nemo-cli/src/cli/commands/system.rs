@@ -263,14 +263,45 @@ pub(crate) struct SearchArgs {
     #[arg(long = "type", value_enum, value_delimiter = ',')]
     pub(crate) kinds: Vec<SearchKindArg>,
     /// Page à afficher, à partir de 1.
-    #[arg(long, default_value_t = 1)]
+    #[arg(long, default_value_t = 1, value_parser = parse_search_page)]
     pub(crate) page: usize,
     /// Nombre de résultats par page (1 à 100).
-    #[arg(long, default_value_t = nemo_config::defaults().cli.search_limit)]
+    #[arg(
+        long,
+        default_value_t = nemo_config::defaults().cli.search_limit,
+        value_parser = parse_search_limit
+    )]
     pub(crate) limit: usize,
     /// Fait du résultat numéro N le contexte de travail ; sans N, choix interactif dans la page.
-    #[arg(long = "use", value_name = "N", num_args = 0..=1, default_missing_value = "0")]
-    pub(crate) use_result: Option<usize>,
+    /// `Some(None)` : l'option est donnée sans numéro.
+    #[arg(long = "use", value_name = "N", num_args = 0..=1, value_parser = parse_search_rank)]
+    pub(crate) use_result: Option<Option<usize>>,
+}
+
+/// Plafond de `--limit`, identique à celui de la recherche.
+const MAX_SEARCH_LIMIT: usize = 100;
+
+fn parse_positive(value: &str) -> Option<usize> {
+    value.trim().parse::<usize>().ok().filter(|number| *number >= 1)
+}
+
+fn parse_search_page(value: &str) -> Result<usize, String> {
+    parse_positive(value).ok_or_else(|| {
+        "--page doit être un entier à partir de 1 (les pages sont numérotées dès 1)".to_owned()
+    })
+}
+
+fn parse_search_limit(value: &str) -> Result<usize, String> {
+    parse_positive(value)
+        .filter(|number| *number <= MAX_SEARCH_LIMIT)
+        .ok_or_else(|| format!("--limit doit être un entier compris entre 1 et {MAX_SEARCH_LIMIT}"))
+}
+
+fn parse_search_rank(value: &str) -> Result<usize, String> {
+    parse_positive(value).ok_or_else(|| {
+        "--use attend le numéro d'un résultat, numérotés à partir de 1 ; sans numéro, il propose le choix dans un terminal"
+            .to_owned()
+    })
 }
 
 /// Type d'élément cherché par `nemo search`.

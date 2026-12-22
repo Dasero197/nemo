@@ -60,6 +60,7 @@ pub(super) fn ingest_outcome(registration: MaterialRegistration) -> IngestOutcom
         session_linked: registration.session_linked,
         session_pages_updated: registration.session_pages_updated,
         session_pages: None,
+        text_index_warning: None,
     }
 }
 

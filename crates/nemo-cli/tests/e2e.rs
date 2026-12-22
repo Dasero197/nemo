@@ -5901,3 +5901,51 @@ fn walk(root: &Path) -> Result<Vec<std::path::PathBuf>> {
     }
     Ok(files)
 }
+
+#[test]
+fn search_options_name_themselves_and_unindexed_text_is_reported() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Algèbre"]))?;
+    let course_id = required_string(&course, "id")?.to_owned();
+
+    for (arguments, option) in [
+        (vec!["search", "algebre", "--use", "0"], "--use"),
+        (vec!["search", "algebre", "--limit", "0"], "--limit"),
+        (vec!["search", "algebre", "--page", "0"], "--page"),
+    ] {
+        let error = nemo_error_text(&vault, &config_home, &arguments)?;
+        assert!(
+            error.contains(option) && error.contains("à partir de 1")
+                || error.contains("entre 1 et 100"),
+            "{arguments:?}: {error}"
+        );
+    }
+    let table = run_nemo_human(
+        &vault,
+        &config_home,
+        string_args(&["search", "algebre", "--type", "course"]),
+    )?;
+    assert!(table.contains("en cours") && !table.contains("active"), "{table}");
+    let long = "a".repeat(100);
+    let error = nemo_error_text(&vault, &config_home, &["search", &long, "--type", "course"])?;
+    assert!(error.contains("64 caractères"), "{error}");
+
+    let latin1 = workspace.path().join("theoreme.txt");
+    fs::write(&latin1, b"Le th\xe9or\xe8me de Pythagore")?;
+    let mut args = string_args(&["ingest", "add"]);
+    args.push(latin1.as_os_str().to_owned());
+    args.extend(string_args(&["--source", "personal_note", "--course", &course_id]));
+    let imported = run_nemo(&vault, &config_home, args)?;
+    let warning = required_string(&imported, "text_index_warning")?;
+    assert!(warning.contains("UTF-8"), "{warning}");
+    let rebuilt = run_nemo(&vault, &config_home, string_args(&["index", "rebuild"]))?;
+    assert_eq!(rebuilt["text_not_indexed"].as_array().map(Vec::len), Some(1));
+    let human = run_nemo_human(&vault, &config_home, string_args(&["index", "rebuild"]))?;
+    assert!(!human.contains("PARTIEL") && !human.contains("INCOMPLET"), "{human}");
+    assert!(human.contains("indexés que par leur nom"), "{human}");
+    Ok(())
+}

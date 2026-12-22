@@ -348,8 +348,7 @@ impl NemoApp {
                 .iter()
                 .fold(0_usize, |total, segment| total.saturating_add(segment.text.len() + 1));
             let transcript_title = format!("Transcription récupérée — {}", material.original_name);
-            let mut search_content =
-                format!("{}\n{}\n", transcript_title, material.source_kind.as_str());
+            let mut search_content = format!("{transcript_title}\n");
             if transcript_text_bytes <= MAX_INDEXED_TRANSCRIPT_BYTES {
                 for segment in &transcription.segments {
                     search_content.push_str(&segment.text);
@@ -358,8 +357,9 @@ impl NemoApp {
             } else {
                 search_content.push_str("contenu de transcription volumineux non indexé");
             }
-            self.search_repository.index_document(
+            self.search_repository.replace_run_documents(
                 "transcript",
+                &material.id.to_string(),
                 &recovery_run.id.to_string(),
                 &transcript_title,
                 &search_content,

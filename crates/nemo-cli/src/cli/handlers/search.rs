@@ -30,19 +30,19 @@ pub(crate) fn run_search(
     let Some(requested) = args.use_result else {
         return Ok(());
     };
-    let item = if requested == 0 {
+    let item = if let Some(requested) = requested {
+        results.items.iter().find(|item| item.rank == requested).ok_or_else(|| {
+            anyhow::anyhow!(
+                "le résultat n°{requested} n'est pas sur cette page ; relance avec la page qui le contient"
+            )
+        })?
+    } else {
         if json || no_interactive || !std::io::stdin().is_terminal() {
             anyhow::bail!(
                 "--use sans numéro demande un terminal interactif ; indique le numéro du résultat, par exemple --use 3"
             );
         }
         choose_result(&results)?
-    } else {
-        results.items.iter().find(|item| item.rank == requested).ok_or_else(|| {
-            anyhow::anyhow!(
-                "le résultat n°{requested} n'est pas sur cette page ; relance avec la page qui le contient"
-            )
-        })?
     };
     let selected = select_result(app, item)?;
     if json {
@@ -188,7 +188,7 @@ pub(crate) fn search_model(results: &SearchResults) -> nemo_core::PresentationMo
     if results.total == 0 {
         model.add_paragraph("Aucun résultat.");
         model.add_paragraph(
-            "Essaie moins de termes, un autre type (--type) ou `nemo index rebuild` si le texte d'un document manque.",
+            "Essaie moins de termes, un autre type (--type) ou `nemo index rebuild` si le texte d'un document manque ; le texte d'un fichier qui n'est pas en UTF-8 ou qui dépasse 2 Mio n'est pas indexé.",
         );
         return model;
     }
@@ -257,7 +257,21 @@ fn block_table(kind: SearchKind, items: &[&SearchResultItem]) -> nemo_core::Pres
         let rank = item.rank.to_string();
         let reference = short(&item.id);
         let proximity = proximity_label(item.proximity).to_owned();
-        let detail = or_dash(item.detail.as_deref());
+        let mut detail = or_dash(item.detail.as_deref());
+        match kind {
+            SearchKind::Course => {
+                // La valeur stockée est anglaise : le terminal affiche le libellé de `course list`.
+                if let Ok(status) =
+                    item.detail.as_deref().unwrap_or_default().parse::<nemo_domain::CourseStatus>()
+                {
+                    detail = status.label().to_owned();
+                }
+            }
+            SearchKind::Session if item.status.as_deref() == Some("archived") => {
+                detail = format!("{detail} (archivée)");
+            }
+            _ => {}
+        }
         let path = or_dash(Some(&item.context.path()));
         match kind {
             SearchKind::Year => {

@@ -1428,10 +1428,8 @@ fn pdf_extraction_is_traced_persisted_and_indexed_without_mutating_source()
     assert!(app.list_materials(None, Some(&session.id.short_ref()))?.is_empty());
     let historical_hits = app.find("régression logistique", 10)?;
     assert!(
-        historical_hits
-            .iter()
-            .any(|hit| { hit.target_type == "extraction" && hit.id == outcome.run.id.to_string() }),
-        "les index d'artefacts d'un run historique doivent rester consultables",
+        historical_hits.iter().all(|hit| hit.target_type != "extraction"),
+        "le texte d'une ressource retirée ne doit plus être trouvé",
     );
 
     let archived_job = app.show_processing_job(&outcome.job.id.short_ref())?;
@@ -1462,6 +1460,10 @@ fn pdf_extraction_is_traced_persisted_and_indexed_without_mutating_source()
         "le lien historique de séance doit redevenir actif après réimport",
     );
     assert_eq!(app.show_processing_job(&outcome.job.id.short_ref())?.runs.len(), 1);
+    assert!(
+        app.find("régression logistique", 10)?.iter().any(|hit| hit.target_type == "extraction"),
+        "la ressource réactivée retrouve son extraction dans l'index",
+    );
     Ok(())
 }
 
@@ -4561,5 +4563,173 @@ fn search_finds_decomposed_names_and_ligatures_and_rebuild_names_unreadable_orig
     assert_eq!(report.unindexed, vec!["notes.txt (original absent)".to_owned()]);
     assert_eq!(search("coeur", SearchKind::Content)?, 1);
     let _ = outcome;
+    Ok(())
+}
+
+fn search_fixture_extraction(
+    text: &str,
+    input: &Path,
+) -> Result<nemo_docs::ExtractionOutput, AppError> {
+    Ok(nemo_docs::ExtractionOutput {
+        source_path: input.display().to_string(),
+        pages: vec![nemo_docs::ExtractedPage {
+            page_number: 1,
+            text: text.to_owned(),
+            extraction_method: nemo_docs::ExtractionMethod::Native,
+            blocks: vec![nemo_docs::ExtractedBlock {
+                block_index: 1,
+                origin: nemo_docs::ExtractionOrigin::Native,
+                image_index: None,
+                text: text.to_owned(),
+                possible_overlap_with_native: false,
+            }],
+            ocr_attempted: false,
+            duplicate_blocks_suppressed: 0,
+        }],
+        native_pages: 1,
+        ocr_pages: 0,
+        mixed_pages: 0,
+        ocr_attempted_pages: 0,
+        embedded_images_detected: 0,
+        empty_pages: 0,
+        total_pages: 0,
+        selected_pages: None,
+    })
+}
+
+#[test]
+fn only_the_latest_extraction_of_a_resource_is_searchable_and_rebuild_keeps_it_so()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{SearchInput, SearchKind};
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.short_ref())?;
+    let course = app.create_course("Documents", None)?;
+    let source = dir.path().join("support.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nfixture PDF bytes\n")?;
+    let imported =
+        app.ingest_add(&source, "professor_material", Some(&course.id.short_ref()), None)?;
+    let reference = imported.material.id.short_ref();
+    let mut runs = Vec::new();
+    for text in ["premiere version partielle", "deuxieme version complete"] {
+        let outcome = app.extract_pdf_with(&reference, false, "fra", |input, _| {
+            search_fixture_extraction(text, input)
+        })?;
+        runs.push(outcome.run.id.to_string());
+    }
+    let extraction_hits = |query: &str| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        Ok(app
+            .find(query, 20)?
+            .into_iter()
+            .filter(|hit| hit.target_type == "extraction")
+            .map(|hit| hit.id)
+            .collect())
+    };
+    assert!(extraction_hits("partielle")?.is_empty(), "le texte périmé ne doit plus être trouvé");
+    assert_eq!(extraction_hits("complete")?, vec![runs[1].clone()]);
+
+    // Un document orphelin (run disparu) ou périmé laissé par une version antérieure est purgé.
+    app.search_repository.index_document("extraction", &runs[0], "Ancien", "texte perime")?;
+    app.search_repository.index_document(
+        "extraction",
+        "run-inconnu",
+        "Orphelin",
+        "texte orphelin",
+    )?;
+    app.rebuild_search_index()?;
+    assert!(extraction_hits("perime")?.is_empty());
+    assert!(extraction_hits("orphelin")?.is_empty());
+    assert_eq!(extraction_hits("complete")?, vec![runs[1].clone()]);
+    let results = app.search(&SearchInput {
+        query: "complete".to_owned(),
+        kinds: vec![SearchKind::Content],
+        page: 1,
+        limit: 20,
+    })?;
+    assert_eq!(results.total, 1);
+
+    // Retirée du catalogue, la ressource n'est plus trouvée par son texte.
+    app.remove_material(&reference)?;
+    assert!(extraction_hits("complete")?.is_empty());
+    app.rebuild_search_index()?;
+    assert!(extraction_hits("complete")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn text_import_warns_when_content_cannot_be_indexed_and_labels_are_not_searchable()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{SearchInput, SearchKind};
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.short_ref())?;
+    let course = app.create_course("Lettres", None)?;
+    let latin1 = dir.path().join("theoreme.txt");
+    std::fs::write(&latin1, b"Le th\xe9or\xe8me de Pythagore")?;
+    let imported = app.ingest_add(&latin1, "exercise", Some(&course.id.short_ref()), None)?;
+    let warning = imported.text_index_warning.as_deref().ok_or("avertissement attendu")?;
+    assert!(warning.contains("theoreme.txt") && warning.contains("UTF-8"), "{warning}");
+
+    let utf8 = dir.path().join("notes.txt");
+    std::fs::write(&utf8, "Le théorème de Thalès")?;
+    let fine = app.ingest_add(&utf8, "exercise", Some(&course.id.short_ref()), None)?;
+    assert!(fine.text_index_warning.is_none());
+
+    let content = |query: &str| {
+        app.search(&SearchInput {
+            query: query.to_owned(),
+            kinds: vec![SearchKind::Content],
+            page: 1,
+            limit: 20,
+        })
+        .map(|results| results.total)
+    };
+    assert_eq!(content("thales")?, 1);
+    assert_eq!(content("pythagore")?, 0);
+    // Les étiquettes internes (`exercise`, `text`) ne sont pas du contenu.
+    assert_eq!(content("exercise")?, 0);
+    assert_eq!(content("text")?, 0);
+
+    let report = app.rebuild_search_index_with_progress(&mut |_| {})?;
+    assert_eq!(report.text_not_indexed.len(), 1);
+    assert!(report.text_not_indexed[0].contains("theoreme.txt"));
+    Ok(())
+}
+
+#[test]
+fn search_rejects_long_terms_for_every_type_and_counts_distinct_terms_only()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{SearchInput, SearchKind};
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let search = |query: &str, kinds: Vec<SearchKind>| {
+        app.search(&SearchInput { query: query.to_owned(), kinds, page: 1, limit: 20 })
+    };
+    let long = "a".repeat(100);
+    assert!(search(&long, vec![SearchKind::Course]).is_err());
+    assert!(search(&long, Vec::new()).is_err());
+    assert!(search(&"ab cd ".repeat(18), vec![SearchKind::Course]).is_ok());
+    Ok(())
+}
+
+#[test]
+fn search_marks_archived_sessions() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{SearchInput, SearchKind};
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.short_ref())?;
+    let course = app.create_course("Chimie", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, Some("Acides".to_owned()))?;
+    app.archive_session(&session.id.short_ref())?;
+    let results = app.search(&SearchInput {
+        query: "acides".to_owned(),
+        kinds: vec![SearchKind::Session],
+        page: 1,
+        limit: 20,
+    })?;
+    assert_eq!(results.items.first().and_then(|item| item.status.as_deref()), Some("archived"));
     Ok(())
 }
