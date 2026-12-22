@@ -52,6 +52,14 @@ fn create_test_quiz_with_type(
     directory: &tempfile::TempDir,
     question_type: QuestionType,
 ) -> Result<(NemoApp, QuizSessionId), Box<dyn Error>> {
+    create_test_quiz_with_questions(directory, question_type, 1)
+}
+
+fn create_test_quiz_with_questions(
+    directory: &tempfile::TempDir,
+    question_type: QuestionType,
+    question_count: usize,
+) -> Result<(NemoApp, QuizSessionId), Box<dyn Error>> {
     let app = NemoApp::initialize(directory.path().join("vault"), None)?;
     let year = app.create_year("2026-2027", None, None, None)?;
     app.use_year(&year.label)?;
@@ -79,25 +87,36 @@ fn create_test_quiz_with_type(
         ],
         QuestionType::OpenQuestion => Vec::new(),
     };
-    let payload = nemo_app::QuestionPayload::new(
-        question_type,
-        "Quel est l'effet de la régularisation L2 ?",
-        options,
-        "La pénalité L2 limite l'amplitude des coefficients.",
-        vec![topic.id],
-        vec![nemo_app::QuestionEvidence::new(
-            material.material.id,
-            None,
-            Some(0),
-            Some(1_000),
-            Some("pénalise les coefficients élevés".to_owned()),
-        )?],
-    )?;
-    let (_question, version) = app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+    let mut versions = Vec::new();
+    for index in 0..question_count {
+        let payload = nemo_app::QuestionPayload::new(
+            question_type,
+            if question_count == 1 {
+                "Quel est l'effet de la régularisation L2 ?".to_owned()
+            } else {
+                format!("Quel est l'effet de la régularisation L2 ? ({index})")
+            },
+            options.clone(),
+            "La pénalité L2 limite l'amplitude des coefficients.",
+            vec![topic.id],
+            vec![nemo_app::QuestionEvidence::new(
+                material.material.id,
+                None,
+                Some(0),
+                Some(1_000),
+                Some("pénalise les coefficients élevés".to_owned()),
+            )?],
+        )?;
+        let (_question, version) =
+            app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+        versions.push(version);
+    }
     app.start_question_review_iteration(Some(&course.id.short_ref()))?;
-    app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
+    for version in &versions {
+        app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
+    }
     app.confirm_review_iteration()?;
-    let details = app.start_quiz(Some(&course.id.short_ref()), &[], 1, 0)?;
+    let details = app.start_quiz(Some(&course.id.short_ref()), &[], question_count, 0)?;
     Ok((app, details.session.id))
 }
 
@@ -1180,4 +1199,89 @@ fn anyhow_like(error: &(dyn Error + 'static)) -> String {
         source = cause.source();
     }
     text
+}
+
+#[tokio::test]
+async fn answering_twice_names_the_real_cause_and_the_state_stays_readable()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (app, session_id) =
+        create_test_quiz_with_questions(&directory, QuestionType::SingleChoice, 2)?;
+    let details = app.show_quiz_session(&session_id.to_string())?;
+    let first = details.plan.ordered_questions[0].question_id.to_string();
+    let router = test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
+    let payload = serde_json::json!({ "question_id": first, "option_ids": ["a"] }).to_string();
+    let ok = call(
+        router.clone(),
+        build_test_request(
+            Method::POST,
+            "/api/answer",
+            Some(TEST_TOKEN),
+            Body::from(payload.clone()),
+        )?,
+    )
+    .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+
+    // Deuxième onglet : la session continue, le message ne doit pas la dire terminée.
+    let duplicate = call(
+        router.clone(),
+        build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from(payload))?,
+    )
+    .await;
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    let body = read_json(duplicate).await?;
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(message.contains("déjà reçu une réponse"), "{message}");
+    assert!(!message.contains("n'accepte plus"), "{message}");
+
+    let view = read_json(
+        call(
+            router,
+            build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
+        )
+        .await,
+    )
+    .await?;
+    assert_eq!(view["completed"].as_bool(), Some(false));
+    assert_eq!(view["answered_count"], 1);
+    Ok(())
+}
+
+#[test]
+fn quiz_page_survives_network_loss_reload_and_long_options() {
+    let script = include_str!("../assets/app.js");
+    assert!(script.contains("sessionStorage"), "le jeton doit survivre à un rechargement");
+    assert!(script.contains("error.network"), "les coupures réseau doivent être gérées");
+    assert!(script.contains("httpStatus === 409"), "une réponse déjà enregistrée relit l'état");
+    assert!(script.contains("function handleFailure"), "les échecs sont traités à part");
+    assert!(script.contains("Hors ligne") && script.contains("\"Connecté\""));
+    let send = script.split("async function sendAnswer").nth(1).unwrap_or("");
+    let (success, _) = send.split_once("catch (error)").unwrap_or(("", ""));
+    assert!(
+        success.contains("connection.textContent = \"Connecté\""),
+        "le badge est remis dans le chemin de succès"
+    );
+    assert!(include_str!("../assets/index.html").contains("id=\"retry\""));
+    assert!(
+        include_str!("../assets/style.css")
+            .contains(".option span { min-width: 0; overflow-wrap: anywhere;")
+    );
+}
+
+#[test]
+fn upload_page_keeps_the_link_and_lets_the_same_file_be_chosen_again() {
+    let script = include_str!("../assets/upload.js");
+    assert!(script.contains("sessionStorage"));
+    assert!(script.contains("fileInput.value = \"\""));
+    assert!(script.contains("nemo ingest add --upload --source <type>"));
+    assert!(!script.contains("add --upload`"), "la commande citée est complète");
+    assert!(!script.contains("pour obtenir un nouveau lien.\");\n    });"));
+    let handler = script.split("request.addEventListener(\"error\"").nth(1).unwrap_or("");
+    assert!(!handler.is_empty());
+    assert!(!handler.contains("nouveau lien"), "le même lien reste valable");
+    assert!(
+        handler.contains("choisis de nouveau le fichier")
+            || handler.contains("Choisis de nouveau le fichier")
+    );
 }

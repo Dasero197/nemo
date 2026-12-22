@@ -1318,6 +1318,25 @@
   caractères invisibles (espace insécable, espace de largeur nulle) : le
   navigateur annonçait « Fichier reçu », puis l'import échouait sur un nom
   vide. Le serveur refuse ce nom dès l'envoi (« Nom de fichier invalide »).
+- Pages web du quiz et de l'import : une coupure du Wi-Fi affichait le message
+  brut du navigateur (« Failed to fetch ») et masquait le quiz, et recharger la
+  page était impossible puisque le jeton avait quitté l'adresse. La page garde le
+  quiz affiché avec un message français et un bouton « Réessayer », et conserve
+  le lien dans le stockage de session de l'onglet (jamais dans l'adresse ni
+  l'historique), donc un rechargement ne demande plus de rescanner le QR code.
+- Quiz web : envoyer deux fois la même question (second onglet ou second
+  appareil) répondait « n'accepte plus de réponse » alors que la session
+  continuait, et la page se masquait. Le serveur distingue « question déjà
+  répondue » de « session terminée », et la page relit l'état au lieu de tout
+  masquer. Le message « Choisis une réponse » ne reste plus affiché pendant le
+  retour sur la réponse suivante, et une option sans espace (adresse, formule)
+  passe à la ligne au lieu d'élargir la page.
+- Page d'import web : après un échec d'envoi, choisir de nouveau le même fichier
+  ne faisait rien (le navigateur n'émet pas d'événement pour un fichier
+  identique), et le message de coupure demandait un nouveau lien alors que le
+  même lien reste valable. Le champ est vidé après l'échec, le message dit de
+  choisir de nouveau le fichier et nomme `nemo ingest add --upload --source <type>`
+  pour un lien expiré ou incomplet.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

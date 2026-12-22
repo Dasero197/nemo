@@ -294,10 +294,14 @@ impl ApiError {
         }
     }
 
-    const fn conflict() -> Self {
+    const fn finished() -> Self {
+        Self { status: StatusCode::CONFLICT, message: "Cette session de quiz est terminée." }
+    }
+
+    const fn already_answered() -> Self {
         Self {
             status: StatusCode::CONFLICT,
-            message: "Cette session de quiz n'accepte plus de réponse.",
+            message: "Cette question a déjà reçu une réponse (autre onglet ou autre appareil).",
         }
     }
 
@@ -387,18 +391,18 @@ pub(super) async fn submit_answer(
     authorize(&state, &headers)?;
     let details = load_session_details(&state).await?;
     if details.session.state != QuizSessionState::InProgress {
-        return Err(ApiError::conflict());
+        return Err(ApiError::finished());
     }
     let answered = details.answers.iter().map(|answer| answer.question_id).collect::<HashSet<_>>();
     if details.answers.iter().any(|answer| answer.question_id.to_string() == request.question_id) {
-        return Err(ApiError::conflict());
+        return Err(ApiError::already_answered());
     }
     let next_question = details
         .plan
         .ordered_questions
         .iter()
         .find(|question| !answered.contains(&question.question_id))
-        .ok_or_else(ApiError::conflict)?;
+        .ok_or_else(ApiError::finished)?;
     let selected_unique = request.option_ids.iter().collect::<HashSet<_>>();
     let option_is_unknown = request.option_ids.iter().any(|selected| {
         !next_question.payload.options.iter().any(|option| option.key.as_str() == selected.as_str())
