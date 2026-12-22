@@ -175,3 +175,12 @@ fn pagination_reports_position_and_rejects_pages_out_of_range() -> Result<(), Se
     assert_eq!((empty.total, empty.total_pages), (0, 0));
     Ok(())
 }
+
+#[test]
+fn combining_marks_of_every_script_stay_inside_their_word() {
+    assert_eq!(tokens("हिन्दी भाषा"), ["हिन्दी", "भाषा"]);
+    assert_eq!(tokens("ไทย, ภาษาไทย"), ["ไทย", "ภาษาไทย"]);
+    assert_eq!(tokens("தமிழ் மொழி"), ["தமிழ்", "மொழி"]);
+    assert_eq!(tokens("snake_case, a\u{b7}b"), ["snake", "case", "a", "b"]);
+    assert_eq!(tokens("Éléphant"), ["elephant"]);
+}

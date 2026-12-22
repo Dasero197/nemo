@@ -116,12 +116,10 @@ impl QuestionDraftBatch {
             }
             if question.prompt.trim().is_empty()
                 || question.prompt.chars().count() > MAX_PROMPT_CHARS
-                || question.prompt.chars().any(char::is_control)
+                || nemo_domain::has_disallowed_text_char(&question.prompt, false)
                 || question.explanation.trim().is_empty()
                 || question.explanation.chars().count() > MAX_EXPLANATION_CHARS
-                || question.explanation.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
+                || nemo_domain::has_disallowed_text_char(&question.explanation, true)
             {
                 return Err(LlmError::InvalidResponse(format!(
                     "énoncé ou explication invalide dans la question {question_number}"
@@ -145,7 +143,7 @@ impl QuestionDraftBatch {
                 if !is_valid_option_key(&option.key)
                     || option.text.trim().is_empty()
                     || option.text.chars().count() > 1_000
-                    || option.text.chars().any(char::is_control)
+                    || nemo_domain::has_disallowed_text_char(&option.text, false)
                     || !keys.insert(option.key.to_ascii_lowercase())
                 {
                     return Err(LlmError::InvalidResponse(format!(

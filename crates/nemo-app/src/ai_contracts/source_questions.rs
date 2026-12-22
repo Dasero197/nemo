@@ -112,10 +112,7 @@ impl SourceQuestionBatch {
             }
             if question.prompt.trim().is_empty()
                 || question.prompt.chars().count() > MAX_PROMPT_CHARS
-                || question
-                    .prompt
-                    .chars()
-                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                || nemo_domain::has_disallowed_text_char(&question.prompt, true)
             {
                 return Err(LlmError::InvalidResponse(format!(
                     "énoncé de question source invalide (question {number})"
@@ -124,9 +121,7 @@ impl SourceQuestionBatch {
             if let Some(expected_answer) = question.expected_answer.as_deref()
                 && (expected_answer.trim().is_empty()
                     || expected_answer.chars().count() > MAX_EXPECTED_ANSWER_CHARS
-                    || expected_answer
-                        .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+                    || nemo_domain::has_disallowed_text_char(expected_answer, true))
             {
                 return Err(LlmError::InvalidResponse(format!(
                     "réponse attendue invalide (question {number})"
@@ -135,9 +130,7 @@ impl SourceQuestionBatch {
             if let Some(explanation) = question.explanation.as_deref()
                 && (explanation.trim().is_empty()
                     || explanation.chars().count() > MAX_EXPLANATION_CHARS
-                    || explanation
-                        .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+                    || nemo_domain::has_disallowed_text_char(explanation, true))
             {
                 return Err(LlmError::InvalidResponse(format!(
                     "explication invalide (question {number})"
@@ -162,7 +155,7 @@ impl SourceQuestionBatch {
                     if !is_valid_option_key(&option.key)
                         || option.text.trim().is_empty()
                         || option.text.chars().count() > 1_000
-                        || option.text.chars().any(char::is_control)
+                        || nemo_domain::has_disallowed_text_char(&option.text, false)
                         || !keys.insert(option.key.to_ascii_lowercase())
                     {
                         return Err(LlmError::InvalidResponse(format!(

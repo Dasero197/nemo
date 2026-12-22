@@ -2080,6 +2080,18 @@ fn lexicon_parser_trims_empty_lines_and_deduplicates_case_insensitively()
 }
 
 #[test]
+fn lexicon_parser_drops_byte_order_mark_and_invisible_characters()
+-> Result<(), Box<dyn std::error::Error>> {
+    let terms = super::parse_lexicon_contents("\u{feff}OSPF\r\nVoIP\r\n")?;
+    assert_eq!(terms, vec!["OSPF", "VoIP"]);
+    let terms = super::parse_lexicon_contents("OSPF\n\u{200b}VoIP\nos\u{200b}pf\nVo\u{2060}IP\n")?;
+    assert_eq!(terms, vec!["OSPF", "VoIP"]);
+    let terms = super::parse_lexicon_contents("OSPF\n\u{200d}\n\u{200c}\nVoIP\n")?;
+    assert_eq!(terms, vec!["OSPF", "VoIP"]);
+    Ok(())
+}
+
+#[test]
 fn lexicon_parser_rejects_empty_oversized_and_controlled_entries() {
     assert!(super::parse_lexicon_contents("  \n\t\n").is_err());
     assert!(super::parse_lexicon_contents(&"x".repeat(65)).is_err());

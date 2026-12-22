@@ -67,8 +67,16 @@ impl QuestionOption {
                 "utilise des caractères ASCII minuscules, chiffres, _ ou -",
             ));
         }
-        let text = non_empty("question.option.text", text.into(), 1_000)?;
+        let text = non_empty_multiline("question.option.text", text.into(), 1_000)?;
         Ok(Self { key, text, is_correct: Some(is_correct) })
+    }
+
+    /// Revalide une option déjà enregistrée : même structure que `new`, sans refuser les
+    /// caractères que les versions précédentes acceptaient dans le texte.
+    fn check_stored(&self) -> Result<Self, DomainError> {
+        let strict = Self::new(self.key.clone(), "x", false)?;
+        let text = non_empty_stored_multiline("question.option.text", self.text.clone(), 1_000)?;
+        Ok(Self { key: strict.key, text, is_correct: self.is_correct })
     }
 
     pub fn from_source(
@@ -103,14 +111,24 @@ impl QuestionEvidence {
         end_ms: Option<u64>,
         quote_or_excerpt: Option<String>,
     ) -> Result<Self, DomainError> {
+        let quote_or_excerpt = quote_or_excerpt
+            .map(|value| non_empty_multiline("question.evidence.quote_or_excerpt", value, 2_000))
+            .transpose()?;
+        Self::build(material_id, page_number, start_ms, end_ms, quote_or_excerpt)
+    }
+
+    fn build(
+        material_id: MaterialId,
+        page_number: Option<u32>,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        quote_or_excerpt: Option<String>,
+    ) -> Result<Self, DomainError> {
         let valid_position = match (page_number, start_ms, end_ms) {
             (Some(page), None, None) => page > 0,
             (None, Some(start), Some(end)) => start < end,
             _ => false,
         };
-        let quote_or_excerpt = quote_or_excerpt
-            .map(|value| non_empty("question.evidence.quote_or_excerpt", value, 2_000))
-            .transpose()?;
         if start_ms.is_some_and(|value| value > i64::MAX as u64)
             || end_ms.is_some_and(|value| value > i64::MAX as u64)
         {
@@ -144,6 +162,28 @@ impl QuestionEvidence {
         source_revision_id: Option<String>,
     ) -> Result<Self, DomainError> {
         let evidence = Self::new(material_id, page_number, start_ms, end_ms, quote_or_excerpt)?;
+        evidence.finish_source(source_revision_id)
+    }
+
+    /// Revalide une preuve déjà enregistrée, sans refuser les caractères que les versions
+    /// précédentes acceptaient dans l'extrait.
+    fn check_stored(&self) -> Result<Self, DomainError> {
+        let quote = self
+            .quote_or_excerpt
+            .clone()
+            .map(|value| {
+                non_empty_stored_multiline("question.evidence.quote_or_excerpt", value, 2_000)
+            })
+            .transpose()?;
+        let evidence =
+            Self::build(self.material_id, self.page_number, self.start_ms, self.end_ms, quote)?;
+        evidence.finish_source(self.source_revision_id.clone())
+    }
+
+    fn finish_source(self, source_revision_id: Option<String>) -> Result<Self, DomainError> {
+        let evidence = self;
+        let (page_number, start_ms, end_ms) =
+            (evidence.page_number, evidence.start_ms, evidence.end_ms);
         let has_position = match (page_number, start_ms, end_ms) {
             (Some(page), None, None) => page > 0,
             (None, Some(start), Some(end)) => start < end,
@@ -235,8 +275,8 @@ impl QuestionPayload {
         topic_ids: Vec<crate::TopicId>,
         evidence: Vec<QuestionEvidence>,
     ) -> Result<Self, DomainError> {
-        let prompt = non_empty("question.prompt", prompt.into(), 4_000)?;
-        let explanation = non_empty("question.explanation", explanation.into(), 4_000)?;
+        let prompt = non_empty_multiline("question.prompt", prompt.into(), 4_000)?;
+        let explanation = non_empty_multiline("question.explanation", explanation.into(), 4_000)?;
         let mut payload = Self {
             question_type,
             prompt,
@@ -252,7 +292,7 @@ impl QuestionPayload {
             source_fingerprint: None,
         };
         payload.correct_option_ids = payload.derived_correct_option_ids();
-        payload.validate()?;
+        payload.validate_new()?;
         if !payload.is_gradable() {
             return Err(DomainError::invalid_field(
                 "question",
@@ -293,7 +333,7 @@ impl QuestionPayload {
             source_fingerprint: Some(source_fingerprint),
         };
         payload.correct_option_ids = payload.derived_correct_option_ids();
-        payload.validate()?;
+        payload.validate_new()?;
         Ok(payload)
     }
 
@@ -341,7 +381,7 @@ impl QuestionPayload {
     }
 
     fn validate_common(&self) -> Result<(), DomainError> {
-        non_empty("question.prompt", self.prompt.clone(), 4_000)?;
+        non_empty_stored_multiline("question.prompt", self.prompt.clone(), 4_000)?;
         if self.options.len() > 8 {
             return Err(DomainError::invalid_field(
                 "question.options",
@@ -350,11 +390,7 @@ impl QuestionPayload {
         }
         let mut option_keys = std::collections::HashSet::with_capacity(self.options.len());
         for option in &self.options {
-            let checked = QuestionOption::from_source(
-                option.key.clone(),
-                option.text.clone(),
-                option.is_correct,
-            )?;
+            let checked = option.check_stored()?;
             if checked.key != option.key || !option_keys.insert(option.key.to_ascii_lowercase()) {
                 return Err(DomainError::invalid_field(
                     "question.options",
@@ -363,10 +399,10 @@ impl QuestionPayload {
             }
         }
         if let Some(explanation) = &self.explanation {
-            non_empty("question.explanation", explanation.clone(), 4_000)?;
+            non_empty_stored_multiline("question.explanation", explanation.clone(), 4_000)?;
         }
         if let Some(answer) = &self.expected_answer {
-            non_empty("question.expected_answer", answer.clone(), 4_000)?;
+            non_empty_stored_multiline("question.expected_answer", answer.clone(), 4_000)?;
         }
         if self.evidence.is_empty() || self.evidence.len() > 16 {
             return Err(DomainError::invalid_field(
@@ -376,14 +412,7 @@ impl QuestionPayload {
         }
         let mut evidence_keys = std::collections::HashSet::with_capacity(self.evidence.len());
         for proof in &self.evidence {
-            QuestionEvidence::source_extracted(
-                proof.material_id,
-                proof.page_number,
-                proof.start_ms,
-                proof.end_ms,
-                proof.quote_or_excerpt.clone(),
-                proof.source_revision_id.clone(),
-            )?;
+            proof.check_stored()?;
             let key = (
                 proof.material_id,
                 proof.page_number,
@@ -421,6 +450,29 @@ impl QuestionPayload {
                 "question.source_run_ids",
                 "les runs sources doivent être non vides, uniques et limités",
             ));
+        }
+        Ok(())
+    }
+
+    /// Validation d'une saisie nouvelle : la structure de `validate` plus le refus des
+    /// caractères de contrôle et invisibles. `validate` seule sert à relire des données
+    /// enregistrées, que les versions précédentes acceptaient.
+    pub fn validate_new(&self) -> Result<(), DomainError> {
+        self.validate()?;
+        non_empty_multiline("question.prompt", self.prompt.clone(), 4_000)?;
+        for option in &self.options {
+            non_empty_multiline("question.option.text", option.text.clone(), 1_000)?;
+        }
+        if let Some(explanation) = &self.explanation {
+            non_empty_multiline("question.explanation", explanation.clone(), 4_000)?;
+        }
+        if let Some(answer) = &self.expected_answer {
+            non_empty_multiline("question.expected_answer", answer.clone(), 4_000)?;
+        }
+        for proof in &self.evidence {
+            if let Some(quote) = &proof.quote_or_excerpt {
+                non_empty_multiline("question.evidence.quote_or_excerpt", quote.clone(), 2_000)?;
+            }
         }
         Ok(())
     }

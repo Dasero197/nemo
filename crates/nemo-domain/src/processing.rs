@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::text::{non_empty, non_empty_multiline, non_empty_name};
 use crate::{DomainError, JobId, MaterialId, RunId, SessionId};
 
 /// Cible métier sur laquelle porte un traitement.
@@ -267,7 +268,11 @@ impl ProcessingFailure {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Result<Self, DomainError> {
         Ok(Self {
             code: non_empty("processing_failure.code", code.into(), 64)?,
-            message: non_empty("processing_failure.message", message.into(), 2048)?,
+            message: non_empty_multiline(
+                "processing_failure.message",
+                sanitize_system_message(&message.into()),
+                2048,
+            )?,
         })
     }
 }
@@ -316,7 +321,7 @@ impl RunMetadata {
                 prompt_version,
                 128,
             )?,
-            input_manifest_path: non_empty(
+            input_manifest_path: non_empty_name(
                 "processing_run.input_manifest_path",
                 input_manifest_path.into(),
                 2048,
@@ -387,7 +392,7 @@ impl ProcessingRun {
             ));
         }
         self.output_path = output_path
-            .map(|path| non_empty("processing_run.output_path", path, 2048))
+            .map(|path| non_empty_name("processing_run.output_path", path, 2048))
             .transpose()?;
         self.validation_state = validation_state;
         self.state = ProcessingRunState::Succeeded;
@@ -630,15 +635,19 @@ impl ProcessingJob {
     }
 }
 
-fn non_empty(field: &'static str, value: String, max_chars: usize) -> Result<String, DomainError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(DomainError::invalid_field(field, "ne peut pas être vide"));
-    }
-    if trimmed.chars().count() > max_chars {
-        return Err(DomainError::invalid_field(field, format!("dépasse {max_chars} caractères")));
-    }
-    Ok(trimmed.to_owned())
+/// Un message d'échec vient d'un outil ou du système, pas de l'utilisateur : ses
+/// caractères de contrôle et invisibles sont remplacés plutôt que de faire perdre l'échec.
+fn sanitize_system_message(message: &str) -> String {
+    message
+        .chars()
+        .map(|character| {
+            if crate::has_disallowed_text_char(&character.to_string(), true) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
 }
 
 fn optional_non_empty(

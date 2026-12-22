@@ -30,8 +30,18 @@ pub(crate) fn parse_lexicon_contents(content: &str) -> Result<Vec<String>> {
     let mut terms = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (index, line) in content.lines().enumerate() {
-        let term = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        if term.is_empty() {
+        // Un éditeur peut ajouter une marque d'ordre des octets ou des caractères
+        // invisibles : ils fausseraient le terme envoyé à la transcription et sa
+        // comparaison avec les autres termes.
+        let visible: String = line
+            .chars()
+            .filter(|character| !nemo_domain::is_invisible_format(*character))
+            .collect();
+        let term = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !term.chars().any(char::is_alphanumeric) {
+            if term.chars().any(char::is_control) {
+                bail!("caractère de contrôle interdit à la ligne {}", index + 1);
+            }
             continue;
         }
         if term.chars().any(char::is_control) {

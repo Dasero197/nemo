@@ -150,8 +150,8 @@ impl Material {
         size_bytes: u64,
         metadata: Value,
     ) -> Result<Self, DomainError> {
-        let original_name = non_empty("material.original_name", original_name.into(), 1024)?;
-        let stored_path = non_empty("material.stored_path", stored_path.into(), 2048)?;
+        let original_name = non_empty_name("material.original_name", original_name.into(), 1024)?;
+        let stored_path = non_empty_name("material.stored_path", stored_path.into(), 2048)?;
         if stored_path.starts_with('/')
             || stored_path.contains('\\')
             || stored_path.split('/').any(|part| part.is_empty() || part == "." || part == "..")

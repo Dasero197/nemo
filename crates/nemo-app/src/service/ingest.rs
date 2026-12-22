@@ -242,7 +242,7 @@ impl NemoApp {
             media_kind,
             source_path
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
+                .map(|name| display_file_name(&name.to_string_lossy()))
                 .unwrap_or_else(|| "resource".to_owned()),
             stored_path,
             fingerprint.sha256.clone(),
@@ -367,4 +367,21 @@ impl NemoApp {
             .into_iter()
             .find_map(|(id, ranges)| (id == material_id).then_some(ranges)))
     }
+}
+
+/// Nom affiché d'un fichier importé : les caractères de contrôle et les marques invisibles
+/// (ajoutés par certains exports) sont remplacés par `_`, pour ne pas fausser l'affichage
+/// sans refuser le document.
+fn display_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if nemo_domain::has_disallowed_text_char(c.encode_utf8(&mut [0; 4]), false) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if cleaned.trim().is_empty() { "resource".to_owned() } else { cleaned }
 }

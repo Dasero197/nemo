@@ -569,12 +569,28 @@ type Edit<'a> = &'a EditFn<'a>;
 /// Reconstruit un package valide après modification de ses enregistrements, comme le
 /// ferait quelqu'un qui fabrique un package à la main.
 fn repack(source: &Path, output: &Path, edit: Edit<'_>) -> TestResult {
+    repack_with_label(source, output, None, edit)
+}
+
+/// Comme [`repack`], en remplaçant le libellé de la portée du manifeste quand il est fourni.
+fn repack_with_label(
+    source: &Path,
+    output: &Path,
+    label: Option<&str>,
+    edit: Edit<'_>,
+) -> TestResult {
     let staging = tempfile::tempdir()?;
     let extracted =
         nemo_package::PackageReader::open(source)?.extract(staging.path(), &mut |_| true)?;
     let manifest = &extracted.package.manifest;
     let mut builder = nemo_package::PackageBuilder::new(nemo_package::PackageHeader {
-        scope: manifest.scope.clone(),
+        scope: {
+            let mut scope = manifest.scope.clone();
+            if let Some(label) = label {
+                scope.label = Some(label.to_owned());
+            }
+            scope
+        },
         source_vault_id: manifest.source_vault_id.clone(),
         producer: manifest.created_by.clone(),
         exclusions: manifest.exclusions.clone(),
@@ -1567,9 +1583,12 @@ fn inspecting_a_package_reached_through_a_symbolic_link_works() -> TestResult {
 fn package_labels_cannot_forge_lines_in_plan_or_outline() -> TestResult {
     let directory = tempfile::tempdir()?;
     let source = NemoApp::initialize(directory.path().join("source"), None)?;
-    let year = source.create_year("Ann\nDéjà présent : 99 forged", None, None, None)?;
-    let package = directory.path().join("annee.nemo-pack");
-    export(&source, ExchangeScope::AcademicYear, &year.label, &package)?;
+    let year = source.create_year("2026-2027", None, None, None)?;
+    let exported = directory.path().join("annee.nemo-pack");
+    export(&source, ExchangeScope::AcademicYear, &year.label, &exported)?;
+    // Un package fabriqué à la main peut porter un libellé que Nemo n'aurait pas écrit.
+    let package = directory.path().join("forge.nemo-pack");
+    repack_with_label(&exported, &package, Some("Ann\nDéjà présent : 99 forged"), &|_, _| {})?;
 
     let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
     let report = destination.plan_import(&package, &target(None, None), &options(), &mut |_| {})?;

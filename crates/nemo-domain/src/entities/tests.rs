@@ -428,3 +428,54 @@ fn course_lifecycle_freezes_sources_when_ended_and_everything_when_archived()
     assert_eq!("ended".parse::<CourseStatus>()?, CourseStatus::Ended);
     Ok(())
 }
+
+#[test]
+fn titles_refuse_control_and_invisible_characters_but_prompts_keep_line_breaks()
+-> Result<(), crate::DomainError> {
+    let date = NaiveDate::from_ymd_opt(2026, 11, 6)
+        .ok_or_else(|| crate::DomainError::invalid_field("date", "invalide"))?;
+    let course = Course::new(YearId::new(), "IA", "ia")?;
+    for bad in ["a\nb", "a\u{0}b", "a\u{1b}[31mb", "a\u{202e}b", "a\u{200b}b"] {
+        assert!(Session::new(course.id, date, Some(bad.to_owned())).is_err(), "{bad:?}");
+        assert!(Course::new(YearId::new(), bad, "ia").is_err(), "{bad:?}");
+    }
+    let mut session = Session::new(course.id, date, Some("Réseaux".to_owned()))?;
+    assert!(session.rename("deux\nlignes").is_err());
+    assert!(crate::QuestionOption::new("a", "a\u{0}b", true).is_err());
+    assert!(crate::QuestionOption::new("a", "a\u{202e}b", true).is_err());
+    assert!(crate::QuestionOption::new("a", "a\nb", true).is_ok());
+    Ok(())
+}
+
+#[test]
+fn stored_question_text_with_invisible_marks_stays_readable_but_new_input_is_refused()
+-> Result<(), crate::DomainError> {
+    let material = crate::MaterialId::new();
+    let make = |prompt: &str, option: &str, quote: &str| -> Result<_, crate::DomainError> {
+        let mut payload = crate::QuestionPayload::new(
+            crate::QuestionType::SingleChoice,
+            "Question valide",
+            vec![
+                crate::QuestionOption::new("a", "Oui", true)?,
+                crate::QuestionOption::new("b", "Non", false)?,
+            ],
+            "Explication",
+            vec![crate::TopicId::new()],
+            vec![crate::QuestionEvidence::new(material, Some(1), None, None, None)?],
+        )?;
+        payload.prompt = prompt.to_owned();
+        payload.options[0].text = option.to_owned();
+        payload.explanation = Some(format!("exp{quote}"));
+        payload.evidence[0].quote_or_excerpt = Some(format!("cite{quote}"));
+        Ok(payload)
+    };
+    let stored = make("Énoncé\u{200e}", "Oui\u{0}", "\u{202e}")?;
+    assert!(stored.validate().is_ok(), "an old stored question must still load");
+    assert!(stored.validate_new().is_err());
+    assert!(
+        crate::QuestionEvidence::new(material, None, None, None, Some("a\u{0}b".into())).is_err()
+    );
+    let clean = make("Énoncé", "Oui", "")?;
+    assert!(clean.validate_new().is_ok());
+    Ok(())
+}

@@ -12,7 +12,7 @@ impl NemoApp {
         payload: QuestionPayload,
         course_reference: Option<&str>,
     ) -> Result<(QuizQuestion, QuestionVersion), AppError> {
-        payload.validate()?;
+        payload.validate_new()?;
         let course = self.resolve_course_for_context(course_reference)?;
         if course.status == CourseStatus::Archived {
             return Err(CoreError::Conflict(
@@ -199,7 +199,7 @@ impl NemoApp {
         payload: QuestionPayload,
         course_reference: Option<&str>,
     ) -> Result<QuestionVersion, AppError> {
-        payload.validate()?;
+        payload.validate_new()?;
         let course = self.resolve_course_for_context(course_reference)?;
         if course.status == CourseStatus::Archived {
             return Err(CoreError::Conflict(

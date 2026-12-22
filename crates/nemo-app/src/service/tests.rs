@@ -2959,6 +2959,22 @@ fn last_and_indexed_recent_reference_work() -> Result<(), Box<dyn std::error::Er
 }
 
 #[test]
+fn ingest_accepts_file_names_with_invisible_marks_and_cleans_the_display_name()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Réseaux", None)?;
+    let source = dir.path().join("\u{200f}Notes\u{202e} WhatsApp.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nfixture")?;
+    let result =
+        app.ingest_add(&source, "professor_material", Some(&course.id.short_ref()), None)?;
+    assert_eq!(result.material.original_name, "_Notes_ WhatsApp.pdf");
+    Ok(())
+}
+
+#[test]
 fn ingest_is_signature_based_deduplicated_and_keeps_original_unchanged()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::fs;

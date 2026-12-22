@@ -5949,3 +5949,34 @@ fn search_options_name_themselves_and_unindexed_text_is_reported() -> Result<()>
     assert!(human.contains("indexés que par leur nom"), "{human}");
     Ok(())
 }
+
+/// Un éditeur Windows ajoute une marque d'ordre des octets au lexique ; un titre ne
+/// tient jamais sur deux lignes.
+#[test]
+fn lexicon_files_ignore_byte_order_marks_and_titles_stay_on_one_line() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Réseaux"]))?;
+    let course_id = required_string(&course, "id")?.to_owned();
+
+    let lexicon = workspace.path().join("lex.txt");
+    fs::write(&lexicon, "\u{feff}OSPF\r\nVoIP\r\n\u{200b}ospf\r\n")?;
+    let mut args = string_args(&["config", "asr", "course-profile", "set", &course_id]);
+    args.push(OsString::from("--lexicon"));
+    args.push(lexicon.as_os_str().to_owned());
+    let profile = run_nemo(&vault, &config_home, args)?;
+    assert!(profile.to_string().contains("\"OSPF\""), "{profile}");
+    assert!(!profile.to_string().contains("feff"), "{profile}");
+    assert!(!profile.to_string().contains("200b"), "{profile}");
+
+    let refused = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["session", "new", "--course", &course_id, "--title", "a\nb"]),
+    );
+    assert!(refused.is_err_and(|error| error.to_string().contains("session.title")));
+    Ok(())
+}

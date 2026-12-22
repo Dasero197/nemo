@@ -65,8 +65,9 @@ impl Topic {
         let name = non_empty("topic.name", name.into(), 120)?;
         let slug = validate_topic_slug(slug.into())?;
         let aliases = validate_topic_aliases(aliases, &name)?;
-        let description =
-            description.map(|value| non_empty("topic.description", value, 2_000)).transpose()?;
+        let description = description
+            .map(|value| non_empty_multiline("topic.description", value, 2_000))
+            .transpose()?;
         Ok(Self {
             id: crate::TopicId::new(),
             course_id,
@@ -161,7 +162,7 @@ impl Topic {
             (Some(target_description), Some(source_description))
                 if target_description != source_description =>
             {
-                Some(non_empty(
+                Some(non_empty_stored_multiline(
                     "topic.description",
                     format!("{target_description}\n\n{source_description}"),
                     2_000,
@@ -425,7 +426,7 @@ impl TopicSuggestion {
         let suggested_label = suggested_label
             .map(|value| non_empty("topic_suggestion.label", value, 120))
             .transpose()?;
-        let reason = non_empty("topic_suggestion.reason", reason.into(), 1_000)?;
+        let reason = non_empty_multiline("topic_suggestion.reason", reason.into(), 1_000)?;
         let model_run_id = non_empty("topic_suggestion.model_run_id", model_run_id.into(), 64)?;
         Ok(Self {
             id: crate::TopicSuggestionId::new(),

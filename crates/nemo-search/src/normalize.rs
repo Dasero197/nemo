@@ -69,11 +69,41 @@ fn is_combining_accent(character: char) -> bool {
     ('\u{0300}'..='\u{036F}').contains(&character)
 }
 
-/// Découpe un texte normalisé en mots alphanumériques.
+/// Indique si le caractère fait partie d'un mot : une lettre, un chiffre, ou une marque
+/// combinante de n'importe quelle écriture (voyelles et signes du devanagari, du thaï,
+/// du bengali, du tamoul...), qui ne doit jamais couper un mot en deux.
+fn is_word_character(character: char) -> bool {
+    character.is_alphanumeric() || is_combining_mark(character)
+}
+
+/// Marque combinante (catégories Mn et Mc) qui n'est pas déjà une lettre. Les caractères
+/// de la propriété « continuation d'identifiant » qui ne sont pas des marques (tiret bas,
+/// connecteurs, point médian, chiffres éthiopiens) sont écartés.
+fn is_combining_mark(character: char) -> bool {
+    !character.is_ascii()
+        && unicode_ident::is_xid_continue(character)
+        && !character.is_alphanumeric()
+        && !matches!(
+            character,
+            '\u{b7}'
+                | '\u{387}'
+                | '\u{1369}'..='\u{1371}'
+                | '\u{19da}'
+                | '\u{203f}'
+                | '\u{2040}'
+                | '\u{2054}'
+                | '\u{fe33}'
+                | '\u{fe34}'
+                | '\u{fe4d}'..='\u{fe4f}'
+                | '\u{ff3f}'
+        )
+}
+
+/// Découpe un texte normalisé en mots (lettres, chiffres et leurs marques combinantes).
 #[must_use]
 pub fn tokens(text: &str) -> Vec<String> {
     normalize(text)
-        .split(|character: char| !character.is_alphanumeric())
+        .split(|character: char| !is_word_character(character))
         .filter(|token| !token.is_empty())
         .map(str::to_owned)
         .collect()

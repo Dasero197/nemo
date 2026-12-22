@@ -136,7 +136,7 @@ impl TopicSuggestionDraft {
             if let Some(label) = suggestion.new_topic_label.as_deref() {
                 if label.trim().is_empty()
                     || label.chars().count() > MAX_TOPIC_SUGGESTION_LABEL_CHARS
-                    || label.chars().any(char::is_control)
+                    || nemo_domain::has_disallowed_text_char(label, false)
                 {
                     return Err(LlmError::InvalidResponse(format!(
                         "label invalide dans la suggestion {}",
@@ -157,9 +157,7 @@ impl TopicSuggestionDraft {
             }
             if suggestion.reason.trim().is_empty()
                 || suggestion.reason.chars().count() > MAX_TOPIC_SUGGESTION_REASON_CHARS
-                || suggestion.reason.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
+                || nemo_domain::has_disallowed_text_char(&suggestion.reason, true)
             {
                 return Err(LlmError::InvalidResponse(format!(
                     "raison vide ou trop longue dans la suggestion {}",

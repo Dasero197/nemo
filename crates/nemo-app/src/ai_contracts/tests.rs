@@ -826,3 +826,41 @@ fn source_question_batch_validates_answered_and_unanswered_questions()
     );
     Ok(())
 }
+
+#[test]
+fn generated_questions_refuse_bidi_and_zero_width_characters()
+-> Result<(), Box<dyn std::error::Error>> {
+    let item: DigestItem = serde_json::from_value(serde_json::json!({
+        "id": "definition-1", "kind": "definition", "content": "Texte.",
+        "review_state": "needs_review", "topic_ids": [],
+        "evidence": [{"resource_id": "material-1", "session_id": "session-1", "page_number": 2}]
+    }))?;
+    let items = [item];
+    let topics = vec!["topic-x".to_owned()];
+    let build = |prompt: &str| {
+        serde_json::json!({
+            "schema_version": 1,
+            "questions": [{
+                "source_item_ids": ["definition-1"],
+                "question_type": "single_choice",
+                "prompt": prompt,
+                "options": [
+                    {"key": "a", "text": "Oui", "is_correct": true},
+                    {"key": "b", "text": "Non", "is_correct": false}
+                ],
+                "explanation": "Parce que.",
+                "topic_ids": ["topic-x"],
+                "evidence": [{"resource_id": "material-1", "session_id": "session-1", "page_number": 2}]
+            }]
+        })
+        .to_string()
+    };
+    assert!(QuestionDraftBatch::parse_and_validate(&build("Quoi ?"), &items, &topics, 10).is_ok());
+    for bad in ["a\u{202e}b", "a\u{200b}b", "a\u{2066}b"] {
+        assert!(
+            QuestionDraftBatch::parse_and_validate(&build(bad), &items, &topics, 10).is_err(),
+            "{bad:?}"
+        );
+    }
+    Ok(())
+}

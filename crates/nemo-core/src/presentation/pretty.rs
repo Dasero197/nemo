@@ -350,7 +350,9 @@ fn clean_terminal_text(text: &str) -> String {
             }
             continue;
         }
-        if character.is_control() && character != '\n' && character != '\t' {
+        if (character.is_control() && character != '\n' && character != '\t')
+            || nemo_domain::is_invisible_format(character)
+        {
             continue;
         }
         output.push(character);

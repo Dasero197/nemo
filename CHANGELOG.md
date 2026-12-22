@@ -1536,6 +1536,22 @@
   dernière extraction (ou transcription) d'une ressource est indexée, la
   reconstruction retire les textes orphelins ou remplacés, et un document
   retiré n'est plus trouvé par son texte.
+- Un lexique enregistré par un éditeur Windows gardait la marque d'ordre des
+  octets (BOM) devant son premier terme, et les espaces de largeur nulle
+  passaient aussi : le terme envoyé à la transcription était faux et deux
+  graphies du même terme n'étaient pas dédoublonnées. Ces caractères invisibles
+  sont retirés avant la comparaison et l'enregistrement.
+- Un titre de séance, un nom de cours, un libellé d'année ou un nom de notion
+  pouvait contenir un saut de ligne, un caractère de contrôle ou un caractère
+  invisible qui inverse le sens d'affichage (U+202E...), et les questions et
+  suggestions de notions proposées par l'IA pouvaient en porter aussi : les
+  en-têtes se coupaient sur deux lignes et un caractère nul partait dans
+  l'export Anki. Ces saisies sont refusées en nommant le champ (les énoncés et
+  explications gardent leurs sauts de ligne) et l'affichage retire ces
+  caractères invisibles des données déjà enregistrées.
+- La recherche et la résolution par nom coupaient les mots des écritures qui
+  utilisent des marques combinantes (devanagari, thaï, tamoul, bengali...) :
+  « हिन्दी » devenait plusieurs fragments. Ces marques restent dans leur mot.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié
