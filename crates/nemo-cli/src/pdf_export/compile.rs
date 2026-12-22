@@ -64,6 +64,7 @@ pub(super) fn compile_pdf_document_with_binary(
     ensure_output_absent(&output)?;
     let manifest_path = pdf_manifest_path(&output)?;
     ensure_output_absent(&manifest_path)?;
+    ensure_glyph_coverage(document, custom_theme)?;
     let typst_version = typst_version(binary)?;
     ensure_minimum_typst_version(&typst_version)?;
 
@@ -221,6 +222,95 @@ fn ensure_minimum_typst_version(version: &str) -> Result<()> {
             "Typst ({version}) est inutilisable ({reason}) : installe une version récente avec `nemo deps tools install typst`"
         )
     })
+}
+
+/// Refuse un document dont un texte contient un caractère qu'aucune police disponible ne
+/// dessine : Typst n'avertit pas, et le PDF afficherait une case vide à sa place.
+fn ensure_glyph_coverage(
+    document: &ApprovedDigestDocument,
+    custom_theme: Option<&ThemeBundle>,
+) -> Result<()> {
+    let mut coverage = nemo_export::FontCoverage::bundled().clone();
+    if let Some(bundle) = custom_theme {
+        match theme_font_coverage(&bundle.directory.join("assets")) {
+            Some(theme_coverage) => coverage.extend(&theme_coverage),
+            // Une police du thème que Nemo ne sait pas lire : sa couverture est inconnue, le
+            // contrôle ne peut rien affirmer.
+            None => return Ok(()),
+        }
+    }
+    let uncovered = nemo_export::uncovered_text(document, &coverage);
+    if uncovered.is_empty() {
+        return Ok(());
+    }
+    const MAX_LISTED_TEXTS: usize = 8;
+    let describe = |text: &nemo_export::UncoveredText| {
+        let location = match &text.location {
+            nemo_export::TextLocation::Document(field) => (*field).to_owned(),
+            nemo_export::TextLocation::Section(title) => format!("section « {title} »"),
+            nemo_export::TextLocation::Item { id, field } => format!("élément {id} ({field})"),
+        };
+        let characters = text
+            .characters
+            .iter()
+            .take(12)
+            .map(|character| format!("« {character} » (U+{:04X})", u32::from(*character)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = text.characters.len().saturating_sub(12);
+        if more > 0 {
+            format!("{location} : {characters} et {more} autre(s)")
+        } else {
+            format!("{location} : {characters}")
+        }
+    };
+    let mut listed =
+        uncovered.iter().take(MAX_LISTED_TEXTS).map(describe).collect::<Vec<_>>().join(" ; ");
+    if uncovered.len() > MAX_LISTED_TEXTS {
+        listed.push_str(&format!(" ; et {} autre(s) texte(s)", uncovered.len() - MAX_LISTED_TEXTS));
+    }
+    let edit = crate::cli::hints::review(
+        &document.metadata.digest_run_ref,
+        crate::cli::hints::ReviewStep::Edit,
+    );
+    bail!(
+        "PDF refusé : des caractères ne sont dessinés par aucune police disponible, le PDF afficherait des cases vides à leur place. {listed}. \
+         Nemo fournit Inter et DejaVu (latin, grec, cyrillique, arabe, hébreu, symboles mathématiques), pas le chinois, le japonais, le coréen, le devanagari ni la plupart des emojis composés. \
+         Remplace ces caractères dans l'élément avec `{edit}` ou dans le titre avec `nemo session rename <session> <titre>` ou `nemo course rename <course> <nom>`, \
+         ou ajoute au dossier assets/ d'un thème (`nemo config pdf theme init <nom>`, puis `--theme <nom>`) une police qui les couvre"
+    )
+}
+
+/// Couverture des polices `.ttf` et `.otf` du dossier `assets/` d'un thème ; `None` si l'une
+/// d'elles n'est pas lisible.
+fn theme_font_coverage(assets: &Path) -> Option<nemo_export::FontCoverage> {
+    let mut coverage = nemo_export::FontCoverage::default();
+    let mut pending = vec![assets.to_path_buf()];
+    let mut visited = 0_usize;
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&directory) else { continue };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 1024 {
+                return None;
+            }
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else { continue };
+            if metadata.is_dir() {
+                pending.push(path);
+            } else if metadata.is_file()
+                && (super::publish::has_extension(&path, "ttf")
+                    || super::publish::has_extension(&path, "otf"))
+            {
+                if metadata.len() > 16 * 1024 * 1024 {
+                    return None;
+                }
+                let bytes = fs::read(&path).ok()?;
+                coverage.extend(&nemo_export::FontCoverage::from_font_bytes(&bytes)?);
+            }
+        }
+    }
+    Some(coverage)
 }
 
 /// Dossier de compilation des polices fournies par Nemo.

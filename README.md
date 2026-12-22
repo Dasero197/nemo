@@ -40,7 +40,9 @@ irm https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.ps1 | 
 
 Ouvre ensuite un nouveau terminal. Téléchargement manuel, compilation,
 bibliothèques Linux requises, mise à jour (`nemo upgrade`) et désinstallation :
-voir [Installation](./docs/installation.md).
+voir [Installation](./docs/installation.md). Les licences des polices intégrées
+aux PDF (Inter, DejaVu) sont copiées dans le dossier `font-licenses`, à côté de
+`defaults.json` (chemins dans [Installation](./docs/installation.md#licences-des-polices)).
 
 ## Les premières minutes
 

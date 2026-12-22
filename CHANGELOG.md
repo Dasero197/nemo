@@ -1169,6 +1169,29 @@
   (`.git`, nom avec espace) ou un lien symbolique. Les thèmes valides sont
   listés ; les dossiers cachés sont ignorés et les autres entrées écartées sont
   signalées avec leur chemin (et dans la clé `ignored` en JSON).
+- `nemo config pdf theme validate` et `theme demo` avec un nom de thème
+  inexistant affichaient une erreur système brute (« lecture des métadonnées…
+  No such file or directory »). Nemo dit maintenant que le thème est introuvable
+  et propose `nemo config pdf theme list` et `nemo config pdf theme init <nom>`.
+- `nemo build --output Cours.PDF` était refusé : l'extension `.pdf` n'était
+  acceptée qu'en minuscules, alors que Windows et macOS ne distinguent pas la
+  casse. `.PDF`, `.Pdf` (et `.TYP` avec `--format typst`) sont acceptés.
+- Un titre, un contenu ou une formule contenant des caractères qu'aucune police
+  fournie ne couvre (chinois, japonais, coréen, devanagari, emoji composés)
+  donnait un PDF avec des cases vides, et `nemo build` annonçait quand même
+  « PDF créé ». Nemo contrôle maintenant le texte avant la compilation et
+  refuse le PDF en listant les caractères (point de code), l'élément concerné
+  et la commande qui corrige ; une police du dossier `assets/` d'un thème qui
+  les couvre lève le refus.
+- Les installateurs n'installaient pas les textes de licence des polices
+  intégrées (Inter, DejaVu) : ils sont désormais copiés dans le dossier
+  `font-licenses`, à côté de `defaults.json`, et retirés par la désinstallation.
+- Les erreurs de sélection d'un export PDF restaient vagues : « liste de
+  catégories vide, mal formée ou trop longue » ne disait pas lequel des trois
+  cas, « trop d'éléments » ne proposait rien, et « métadonnées invalides » ne
+  nommait pas le champ. Chaque cas a maintenant son message précis et indique
+  l'option ou la commande qui corrige (`--include`, `--exclude`, `--profile`,
+  `nemo build list-elements`, `nemo session rename`).
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

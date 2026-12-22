@@ -51,6 +51,15 @@ pub(super) fn validate_theme_name(name: &str) -> Result<()> {
 pub fn load_theme(directory: &Path, name: &str) -> Result<ThemeBundle> {
     validate_theme_name(name)?;
     let theme_dir = directory.join(name);
+    match fs::symlink_metadata(&theme_dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
+            "thème `{name}` introuvable dans {} ; liste les thèmes installés avec `{}`, ou crée-le avec `{}`",
+            directory.display(),
+            crate::cli::hints::pdf_theme_list(),
+            crate::cli::hints::pdf_theme_init(name)
+        ),
+        _ => {}
+    }
     ensure_plain_directory(&theme_dir)?;
 
     let theme_path = theme_dir.join("theme.toml");

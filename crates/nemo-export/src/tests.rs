@@ -176,7 +176,7 @@ fn resolve_revalidates_publicly_constructed_options() {
         exclude: None,
         detail_level: DetailLevel::Standard,
     };
-    assert_eq!(empty.resolve(&catalog), Err(ExportError::InvalidCategoryList));
+    assert_eq!(empty.resolve(&catalog), Err(ExportError::EmptyCategoryList));
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn rejects_unknown_duplicate_empty_and_unavailable_categories() {
             None,
             DetailLevel::Standard
         ),
-        Err(ExportError::InvalidCategoryList)
+        Err(ExportError::MalformedCategoryList)
     );
     let catalog = ElementCatalog::from_reviewed_items(&[reviewed(
         "a",
@@ -302,7 +302,7 @@ fn rejects_filter_lists_over_limit_and_whitespace_only_entries() {
         std::iter::repeat_n("definition", MAX_FILTER_CATEGORIES + 1).collect::<Vec<_>>().join(",");
     assert_eq!(
         SelectionOptions::parse(PdfProfile::Complete, Some(&too_many), None, DetailLevel::Standard),
-        Err(ExportError::InvalidCategoryList)
+        Err(ExportError::TooManyCategories)
     );
     assert_eq!(
         SelectionOptions::parse(
@@ -311,7 +311,7 @@ fn rejects_filter_lists_over_limit_and_whitespace_only_entries() {
             None,
             DetailLevel::Standard
         ),
-        Err(ExportError::InvalidCategoryList)
+        Err(ExportError::MalformedCategoryList)
     );
 }
 
@@ -458,7 +458,9 @@ fn invalid_metadata_and_duplicate_item_ids_are_rejected() {
     let source = vec![reviewed("a", DigestItemKind::Definition, ReviewState::Approved)];
     assert_eq!(
         ApprovedDigestDocument::build(invalid, &source, &options),
-        Err(ExportError::InvalidMetadata)
+        Err(ExportError::InvalidMetadata(
+            "la version du schéma du digest n'est pas prise en charge par cette version de Nemo"
+        ))
     );
 }
 
@@ -479,4 +481,59 @@ fn document_item_limit_is_enforced() {
         ApprovedDigestDocument::build(metadata(), &items, &options),
         Err(ExportError::TooManyItems)
     );
+}
+
+#[test]
+fn bundled_coverage_knows_latin_math_and_rejects_cjk_devanagari_and_emoji_people() {
+    let coverage = FontCoverage::bundled();
+    for character in ['é', 'É', 'œ', '∈', '∀', 'ℝ', 'ж', 'ا', '😀'] {
+        assert!(coverage.contains(character), "{character} devrait être couvert");
+    }
+    for character in ['中', '한', 'ह', '👨', '🏽'] {
+        assert!(!coverage.contains(character), "{character} ne devrait pas être couvert");
+    }
+}
+
+#[test]
+fn font_coverage_rejects_files_that_are_not_fonts() {
+    assert!(FontCoverage::from_font_bytes(b"pas une police").is_none());
+    assert!(FontCoverage::from_font_bytes(&[]).is_none());
+    assert!(FontCoverage::from_font_bytes(&[0, 1, 0, 0, 0, 200, 0, 0, 0, 0, 0, 0]).is_none());
+}
+
+fn document_with(title: &str, content: &str) -> ApprovedDigestDocument {
+    let mut meta = metadata();
+    meta.session_title = Some(title.to_owned());
+    let mut reviewed_item = reviewed("a", DigestItemKind::Definition, ReviewState::Approved);
+    reviewed_item.item.content = content.to_owned();
+    let options = SelectionOptions {
+        profile: PdfProfile::Complete,
+        include: Some(vec![ElementCategory::Definition]),
+        exclude: None,
+        detail_level: DetailLevel::Standard,
+    };
+    ApprovedDigestDocument::build(meta, &[reviewed_item], &options).expect("document construit")
+}
+
+#[test]
+fn uncovered_text_names_the_element_and_the_characters() {
+    let coverage = FontCoverage::bundled();
+    let covered = document_with("Séance ∀ε", "Un ensemble ℝ, 😀 et ❤\u{fe0f}.");
+    assert_eq!(uncovered_text(&covered, coverage), Vec::new());
+
+    let document = document_with("Séance 中文", "Famille 👨\u{200d}👩\u{200d}👧 et हिन्दी 中");
+    let found = uncovered_text(&document, coverage);
+    assert_eq!(
+        found[0],
+        UncoveredText {
+            location: TextLocation::Document("titre de la séance"),
+            characters: vec!['中', '文'],
+        }
+    );
+    let item = found
+        .iter()
+        .find(|text| text.location == TextLocation::Item { id: "a".to_owned(), field: "contenu" });
+    let item = item.expect("le contenu de l'élément est signalé");
+    // Les liaisons ZWJ ne demandent aucun glyphe ; chaque caractère n'est cité qu'une fois.
+    assert_eq!(item.characters, vec!['👨', '👩', '👧', 'ह', 'ि', 'न', '्', 'द', 'ी', '中']);
 }

@@ -4473,6 +4473,55 @@ fn export_selection_errors_name_the_command_that_helps() {
     let empty = with_export_hint(nemo_app::AppError::Export(ExportError::EmptySelection).into());
     let text = format!("{empty:#}");
     assert!(text.contains("`nemo review <run> approve <item-id>`"), "{text}");
-    let other = with_export_hint(ExportError::TooManyItems.into());
+    let other = with_export_hint(ExportError::DuplicateItemId("a".to_owned()).into());
     assert!(!format!("{other:#}").contains("nemo "));
+}
+
+#[test]
+fn every_export_selection_error_says_which_case_and_what_to_do() {
+    use crate::cli::handlers::with_export_hint;
+    use nemo_export::ExportError;
+    let cases: [(ExportError, &str, &str); 8] = [
+        (
+            ExportError::EmptyCategoryList,
+            "liste de catégories est vide",
+            "`nemo build list-elements`",
+        ),
+        (
+            ExportError::MalformedCategoryList,
+            "mal formée : un nom est vide",
+            "`nemo build list-elements`",
+        ),
+        (ExportError::TooManyCategories, "trop longue (maximum 64)", "garde au plus 64 catégories"),
+        (
+            ExportError::DuplicateCategory("formula".to_owned()),
+            "catégorie dupliquée : formula",
+            "une seule fois",
+        ),
+        (
+            ExportError::MutuallyExclusiveFilters,
+            "mutuellement exclusifs",
+            "garde une seule des deux options",
+        ),
+        (
+            ExportError::TooManyItems,
+            "maximum 500",
+            "réduis la sélection avec `--include`, `--exclude`",
+        ),
+        (
+            ExportError::InvalidMetadata("le titre du document est vide"),
+            "le titre du document est vide",
+            "`nemo session rename <session> <titre>`",
+        ),
+        (
+            ExportError::EmptySelection,
+            "aucun élément exportable",
+            "`nemo review <run> approve <item-id>`",
+        ),
+    ];
+    for (error, message, hint) in cases {
+        let text = format!("{:#}", with_export_hint(error.into()));
+        assert!(text.contains(message), "{text}");
+        assert!(text.contains(hint), "{text}");
+    }
 }

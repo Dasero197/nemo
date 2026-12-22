@@ -1084,6 +1084,16 @@ pub(crate) fn quiz_abandon(session: &str) -> NemoCommand {
     NemoCommand::new(&["quiz", "abandon"]).value("session", session)
 }
 
+/// `nemo config pdf theme list`.
+pub(crate) fn pdf_theme_list() -> NemoCommand {
+    NemoCommand::new(&["config", "pdf", "theme", "list"])
+}
+
+/// `nemo config pdf theme init`.
+pub(crate) fn pdf_theme_init(name: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "pdf", "theme", "init"]).value("nom", name)
+}
+
 /// `nemo history -- push --set-upstream` : premier envoi d'une branche.
 pub(crate) fn history_push_set_upstream(remote: &str, branch: &str) -> NemoCommand {
     NemoCommand::new(&["history", "--", "push", "--set-upstream"])
@@ -1264,6 +1274,8 @@ mod tests {
             review("r1", ReviewStep::Edit),
             review("r1", ReviewStep::Adopt),
             history_push_set_upstream("origin", "main"),
+            pdf_theme_list(),
+            pdf_theme_init("cours"),
         ]
     }
 

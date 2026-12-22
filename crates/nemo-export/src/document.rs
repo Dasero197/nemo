@@ -25,22 +25,33 @@ pub struct DocumentMetadata {
 }
 
 pub(crate) fn validate_metadata(metadata: &DocumentMetadata) -> Result<(), ExportError> {
-    if metadata.title.trim().is_empty()
-        || metadata.title.chars().count() > 512
-        || metadata.digest_run_ref.trim().is_empty()
-        || metadata.digest_run_ref.chars().count() > 128
-        || !nemo_domain::digest::supports_digest_schema_version(metadata.digest_schema_version)
-    {
-        return Err(ExportError::InvalidMetadata);
+    if metadata.title.trim().is_empty() {
+        return Err(ExportError::InvalidMetadata("le titre du document est vide"));
     }
-    for optional in [
-        &metadata.course_title,
-        &metadata.session_title,
-        &metadata.session_date,
-        &metadata.digest_created_at,
+    if metadata.title.chars().count() > 512 {
+        return Err(ExportError::InvalidMetadata("le titre du document dépasse 512 caractères"));
+    }
+    if metadata.digest_run_ref.trim().is_empty() {
+        return Err(ExportError::InvalidMetadata("la référence du run digest est vide"));
+    }
+    if metadata.digest_run_ref.chars().count() > 128 {
+        return Err(ExportError::InvalidMetadata(
+            "la référence du run digest dépasse 128 caractères",
+        ));
+    }
+    if !nemo_domain::digest::supports_digest_schema_version(metadata.digest_schema_version) {
+        return Err(ExportError::InvalidMetadata(
+            "la version du schéma du digest n'est pas prise en charge par cette version de Nemo",
+        ));
+    }
+    for (label, optional) in [
+        ("le titre du cours dépasse 512 caractères", &metadata.course_title),
+        ("le titre de la séance dépasse 512 caractères", &metadata.session_title),
+        ("la date de la séance dépasse 512 caractères", &metadata.session_date),
+        ("la date du run digest dépasse 512 caractères", &metadata.digest_created_at),
     ] {
         if optional.as_ref().is_some_and(|value| value.chars().count() > 512) {
-            return Err(ExportError::InvalidMetadata);
+            return Err(ExportError::InvalidMetadata(label));
         }
     }
     Ok(())

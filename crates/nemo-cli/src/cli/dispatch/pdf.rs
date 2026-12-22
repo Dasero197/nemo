@@ -327,9 +327,7 @@ pub(super) fn dispatch(
                             .output
                             .as_deref()
                             .context("--output PATH est requis avec `--format typst`")?;
-                        if output_path.extension().and_then(|extension| extension.to_str())
-                            != Some("typ")
-                        {
+                        if !pdf_export::has_extension(output_path, "typ") {
                             bail!("le fichier source Typst doit porter l'extension .typ");
                         }
                         let theme = match args.theme_file.as_deref() {

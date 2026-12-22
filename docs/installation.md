@@ -71,6 +71,16 @@ curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install
 ```
 Sur Windows, relance la commande PowerShell de l'option A pour installer la dernière version.
 
+### Licences des polices
+
+Le binaire embarque les polices Inter (SIL OFL 1.1) et DejaVu (licence
+Bitstream Vera) utilisées par les PDF. L'installateur copie leurs textes de
+licence dans le dossier `font-licenses`, à côté de `defaults.json` :
+`~/.local/share/nemo/font-licenses` sous Linux,
+`~/Library/Application Support/org.Nemo.Nemo/font-licenses` sous macOS,
+`%APPDATA%\Nemo\Nemo\data\font-licenses` sous Windows. La désinstallation
+les retire avec `defaults.json`.
+
 ### Désinstallation complète (vaults préservés)
 
 Linux et macOS :

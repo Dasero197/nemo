@@ -8,6 +8,7 @@ mod themes;
 
 pub use compile::compile_pdf_document;
 pub use demo::demo_document;
+pub(crate) use publish::has_extension;
 pub use themes::{initialize_theme, list_themes, load_theme, themes_directory, validate_theme};
 
 #[cfg(all(test, unix))]

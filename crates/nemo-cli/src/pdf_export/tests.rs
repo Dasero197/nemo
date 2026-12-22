@@ -585,3 +585,96 @@ for item in section.items {
         .is_err()
     );
 }
+
+#[test]
+fn an_unknown_theme_names_the_commands_that_list_or_create_it() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = root.path().join("themes");
+    let error = format!("{:#}", load_theme(&themes, "zzz").expect_err("thème absent"));
+    assert!(error.contains("thème `zzz` introuvable"), "{error}");
+    assert!(error.contains("`nemo config pdf theme list`"), "{error}");
+    assert!(error.contains("`nemo config pdf theme init zzz`"), "{error}");
+    assert!(!error.contains("os error"), "{error}");
+}
+
+#[test]
+fn the_pdf_extension_is_accepted_in_any_case() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    for name in ["Cours.PDF", "cours.Pdf", "cours.pdf"] {
+        assert!(resolve_pdf_output(&root.path().join(name)).is_ok(), "{name}");
+    }
+    assert!(resolve_pdf_output(&root.path().join("cours.pdfx")).is_err());
+    assert!(has_extension(Path::new("a/Source.TYP"), "typ"));
+    assert!(!has_extension(Path::new("a/source"), "typ"));
+}
+
+fn document_with_text(title: &str, content: &str) -> ApprovedDigestDocument {
+    let mut document = test_document();
+    document.metadata.session_title = Some(title.to_owned());
+    document.sections[0].items[0].content = content.to_owned();
+    document
+}
+
+#[test]
+fn a_character_no_font_covers_refuses_the_build_instead_of_drawing_empty_boxes() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    // Un faux Typst qui réussirait : seul le contrôle de couverture peut refuser.
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor a do output=\"$a\"; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+    let document = document_with_text("Séance 中文", "Famille 👨\u{200d}👩 et हिन्दी");
+    let output = root.path().join("refuse.pdf");
+    let error = format!(
+        "{:#}",
+        compile_pdf_document_with_binary(
+            &document,
+            &PdfTheme::default(),
+            None,
+            &output,
+            &fake,
+            COMPILE_TIMEOUT,
+        )
+        .expect_err("caractères non couverts refusés")
+    );
+    assert!(error.contains("titre de la séance : « 中 » (U+4E2D), « 文 » (U+6587)"), "{error}");
+    assert!(error.contains("élément theme-validation (contenu)"), "{error}");
+    assert!(error.contains("U+1F468") && error.contains("U+0939"), "{error}");
+    assert!(error.contains("`nemo review "), "{error}");
+    assert!(error.contains("nemo session rename <session> <titre>"), "{error}");
+    assert!(!output.exists());
+
+    let covered = document_with_text("Séance ∀ε", "Un ensemble ℝ et 😀.");
+    compile_pdf_document_with_binary(
+        &covered,
+        &PdfTheme::default(),
+        None,
+        &root.path().join("ok.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("texte couvert accepté");
+}
+
+#[test]
+fn a_theme_font_that_cannot_be_read_does_not_block_the_build() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "wide").expect("thème");
+    fs::write(themes.join("wide/assets/Custom.ttf"), b"not a font").expect("police illisible");
+    let bundle = load_theme(&themes, "wide").expect("chargement");
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor a do output=\"$a\"; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+    let document = document_with_text("Séance 中文", "texte");
+    compile_pdf_document_with_binary(
+        &document,
+        &bundle.theme,
+        Some(&bundle),
+        &root.path().join("wide.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("couverture inconnue : aucun refus");
+}

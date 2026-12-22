@@ -96,8 +96,11 @@ fn validate_category_vector(categories: Option<&[ElementCategory]>) -> Result<()
     let Some(categories) = categories else {
         return Ok(());
     };
-    if categories.is_empty() || categories.len() > MAX_FILTER_CATEGORIES {
-        return Err(ExportError::InvalidCategoryList);
+    if categories.is_empty() {
+        return Err(ExportError::EmptyCategoryList);
+    }
+    if categories.len() > MAX_FILTER_CATEGORIES {
+        return Err(ExportError::TooManyCategories);
     }
     let mut seen = HashSet::with_capacity(categories.len());
     for category in categories {
@@ -110,17 +113,22 @@ fn validate_category_vector(categories: Option<&[ElementCategory]>) -> Result<()
 
 fn parse_category_list(value: &str) -> Result<Vec<ElementCategory>, ExportError> {
     if value.split(',').nth(MAX_FILTER_CATEGORIES).is_some() {
-        return Err(ExportError::InvalidCategoryList);
+        return Err(ExportError::TooManyCategories);
     }
     let mut categories = Vec::new();
     let mut seen = HashSet::new();
     for (index, part) in value.split(',').enumerate() {
         if index >= MAX_FILTER_CATEGORIES {
-            return Err(ExportError::InvalidCategoryList);
+            return Err(ExportError::TooManyCategories);
         }
         let normalized = part.trim();
         if normalized.is_empty() {
-            return Err(ExportError::InvalidCategoryList);
+            // Une chaîne entièrement vide est une liste vide ; sinon, une virgule de trop.
+            return Err(if value.trim().is_empty() {
+                ExportError::EmptyCategoryList
+            } else {
+                ExportError::MalformedCategoryList
+            });
         }
         let category = ElementCategory::parse(normalized)
             .ok_or_else(|| ExportError::UnknownCategory(normalized.to_owned()))?;
@@ -130,7 +138,7 @@ fn parse_category_list(value: &str) -> Result<Vec<ElementCategory>, ExportError>
         categories.push(category);
     }
     if categories.is_empty() {
-        return Err(ExportError::InvalidCategoryList);
+        return Err(ExportError::EmptyCategoryList);
     }
     Ok(categories)
 }

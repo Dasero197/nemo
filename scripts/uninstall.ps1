@@ -115,6 +115,7 @@ function Write-Plan {
     Write-Output "  SUPPRIMER fichier : $whisperBinary"
     Write-Output "  SUPPRIMER dossier : $configDirectory"
     Write-Output "  SUPPRIMER fichier : $(Join-Path $defaultsDirectory 'defaults.json')"
+    Write-Output "  SUPPRIMER dossier : $(Join-Path $defaultsDirectory 'font-licenses')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'logs')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $localDataDirectory 'resources')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'resources')"
@@ -231,6 +232,7 @@ Remove-ManagedFile $nemoBinary
 Remove-ManagedFile $whisperBinary
 Remove-ManagedTree $configDirectory
 Remove-ManagedFile (Join-Path $defaultsDirectory "defaults.json")
+Remove-ManagedTree (Join-Path $defaultsDirectory "font-licenses")
 Remove-ManagedTree (Join-Path $dataDirectory "logs")
 # Ressources installées par `nemo deps` et modèles ASR, puis
 # emplacements des versions antérieures.

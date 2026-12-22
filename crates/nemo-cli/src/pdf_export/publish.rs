@@ -43,8 +43,16 @@ pub(super) fn write_temp_path(path: &TempPath, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// L'extension du chemin est `extension`, sans tenir compte de la casse : sous
+/// Windows et macOS, `Cours.PDF` désigne le même fichier que `Cours.pdf`.
+pub(crate) fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|actual| actual.eq_ignore_ascii_case(extension))
+}
+
 pub(super) fn resolve_pdf_output(path: &Path) -> Result<(PathBuf, PathBuf)> {
-    if path.extension().and_then(OsStr::to_str) != Some("pdf") {
+    if !has_extension(path, "pdf") {
         bail!("le fichier de sortie PDF doit porter l'extension .pdf");
     }
     let file_name = path.file_name().context("le chemin de sortie PDF doit désigner un fichier")?;

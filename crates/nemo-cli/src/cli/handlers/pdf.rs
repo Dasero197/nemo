@@ -19,6 +19,25 @@ pub(crate) fn with_export_hint(error: anyhow::Error) -> anyhow::Error {
             nemo_export::ExportError::EmptySelection => Some(
                 "vérifie les catégories avec `nemo build list-elements`, ou approuve des éléments avec `nemo review <run> approve <item-id>`",
             ),
+            nemo_export::ExportError::EmptyCategoryList
+            | nemo_export::ExportError::MalformedCategoryList => Some(
+                "donne des noms de catégories séparés par des virgules, sans élément vide (par exemple `--include definition,formula`) ; liste les noms valides avec `nemo build list-elements`",
+            ),
+            nemo_export::ExportError::TooManyCategories => Some(
+                "garde au plus 64 catégories (il en existe moins que cela) ; liste les noms valides avec `nemo build list-elements`",
+            ),
+            nemo_export::ExportError::DuplicateCategory(_) => Some(
+                "donne chaque catégorie une seule fois ; liste les noms valides avec `nemo build list-elements`",
+            ),
+            nemo_export::ExportError::MutuallyExclusiveFilters => Some(
+                "garde une seule des deux options : `--include` pour ne prendre que ces catégories, `--exclude` pour retirer celles-ci",
+            ),
+            nemo_export::ExportError::TooManyItems => Some(
+                "réduis la sélection avec `--include`, `--exclude` ou un profil plus court (`--profile essential`), ou construis plusieurs documents (voir `nemo build --help`)",
+            ),
+            nemo_export::ExportError::InvalidMetadata(_) => Some(
+                "corrige le titre avec `nemo session rename <session> <titre>` ou `nemo course rename <course> <nom>` si c'est lui qui est en cause",
+            ),
             _ => None,
         }
     });

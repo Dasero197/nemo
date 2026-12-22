@@ -133,11 +133,23 @@ les polices installées sur la machine et celles embarquées dans Typst ne sont
 jamais utilisées. Un thème personnalisé peut employer une autre police en
 plaçant son fichier TTF ou OTF dans son dossier `assets/`. Une police
 introuvable fait échouer l'export avec un message explicite, au lieu d'être
-remplacée en silence. Les caractères qu'aucune de ces polices ne couvre
-(idéogrammes, emoji) ne sont pas affichables. Le manifeste liste les polices
+remplacée en silence. Typst n'avertit pas
+quand un caractère n'a aucun glyphe : Nemo contrôle donc le texte avant la
+compilation, d'après la table des caractères de chaque police (celles de Nemo et
+celles du dossier `assets/` du thème). Si un titre, un contenu, une formule, une
+explication ou une référence contient un caractère qu'aucune police ne couvre
+(chinois, japonais, coréen, devanagari, la plupart des emoji composés), le PDF
+est refusé : le message liste les caractères (point de code) et l'élément
+concerné, avec la commande qui corrige (`nemo review <run> edit <item-id>`,
+`nemo session rename`, `nemo course rename`) ; une police plus large dans les
+`assets/` d'un thème lève aussi le refus. Les liaisons d'emoji (U+200D) et les
+sélecteurs de variante ne demandent aucun glyphe. Si une police du thème n'est
+pas lisible (collection `.ttc`, fichier abîmé), sa couverture est inconnue et le
+contrôle n'est pas fait. Le manifeste liste les polices
 fournies avec leur empreinte SHA-256 (`fonts`), et leurs licences (SIL OFL
 1.1 pour Inter, Bitstream Vera pour DejaVu) sont livrées dans
-`licenses/fonts/` des archives de release.
+`licenses/fonts/` des archives de release et copiées par les installateurs dans
+le dossier `font-licenses`, à côté de `defaults.json`.
 
 ### Date et langue du PDF
 

@@ -96,6 +96,8 @@ MANAGED_FILES=(
 )
 MANAGED_TREES=(
   "$DATA_DIR/logs"
+  # Licences des polices copiées par l'installateur, à côté de defaults.json.
+  "$DEFAULTS_DIR/font-licenses"
   # Ressources installées par `nemo deps` et modèles ASR.
   "$DATA_DIR/resources"
   # Emplacements des versions antérieures (runtime privé du worker, scripts).

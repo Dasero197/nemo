@@ -69,6 +69,8 @@ new_home() {
   printf '%s\n' 'timezone = "UTC"' > "$CONFIG_DIR/defaults.toml"
   printf '%s\n' '{}' > "$CONFIG_DIR/pdf/themes/custom/theme.json"
   printf '%s\n' '{}' > "$DATA_DIR/defaults.json"
+  mkdir -p "$DATA_DIR/font-licenses"
+  printf '%s\n' 'licence' > "$DATA_DIR/font-licenses/Inter-LICENSE.txt"
   printf '%s\n' 'log' > "$DATA_DIR/logs/nemo-test.log"
   printf '%s\n' 'usage' > "$DATA_DIR/ai/usage.sqlite3"
   printf '%s\n' 'runtime' > "$DATA_DIR/ai/runtime.sqlite3"
@@ -187,6 +189,7 @@ assert_uninstalled() {
     "$INSTALL_BIN/nemo" \
     "$INSTALL_BIN/whisper-cli" \
     "$DATA_DIR/defaults.json" \
+    "$DATA_DIR/font-licenses" \
     "$DATA_DIR/logs" \
     "$DATA_DIR/resources" \
     "$DATA_DIR/runtime" \

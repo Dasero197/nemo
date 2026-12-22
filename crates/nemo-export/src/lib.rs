@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod catalog;
+mod coverage;
 mod document;
 mod error;
 mod fonts;
@@ -21,6 +22,7 @@ pub use catalog::{
     CatalogEntry, DetailLevel, ElementCatalog, ElementCategory, PdfProfile, ReviewState,
     ReviewedDigestItem,
 };
+pub use coverage::{FontCoverage, TextLocation, UncoveredText, uncovered_text};
 pub use document::{
     ApprovedDigestDocument, DocumentEvidence, DocumentItem, DocumentMetadata, DocumentSection,
 };
