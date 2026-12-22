@@ -4478,3 +4478,88 @@ fn topic_suggestions_with_the_same_simplified_slug_stay_distinct_topics()
     assert_eq!(slugs.len(), 4);
     Ok(())
 }
+
+#[test]
+fn name_references_ignore_case_accents_and_prefer_the_exact_name()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.short_ref())?;
+    let economy = app.create_course("Économie", None)?;
+    let algebra = app.create_course("Algèbre", None)?;
+    assert_eq!(app.show_course("économie")?.id, economy.id);
+    assert_eq!(app.show_course("ÉCONOMIE")?.id, economy.id);
+    assert_eq!(app.show_course("ALGÈBRE")?.id, algebra.id);
+    assert_eq!(app.show_course("algebre")?.id, algebra.id);
+
+    // Un nom exact l'emporte sur le slug d'un autre cours.
+    let plain = app.create_course("Algebre", None)?;
+    assert_eq!(app.show_course("Algebre")?.id, plain.id);
+    assert_eq!(app.show_course("algèbre")?.id, algebra.id);
+
+    let session = app.create_session(&economy.id.short_ref(), None, Some("Éléments".to_owned()))?;
+    assert_eq!(app.show_session("éléments")?.id, session.id);
+    assert_eq!(app.show_session("ELEMENTS")?.id, session.id);
+
+    let topic = app.create_topic(
+        "Étude",
+        Some(&economy.id.short_ref()),
+        None,
+        vec!["Équations".to_owned()],
+        None,
+    )?;
+    assert_eq!(app.resolve_topic_for_course(economy.id, "étude")?.id, topic.id);
+    assert_eq!(app.resolve_topic_for_course(economy.id, "equations")?.id, topic.id);
+    // Un alias qui ne diffère que par les accents est refusé.
+    assert!(
+        app.create_topic(
+            "Autre",
+            Some(&economy.id.short_ref()),
+            None,
+            vec!["equations".to_owned()],
+            None
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn search_finds_decomposed_names_and_ligatures_and_rebuild_names_unreadable_originals()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{SearchInput, SearchKind};
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.short_ref())?;
+    let course = app.create_course("Lettres", None)?;
+    let decomposed = dir.path().join("e\u{301}le\u{301}phant.txt");
+    std::fs::write(&decomposed, "Le cœur de l'œuvre. Straße. København. naïve façade")?;
+    let outcome =
+        app.ingest_add(&decomposed, "personal_note", Some(&course.id.short_ref()), None)?;
+    let other = dir.path().join("notes.txt");
+    std::fs::write(&other, "Texte ordinaire")?;
+    let second = app.ingest_add(&other, "personal_note", Some(&course.id.short_ref()), None)?;
+
+    let search = |query: &str, kind: SearchKind| {
+        app.search(&SearchInput { query: query.to_owned(), kinds: vec![kind], page: 1, limit: 20 })
+            .map(|results| results.total)
+    };
+    for query in ["éléphant", "elephant", "eleph", "e\u{301}le\u{301}phant"] {
+        assert_eq!(search(query, SearchKind::Document)?, 1, "document : {query}");
+    }
+    for query in ["cœur", "coeur", "œuvre", "Straße", "strasse", "København", "kobenhavn", "naive"]
+    {
+        assert_eq!(search(query, SearchKind::Content)?, 1, "contenu : {query}");
+    }
+
+    // Un original manquant n'empêche ni l'indexation des autres ni le compte rendu.
+    let path = app.vault().resolve_relative(&second.material.stored_path)?;
+    std::fs::remove_file(&path)?;
+    let report = app.rebuild_search_index_with_progress(&mut |_| {})?;
+    assert_eq!(report.unindexed, vec!["notes.txt (original absent)".to_owned()]);
+    assert_eq!(search("coeur", SearchKind::Content)?, 1);
+    let _ = outcome;
+    Ok(())
+}

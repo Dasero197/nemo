@@ -12,7 +12,7 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
            ▲          ├──▶ nemo-asr ───────┘                  │
            ├──────────┼──▶ nemo-ai / nemo-export / nemo-web   │
            └──────────┴──▶ nemo-docs / nemo-quiz              │
-                      └──▶ nemo-search, nemo-shutdown, nemo-notify, nemo-package, nemo-redact, nemo-fs (aucune dépendance Nemo, hors `nemo-package` → `nemo-fs`)
+                      └──▶ nemo-search, nemo-shutdown, nemo-notify, nemo-package, nemo-redact, nemo-fs (aucune dépendance Nemo, hors `nemo-package` → `nemo-fs` ; `nemo-domain`, `nemo-store` et `nemo-app` s'appuient sur `nemo-search` pour comparer les noms sans casse ni accents)
 
 nemo-cli ───────▶ nemo-onboarding (aucune dépendance Nemo)
 ```

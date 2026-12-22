@@ -95,7 +95,8 @@ fn topic_rename_preserves_previous_name_as_an_alias() -> Result<(), crate::Domai
     )?;
     topic.rename("Régularisation L2", "regularisation-l2")?;
     assert_eq!(topic.name, "Régularisation L2");
-    assert_eq!(topic.aliases, vec!["pénalisation", "Régularisation", "regularisation"]);
+    // Le slug précédent ne diffère du nom précédent que par l'accent : un seul alias.
+    assert_eq!(topic.aliases, vec!["pénalisation", "Régularisation"]);
     Ok(())
 }
 
@@ -115,6 +116,29 @@ fn topic_aliases_are_bounded_and_case_insensitively_unique() -> Result<(), crate
         super::Topic::new(topic.course_id, "Autre notion", "autre-notion", None, too_many, None,)
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn topic_names_and_aliases_compare_without_case_or_accents() -> Result<(), crate::DomainError> {
+    let course = crate::CourseId::new();
+    let mut topic = super::Topic::new(course, "Équation", "equation", None, Vec::new(), None)?;
+    // Un renommage qui ne change que la casse ou les accents ne garde pas l'ancien nom.
+    topic.rename("équation", "equation")?;
+    assert!(topic.aliases.is_empty());
+    topic.add_alias("equations")?;
+    topic.add_alias("équations")?;
+    topic.add_alias("e\u{301}quation")?;
+    assert_eq!(topic.aliases, vec!["equations"]);
+    let other = super::Topic::new(
+        course,
+        "Autre",
+        "autre",
+        None,
+        vec!["e\u{301}quations".to_owned()],
+        None,
+    )?;
+    assert!(topic.term_collision(&other).is_some());
     Ok(())
 }
 

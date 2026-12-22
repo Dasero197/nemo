@@ -55,7 +55,7 @@ impl NemoApp {
                     suggestion.suggested_label.clone().unwrap_or_else(|| suggestion.id.short_ref());
                 let matched_id = course_topics
                     .iter()
-                    .find(|t| t.name.eq_ignore_ascii_case(name.trim()))
+                    .find(|t| nemo_search::same_term(&t.name, name.trim()))
                     .map(|t| t.id.to_string())
                     .unwrap_or_else(|| suggestion.id.to_string());
                 (matched_id, name)
@@ -691,14 +691,13 @@ impl NemoApp {
     }
 }
 
-/// Vrai si le nom ou un alias de `existing` égale (casse ignorée) le nom du label
+/// Vrai si le nom ou un alias de `existing` égale (casse et accents ignorés) le nom du label
 /// proposé. Le slug simplifié ne compte pas : `C++` et `C#` partagent le slug `c` sans
 /// être la même notion.
 fn topic_terms_match(existing: &Topic, name: &str) -> bool {
-    let name = name.to_lowercase();
     std::iter::once(existing.name.as_str())
         .chain(existing.aliases.iter().map(String::as_str))
-        .any(|term| term.to_lowercase() == name)
+        .any(|term| nemo_search::same_term(term, name))
 }
 
 /// Entrées déterministes d'une suggestion de topics, communes au run et à la

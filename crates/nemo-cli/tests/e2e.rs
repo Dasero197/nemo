@@ -5840,3 +5840,64 @@ fn non_latin_courses_coexist_and_an_ambiguous_context_names_its_fix() -> Result<
     assert!(!error.contains("[\""), "{error}");
     Ok(())
 }
+
+#[test]
+fn names_match_without_case_or_accents_and_index_rebuild_names_a_missing_original() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Économie"]))?;
+    let course_id = required_string(&course, "id")?;
+    let shown = run_nemo(&vault, &config_home, string_args(&["course", "show", "ÉCONOMIE"]))?;
+    assert_eq!(required_string(&shown["course"], "id")?, course_id);
+    let shown = run_nemo(&vault, &config_home, string_args(&["course", "show", "economie"]))?;
+    assert_eq!(required_string(&shown["course"], "id")?, course_id);
+
+    let kept = workspace.path().join("cœur.txt");
+    fs::write(&kept, "Le cœur de l'œuvre.")?;
+    let lost = workspace.path().join("notes.txt");
+    fs::write(&lost, "Texte à perdre.")?;
+    for path in [&kept, &lost] {
+        let mut args = string_args(&["ingest", "add"]);
+        args.push(path.as_os_str().to_owned());
+        args.extend(string_args(&["--source", "personal_note", "--course", course_id]));
+        run_nemo(&vault, &config_home, args)?;
+    }
+    let found =
+        run_nemo(&vault, &config_home, string_args(&["search", "coeur", "--type", "content"]))?;
+    assert_eq!(found["total"], 1);
+
+    let mut removed = false;
+    for entry in walk(&vault)? {
+        let is_original =
+            entry.file_name().is_some_and(|name| name.to_string_lossy().starts_with("original"));
+        if is_original
+            && fs::read_to_string(&entry).is_ok_and(|text| text.contains("Texte à perdre"))
+        {
+            fs::remove_file(&entry)?;
+            removed = true;
+        }
+    }
+    assert!(removed, "original de notes.txt introuvable");
+    let rebuilt = run_nemo(&vault, &config_home, string_args(&["index", "rebuild"]))?;
+    assert_eq!(rebuilt["status"], "rebuilt_with_gaps");
+    assert_eq!(rebuilt["unindexed"][0], "notes.txt (original absent)");
+    let found =
+        run_nemo(&vault, &config_home, string_args(&["search", "oeuvre", "--type", "content"]))?;
+    assert_eq!(found["total"], 1);
+    Ok(())
+}
+
+fn walk(root: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.is_dir() { pending.push(path) } else { files.push(path) }
+        }
+    }
+    Ok(files)
+}

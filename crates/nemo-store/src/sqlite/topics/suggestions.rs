@@ -385,13 +385,13 @@ impl SqliteStore {
     }
 }
 
-/// Topic approuvé du cours dont le nom ou un alias égale (casse ignorée) le nom du topic
+/// Topic approuvé du cours dont le nom ou un alias égale (casse et accents ignorés) le nom du topic
 /// proposé. Le slug ne compte pas : deux noms différents peuvent se simplifier pareil.
 fn approved_topic_matching(
     connection: &Connection,
     proposed: &Topic,
 ) -> CoreResult<Option<TopicId>> {
-    let proposed_name = proposed.name.to_lowercase();
+    let proposed_name = proposed.name.as_str();
     let mut statement = connection
         .prepare(
             "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
@@ -408,7 +408,7 @@ fn approved_topic_matching(
         .find(|existing| {
             std::iter::once(existing.name.as_str())
                 .chain(existing.aliases.iter().map(String::as_str))
-                .any(|term| term.to_lowercase() == proposed_name)
+                .any(|term| nemo_search::same_term(term, proposed_name))
         })
         .map(|existing| existing.id))
 }

@@ -1,6 +1,7 @@
 //! Résolution des références métier et du contexte.
 
 use super::*;
+use nemo_search::same_term;
 
 impl NemoApp {
     pub(super) fn resolve_year(&self, reference: &str) -> Result<AcademicYear, AppError> {
@@ -9,15 +10,11 @@ impl NemoApp {
             .repository
             .list_years()?
             .into_iter()
-            .filter(|year| {
-                year.label.eq_ignore_ascii_case(query) || id_matches(&year.id.to_string(), query)
-            })
+            .filter(|year| same_term(&year.label, query) || id_matches(&year.id.to_string(), query))
             .collect::<Vec<_>>();
-        // Une année dont le libellé est exactement celui demandé l'emporte sur les
-        // libellés qui n'en diffèrent que par la casse.
-        if matches.len() > 1 && matches.iter().filter(|year| year.label == query).count() == 1 {
-            matches.retain(|year| year.label == query);
-        }
+        // Un libellé exactement celui demandé l'emporte sur ceux qui n'en diffèrent que
+        // par la casse ou les accents.
+        prefer_closest_name(&mut matches, query, |year| vec![year.label.as_str()]);
         match matches.len() {
             0 => Err(CoreError::NotFound {
                 entity: "année académique",
@@ -188,17 +185,22 @@ impl NemoApp {
         reference: &str,
     ) -> Result<Topic, AppError> {
         let query = reference.trim();
-        let matches = self
+        let mut matches = self
             .repository
             .list_topics(course_id)?
             .into_iter()
             .filter(|topic| {
-                topic.name.eq_ignore_ascii_case(query)
-                    || topic.slug.eq_ignore_ascii_case(query)
-                    || topic.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(query))
+                same_term(&topic.name, query)
+                    || same_term(&topic.slug, query)
+                    || topic.aliases.iter().any(|alias| same_term(alias, query))
                     || id_matches(&topic.id.to_string(), query)
             })
             .collect::<Vec<_>>();
+        prefer_closest_name(&mut matches, query, |topic| {
+            let mut names = vec![topic.name.as_str(), topic.slug.as_str()];
+            names.extend(topic.aliases.iter().map(String::as_str));
+            names
+        });
         match matches.len() {
             0 => Err(CoreError::NotFound { entity: "topic", reference: query.to_owned() }.into()),
             1 => take_one(matches, query, "topic").map_err(Into::into),
@@ -215,16 +217,19 @@ impl NemoApp {
 
     pub(super) fn resolve_course(&self, reference: &str) -> Result<Course, AppError> {
         let query = reference.trim();
-        let matches = self
+        let mut matches = self
             .repository
             .list_courses(None)?
             .into_iter()
             .filter(|course| {
-                course.name.eq_ignore_ascii_case(query)
-                    || course.slug.eq_ignore_ascii_case(query)
+                same_term(&course.name, query)
+                    || same_term(&course.slug, query)
                     || id_matches(&course.id.to_string(), query)
             })
             .collect::<Vec<_>>();
+        prefer_closest_name(&mut matches, query, |course| {
+            vec![course.name.as_str(), course.slug.as_str()]
+        });
         match matches.len() {
             0 => Err(CoreError::NotFound { entity: "cours", reference: query.to_owned() }.into()),
             1 => take_one(matches, query, "cours").map_err(Into::into),
@@ -241,15 +246,15 @@ impl NemoApp {
 
     pub(super) fn resolve_session(&self, reference: &str) -> Result<Session, AppError> {
         let query = reference.trim();
-        let matches = self
+        let mut matches = self
             .repository
             .list_sessions(None)?
             .into_iter()
             .filter(|session| {
-                session.title.eq_ignore_ascii_case(query)
-                    || id_matches(&session.id.to_string(), query)
+                same_term(&session.title, query) || id_matches(&session.id.to_string(), query)
             })
             .collect::<Vec<_>>();
+        prefer_closest_name(&mut matches, query, |session| vec![session.title.as_str()]);
         match matches.len() {
             0 => Err(CoreError::NotFound { entity: "séance", reference: query.to_owned() }.into()),
             1 => take_one(matches, query, "séance").map_err(Into::into),
@@ -267,15 +272,16 @@ impl NemoApp {
     pub(super) fn resolve_material(&self, reference: &str) -> Result<Material, AppError> {
         let query = reference.trim();
         let token = query.strip_prefix("material:").unwrap_or(query).trim();
-        let matches = self
+        let mut matches = self
             .repository
             .list_materials(None)?
             .into_iter()
             .filter(|material| {
-                material.original_name.eq_ignore_ascii_case(token)
+                same_term(&material.original_name, token)
                     || id_matches(&material.id.to_string(), token)
             })
             .collect::<Vec<_>>();
+        prefer_closest_name(&mut matches, token, |material| vec![material.original_name.as_str()]);
         match matches.len() {
             0 => {
                 Err(CoreError::NotFound { entity: "ressource", reference: query.to_owned() }.into())
@@ -330,8 +336,8 @@ impl NemoApp {
         let mut matches = Vec::new();
         if kind != Some("session") {
             for course in self.repository.list_courses(None)? {
-                if course.name.eq_ignore_ascii_case(token)
-                    || course.slug.eq_ignore_ascii_case(token)
+                if same_term(&course.name, token)
+                    || same_term(&course.slug, token)
                     || id_matches(&course.id.to_string(), token)
                 {
                     matches.push((
@@ -343,9 +349,7 @@ impl NemoApp {
         }
         if kind != Some("course") {
             for session in self.repository.list_sessions(None)? {
-                if session.title.eq_ignore_ascii_case(token)
-                    || id_matches(&session.id.to_string(), token)
-                {
+                if same_term(&session.title, token) || id_matches(&session.id.to_string(), token) {
                     matches.push((
                         format!("session:{}", session.id.short_ref()),
                         SelectedReference::Session(session.id),

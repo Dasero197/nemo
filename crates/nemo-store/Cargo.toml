@@ -12,6 +12,7 @@ nemo-core = { path = "../nemo-core" }
 nemo-domain = { path = "../nemo-domain" }
 nemo-fs = { path = "../nemo-fs" }
 nemo-quiz = { path = "../nemo-quiz" }
+nemo-search.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

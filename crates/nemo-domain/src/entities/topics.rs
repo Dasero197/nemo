@@ -88,10 +88,10 @@ impl Topic {
         let name = non_empty("topic.name", name.into(), 120)?;
         let slug = validate_topic_slug(slug.into())?;
         let mut aliases = self.aliases.clone();
-        if !self.name.eq_ignore_ascii_case(&name) {
+        if !nemo_search::same_term(&self.name, &name) {
             aliases.push(self.name.clone());
         }
-        if !self.slug.eq_ignore_ascii_case(&slug) {
+        if !nemo_search::same_term(&self.slug, &slug) {
             aliases.push(self.slug.clone());
         }
         self.aliases = validate_topic_aliases(aliases, &name)?;
@@ -100,8 +100,8 @@ impl Topic {
         Ok(())
     }
 
-    /// Décrit le premier terme (nom, slug ou alias) de cette notion qui égale, casse
-    /// ignorée, un terme d'`other`, en disant de quels champs il s'agit.
+    /// Décrit le premier terme (nom, slug ou alias) de cette notion qui égale, casse,
+    /// aux accents et aux ligatures près, un terme d'`other`, en disant de quels champs il s'agit.
     #[must_use]
     pub fn term_collision(&self, other: &Self) -> Option<String> {
         fn terms(topic: &Topic) -> Vec<(&'static str, &str)> {
@@ -110,27 +110,37 @@ impl Topic {
                 .chain(topic.aliases.iter().map(|alias| ("l'alias", alias.as_str())))
                 .collect()
         }
+        // Les noms et les alias se comparent sans casse ni accents ; un slug, déjà simplifié,
+        // se compare tel quel (deux noms qui se simplifient pareil gardent des slugs distincts).
         let others = terms(other)
             .into_iter()
-            .map(|(kind, term)| (kind, term.to_lowercase()))
+            .map(|(kind, term)| (kind, term.to_lowercase(), nemo_search::normalize(term)))
             .collect::<Vec<_>>();
         terms(self).into_iter().find_map(|(kind, term)| {
-            let lower = term.to_lowercase();
-            others.iter().find(|(_, existing)| *existing == lower).map(|(existing_kind, _)| {
-                format!(
-                    "{kind} `{term}` de la notion entre en collision avec {existing_kind} \
+            others
+                .iter()
+                .find(|(other_kind, lowered, folded)| {
+                    if kind == "le slug" || *other_kind == "le slug" {
+                        term.to_lowercase() == *lowered
+                    } else {
+                        nemo_search::normalize(term) == *folded
+                    }
+                })
+                .map(|(existing_kind, _, _)| {
+                    format!(
+                        "{kind} `{term}` de la notion entre en collision avec {existing_kind} \
                          de la notion `{}`",
-                    other.name
-                )
-            })
+                        other.name
+                    )
+                })
         })
     }
 
     /// Ajoute un alias sans créer de doublon logique.
     pub fn add_alias(&mut self, alias: impl Into<String>) -> Result<(), DomainError> {
         let alias = non_empty("topic.alias", alias.into(), 120)?;
-        if self.name.eq_ignore_ascii_case(&alias)
-            || self.aliases.iter().any(|value| value.eq_ignore_ascii_case(&alias))
+        if nemo_search::same_term(&self.name, &alias)
+            || self.aliases.iter().any(|value| nemo_search::same_term(value, &alias))
         {
             return Ok(());
         }
@@ -472,10 +482,10 @@ fn validate_topic_aliases(
     let mut aliases = Vec::with_capacity(values.len().min(32));
     for value in values {
         let alias = non_empty("topic.alias", value, 120)?;
-        if alias.eq_ignore_ascii_case(canonical_name) {
+        if nemo_search::same_term(&alias, canonical_name) {
             continue;
         }
-        if aliases.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&alias)) {
+        if aliases.iter().any(|existing: &String| nemo_search::same_term(existing, &alias)) {
             continue;
         }
         if aliases.len() == 32 {

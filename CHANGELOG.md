@@ -1489,6 +1489,28 @@
   et ne disait pas quoi faire. Elle liste maintenant un candidat par ligne et
   indique la correction : `nemo context use <cours>` ou `--course <réf>` quand
   le cours vient du contexte, la référence courte d'un des candidats sinon.
+- Les références par nom (année, cours, séance, notion, ressource)
+  n'ignoraient la casse que pour les lettres ASCII : `nemo course show économie`
+  ne trouvait pas « Économie ». Elles ignorent maintenant la casse, les accents
+  et les ligatures, de la même façon pour les alias de notions : « équations »
+  n'est plus accepté comme alias d'une notion quand « equations » en est déjà un,
+  et renommer « Équation » en « équation » ne garde plus l'ancien nom comme
+  alias. Quand plusieurs noms correspondent, le nom exactement saisi l'emporte
+  (`Algebre` désigne le cours « Algebre », pas « Algèbre »).
+- Un nom de fichier aux accents décomposés (celui de macOS : « e » suivi de
+  l'accent) n'était trouvé par aucune recherche de documents ; il l'est
+  maintenant, que la requête soit saisie avec ou sans accent.
+- La recherche dans le texte des documents (`nemo search --type content`) ne
+  trouvait jamais « cœur », « œuvre », « Straße » ni « København », pas même
+  saisis tels quels. Le texte est maintenant indexé avec ces mots repliés ;
+  `nemo index rebuild` complète l'index d'un coffre existant.
+- Un seul original manquant ou illisible faisait échouer tout `nemo index rebuild`
+  sans nommer le document, et les suivants n'étaient pas indexés. Les autres
+  documents sont indexés, et le compte rendu liste ceux qui ne l'ont pas été avec
+  la commande de vérification (`nemo doctor --full`).
+- Deux packages de cours dont le nom n'a aucune lettre latine (ou est réservé
+  par Windows) recevaient le même nom de fichier par défaut : la référence
+  courte de l'élément exporté est ajoutée au nom.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

@@ -75,7 +75,9 @@ mod assistance_runs;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub use ai::{AiRunCheckpointSummary, AiRunInspection};
-pub use search::{SearchContext, SearchKind, SearchResultItem, SearchResults, SearchSelection};
+pub use search::{
+    SearchContext, SearchIndexRebuild, SearchKind, SearchResultItem, SearchResults, SearchSelection,
+};
 mod audio;
 mod audio_capture;
 mod compaction;
@@ -221,7 +223,8 @@ use resource_helpers::split_context_text;
 use resource_helpers::{
     ensure_course_accepts_operations, ensure_course_accepts_sessions,
     ensure_course_accepts_sources, ensure_pages_within, ensure_paginated, id_matches,
-    ingest_outcome, material_storage_path, safe_path_segment, slugify, truncate_failure_message,
+    ingest_outcome, material_storage_path, prefer_closest_name, safe_path_segment, slugify,
+    truncate_failure_message,
 };
 use transcription_revision::{
     acquire_transcription_revision_lock, apply_transcription_segment_edits,

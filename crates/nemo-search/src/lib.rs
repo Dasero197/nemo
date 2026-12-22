@@ -21,7 +21,7 @@ mod normalize;
 mod page;
 
 pub use matching::{Candidate, Field, FieldWeight, Proximity, Ranked, SearchQuery, rank};
-pub use normalize::{normalize, tokens};
+pub use normalize::{fold_supplement, normalize, same_term, tokens};
 pub use page::{Page, interleave, paginate};
 
 /// Erreur de recherche, sans contenu sensible.

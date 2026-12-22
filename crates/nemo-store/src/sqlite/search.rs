@@ -1,5 +1,27 @@
 use super::*;
 
+/// Sépare le texte d'origine des mots repliés que l'index y ajoute (voir
+/// [`indexed_content`]). Caractère de contrôle : il n'apparaît pas dans un texte et le
+/// tokenizer le traite comme un séparateur.
+const FOLD_SEPARATOR: &str = "\n\u{1e}\n";
+const FOLD_SEPARATOR_CHAR: char = '\u{1e}';
+
+/// Texte à indexer : le texte d'origine, suivi des mots que le tokenizer de SQLite ne
+/// replie pas seul (`cœur`, `Straße`, `København`) sous leur forme normalisée, la même
+/// que celle des requêtes.
+fn indexed_content(original: &str) -> String {
+    let supplement = nemo_search::fold_supplement(original);
+    if supplement.is_empty() {
+        original.to_owned()
+    } else {
+        format!("{original}{FOLD_SEPARATOR}{supplement}")
+    }
+}
+
+fn original_content(stored: &str) -> &str {
+    stored.split_once(FOLD_SEPARATOR).map_or(stored, |(original, _)| original)
+}
+
 impl SearchRepository for SqliteStore {
     fn index_document(
         &self,
@@ -32,6 +54,9 @@ impl SearchRepository for SqliteStore {
             ));
         }
 
+        // Le séparateur ne peut pas apparaître dans le texte d'origine : sinon une
+        // reconstruction de l'index couperait le texte de l'utilisateur à cet endroit.
+        let content = indexed_content(&content.replace(FOLD_SEPARATOR_CHAR, " "));
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let document_id = format!("{target_type}:{target_id}");
         connection
@@ -61,6 +86,7 @@ impl SearchRepository for SqliteStore {
             )));
         }
         let fts_query = build_fts_query(query)?;
+        let terms = query_terms(query);
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection
             .prepare(
@@ -70,7 +96,8 @@ impl SearchRepository for SqliteStore {
                     CASE
                       WHEN d.target_type='material' THEN d.target_id
                       WHEN j.target_type='material' THEN j.target_id
-                    END
+                    END,
+                    d.content
              FROM search_fts
              JOIN search_documents d ON d.rowid=search_fts.rowid
              LEFT JOIN processing_runs r
@@ -83,11 +110,13 @@ impl SearchRepository for SqliteStore {
             .map_err(map_sql_error)?;
         let rows = statement
             .query_map(params![fts_query, i64::try_from(limit).unwrap_or(100)], |row| {
+                let snippet: String = row.get(3)?;
+                let content: String = row.get(5)?;
                 Ok(SearchHit {
                     id: row.get(0)?,
                     target_type: row.get(1)?,
                     title: row.get(2)?,
-                    snippet: row.get(3)?,
+                    snippet: original_snippet(&snippet, original_content(&content), &terms),
                     material_id: row.get(4)?,
                 })
             })
@@ -100,6 +129,29 @@ impl SearchRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
+        // Les documents indexés avant le repli des ligatures n'ont pas leurs mots
+        // repliés : on les recalcule ici pour tous les types de cibles.
+        let stored = {
+            let mut statement = transaction
+                .prepare("SELECT rowid, content FROM search_documents")
+                .map_err(map_sql_error)?;
+            collect_rows(
+                statement
+                    .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+                    .map_err(map_sql_error)?,
+            )?
+        };
+        for (rowid, content) in stored {
+            let refreshed = indexed_content(original_content(&content));
+            if refreshed != content {
+                transaction
+                    .execute(
+                        "UPDATE search_documents SET content=?1 WHERE rowid=?2",
+                        params![refreshed, rowid],
+                    )
+                    .map_err(map_sql_error)?;
+            }
+        }
         transaction.execute("DELETE FROM search_fts", []).map_err(map_sql_error)?;
         transaction
             .execute(
@@ -116,8 +168,72 @@ impl SearchRepository for SqliteStore {
     }
 }
 
+fn query_terms(query: &str) -> Vec<String> {
+    nemo_search::normalize(query)
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Extrait montré à l'utilisateur : celui de l'index quand ses mots surlignés figurent dans
+/// le texte d'origine, sinon (la correspondance vient d'un mot replié ajouté par l'index)
+/// une fenêtre du texte d'origine autour du premier mot qui correspond.
+fn original_snippet(fts_snippet: &str, original: &str, terms: &[String]) -> String {
+    let cleaned = fts_snippet.replace(FOLD_SEPARATOR_CHAR, " ");
+    let lowered = original.to_lowercase();
+    let mut highlights_in_original = true;
+    let mut rest = cleaned.as_str();
+    while let Some(start) = rest.find('[') {
+        let Some(length) = rest[start + 1..].find(']') else { break };
+        let word = &rest[start + 1..start + 1 + length];
+        if !lowered.contains(&word.to_lowercase()) {
+            highlights_in_original = false;
+            break;
+        }
+        rest = &rest[start + 1 + length + 1..];
+    }
+    if highlights_in_original {
+        return cleaned;
+    }
+    let words: Vec<&str> = original.split_whitespace().collect();
+    let found = words.iter().position(|word| {
+        let folded = nemo_search::normalize(word);
+        folded.split(|character: char| !character.is_alphanumeric()).any(|part| {
+            !part.is_empty() && terms.iter().any(|term| part.starts_with(term.as_str()))
+        })
+    });
+    let Some(index) = found else { return cleaned };
+    let start = index.saturating_sub(10);
+    let end = (index + 14).min(words.len());
+    let mut parts: Vec<String> = words[start..end].iter().map(|word| (*word).to_owned()).collect();
+    let target = words[index];
+    let core_start = target.find(char::is_alphanumeric).unwrap_or(0);
+    let core_end = target
+        .char_indices()
+        .rev()
+        .find(|(_, character)| character.is_alphanumeric())
+        .map_or(target.len(), |(position, character)| position + character.len_utf8());
+    parts[index - start] = format!(
+        "{}[{}]{}",
+        &target[..core_start],
+        &target[core_start..core_end],
+        &target[core_end..]
+    );
+    let mut text = parts.join(" ");
+    if start > 0 {
+        text = format!("… {text}");
+    }
+    if end < words.len() {
+        text.push_str(" …");
+    }
+    text
+}
+
 fn build_fts_query(query: &str) -> CoreResult<String> {
     let mut terms = Vec::new();
+    // Même normalisation que celle de l'indexation : « coeur » trouve « cœur ».
+    let query = nemo_search::normalize(query);
     for term in query.split(|character: char| !character.is_alphanumeric()) {
         if term.is_empty() {
             continue;

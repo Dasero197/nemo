@@ -306,7 +306,7 @@ pub(super) fn dispatch(
         }
         Command::Index { command: IndexCommand::Rebuild } => {
             {
-                let indexed =
+                let report =
                     run_with_cli_operation_events("search.rebuild", cli.json, |progress| {
                         app.rebuild_search_index_use_case_with_progress(
                             &RebuildSearchIndexInput {},
@@ -314,7 +314,31 @@ pub(super) fn dispatch(
                         )
                         .map(|result| result.data)
                     })?;
-                emit(cli.json, &serde_json::json!({"status":"rebuilt", "documents":indexed}))?;
+                if report.unindexed.is_empty() {
+                    emit(
+                        cli.json,
+                        &serde_json::json!({"status":"rebuilt", "documents":report.documents}),
+                    )?;
+                } else {
+                    let sentences = std::iter::once(format!(
+                        "{} document(s) restent hors de l'index ; vérifie leurs fichiers avec `nemo doctor --full`.",
+                        report.unindexed.len()
+                    ))
+                    .chain(report.unindexed.iter().map(|document| format!("Non indexé : {document}.")));
+                    emit_presentation(
+                        cli.json,
+                        &outcome_model(
+                            "Index de recherche reconstruit en partie",
+                            nemo_core::PresentationBadge::warning("INCOMPLET"),
+                            sentences,
+                            &serde_json::json!({
+                                "status": "rebuilt_with_gaps",
+                                "documents": report.documents,
+                                "unindexed": report.unindexed,
+                            }),
+                        )?,
+                    )?;
+                }
             };
             Ok(None)
         }

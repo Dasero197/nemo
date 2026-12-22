@@ -652,6 +652,60 @@ fn search_is_accent_insensitive_safe_and_updates_documents()
 }
 
 #[test]
+fn full_text_search_folds_ligatures_and_barred_letters() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
+    store.index_document(
+        "material",
+        "ligatures",
+        "Notes",
+        "Le cœur de l'œuvre. Straße. Łódź. København. naïve façade",
+    )?;
+    for query in [
+        "cœur",
+        "coeur",
+        "œuvre",
+        "oeuvre",
+        "Straße",
+        "strasse",
+        "København",
+        "kobenhavn",
+        "lodz",
+        "łódź",
+        "naive",
+        "naïve",
+        "facade",
+    ] {
+        assert_eq!(store.search_documents(query, 10)?.len(), 1, "requête : {query}");
+    }
+    let hits = store.search_documents("coeur", 10)?;
+    assert!(!hits[0].snippet.contains('\u{1e}'));
+    // L'extrait vient du texte d'origine, pas des mots repliés ajoutés par l'index.
+    assert!(hits[0].snippet.contains("[cœur]"), "extrait : {}", hits[0].snippet);
+    assert!(!hits[0].snippet.contains("strasse"), "extrait : {}", hits[0].snippet);
+    // Un index ancien, sans mots repliés, est complété par la reconstruction.
+    {
+        let connection = store.lock_store().map_err(|error| error.to_string())?;
+        connection.execute("UPDATE search_documents SET content='Le cœur de l''œuvre'", [])?;
+    }
+    assert!(store.search_documents("coeur", 10)?.is_empty());
+    assert_eq!(store.rebuild_search_index()?, 1);
+    assert_eq!(store.search_documents("coeur", 10)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn control_separator_in_indexed_text_survives_a_rebuild() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
+    store.index_document("material", "ctl", "Notes", "avant\n\u{1e}\napres cœur")?;
+    assert_eq!(store.rebuild_search_index()?, 1);
+    assert_eq!(store.search_documents("apres", 10)?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state.sqlite3");

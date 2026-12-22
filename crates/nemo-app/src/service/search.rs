@@ -158,6 +158,15 @@ impl SearchResultItem {
     }
 }
 
+/// Compte rendu de la reconstruction de l'index de recherche.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchIndexRebuild {
+    /// Documents présents dans l'index reconstruit.
+    pub documents: usize,
+    /// Documents dont l'original n'a pas pu être lu, avec la cause.
+    pub unindexed: Vec<String>,
+}
+
 /// Page de résultats d'une recherche.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SearchResults {
@@ -299,18 +308,19 @@ impl NemoApp {
     /// Cette commande permet aussi d'ajouter à l'index les ressources importées avant la Phase 1.
     pub fn rebuild_search_index(&self) -> Result<usize, AppError> {
         let mut no_progress = |_event: ExecutionProgress| {};
-        self.rebuild_search_index_with_progress(&mut no_progress)
+        self.rebuild_search_index_with_progress(&mut no_progress).map(|report| report.documents)
     }
 
     /// Reconstruit l'index en signalant l'avancement sans modifier la sémantique de l'indexation.
     pub fn rebuild_search_index_with_progress(
         &self,
         progress: &mut ProgressCallback<'_>,
-    ) -> Result<usize, AppError> {
+    ) -> Result<SearchIndexRebuild, AppError> {
         let _activity = nemo_shutdown::activity("reconstruction de l'index de recherche");
         let shutdown = nemo_shutdown::token();
         let materials = self.repository.list_materials(None)?;
         let total = materials.len();
+        let mut unindexed = Vec::new();
         for (index, material) in materials.iter().enumerate() {
             if shutdown.is_requested() {
                 // Chaque document est indexé dans sa propre transaction : l'index
@@ -320,8 +330,24 @@ impl NemoApp {
                 )
                 .into());
             }
-            let stored_path = self.vault.resolve_relative(&material.stored_path)?;
-            self.index_material(material, &stored_path)?;
+            // Un original absent ou illisible ne doit pas empêcher d'indexer les autres :
+            // le document est nommé dans le compte rendu final.
+            let stored_path = self.vault.resolve_relative(&material.stored_path);
+            let indexed_one = match &stored_path {
+                Ok(path) => self.index_material(material, path),
+                Err(_) => {
+                    Err(CoreError::Persistence("chemin de l'original invalide".to_owned()).into())
+                }
+            };
+            if let Err(error) = indexed_one {
+                tracing::warn!(material = %material.id, %error, "document non indexé");
+                let missing = stored_path.as_ref().map_or(true, |path| !path.exists());
+                unindexed.push(format!(
+                    "{} ({})",
+                    material.original_name,
+                    if missing { "original absent" } else { "original illisible" }
+                ));
+            }
             let percent = u8::try_from(
                 (index + 1).saturating_mul(90).checked_div(total).unwrap_or(90).min(90),
             )
@@ -331,9 +357,9 @@ impl NemoApp {
                 format!("Indexation de {} ({}/{})", material.original_name, index + 1, total),
             ));
         }
-        let indexed = self.search_repository.rebuild_search_index()?;
+        let documents = self.search_repository.rebuild_search_index()?;
         progress(ExecutionProgress::percentage(100, "Index de recherche reconstruit"));
-        Ok(indexed)
+        Ok(SearchIndexRebuild { documents, unindexed })
     }
 
     /// Cas d'usage typé de reconstruction complète de l'index local.
@@ -341,8 +367,9 @@ impl NemoApp {
     pub fn rebuild_search_index_use_case(
         &self,
         _input: &crate::RebuildSearchIndexInput,
-    ) -> Result<ApplicationResult<usize>, AppError> {
-        self.rebuild_search_index().map(ApplicationResult::ok)
+    ) -> Result<ApplicationResult<SearchIndexRebuild>, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.rebuild_search_index_use_case_with_progress(_input, &mut no_progress)
     }
 
     /// Cas d'usage typé de reconstruction avec événements de progression.
@@ -351,9 +378,21 @@ impl NemoApp {
         &self,
         _input: &crate::RebuildSearchIndexInput,
         progress: &mut ProgressCallback<'_>,
-    ) -> Result<ApplicationResult<usize>, AppError> {
+    ) -> Result<ApplicationResult<SearchIndexRebuild>, AppError> {
         progress(ExecutionProgress::activity("Préparation de l'index de recherche"));
-        self.rebuild_search_index_with_progress(progress).map(ApplicationResult::ok)
+        let report = self.rebuild_search_index_with_progress(progress)?;
+        let warning = (!report.unindexed.is_empty()).then(|| {
+            format!(
+                "{} document(s) non indexé(s) : {} ; vérifie les fichiers avec `nemo doctor --full`",
+                report.unindexed.len(),
+                report.unindexed.join(", ")
+            )
+        });
+        let result = ApplicationResult::ok(report);
+        Ok(match warning {
+            Some(warning) => result.with_warning(warning),
+            None => result,
+        })
     }
 
     pub(super) fn index_material(
@@ -370,7 +409,10 @@ impl NemoApp {
         );
         if material.media_kind == MediaKind::Text && material.size_bytes <= MAX_INDEXED_TEXT_BYTES {
             let bytes = std::fs::read(stored_path).map_err(|error| {
-                CoreError::Persistence(format!("lecture du texte à indexer : {error}"))
+                CoreError::Persistence(format!(
+                    "lecture du texte à indexer de {} : {error}",
+                    material.original_name
+                ))
             })?;
             if let Ok(text) = std::str::from_utf8(&bytes) {
                 content.push('\n');

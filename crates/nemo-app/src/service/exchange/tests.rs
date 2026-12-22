@@ -928,23 +928,44 @@ fn parent_directory(path: &str) -> String {
 }
 
 #[test]
+fn package_names_of_non_latin_or_reserved_labels_carry_the_short_reference() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let first = nemo_domain::CourseId::new();
+    let second = nemo_domain::CourseId::new();
+    let name = |label: &str, id: &nemo_domain::CourseId| {
+        package_output_path(directory.path(), label, &id.to_string())
+    };
+    assert_ne!(name("数学", &first), name("日本語", &second));
+    assert_eq!(
+        name("数学", &first),
+        directory.path().join(format!("package-{}.nemo-pack", first.short_ref()))
+    );
+    assert_eq!(
+        name("AUX", &first),
+        directory.path().join(format!("aux-{}.nemo-pack", first.short_ref()))
+    );
+    assert_eq!(name("Algèbre", &first), directory.path().join("algebre.nemo-pack"));
+    Ok(())
+}
+
+#[test]
 fn the_package_extension_is_always_applied() -> TestResult {
     let directory = tempfile::tempdir()?;
     let with = |name: &str| directory.path().join(name);
-    assert_eq!(package_output_path(&with("cours.nemo-pack"), "x"), with("cours.nemo-pack"));
-    assert_eq!(package_output_path(&with("cours.NEMO-PACK"), "x"), with("cours.NEMO-PACK"));
-    assert_eq!(package_output_path(&with("cours"), "x"), with("cours.nemo-pack"));
-    assert_eq!(package_output_path(&with("cours.zip"), "x"), with("cours.zip.nemo-pack"));
-    assert_eq!(package_output_path(&with("notes.v2"), "x"), with("notes.v2.nemo-pack"));
+    assert_eq!(package_output_path(&with("cours.nemo-pack"), "x", ""), with("cours.nemo-pack"));
+    assert_eq!(package_output_path(&with("cours.NEMO-PACK"), "x", ""), with("cours.NEMO-PACK"));
+    assert_eq!(package_output_path(&with("cours"), "x", ""), with("cours.nemo-pack"));
+    assert_eq!(package_output_path(&with("cours.zip"), "x", ""), with("cours.zip.nemo-pack"));
+    assert_eq!(package_output_path(&with("notes.v2"), "x", ""), with("notes.v2.nemo-pack"));
     assert_eq!(
-        package_output_path(directory.path(), "Apprentissage automatique"),
+        package_output_path(directory.path(), "Apprentissage automatique", ""),
         with("apprentissage-automatique.nemo-pack"),
         "un dossier existant reçoit un nom dérivé de l'élément exporté"
     );
     let mut absent = with("partages").into_os_string();
     absent.push(std::path::MAIN_SEPARATOR_STR);
     assert_eq!(
-        package_output_path(Path::new(&absent), "Anglais"),
+        package_output_path(Path::new(&absent), "Anglais", ""),
         with("partages").join("anglais.nemo-pack"),
         "un chemin terminé par un séparateur désigne un dossier, jamais un fichier caché"
     );
@@ -1338,7 +1359,7 @@ fn export_destination_check_finds_an_existing_file_inside_a_folder_output() -> T
     let source = populate(directory.path())?;
     let folder = directory.path().join("sortie");
     std::fs::create_dir(&folder)?;
-    let existing = package_output_path(&folder, "Apprentissage automatique");
+    let existing = package_output_path(&folder, "Apprentissage automatique", "");
     std::fs::write(&existing, "x")?;
     let refused = source
         .app

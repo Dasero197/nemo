@@ -13,6 +13,7 @@ use nemo_core::{ExchangeRepository, ExchangeRow, ExchangeTable};
 use nemo_package::{PackagePhase, PackageProgress};
 use serde::{Deserialize, Serialize};
 
+use super::resource_helpers::package_file_stem;
 use super::*;
 
 mod apply;
@@ -50,13 +51,18 @@ const EXCLUSIONS: &[&str] = &[
 
 /// Chemin effectif d'un package exporté : l'utilisateur choisit le dossier et le nom, mais
 /// l'extension `.nemo-pack` est toujours imposée. Un dossier existant reçoit un fichier nommé
-/// d'après la portée exportée, de même qu'un chemin terminé par un séparateur ; un nom sans
+/// d'après la portée exportée (sa référence courte quand le libellé n'a aucune lettre
+/// latine), de même qu'un chemin terminé par un séparateur ; un nom sans
 /// l'extension la reçoit en suffixe, sans rien retirer du nom choisi (`notes.v2` devient
 /// `notes.v2.nemo-pack`).
-pub(super) fn package_output_path(output: &Path, label: &str) -> PathBuf {
+pub(super) fn package_output_path(output: &Path, label: &str, root_id: &str) -> PathBuf {
     let names_a_directory = output.as_os_str().to_string_lossy().ends_with(std::path::is_separator);
     if names_a_directory || output.is_dir() {
-        return output.join(format!("{}.{}", slugify(label), nemo_package::PACKAGE_EXTENSION));
+        return output.join(format!(
+            "{}.{}",
+            package_file_stem(label, root_id),
+            nemo_package::PACKAGE_EXTENSION
+        ));
     }
     let has_extension = output
         .extension()
@@ -410,7 +416,7 @@ pub fn check_export_output(output: &Path, overwrite: bool) -> Result<(), AppErro
     let target = if names_a_directory || output.is_dir() {
         output.to_path_buf()
     } else {
-        package_output_path(output, "package")
+        package_output_path(output, "package", "")
     };
     if names_a_directory && !target.is_dir() {
         return Err(missing_output_directory(output, &target));

@@ -435,8 +435,8 @@ impl NemoApp {
         overwrite: bool,
     ) -> Result<(), AppError> {
         super::check_export_output(output, overwrite)?;
-        let (_, label, _) = self.export_root(scope, reference)?;
-        let target = super::package_output_path(output, &label);
+        let (root_id, label, _) = self.export_root(scope, reference)?;
+        let target = super::package_output_path(output, &label, &root_id);
         if target.exists() && !overwrite {
             return Err(super::output_exists(&target));
         }
@@ -453,7 +453,7 @@ impl NemoApp {
         let _activity = nemo_shutdown::activity("export du package");
         let shutdown = nemo_shutdown::token();
         let (root_id, label, origin_context) = self.export_root(input.scope, &input.reference)?;
-        let target = super::package_output_path(&input.output, &label);
+        let target = super::package_output_path(&input.output, &label, &root_id);
         if target.exists() && !input.overwrite {
             return Err(super::output_exists(&target));
         }
@@ -618,7 +618,7 @@ impl NemoApp {
             input.compression.profile().as_str()
         )));
         let mut relay = |event| relay_package_progress(progress, &shutdown, event);
-        let output = super::package_output_path(&input.output, &label);
+        let output = super::package_output_path(&input.output, &label, &root_id);
         let summary = builder
             .write(
                 &output,

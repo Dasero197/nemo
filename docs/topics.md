@@ -28,7 +28,7 @@ seulement rattaché à la main n'y suffit pas.
 - Chaque topic appartient à un seul cours.
 - Un cours possède une hiérarchie parent/enfant facultative. Le parent doit appartenir au même cours et aucun cycle n'est autorisé.
 - Un topic possède un nom, un slug stable pour les commandes, jusqu'à 32 alias et une description facultative.
-- Le nom, le slug et les alias doivent rester uniques sans ambiguïté dans le même cours. La résolution est insensible à la casse. Un nom sans lettre latine, ou dont le slug serait déjà pris, reçoit un slug suivi de la référence courte de la notion (`notion-01a2…`).
+- Le nom, le slug et les alias doivent rester uniques sans ambiguïté dans le même cours. La résolution est insensible à la casse, aux accents et aux ligatures (« Équation », « equation » et « ÉQUATION » désignent la même notion) ; si plusieurs notions correspondent, le nom exactement saisi l'emporte. Un nom sans lettre latine, ou dont le slug serait déjà pris, reçoit un slug suivi de la référence courte de la notion (`notion-01a2…`).
 - Le renommage conserve le nom et le slug précédents comme alias ; une fusion conserve également le nom, le slug et les alias de la source.
 - Les relations sont distinctes de la hiérarchie. Elles sont orientées et portent l'un des types `related_to`, `prerequisite_of`, `part_of` ou `contrasts_with`.
 - Les topics peuvent être associés à des séances et à des ressources du même cours. Les associations aux questions sont préservées lors d'une fusion.

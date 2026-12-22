@@ -20,6 +20,29 @@ fn normalization_ignores_case_accents_and_ligatures() {
 }
 
 #[test]
+fn normalization_handles_decomposed_accents_and_names() {
+    let decomposed = "e\u{301}le\u{301}phant.txt";
+    assert_eq!(normalize(decomposed), "elephant.txt");
+    assert_eq!(tokens(decomposed), vec!["elephant", "txt"]);
+    assert_eq!(normalize("éléphant.txt"), normalize(decomposed));
+    assert!(same_term("Économie", "économie"));
+    assert!(same_term("ALGÈBRE", "algebre"));
+    assert!(same_term(" Équation ", "e\u{301}quation"));
+    assert!(!same_term("Algèbre", "Analyse"));
+    // Les kana avec voisement restent des lettres entières.
+    assert_eq!(tokens("が"), vec!["が"]);
+}
+
+#[test]
+fn fold_supplement_lists_only_words_a_plain_accent_fold_misses() {
+    assert_eq!(
+        fold_supplement("Le cœur de l'œuvre, naïve façade. Straße København Łódź"),
+        "coeur l'oeuvre, strasse kobenhavn lodz"
+    );
+    assert_eq!(fold_supplement("simple texte éléphant"), "");
+}
+
+#[test]
 fn query_drops_stopwords_unless_nothing_else_remains() -> Result<(), SearchError> {
     assert_eq!(SearchQuery::parse("cours de la Finance")?.terms(), ["cours", "finance"]);
     assert_eq!(SearchQuery::parse("de la")?.terms(), ["de", "la"]);

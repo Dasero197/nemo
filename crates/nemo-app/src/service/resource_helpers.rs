@@ -27,6 +27,32 @@ pub(super) fn id_matches(full_id: &str, query: &str) -> bool {
         && normalized_id.starts_with(&normalized_query[..4])
         && normalized_id[20..].starts_with(&normalized_query[4..])
 }
+
+/// Quand plusieurs éléments correspondent à un nom, garde ceux qui portent exactement
+/// le nom demandé, puis ceux qui ne diffèrent que par la casse, tant que cela en laisse
+/// au moins un : « Algebre » désigne le cours « Algebre » plutôt que « Algèbre ».
+/// Si plusieurs éléments restent à égalité, la référence reste ambiguë.
+pub(super) fn prefer_closest_name<T>(
+    matches: &mut Vec<T>,
+    query: &str,
+    names: impl Fn(&T) -> Vec<&str>,
+) {
+    let query = query.trim();
+    let lowered = query.to_lowercase();
+    let tiers: [&dyn Fn(&str) -> bool; 2] =
+        [&|name| name.trim() == query, &|name| name.trim().to_lowercase() == lowered];
+    for tier in tiers {
+        if matches.len() < 2 {
+            return;
+        }
+        let closest =
+            matches.iter().map(|item| names(item).into_iter().any(tier)).collect::<Vec<_>>();
+        if closest.iter().any(|flag| *flag) && closest.iter().any(|flag| !flag) {
+            let mut flags = closest.into_iter();
+            matches.retain(|_| flags.next().unwrap_or(false));
+        }
+    }
+}
 pub(super) fn ingest_outcome(registration: MaterialRegistration) -> IngestOutcome {
     IngestOutcome {
         material: registration.material,
@@ -329,6 +355,23 @@ pub(super) fn slug_base(value: &str) -> Option<String> {
 
 pub(super) fn slugify(value: &str) -> String {
     slug_base(value).unwrap_or_else(|| "cours".to_owned())
+}
+
+/// Nom de fichier (sans extension) d'un package : le slug du libellé exporté ; quand le
+/// libellé n'a aucune lettre latine ni chiffre (nom japonais, grec...) ou donne un nom
+/// réservé par Windows, la référence courte de l'élément exporté le distingue
+/// (`package-01a1b163fd385b85`), comme pour les dossiers des cours.
+pub(super) fn package_file_stem(label: &str, root_id: &str) -> String {
+    match slug_base(label) {
+        Some(base) if !is_windows_reserved(&base) => base,
+        other => {
+            let base = other.unwrap_or_else(|| "package".to_owned());
+            match nemo_domain::short_ref_from_str(root_id) {
+                Some(reference) => format!("{base}-{reference}"),
+                None => format!("{base}-package"),
+            }
+        }
+    }
 }
 
 /// Longueur maximale du slug d'un cours : il entre dans chaque chemin du cours, et
