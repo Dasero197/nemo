@@ -48,15 +48,53 @@ fn label_of(text: &str) -> String {
     cut
 }
 
+/// Découpe un texte en jetons comparables : les lettres et chiffres sont conservés, la
+/// ponctuation ordinaire sépare les mots, mais les symboles qui portent un sens (opérateurs,
+/// exposants, `#`, `%`...) restent des jetons à part et la virgule décimale vaut le point.
+/// Ainsi « 3,5 + 2 » et « 35 - 2 » ou « x^2 » et « x2 » restent distincts.
 fn normalize(text: &str) -> String {
-    text.trim()
-        .chars()
-        .filter(|character| character.is_alphanumeric() || character.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let characters = text.trim().chars().collect::<Vec<_>>();
+    let mut output = String::new();
+    for (index, &character) in characters.iter().enumerate() {
+        if character.is_alphanumeric() {
+            output.extend(character.to_lowercase());
+        } else if matches!(character, ',' | '.')
+            && index > 0
+            && characters[index - 1].is_ascii_digit()
+            && characters.get(index + 1).is_some_and(char::is_ascii_digit)
+        {
+            output.push('.');
+        } else if matches!(
+            character,
+            '+' | '-'
+                | '−'
+                | '*'
+                | '×'
+                | '÷'
+                | '/'
+                | '^'
+                | '='
+                | '<'
+                | '>'
+                | '≤'
+                | '≥'
+                | '≠'
+                | '%'
+                | '#'
+                | '√'
+                | '∑'
+                | '∫'
+                | 'π'
+                | '±'
+        ) {
+            output.push(' ');
+            output.push(character);
+            output.push(' ');
+        } else {
+            output.push(' ');
+        }
+    }
+    output.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn jaccard_percent(left: &str, right: &str) -> u8 {
@@ -88,6 +126,20 @@ mod tests {
         assert!(result.exact_duplicate);
         assert_eq!(result.left_id, "q1");
         assert_eq!(result.right_id, "q2");
+    }
+
+    #[test]
+    fn math_symbols_and_decimal_commas_keep_formulations_distinct() {
+        for (left, right) in [
+            ("Calcule 3,5 + 2 ?", "Calcule 35 - 2 ?"),
+            ("Que vaut x^2 ?", "Que vaut x2 ?"),
+            ("Le langage C++", "Le langage C"),
+        ] {
+            let result = compare_resource_text("a", left, "b", right);
+            assert!(!result.exact_duplicate, "{left} / {right}");
+        }
+        let same = compare_resource_text("a", "Calcule 3,5 + 2 ?", "b", "calcule 3.5+2");
+        assert!(same.exact_duplicate);
     }
 
     #[test]

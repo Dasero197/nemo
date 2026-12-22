@@ -53,7 +53,8 @@ pub(crate) fn run_quiz_flow(
             Some(value) => value.clone(),
             None if planned.payload.question_type == QuestionType::MultiSelect => prompt_line(
                 "Réponse multiple (clés séparées par des virgules, vide pour passer) > ",
-            )?,
+            )
+            .map_err(|error| interrupted_quiz(error, &details.session.id.short_ref()))?,
             None => {
                 let mut choices = planned
                     .payload
@@ -66,7 +67,8 @@ pub(crate) fn run_quiz_flow(
                 let selected = prompt_function_key_choice(
                     &format!("Question {} — sélectionne une réponse", index + 1),
                     &choices,
-                )?;
+                )
+                .map_err(|error| interrupted_quiz(error, &details.session.id.short_ref()))?;
                 if selected == pass_index {
                     "-".to_owned()
                 } else {
@@ -131,6 +133,17 @@ pub(crate) fn run_quiz_flow(
         );
     }
     Ok(())
+}
+
+/// Saisie interrompue (Ctrl+C, Ctrl+D, Échap) : la session reste ouverte, ce que l'on dit avant
+/// de rendre l'erreur d'origine intacte (le code de sortie ne change pas).
+fn interrupted_quiz(error: anyhow::Error, reference: &str) -> anyhow::Error {
+    crate::nemo_eprintln!(
+        "Quiz interrompu : la session {reference} reste en cours ; reprends-la avec `{}` ou abandonne-la avec `{}`.",
+        crate::cli::hints::quiz_resume(reference),
+        crate::cli::hints::quiz_abandon(reference),
+    );
+    error
 }
 
 /// Session qui vient d'être créée par `nemo quiz` : si les réponses de `--answer` sont

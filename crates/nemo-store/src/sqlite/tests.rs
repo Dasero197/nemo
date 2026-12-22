@@ -1914,6 +1914,73 @@ fn quiz_plans_sessions_answers_and_history_are_persisted_with_exact_versions()
 }
 
 #[test]
+fn quiz_session_started_in_the_future_still_accepts_answers_and_finishes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course = Course::new(year.id, "Physique", "physique")?;
+    store.create_course(&course)?;
+    let topic = Topic::new(course.id, "Énergie", "energie", None, Vec::new(), None)?;
+    store.create_topic(&topic)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "courses/physique/materials/support.pdf",
+        "f".repeat(64),
+        128,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None, None)?;
+    let payload = QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Quelle grandeur se conserve ?",
+        vec![
+            QuestionOption::new("a", "L'énergie", true)?,
+            QuestionOption::new("b", "La vitesse", false)?,
+        ],
+        "L'énergie totale se conserve.",
+        vec![topic.id],
+        vec![QuestionEvidence::new(material.id, Some(1), None, None, None)?],
+    )?;
+    let (question, version) = store.create_question_draft(course.id, &payload)?;
+    store.transition_question_version(version.id, QuestionVersionState::PendingReview)?;
+    let approved = store.transition_question_version(version.id, QuestionVersionState::Approved)?;
+    let question = store.get_question(question.id)?.ok_or("question absente")?;
+    let request = QuizSelectionRequest::new(course.id, vec![topic.id], 1, 0, None)?;
+    let plan = build_deterministic_plan(
+        &request,
+        &[QuizCandidate::new(question.clone(), approved.clone())],
+        &Default::default(),
+        Utc::now(),
+    )?;
+    let plan_record = QuizPlanRecord::new(plan, Utc::now())?;
+    store.create_quiz_plan(&plan_record)?;
+    // L'horloge a reculé depuis le début de la session : `started_at` est dans le futur.
+    let started_at = Utc::now() + chrono::Duration::hours(2);
+    let session = QuizSession::new(plan_record.id, &plan_record.plan, started_at)?;
+    store.create_quiz_session(&session)?;
+    let answer = QuizAnswer {
+        question_id: question.id,
+        version_id: approved.id,
+        selected_option_ids: vec!["a".to_owned()],
+        elapsed_ms: Some(10),
+        answered_at: started_at,
+    };
+    assert!(store.record_quiz_answer(session.id, &answer)?.is_correct);
+    // Une date réellement postérieure à toute horloge plausible reste refusée.
+    let later = QuizAnswer { answered_at: started_at + chrono::Duration::hours(1), ..answer };
+    assert!(store.record_quiz_answer(session.id, &later).is_err());
+    let completed = store.complete_quiz_session(session.id)?;
+    let finished_at = completed.session.finished_at.ok_or("fin absente")?;
+    assert!(finished_at >= completed.session.started_at);
+    Ok(())
+}
+
+#[test]
 fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

@@ -141,7 +141,10 @@ impl SqliteStore {
                 "la session de quiz n'est plus ouverte aux réponses".to_owned(),
             ));
         }
-        if answer.answered_at < details.session.started_at || answer.answered_at > Utc::now() {
+        // Si l'horloge a reculé depuis le début de la session, `started_at` est dans le futur :
+        // la réponse datée de ce début (la plus petite date valide) reste acceptée.
+        let latest_allowed = Utc::now().max(details.session.started_at);
+        if answer.answered_at < details.session.started_at || answer.answered_at > latest_allowed {
             return Err(CoreError::Conflict(
                 "la réponse est horodatée hors de la fenêtre temporelle de la session".to_owned(),
             ));
@@ -227,7 +230,7 @@ impl SqliteStore {
         let elapsed_total_ms = i64::try_from(grade.elapsed_total_ms).map_err(|error| {
             CoreError::Persistence(format!("durée totale hors limites : {error}"))
         })?;
-        let finished_at = Utc::now();
+        let finished_at = Utc::now().max(details.session.started_at);
         let changed = transaction
             .execute(
                 "UPDATE quiz_sessions SET state='completed',finished_at=?1,grade_json=?2,
@@ -273,7 +276,7 @@ impl SqliteStore {
         }
         transaction.execute(
             "UPDATE quiz_sessions SET state='abandoned',finished_at=?1 WHERE id=?2 AND state='in_progress'",
-            params![Utc::now().to_rfc3339(), id.to_string()],
+            params![Utc::now().max(details.session.started_at).to_rfc3339(), id.to_string()],
         ).map_err(map_sql_error)?;
         transaction.commit().map_err(map_sql_error)?;
         load_quiz_session_details(&connection, id)?.map(|details| details.session).ok_or_else(

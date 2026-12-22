@@ -1084,6 +1084,11 @@ pub(crate) fn quiz_abandon(session: &str) -> NemoCommand {
     NemoCommand::new(&["quiz", "abandon"]).value("session", session)
 }
 
+/// `nemo questions new --example` : modèles de fichiers question valides.
+pub(crate) fn questions_new_example() -> NemoCommand {
+    NemoCommand::new(&["questions", "new"]).flag("--example")
+}
+
 /// `nemo config pdf theme list`.
 pub(crate) fn pdf_theme_list() -> NemoCommand {
     NemoCommand::new(&["config", "pdf", "theme", "list"])
@@ -1274,6 +1279,7 @@ mod tests {
             review("r1", ReviewStep::Edit),
             review("r1", ReviewStep::Adopt),
             history_push_set_upstream("origin", "main"),
+            questions_new_example(),
             pdf_theme_list(),
             pdf_theme_init("cours"),
         ]

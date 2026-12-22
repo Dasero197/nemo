@@ -36,12 +36,26 @@ fn find_review_item_index(
 }
 
 /// Refus de démarrer une revue quand une itération est déjà ouverte : une seule à la fois
-/// dans le vault. Même message quel que soit le type de revue.
+/// dans le vault. Même message quel que soit le type de revue ; l'état est dit en français
+/// et la commande proposée correspond à cet état.
 pub(super) fn review_iteration_already_open(current: &ReviewIteration) -> CoreError {
+    let (state, way_out) = match current.state {
+        ReviewIterationState::Suspended => (
+            "en pause",
+            "reprends-la avec `nemo iter resume`, ou annule-la avec `nemo iter cancel`",
+        ),
+        ReviewIterationState::AwaitingConfirmation => (
+            "en attente de confirmation",
+            "valide-la avec `nemo iter confirm --yes`, ou annule-la avec `nemo iter cancel`",
+        ),
+        _ => (
+            "en cours",
+            "réponds aux éléments restants (`nemo iter show` les liste, `nemo iter choose` ou `nemo iter all` répondent), puis valide avec `nemo iter confirm --yes`, ou annule-la avec `nemo iter cancel`",
+        ),
+    };
     CoreError::Conflict(format!(
-        "une itération {} est déjà {} ; reprends-la avec `nemo iter resume` ou annule-la avec `nemo iter cancel` avant d'en démarrer une autre",
-        current.id.short_ref(),
-        current.state
+        "une revue ({}) est déjà {state} ; {way_out} avant d'en démarrer une autre",
+        current.id.short_ref()
     ))
 }
 
@@ -383,5 +397,51 @@ impl NemoApp {
         }
         iteration.complete()?;
         Ok(self.repository.save_review_iteration(&iteration)?)
+    }
+}
+
+#[cfg(test)]
+mod already_open_tests {
+    use super::*;
+
+    fn iteration_in(
+        state: ReviewIterationState,
+    ) -> Result<ReviewIteration, Box<dyn std::error::Error>> {
+        let options = vec![
+            ReviewOption::new("approve", "Approuver", None, true)?,
+            ReviewOption::new("reject", "Rejeter", None, false)?,
+        ];
+        let item = ReviewIterationItem::new(
+            "a",
+            "question",
+            "Titre",
+            "Résumé",
+            serde_json::Value::Null,
+            options,
+        )?;
+        let mut iteration =
+            ReviewIteration::new("question_drafts", "course", "c", "Revue", vec![item])?;
+        iteration.state = state;
+        Ok(iteration)
+    }
+
+    #[test]
+    fn message_is_french_tutoiement_and_names_the_command_for_the_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (state, label, command) in [
+            (ReviewIterationState::Suspended, "en pause", "nemo iter resume"),
+            (ReviewIterationState::InProgress, "en cours", "nemo iter show"),
+            (
+                ReviewIterationState::AwaitingConfirmation,
+                "en attente de confirmation",
+                "nemo iter confirm --yes",
+            ),
+        ] {
+            let text = review_iteration_already_open(&iteration_in(state)?).to_string();
+            assert!(text.contains(label) && text.contains(command), "{text}");
+            assert!(text.contains("nemo iter cancel") && !text.contains("reprenez"), "{text}");
+            assert!(!text.contains("suspended") && !text.contains("in_progress"), "{text}");
+        }
+        Ok(())
     }
 }

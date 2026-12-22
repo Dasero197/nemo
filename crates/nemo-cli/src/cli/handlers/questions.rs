@@ -78,9 +78,8 @@ pub(crate) fn question_input_examples() -> serde_json::Value {
 
 /// Lit un payload JSON de question sans suivre les liens symboliques et avec une taille bornée.
 pub(crate) fn read_question_payload(path: &Path) -> Result<QuestionPayload> {
-    let metadata = fs::symlink_metadata(path).with_context(|| {
-        format!("lecture des métadonnées du fichier question {}", path.display())
-    })?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| question_file_error(path, "ouverture", &error))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         bail!(
             "le fichier question doit être un fichier régulier, pas un lien symbolique : {}",
@@ -90,17 +89,104 @@ pub(crate) fn read_question_payload(path: &Path) -> Result<QuestionPayload> {
     if metadata.len() > MAX_QUESTION_INPUT_BYTES {
         bail!("le fichier question dépasse la limite de {MAX_QUESTION_INPUT_BYTES} octets");
     }
-    let bytes = fs::read(path)
-        .with_context(|| format!("lecture du fichier question {}", path.display()))?;
+    let bytes = fs::read(path).map_err(|error| question_file_error(path, "lecture", &error))?;
     let actual_size =
         u64::try_from(bytes.len()).context("taille du fichier question hors limites")?;
     if actual_size > MAX_QUESTION_INPUT_BYTES {
         bail!("le fichier question dépasse la limite de {MAX_QUESTION_INPUT_BYTES} octets");
     }
-    let input: QuestionInputFile = serde_json::from_slice(&bytes).with_context(|| {
-        format!("le fichier question {} doit respecter le contrat JSON", path.display())
+    let input: QuestionInputFile = serde_json::from_slice(&bytes).map_err(|error| {
+        anyhow::anyhow!(
+            "le fichier question {} ne respecte pas le contrat JSON : {}. `{}` affiche des modèles valides",
+            path.display(),
+            french_json_error(&error),
+            crate::cli::hints::questions_new_example()
+        )
     })?;
     input.into_payload()
+}
+
+/// Erreur d'accès au fichier question, dite en français sans le texte système anglais.
+fn question_file_error(path: &Path, action: &str, error: &std::io::Error) -> anyhow::Error {
+    let cause = match error.kind() {
+        std::io::ErrorKind::NotFound => "le fichier n'existe pas".to_owned(),
+        std::io::ErrorKind::PermissionDenied => "accès refusé".to_owned(),
+        _ => "le fichier est illisible".to_owned(),
+    };
+    anyhow::anyhow!("{action} du fichier question {} impossible : {cause}", path.display())
+}
+
+/// Traduit les erreurs usuelles de désérialisation JSON ; le texte brut reste le repli.
+/// Traduit « invalid type: X, expected Y » en « reçu X, attendu Y ».
+fn french_invalid_type(message: &str) -> String {
+    // Only the leading type word is translated: the rest may quote the
+    // user's own text, which must stay untouched.
+    let translate = |text: &str| -> String {
+        let text = text.strip_prefix("a ").or_else(|| text.strip_prefix("an ")).unwrap_or(text);
+        for (english, french) in [
+            ("string", "texte"),
+            ("integer", "entier"),
+            ("floating point", "nombre décimal"),
+            ("boolean", "booléen"),
+            ("sequence", "liste"),
+            ("map", "objet"),
+            ("null", "valeur nulle"),
+            ("unit value", "valeur nulle"),
+        ] {
+            if let Some(rest) = text.strip_prefix(english)
+                && (rest.is_empty() || rest.starts_with([' ', '`', '"']))
+            {
+                return format!("{french}{rest}");
+            }
+        }
+        text.to_owned()
+    };
+    match message.strip_prefix("invalid type: ").and_then(|rest| rest.split_once(", expected ")) {
+        Some((got, expected)) => {
+            format!("reçu {}, attendu {}", translate(got), translate(expected))
+        }
+        None => "type inattendu".to_owned(),
+    }
+}
+
+fn french_json_error(error: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    let raw = error.to_string();
+    let position = format!("ligne {}, colonne {}", error.line(), error.column());
+    let strip_position = |text: &str| -> String {
+        text.rsplit_once(" at line ").map_or(text, |(head, _)| head).to_owned()
+    };
+    let message = strip_position(&raw);
+    let between = |text: &str, prefix: &str| -> Option<String> {
+        let rest = text.strip_prefix(prefix)?;
+        let rest = rest.strip_prefix('`')?;
+        rest.split_once('`').map(|(name, _)| name.to_owned())
+    };
+    match error.classify() {
+        Category::Eof => format!("le JSON s'arrête trop tôt ({position})"),
+        Category::Syntax => format!("JSON invalide ({position})"),
+        Category::Io => "lecture impossible".to_owned(),
+        Category::Data => {
+            if let Some(field) = between(&message, "missing field ") {
+                format!("le champ `{field}` est obligatoire")
+            } else if let Some(field) = between(&message, "unknown field ") {
+                format!("le champ `{field}` n'existe pas dans ce contrat")
+            } else if let Some(variant) = between(&message, "unknown variant ") {
+                format!("la valeur `{variant}` n'est pas autorisée à cet endroit")
+            } else if message.starts_with("invalid type") {
+                format!(
+                    "un champ n'a pas le bon type ({position}) : {}",
+                    french_invalid_type(&message)
+                )
+            } else if message.starts_with("invalid length") {
+                format!(
+                    "le JSON fourni n'a pas la forme attendue : un objet avec les champs du contrat est attendu, pas un tableau ({position})"
+                )
+            } else {
+                format!("contenu inattendu ({position})")
+            }
+        }
+    }
 }
 
 pub(crate) fn emit_question_details(json: bool, details: &nemo_app::QuestionDetails) -> Result<()> {
@@ -267,5 +353,76 @@ mod presentation_tests {
             assert!(rendered.contains(expected), "détail de question absent : {expected}");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod question_file_tests {
+    use super::*;
+
+    fn message_for(contents: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("q.json");
+        fs::write(&path, contents)?;
+        let error = read_question_payload(&path).err().ok_or("fichier accepté")?;
+        Ok(error.to_string())
+    }
+
+    #[test]
+    fn json_contract_errors_are_french_and_point_to_the_examples()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (contents, expected) in [
+            ("{}", "le champ `question_type` est obligatoire"),
+            ("[]", "pas un tableau"),
+            ("{", "s'arrête trop tôt"),
+            ("{\"x\": 1}", "le champ `x` n'existe pas"),
+        ] {
+            let message = message_for(contents)?;
+            assert!(message.contains(expected), "{message}");
+            assert!(message.contains("`nemo questions new --example`"), "{message}");
+            assert!(!message.contains("missing field") && !message.contains("unknown field"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_file_is_said_without_the_system_text() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let error = read_question_payload(&directory.path().join("absent.json"))
+            .err()
+            .ok_or("fichier absent accepté")?;
+        let message = error.to_string();
+        assert!(message.contains("le fichier n'existe pas"), "{message}");
+        assert!(!message.contains("os error"), "{message}");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod json_error_tests {
+    use super::*;
+
+    fn message_for(json: &str) -> String {
+        match serde_json::from_str::<QuestionInputFile>(json) {
+            Ok(_) => String::new(),
+            Err(error) => french_json_error(&error),
+        }
+    }
+
+    #[test]
+    fn type_translation_leaves_quoted_values_intact() {
+        let text = french_invalid_type("invalid type: string \"mapping\", expected a map");
+        assert_eq!(text, "reçu texte \"mapping\", attendu objet");
+    }
+
+    #[test]
+    fn type_errors_and_arrays_are_in_french() {
+        let array = message_for("[]");
+        assert!(array.contains("pas un tableau"), "{array}");
+        let wrong_type = message_for(r#"{"prompt": 3}"#);
+        assert!(wrong_type.contains("reçu") && wrong_type.contains("attendu"), "{wrong_type}");
+        for text in [&array, &wrong_type] {
+            assert!(!text.contains("invalid") && !text.contains("expected"), "{text}");
+        }
     }
 }

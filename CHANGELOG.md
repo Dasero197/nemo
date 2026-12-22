@@ -1673,6 +1673,30 @@
   l'état en anglais et « pas encore terminée » pour une séance abandonnée. Les
   dates sont lisibles (AAAA-MM-JJ HH:MM UTC), l'état est en français et une
   séance abandonnée ou terminée sans note affiche « — ».
+- La comparaison de formulations (`nemo questions compare`, notions voisines)
+  supprimait la ponctuation et les opérateurs : « Calcule 3,5 + 2 ? » et
+  « Calcule 35 - 2 ? », ou « x^2 » et « x2 », ou encore « C++ » et « C »,
+  étaient déclarés « doublon exact ». Les symboles qui portent un sens restent
+  des jetons distincts et la virgule décimale vaut le point.
+- Démarrer une revue (`nemo iter start`) alors qu'une autre est déjà ouverte
+  répondait au vouvoiement, avec l'état interne anglais (« suspended »). Le
+  message est au tutoiement, dit l'état en français et nomme la commande qui
+  convient : `nemo iter resume` (en pause), `nemo iter confirm --yes` (en
+  attente de confirmation), `nemo iter show` puis `nemo iter choose` ou
+  `nemo iter all` (en cours), ou `nemo iter cancel`.
+- `nemo questions new --input` et `nemo questions revise --input` affichaient
+  l'erreur anglaise de l'analyseur JSON (« missing field ») ou « No such file
+  or directory (os error 2) ». Les erreurs usuelles sont dites en français
+  (champ obligatoire, champ inconnu, JSON incomplet, fichier absent) et le
+  message renvoie vers `nemo questions new --example`.
+- Un quiz interrompu au terminal (Ctrl+C, Ctrl+D, Échap) laissait la session
+  ouverte sans le dire. Nemo indique maintenant qu'elle reste en cours et
+  nomme `nemo quiz resume` et `nemo quiz abandon`.
+- Si l'horloge reculait après le début d'un quiz (synchronisation, changement
+  d'heure, reprise d'une machine virtuelle), toute réponse suivante était
+  refusée comme « hors de la fenêtre temporelle ». La réponse est datée au plus
+  tôt du début de la session, et la fin d'une session n'est jamais antérieure
+  à son début.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié
