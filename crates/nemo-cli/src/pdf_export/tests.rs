@@ -338,6 +338,149 @@ fn compilation_errors_are_reported_and_timeout_is_enforced() {
     );
 }
 
+/// Faux Typst qui consigne ses arguments dans `log` puis publie un PDF minimal.
+fn recording_typst(root: &Path, version: &str, log: &Path) -> PathBuf {
+    let path = root.join("typst");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '{version}\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' \"${{SOURCE_DATE_EPOCH-absent}}\" > '{}.env'\nfor argument do output=\"$argument\"; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+        log.display(),
+        log.display()
+    );
+    fs::write(&path, script).expect("écriture du faux compilateur");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("permissions");
+    path
+}
+
+#[test]
+fn typst_receives_a_creation_date_derived_from_the_document() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let log = root.path().join("arguments.log");
+    let fake = recording_typst(root.path(), "typst 0.15.1", &log);
+    let mut document = test_document();
+    document.metadata.digest_created_at = Some("2026-11-28T10:30:00+01:00".to_owned());
+    compile_pdf_document_with_binary(
+        &document,
+        &PdfTheme::default(),
+        None,
+        &root.path().join("run-date.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("compilation");
+    let arguments = fs::read_to_string(&log).expect("arguments consignés");
+    let lines = arguments.lines().collect::<Vec<_>>();
+    let position = lines.iter().position(|line| *line == "--creation-timestamp");
+    // 2026-11-28T09:30:00Z
+    assert_eq!(position.map(|index| lines[index + 1]), Some("1795858200"));
+
+    // Sans instant de run, la date de la séance à minuit UTC sert de repli, jamais l'heure courante.
+    document.metadata.digest_created_at = None;
+    document.metadata.session_date = Some("2026-01-01".to_owned());
+    compile_pdf_document_with_binary(
+        &document,
+        &PdfTheme::default(),
+        None,
+        &root.path().join("session-date.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("compilation");
+    let arguments = fs::read_to_string(&log).expect("arguments consignés");
+    let lines = arguments.lines().collect::<Vec<_>>();
+    let position = lines.iter().position(|line| *line == "--creation-timestamp");
+    assert_eq!(position.map(|index| lines[index + 1]), Some("1767225600"));
+}
+
+/// Le fils relancé par le test ci-dessous : il hérite d'une `SOURCE_DATE_EPOCH` posée par le parent.
+#[test]
+fn typst_child_never_inherits_source_date_epoch() {
+    let Some(dir) = std::env::var_os("NEMO_TEST_EPOCH_DIR") else {
+        // Lancé seul, le test relance son propre binaire avec la variable héritée.
+        let root = tempfile::tempdir().expect("répertoire temporaire");
+        let status = Command::new(std::env::current_exe().expect("binaire de test"))
+            .args(["--exact", "pdf_export::tests::typst_child_never_inherits_source_date_epoch"])
+            .env("NEMO_TEST_EPOCH_DIR", root.path())
+            .env("SOURCE_DATE_EPOCH", "1000000000")
+            .status()
+            .expect("relance du test");
+        assert!(status.success(), "le fils de test a échoué");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    assert_eq!(std::env::var("SOURCE_DATE_EPOCH").as_deref(), Ok("1000000000"));
+    let log = dir.join("arguments.log");
+    let fake = recording_typst(&dir, "typst 0.15.1", &log);
+    compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &dir.join("epoch.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("compilation");
+    let seen = fs::read_to_string(dir.join("arguments.log.env")).expect("environnement consigné");
+    assert_eq!(seen.trim(), "absent");
+}
+
+#[test]
+fn a_missing_typst_names_the_install_command() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let error = compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &root.path().join("missing.pdf"),
+        &root.path().join("absent"),
+        COMPILE_TIMEOUT,
+    )
+    .expect_err("Typst absent");
+    let message = format!("{error:#}");
+    assert!(message.contains("nemo deps tools install typst"), "{message}");
+    assert!(message.contains("nemo doctor"), "{message}");
+    assert!(!root.path().join("missing.pdf").exists());
+}
+
+#[test]
+fn a_typst_older_than_the_minimum_is_refused_before_compiling() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let log = root.path().join("arguments.log");
+    let fake = recording_typst(root.path(), "typst 0.9.0", &log);
+    let error = compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &root.path().join("old.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect_err("Typst trop ancien");
+    let message = format!("{error:#}");
+    assert!(message.contains("0.14.0"), "{message}");
+    assert!(message.contains("nemo deps tools install typst"), "{message}");
+    assert!(!log.exists(), "la compilation ne doit pas être lancée");
+}
+
+#[test]
+fn typst_cli_builds_the_same_pdf_twice_byte_for_byte() {
+    let Ok(version) = Command::new("typst").arg("--version").output() else {
+        return;
+    };
+    assert!(version.status.success());
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let document = demo_document().expect("dataset Typst complet");
+    let theme = PdfTheme::default();
+    compile_pdf_document(&document, &theme, None, &root.path().join("one.pdf"))
+        .expect("première compilation");
+    thread::sleep(Duration::from_millis(2100));
+    compile_pdf_document(&document, &theme, None, &root.path().join("two.pdf"))
+        .expect("seconde compilation");
+    assert_eq!(
+        fs::read(root.path().join("one.pdf")).expect("premier PDF"),
+        fs::read(root.path().join("two.pdf")).expect("second PDF"),
+    );
+}
+
 #[test]
 fn typst_cli_compiles_builtin_and_custom_template_when_available() {
     let version = Command::new("typst").arg("--version").output();

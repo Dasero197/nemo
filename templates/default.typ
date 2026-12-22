@@ -29,7 +29,9 @@
       )
     ],
   )
+  set document(title: doc.metadata.title)
   set text(
+    lang: "fr",
     font: (theme.typography.body_font, "DejaVu Sans"),
     size: theme.typography.body_size,
     fill: rgb(theme.colors.text),

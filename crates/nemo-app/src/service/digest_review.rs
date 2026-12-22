@@ -246,6 +246,12 @@ impl NemoApp {
             digest_run_ref: review.run_reference,
             digest_schema_version: location.digest.schema_version,
             review_revision: review.review_revision,
+            digest_created_at: Some(
+                location
+                    .created_at
+                    .with_timezone(&chrono::Utc)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ),
         };
         let mut document =
             nemo_export::ApprovedDigestDocument::build(metadata, &reviewed_items, options)?;

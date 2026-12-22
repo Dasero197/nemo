@@ -1115,6 +1115,34 @@
   `--cooldown-max-seconds`) trop grandes pour le fichier des fournisseurs :
   il devenait illisible et il fallait l'éditer à la main. Ces valeurs sont
   maintenant refusées avant toute écriture.
+- Deux exports du même document ne donnaient pas le même PDF : Typst y
+  inscrivait la date et l'heure du moment, ou celle de la variable
+  `SOURCE_DATE_EPOCH` de ton environnement. Le PDF porte maintenant la date du
+  run digest qui a produit son contenu (à défaut, celle de la séance) et le
+  même document donne le même fichier, octet pour octet.
+- `nemo build` sans Typst installé répondait « lecture de la version Typst
+  depuis typst : No such file or directory ». Le message dit maintenant que
+  Typst est introuvable et indique `nemo deps tools install typst`, avec
+  `nemo doctor` pour voir l'état.
+- `nemo build` lançait un Typst trop ancien trouvé dans le `PATH` et finissait
+  sur une erreur brute de compilation. La version minimale (0.14.0) est
+  maintenant contrôlée avant toute compilation, et le message indique
+  `nemo deps tools install typst`.
+- Dans une carte du PDF, tout texte contenant « : » était coupé au premier
+  « : » et sa première partie passait en gras, même quand c'était le début
+  d'une phrase ; l'espace avant les deux-points disparaissait. Seul un
+  libellé court d'une ligne, sans ponctuation de phrase, est maintenant mis en
+  gras, et le séparateur est conservé tel qu'il est écrit (le kit de templates
+  suit la même règle).
+- Les PDF étaient déclarés en anglais et sans titre. Ils portent maintenant la
+  langue française et le titre du document dans leurs propriétés, ce qui aide
+  les lecteurs d'écran et l'affichage du titre.
+- Le PDF de démonstration (`nemo config pdf theme demo`) et la validation d'un
+  thème (`nemo config pdf theme validate`) ne couvraient que 19 des 33
+  catégories ; un thème personnalisé n'était jamais vérifié sur les 14
+  autres (principe, théorème ou loi, algorithme, piège courant...). Le jeu de
+  démonstration contient maintenant un élément par catégorie, et la
+  documentation des profils liste les 33 identifiants.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

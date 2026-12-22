@@ -49,6 +49,7 @@ fn metadata() -> DocumentMetadata {
         digest_run_ref: "run-123".to_owned(),
         digest_schema_version: 2,
         review_revision: 4,
+        digest_created_at: None,
     }
 }
 

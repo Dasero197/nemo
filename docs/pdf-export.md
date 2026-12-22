@@ -26,15 +26,18 @@ approuvé. Les identifiants stables comprennent `course_outline`, `section`,
 `summary`, `definition`, `formula`, `example`, `exercise`,
 `professor_emphasis`, `uncertainty`, `glossary_entry`, `flashcard_draft`,
 `question_draft`, `essential_point`, `comprehension_question`, `application`,
-`key_command`, `comparison`, `exam_guidance` et `revision_checklist`.
+`key_command`, `comparison`, `exam_guidance`, `revision_checklist`,
+`principle`, `prerequisite`, `theorem_or_law`, `assumption`, `proof_outline`,
+`algorithm`, `procedure`, `workflow_step`, `case_study`, `counterexample`,
+`analogy`, `limitation`, `trade_off` et `common_pitfall` (33 catégories).
 Les éléments en attente, rejetés ou non pris en charge ne sont pas exportés.
 
 Les profils sont des sélections de catégories, pas des niveaux de densité :
 
-- `essential` : points essentiels, définitions, formules, commandes clés et emphases du professeur ;
-- `understanding` : plan, sections, résumés, définitions, formules, exemples, comparaisons, questions de compréhension et glossaire ;
-- `practice` : exemples, exercices, applications, commandes clés et formules ;
-- `exam` : points essentiels, résumés, définitions, formules, emphases, questions de compréhension, conseils d'évaluation, listes de révision, questions proposées, exemples et exercices ;
+- `essential` : points essentiels, définitions, formules, commandes clés, emphases du professeur, principes et théorèmes ou lois ;
+- `understanding` : plan, sections, résumés, définitions, formules, exemples, comparaisons, questions de compréhension, glossaire, principes, prérequis, théorèmes ou lois, hypothèses, esquisses de preuve, études de cas, contre-exemples, analogies, limites, compromis et pièges courants ;
+- `practice` : exemples, exercices, applications, commandes clés, formules, algorithmes, procédures, étapes de démarche, études de cas et pièges courants ;
+- `exam` : points essentiels, résumés, définitions, formules, emphases, questions de compréhension, conseils d'évaluation, listes de révision, questions proposées, exemples, exercices, principes, prérequis, théorèmes ou lois, limites, compromis, pièges courants et contre-exemples ;
 - `complete` : toutes les catégories disponibles.
 
 Sans option explicite, `understanding` est utilisé. `--include` remplace le
@@ -95,7 +98,7 @@ n'est jamais écrasé. Le manifeste sidecar permet également de vérifier le
 thème, le template, ses assets et la version Typst utilisés.
 
 Le dataset de démonstration est synthétique et autonome : il contient un
-élément pour chacune des 19 catégories du contrat documentaire, les champs
+élément pour chacune des 33 catégories du contrat documentaire, les champs
 optionnels (variantes compactes/détaillées, LaTeX, explication, importance,
 finalités, sujets et preuves), plusieurs types de provenance (pages et
 intervalles temporels), plusieurs ressources et plusieurs preuves pour un
@@ -125,6 +128,14 @@ remplacée en silence. Les caractères qu'aucune de ces polices ne couvre
 fournies avec leur empreinte SHA-256 (`fonts`), et leurs licences (SIL OFL
 1.1 pour Inter, Bitstream Vera pour DejaVu) sont livrées dans
 `licenses/fonts/` des archives de release.
+
+### Date et langue du PDF
+
+La date de création inscrite dans le PDF est celle du run digest qui a produit
+le contenu (à défaut, la date de la séance à minuit UTC) ; la variable
+`SOURCE_DATE_EPOCH` de ton environnement est ignorée. Le PDF déclare la
+langue française et porte le titre du document dans ses propriétés. Le
+manifeste garde l'heure réelle de génération (`generated_at`).
 
 ## Contrat de données
 

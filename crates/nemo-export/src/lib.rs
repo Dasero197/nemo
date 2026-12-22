@@ -39,7 +39,7 @@ pub use typst::{
     typst_template_entry_point,
 };
 
-pub(crate) use catalog::ALL_CATEGORIES;
+pub use catalog::ALL_CATEGORIES;
 pub(crate) use document::validate_metadata;
 
 pub(crate) const MAX_FILTER_CATEGORIES: usize = 64;

@@ -65,6 +65,7 @@ pub(super) fn compile_pdf_document_with_binary(
     let manifest_path = pdf_manifest_path(&output)?;
     ensure_output_absent(&manifest_path)?;
     let typst_version = typst_version(binary)?;
+    ensure_minimum_typst_version(&typst_version)?;
 
     let staging = tempfile::tempdir().context("création du répertoire de compilation Typst")?;
     let stage = staging.path();
@@ -94,7 +95,14 @@ pub(super) fn compile_pdf_document_with_binary(
         .tempfile_in(&parent)
         .with_context(|| format!("création du fichier PDF temporaire dans {}", parent.display()))?
         .into_temp_path();
-    compile_typst(stage, &main_path, &temporary_output, timeout, binary)?;
+    compile_typst(
+        stage,
+        &main_path,
+        &temporary_output,
+        creation_timestamp(&document.metadata),
+        timeout,
+        binary,
+    )?;
     validate_pdf(&temporary_output)?;
     let manifest = build_export_manifest(
         document,
@@ -155,9 +163,31 @@ fn typst_version_output(binary: &Path) -> std::io::Result<std::process::Output> 
     }
 }
 
+/// Message commun quand Typst est absent ou inutilisable : il nomme la commande qui répare.
+fn typst_missing_message(binary: &Path, cause: &std::io::Error) -> String {
+    format!(
+        "Typst est introuvable ou inutilisable ({} : {cause}) ; installe-le avec `nemo deps tools install typst` (`nemo doctor` montre son état)",
+        binary.display()
+    )
+}
+
 pub(super) fn typst_version(binary: &Path) -> Result<String> {
-    let output = typst_version_output(binary)
-        .with_context(|| format!("lecture de la version Typst depuis {}", binary.display()))?;
+    let output = match typst_version_output(binary) {
+        Ok(output) => output,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            bail!("{}", typst_missing_message(binary, &error));
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("lecture de la version Typst depuis {}", binary.display())
+            });
+        }
+    };
     if !output.status.success() {
         bail!(
             "Typst n'a pas pu fournir sa version ({}): {}",
@@ -176,6 +206,21 @@ pub(super) fn typst_version(binary: &Path) -> Result<String> {
         bail!("Typst a retourné une version vide ou invalide");
     }
     Ok(version)
+}
+
+/// Refuse un Typst plus ancien que le minimum du catalogue : sa compilation échouerait avec
+/// une erreur brute, sans dire comment obtenir une version utilisable.
+fn ensure_minimum_typst_version(version: &str) -> Result<()> {
+    let Some(minimum) =
+        nemo_deps::find(nemo_deps::ResourceId::Typst).and_then(|spec| spec.minimum_version)
+    else {
+        return Ok(());
+    };
+    nemo_deps::model::check_minimum_version(version, minimum).map_err(|reason| {
+        anyhow::anyhow!(
+            "Typst ({version}) est inutilisable ({reason}) : installe une version récente avec `nemo deps tools install typst`"
+        )
+    })
 }
 
 /// Dossier de compilation des polices fournies par Nemo.
@@ -257,10 +302,28 @@ impl TypstDiagnostics {
     }
 }
 
+/// Date de création inscrite dans le PDF : l'instant du run digest qui a produit le contenu,
+/// à défaut la date de la séance à minuit UTC, à défaut l'époque Unix. Jamais l'heure courante :
+/// le même document donne le même PDF.
+fn creation_timestamp(metadata: &nemo_export::DocumentMetadata) -> i64 {
+    if let Some(run) = metadata.digest_created_at.as_deref()
+        && let Ok(instant) = chrono::DateTime::parse_from_rfc3339(run)
+    {
+        return instant.timestamp();
+    }
+    metadata
+        .session_date
+        .as_deref()
+        .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .map_or(0, |midnight| midnight.and_utc().timestamp())
+}
+
 fn compile_typst(
     stage: &Path,
     input: &Path,
     output: &Path,
+    creation_timestamp: i64,
     timeout: Duration,
     binary: &Path,
 ) -> Result<()> {
@@ -285,6 +348,8 @@ fn compile_typst(
         .arg(&packages)
         .arg("--package-cache-path")
         .arg(&packages)
+        .arg("--creation-timestamp")
+        .arg(creation_timestamp.to_string())
         .arg(input)
         .arg(output)
         .current_dir(stage)
@@ -299,6 +364,8 @@ fn compile_typst(
         command.env(variable, UNREACHABLE_PROXY);
     }
     command.env_remove("NO_PROXY").env_remove("no_proxy");
+    // La date du PDF vient du document, jamais de l'environnement de l'utilisateur.
+    command.env_remove("SOURCE_DATE_EPOCH");
     // Ctrl+C n'atteint pas Typst directement : Nemo décide de l'arrêter.
     nemo_shutdown::process::isolate(&mut command);
     nemo_shutdown::process::scrub_secrets(&mut command);
@@ -311,8 +378,19 @@ fn compile_typst(
                     attempt += 1;
                     thread::sleep(EXEC_BUSY_RETRY_DELAY);
                 }
-                Err(error) => return Err(error)
-                    .context("impossible de lancer Typst ; installe-le avec `nemo deps tools install typst` ou vérifie le chemin du compilateur"),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    bail!("{}", typst_missing_message(binary, &error));
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("lancement de Typst depuis {}", binary.display())
+                    });
+                }
             }
         }
     };

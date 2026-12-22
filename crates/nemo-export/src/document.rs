@@ -19,6 +19,9 @@ pub struct DocumentMetadata {
     pub digest_run_ref: String,
     pub digest_schema_version: u32,
     pub review_revision: u64,
+    /// Instant (RFC 3339) du run digest qui a produit le contenu : il date le PDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest_created_at: Option<String>,
 }
 
 pub(crate) fn validate_metadata(metadata: &DocumentMetadata) -> Result<(), ExportError> {
@@ -30,7 +33,12 @@ pub(crate) fn validate_metadata(metadata: &DocumentMetadata) -> Result<(), Expor
     {
         return Err(ExportError::InvalidMetadata);
     }
-    for optional in [&metadata.course_title, &metadata.session_title, &metadata.session_date] {
+    for optional in [
+        &metadata.course_title,
+        &metadata.session_title,
+        &metadata.session_date,
+        &metadata.digest_created_at,
+    ] {
         if optional.as_ref().is_some_and(|value| value.chars().count() > 512) {
             return Err(ExportError::InvalidMetadata);
         }

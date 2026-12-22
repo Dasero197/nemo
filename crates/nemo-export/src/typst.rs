@@ -71,7 +71,8 @@ pub fn render_typst_source(
 
     writeln!(
         source,
-        "#set text(font: ({}, {}), size: {}, fill: rgb({}))\n#show raw: set text(font: ({}, {}))",
+        "#set document(title: {})\n#set text(lang: \"fr\", font: ({}, {}), size: {}, fill: rgb({}))\n#show raw: set text(font: ({}, {}))",
+        typst_string(&document.metadata.title),
         typst_string(&theme.typography.body_font),
         typst_string(crate::GLYPH_COMPLEMENT_FONT_FAMILY),
         theme.typography.body_size,
@@ -563,27 +564,56 @@ fn write_item_badges(source: &mut String, item: &DocumentItem) -> Result<(), Exp
     Ok(())
 }
 
+/// Longueur maximale (en caractères) d'une étiquette `Étiquette : texte`.
+const MAX_LABEL_CHARS: usize = 40;
+
+/// Contenu coupé au premier deux-points, à condition qu'une espace le suive : l'étiquette (sans ses espaces
+/// de bordure), le séparateur tel qu'il est écrit (`: ` ou ` : `) et le reste.
+fn split_label(value: &str) -> Option<(&str, &'static str, &str)> {
+    let colon = value.find(':')?;
+    if !value[colon + 1..].starts_with(' ') {
+        return None;
+    }
+    let before = &value[..colon];
+    if before.contains('\n') {
+        return None;
+    }
+    let separator = if before.ends_with(' ') { " : " } else { ": " };
+    Some((before.trim(), separator, &value[colon + 2..]))
+}
+
+/// Une étiquette est un libellé court d'une ligne, sans ponctuation de phrase : le début
+/// d'une phrase suivie d'un deux-points n'en est pas une.
+fn is_label_shaped(label: &str) -> bool {
+    !label.is_empty()
+        && label.chars().count() <= MAX_LABEL_CHARS
+        && !label.contains(['.', ',', ';', '!', '?', '(', ')', '…'])
+}
+
 fn write_labeled_content(
     source: &mut String,
     value: &str,
     category: ElementCategory,
     accent: &str,
 ) -> Result<(), ExportError> {
-    if let Some((label, remainder)) = value.split_once(": ") {
-        if is_category_content_prefix(category, label.trim()) {
+    match split_label(value) {
+        Some((label, _, remainder)) if is_category_content_prefix(category, label) => {
             writeln!(source, "  #text({})", typst_string(remainder)).map_err(render_error)?;
-        } else {
+        }
+        Some((label, separator, remainder)) if is_label_shaped(label) => {
             writeln!(
                 source,
-                "  #text({}, weight: \"bold\", fill: rgb({}))#text(\": \")#text({})",
-                typst_string(label.trim()),
+                "  #text({}, weight: \"bold\", fill: rgb({}))#text({})#text({})",
+                typst_string(label),
                 typst_string(accent),
+                typst_string(separator),
                 typst_string(remainder)
             )
             .map_err(render_error)?;
         }
-    } else {
-        writeln!(source, "  #text({})", typst_string(value)).map_err(render_error)?;
+        _ => {
+            writeln!(source, "  #text({})", typst_string(value)).map_err(render_error)?;
+        }
     }
     Ok(())
 }
@@ -737,6 +767,7 @@ mod tests {
                 digest_run_ref: "run-123".to_owned(),
                 digest_schema_version: 2,
                 review_revision: 4,
+                digest_created_at: None,
             },
             &[ReviewedDigestItem { item, review_state: ReviewState::Approved }],
             &SelectionOptions {
@@ -761,6 +792,39 @@ mod tests {
         assert!(!source.contains("Sources : resource-1"));
         assert!(!source.contains("\n#include \"/etc/passwd\""));
         assert!(source.contains("Révision 4"));
+    }
+
+    #[test]
+    fn labels_are_styled_only_when_short_and_the_separator_stays_literal() {
+        let render = |content: &str| {
+            render_typst_source(&document(content), &PdfTheme::default()).expect("source Typst")
+        };
+        // Une phrase suivie d'un deux-points n'est pas une étiquette.
+        let prose = "Une variable aléatoire discrète est une application, de sorte que l'on note ceci : chaque issue a une valeur.";
+        let source = render(prose);
+        assert!(source.contains(&format!("  #text({})\n", typst_string(prose))));
+        // Une étiquette courte reste en gras et son séparateur est conservé tel quel.
+        let source = render("Rappel : voir aussi la séance 2 : très important");
+        assert!(source.contains("#text(\"Rappel\", weight: \"bold\""));
+        assert!(
+            source.contains("#text(\" : \")#text(\"voir aussi la séance 2 : très important\")")
+        );
+        let source = render("Terme: définition");
+        assert!(source.contains("#text(\": \")#text(\"définition\")"));
+        // Une adresse n'est pas coupée.
+        let source = render("https://exemple.fr/page");
+        assert!(source.contains("  #text(\"https://exemple.fr/page\")\n"));
+        // L'étiquette propre à la catégorie est retirée, sans style.
+        let source = render("Définition : une notion");
+        assert!(source.contains("  #text(\"une notion\")\n"));
+    }
+
+    #[test]
+    fn generated_source_declares_the_language_and_the_document_title() {
+        let source =
+            render_typst_source(&document("Définition"), &PdfTheme::default()).expect("source");
+        assert!(source.contains("#set document(title: \"Support\")"));
+        assert!(source.contains("#set text(lang: \"fr\","));
     }
 
     #[test]
