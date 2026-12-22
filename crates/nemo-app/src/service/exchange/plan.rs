@@ -22,6 +22,7 @@ mod validate;
 pub(super) use files::{FileAction, FileActionKind, FileSource};
 use materials::MaterialFate;
 use rewrite::{MAX_REWRITE_BYTES, Rewriter, rewrite_contents};
+pub(super) use validate::check_material_original;
 use validate::{IMPORT_ZONES, index_package, is_parent_column};
 
 /// Plan complet, recalculable à l'identique tant que le vault ne change pas.
@@ -46,6 +47,86 @@ fn origin_of(record_id: &str) -> &str {
 
 pub(super) fn refuse(message: impl Into<String>) -> AppError {
     CoreError::Conflict(format!("package refusé : {}", message.into())).into()
+}
+
+/// Clés d'unicité (en plus de l'identifiant) que la base impose aux lignes d'une table.
+const fn unique_columns(table: ExchangeTable) -> Option<(&'static [&'static str], &'static str)> {
+    match table {
+        ExchangeTable::Courses => {
+            Some((&["academic_year_id", "slug"], "deux cours de la même année ont le même dossier"))
+        }
+        ExchangeTable::Topics => {
+            Some((&["course_id", "slug"], "deux notions du même cours ont le même nom simplifié"))
+        }
+        ExchangeTable::Materials => {
+            Some((&["course_id", "sha256"], "deux documents du même cours ont la même empreinte"))
+        }
+        ExchangeTable::QuestionVersions => Some((
+            &["question_id", "version_no"],
+            "deux versions d'une même question ont le même numéro",
+        )),
+        ExchangeTable::QuizOptions => Some((
+            &["question_version_id", "option_key"],
+            "deux options d'une même version ont la même lettre",
+        )),
+        _ => None,
+    }
+}
+
+/// Texte lisible désignant une ligne dans un message : le dossier, le nom simplifié, l'empreinte
+/// ou la lettre plutôt qu'un identifiant interne.
+fn describe_row(table: ExchangeTable, row: &ExchangeRow) -> String {
+    let text = |column: &str| match row.get(column) {
+        Some(serde_json::Value::String(value)) => value.clone(),
+        Some(serde_json::Value::Null) | None => "-".to_owned(),
+        Some(other) => other.to_string(),
+    };
+    match table {
+        ExchangeTable::Courses => format!("dossier « {} »", text("slug")),
+        ExchangeTable::Topics => format!("notion « {} »", text("slug")),
+        ExchangeTable::Materials => {
+            let sha = text("sha256");
+            format!("document d'empreinte {}", sha.get(..12).unwrap_or(&sha))
+        }
+        ExchangeTable::QuestionVersions => format!("version n° {}", text("version_no")),
+        ExchangeTable::QuizOptions => format!("option « {} »", text("option_key")),
+        _ => exchange_row_key(table, row),
+    }
+}
+
+/// Refuse dès le plan un package dont les lignes à créer enfreignent entre elles une
+/// contrainte d'unicité : sans ce contrôle, l'erreur n'apparaîtrait qu'à l'application.
+fn refuse_duplicate_unique_keys(
+    rows: &[(ExchangeTable, ExchangeRow)],
+    existing: &BTreeMap<ExchangeTable, BTreeMap<String, ExchangeRow>>,
+) -> Result<(), AppError> {
+    let mut seen: BTreeMap<(ExchangeTable, String), (String, String)> = BTreeMap::new();
+    for (table, row) in rows {
+        let Some((columns, problem)) = unique_columns(*table) else { continue };
+        let id = exchange_row_key(*table, row);
+        if existing.get(table).is_some_and(|keys| keys.contains_key(&id)) {
+            continue;
+        }
+        let key = columns
+            .iter()
+            .map(|column| match row.get(*column) {
+                Some(serde_json::Value::String(value)) => value.clone(),
+                Some(serde_json::Value::Null) | None => "-".to_owned(),
+                Some(other) => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\u{1f}");
+        let label = describe_row(*table, row);
+        if let Some((other_id, other_label)) =
+            seen.insert((*table, key), (id.clone(), label.clone()))
+            && other_id != id
+        {
+            return Err(refuse(format!(
+                "{problem} ({other_label} et {label}) ; demande un package corrigé à la personne qui l'a exporté"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Identifiant stable d'un élément copié sous une nouvelle identité (son identifiant
@@ -591,6 +672,8 @@ impl NemoApp {
             }
         }
 
+        refuse_duplicate_unique_keys(&rows, &existing_keys)?;
+
         // Cycle de vie des cours locaux touchés : un cours terminé n'accepte aucune
         // nouvelle source (ni réactivation), un cours archivé aucune écriture.
         self.ensure_import_respects_course_lifecycle(&rows, &existing_keys)?;
@@ -1046,5 +1129,55 @@ impl ImportedOwners {
             }
         }
         owners
+    }
+}
+
+#[cfg(test)]
+mod duplicate_key_tests {
+    use super::*;
+
+    type Case<'a> = (ExchangeTable, &'a [(&'a str, &'a str)], &'a str);
+
+    fn row(fields: &[(&str, &str)]) -> ExchangeRow {
+        fields.iter().map(|(k, v)| ((*k).to_owned(), serde_json::json!(v))).collect()
+    }
+
+    #[test]
+    fn every_unique_table_refuses_duplicates_naming_the_entity() {
+        let cases: [Case; 5] = [
+            (ExchangeTable::Courses, &[("academic_year_id", "y"), ("slug", "algebre")], "algebre"),
+            (ExchangeTable::Topics, &[("course_id", "c"), ("slug", "limites")], "limites"),
+            (
+                ExchangeTable::Materials,
+                &[("course_id", "c"), ("sha256", "abcdef0123456789")],
+                "abcdef012345",
+            ),
+            (ExchangeTable::QuestionVersions, &[("question_id", "q"), ("version_no", "2")], "n° 2"),
+            (
+                ExchangeTable::QuizOptions,
+                &[("question_version_id", "v"), ("option_key", "B")],
+                "« B »",
+            ),
+        ];
+        for (table, fields, expected) in cases {
+            let mut rows = Vec::new();
+            for index in 0..2 {
+                let mut value = row(fields);
+                for column in table.key_columns() {
+                    if !fields.iter().any(|(name, _)| name == column) {
+                        value
+                            .insert((*column).to_owned(), serde_json::json!(format!("id-{index}")));
+                    }
+                }
+                value.insert("id".to_owned(), serde_json::json!(format!("id-{index}")));
+                rows.push((table, value));
+            }
+            let message = refuse_duplicate_unique_keys(&rows, &BTreeMap::new())
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(message.contains(expected), "{table:?}: {message}");
+            assert!(!message.contains("id-"), "{table:?}: {message}");
+        }
     }
 }

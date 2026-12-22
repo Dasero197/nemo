@@ -480,7 +480,7 @@ fn package_error(error: nemo_package::PackageError) -> AppError {
         )
         .into(),
         nemo_package::PackageError::WrongPassphrase => AppError::Refused(
-            "phrase secrète incorrecte pour ce package ; relance la même commande et saisis la bonne phrase secrète (ou fournis-la avec --passphrase-stdin)"
+            "phrase secrète incorrecte pour ce package, ou en-tête du package altéré (le chiffrement ne distingue pas les deux) ; relance la même commande avec la bonne phrase secrète (ou fournis-la avec --passphrase-stdin) ; si elle est sûre, compare le code de contrôle donné par l'auteur avec --expect pour savoir si le fichier a changé"
                 .to_owned(),
         ),
         nemo_package::PackageError::Cancelled => {
@@ -584,6 +584,11 @@ impl NemoApp {
                     "le package a changé pendant sa lecture ; relance la vérification".to_owned(),
                 )
                 .into());
+            }
+            // La fiche d'un document doit décrire son original : un package que l'import
+            // refuserait n'est pas déclaré valide.
+            for record in package.records.iter().filter(|record| record.entity_type == "material") {
+                plan::check_material_original(record)?;
             }
             (package.manifest, Some(package.records), package.compressed_bytes, true)
         } else {

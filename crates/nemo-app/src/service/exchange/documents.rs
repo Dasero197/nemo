@@ -253,7 +253,8 @@ fn plan_files(folder: &str, mut materials: Vec<Material>, planned: &mut Vec<Plan
 }
 
 /// Noms déjà pris dans un dossier ; un doublon reçoit ` (2)`, ` (3)`… avant
-/// son extension. La comparaison ignore la casse (systèmes de fichiers macOS/Windows).
+/// son extension. La comparaison ignore la casse et la forme de normalisation Unicode
+/// (systèmes de fichiers macOS/Windows : `é` composé et décomposé sont le même nom).
 #[derive(Default)]
 struct UniqueNames(BTreeSet<String>);
 
@@ -265,7 +266,7 @@ impl UniqueNames {
         };
         let mut candidate = name.to_owned();
         let mut counter = 2_u32;
-        while !self.0.insert(candidate.to_lowercase()) {
+        while !self.0.insert(super::portable::collision_key(&candidate)) {
             candidate = format!("{stem} ({counter}){extension}");
             counter += 1;
         }
@@ -301,18 +302,30 @@ pub(super) fn portable_segment(value: &str) -> String {
         }
         segment = portable_trim(&format!("{}{extension}", stem.trim_end_matches(['.', ' '])));
     }
-    let stem = segment.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    if reserved {
+    let stem = segment.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    if is_reserved_windows_stem(&stem) {
         segment.insert(0, '_');
     }
     segment
 }
 
 const MAX_SEGMENT_BYTES: usize = 200;
+
+/// Nom (sans extension, en majuscules) qu'un périphérique Windows réserve : `CON`, `PRN`,
+/// `AUX`, `NUL`, `COM` et `LPT` suivis d'un chiffre, y compris les exposants `¹ ² ³`.
+fn is_reserved_windows_stem(stem: &str) -> bool {
+    if matches!(stem, "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let Some(digit) = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")) else {
+        return false;
+    };
+    let mut characters = digit.chars();
+    matches!(
+        (characters.next(), characters.next()),
+        (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+    )
+}
 
 /// Retire espaces et points de tête et de fin (refusés en fin de nom par Windows).
 fn portable_trim(value: &str) -> String {
@@ -425,7 +438,7 @@ fn write_zip(
             .map_err(|error| io_error(&partial, error.error()))?
             .sync_all()
             .map_err(|error| io_error(&partial, &error))?;
-        fs::rename(&partial, archive).map_err(|error| io_error(archive, &error))?;
+        nemo_fs::replace_file(&partial, archive).map_err(|error| publish_error(archive, &error))?;
         Ok(())
     })();
     if result.is_err() {
@@ -470,7 +483,7 @@ fn write_folder(
         partial.push(".partial");
         let partial = PathBuf::from(partial);
         let copied = copy_document(source, &partial, file.material.size_bytes).and_then(|()| {
-            fs::rename(&partial, &target).map_err(|error| io_error(&target, &error))
+            nemo_fs::replace_file(&partial, &target).map_err(|error| publish_error(&target, &error))
         });
         if copied.is_err() {
             let _ = fs::remove_file(&partial);
@@ -524,12 +537,32 @@ fn verify_export_original(material: &Material, source: &Path) -> Result<(), AppE
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(unusable(format!("{} n'est plus un fichier régulier", source.display())));
     }
-    let fingerprint = Vault::fingerprint_file(source)
-        .map_err(|error| unusable(format!("{} : {error}", source.display())))?;
-    if fingerprint.sha256 != material.sha256 || fingerprint.size_bytes != material.size_bytes {
+    verify_original_content(
+        &material.original_name,
+        source,
+        &material.sha256,
+        Some(material.size_bytes),
+    )
+}
+
+/// Contrôle que l'original d'un document a toujours l'empreinte et la taille de sa fiche.
+/// Un original modifié à la main ferait produire un export que l'import refuserait.
+pub(super) fn verify_original_content(
+    name: &str,
+    source: &Path,
+    sha256: &str,
+    size_bytes: Option<u64>,
+) -> Result<(), AppError> {
+    let fingerprint = Vault::fingerprint_file(source).map_err(|error| {
+        AppError::Refused(format!(
+            "l'original de « {name} » est absent ou illisible dans le vault ({} : {error}) ; restaure-le depuis une sauvegarde ou retire ce document, puis relance l'export (`nemo doctor` vérifie le vault)",
+            source.display()
+        ))
+    })?;
+    if fingerprint.sha256 != sha256 || size_bytes.is_some_and(|size| fingerprint.size_bytes != size)
+    {
         return Err(AppError::Refused(format!(
-            "l'original de « {} » a changé dans le vault depuis son import ; restaure-le depuis une sauvegarde, puis relance l'export",
-            material.original_name
+            "l'original de « {name} » a changé dans le vault depuis son import ; restaure-le depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`), puis relance l'export"
         )));
     }
     Ok(())
@@ -557,6 +590,29 @@ fn io_error(path: &Path, error: &io::Error) -> AppError {
     CoreError::Persistence(format!("{} : {error}", path.display())).into()
 }
 
+/// Vrai si l'erreur dit qu'un autre programme tient le fichier ouvert. Les codes 32 et 33 ne
+/// veulent dire cela que sous Windows (ailleurs : tube cassé, hors domaine).
+fn is_held_open(windows: bool, error: &io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    windows
+        && (matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
+            || error.kind() == io::ErrorKind::PermissionDenied)
+}
+
+/// Erreur de publication d'un fichier exporté. Sous Windows, un fichier tenu ouvert par un autre
+/// programme refuse le remplacement : le message le dit et indique quoi faire.
+fn publish_error(path: &Path, error: &io::Error) -> AppError {
+    if is_held_open(cfg!(windows), error) {
+        return CoreError::Persistence(format!(
+            "{} : {error} ; le fichier est sans doute ouvert dans un autre programme (explorateur, visionneuse, antivirus) : ferme-le, puis relance la commande",
+            path.display()
+        ))
+        .into();
+    }
+    io_error(path, error)
+}
+
 /// Regroupe les chemins par dossier (affichage).
 #[must_use]
 pub fn documents_by_folder(entries: &[String]) -> BTreeMap<String, Vec<String>> {
@@ -579,6 +635,46 @@ mod tests {
         assert_eq!(portable_segment("  ..caché. "), "caché");
         assert_eq!(portable_segment("CON.txt"), "_CON.txt");
         assert_eq!(portable_segment(""), "sans nom");
+    }
+
+    #[test]
+    fn superscript_digits_make_reserved_device_names_too() {
+        for name in ["COM\u{b9}.pdf", "com\u{b2}", "LPT\u{b3}.txt", "COM1", "lpt9.log", "Aux"] {
+            assert!(portable_segment(name).starts_with('_'), "{name}");
+        }
+        for name in ["COM10", "COM", "COMA.txt", "LPT\u{b9}\u{b9}", "console.txt"] {
+            assert!(!portable_segment(name).starts_with('_'), "{name}");
+        }
+    }
+
+    #[test]
+    fn exported_names_that_differ_only_by_unicode_form_get_a_suffix() {
+        let mut names = UniqueNames::default();
+        assert_eq!(names.claim("\u{e9}.txt"), "\u{e9}.txt");
+        assert_eq!(names.claim("e\u{301}.txt"), "e\u{301} (2).txt");
+        assert_eq!(names.claim("\u{c9}.TXT"), "\u{c9} (3).TXT");
+    }
+
+    #[test]
+    fn a_file_held_open_gets_a_message_naming_the_fix() {
+        for code in [32, 33] {
+            let held = io::Error::from_raw_os_error(code);
+            assert!(is_held_open(true, &held), "{code}");
+            assert!(!is_held_open(false, &held), "{code}");
+        }
+        assert!(!is_held_open(true, &io::Error::from(io::ErrorKind::NotFound)));
+        if cfg!(windows) {
+            let held = io::Error::from_raw_os_error(32);
+            let message = publish_error(Path::new("sortie.zip"), &held).to_string();
+            assert!(
+                message.contains("ouvert dans un autre programme") && message.contains("relance"),
+                "{message}"
+            );
+        }
+        let other =
+            publish_error(Path::new("sortie.zip"), &io::Error::from(io::ErrorKind::NotFound))
+                .to_string();
+        assert!(!other.contains("ouvert dans un autre programme"), "{other}");
     }
 
     #[test]

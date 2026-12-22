@@ -385,7 +385,7 @@ impl NemoApp {
             Ok(applied) => applied,
             Err(error) => {
                 self.recover_plan(&plan_id)?;
-                return Err(error.into());
+                return Err(with_abandon_hint(error, &plan_id).into());
             }
         };
         stored.report.state = "applied".to_owned();
@@ -404,6 +404,17 @@ impl NemoApp {
             conflicts_directory: (conflicts_kept > 0)
                 .then(|| conflicts_relative.to_string_lossy().replace('\\', "/")),
         })
+    }
+}
+
+/// Un refus du package à l'application ne change rien : le plan reste « Planifié ». Le message
+/// dit comment le retirer de la liste.
+pub(super) fn with_abandon_hint(error: CoreError, plan_id: &str) -> CoreError {
+    match error {
+        CoreError::Conflict(message) => CoreError::Conflict(format!(
+            "{message} ; rien n'a été importé, le plan reste planifié : abandonne-le avec `nemo import abandon <plan>` (plan `{plan_id}`)"
+        )),
+        other => other,
     }
 }
 

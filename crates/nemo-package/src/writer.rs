@@ -289,7 +289,10 @@ impl PackageBuilder {
         file.sync_all()?;
         drop(file);
         if options.overwrite {
-            temporary.persist(output).map_err(|error| PackageError::Io(error.error))?;
+            let staged = temporary.into_temp_path();
+            nemo_fs::replace_file(&staged, output).map_err(PackageError::Io)?;
+            // Renommé : plus rien à supprimer à la destruction du chemin temporaire.
+            let _ = staged.keep();
         } else {
             temporary.persist_noclobber(output).map_err(|error| PackageError::Io(error.error))?;
         }

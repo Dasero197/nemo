@@ -363,19 +363,7 @@ fn validate_files(extracted: &ExtractedPackage, indexed: &Indexed<'_>) -> Result
             continue;
         }
         if record.entity_type == "material" {
-            let row = object(record);
-            let originals =
-                record.files.iter().filter(|file| file.role == "original").collect::<Vec<_>>();
-            let [original] = originals.as_slice() else {
-                return Err(refuse("un document doit porter exactement un original"));
-            };
-            let size = row.get("size_bytes").and_then(serde_json::Value::as_u64);
-            if original.name != column_text(&row, "stored_path")
-                || Some(original.sha256.as_str()) != column_text(&row, "sha256").as_deref()
-                || Some(original.size) != size
-            {
-                return Err(refuse("l'original d'un document ne correspond pas à sa fiche"));
-            }
+            check_material_original(record)?;
         } else if !record.files.is_empty() && record.entity_type != "session" {
             return Err(refuse(format!("des fichiers sont attachés à `{}`", record.entity_type)));
         }
@@ -431,6 +419,26 @@ fn validate_files(extracted: &ExtractedPackage, indexed: &Indexed<'_>) -> Result
                 return Err(refuse("chemin de traitement hors de la zone de sa cible"));
             }
         }
+    }
+    Ok(())
+}
+
+/// Un document porte exactement un original, et cet original est celui que décrit sa fiche
+/// (chemin, empreinte, taille).
+pub(in crate::service::exchange) fn check_material_original(
+    record: &PackageRecord,
+) -> Result<(), AppError> {
+    let row = object(record);
+    let originals = record.files.iter().filter(|file| file.role == "original").collect::<Vec<_>>();
+    let [original] = originals.as_slice() else {
+        return Err(refuse("un document doit porter exactement un original"));
+    };
+    let size = row.get("size_bytes").and_then(serde_json::Value::as_u64);
+    if original.name != column_text(&row, "stored_path")
+        || Some(original.sha256.as_str()) != column_text(&row, "sha256").as_deref()
+        || Some(original.size) != size
+    {
+        return Err(refuse("l'original d'un document ne correspond pas à sa fiche"));
     }
     Ok(())
 }

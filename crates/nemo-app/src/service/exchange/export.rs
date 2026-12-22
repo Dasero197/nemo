@@ -547,6 +547,18 @@ impl NemoApp {
                                 "l'original de la ressource {id} est absent du vault ; restaure-le depuis une sauvegarde ou retire cette ressource, puis relance l'export (`nemo doctor` vérifie le vault)"
                             )));
                         }
+                        // L'original doit encore être celui de la fiche : sinon le package
+                        // serait refusé à l'import, chez le destinataire.
+                        if let Some((path, _)) =
+                            files.iter().find(|(_, relative)| *relative == stored)
+                        {
+                            super::documents::verify_original_content(
+                                &column_text(row, "original_name").unwrap_or_else(|| id.clone()),
+                                path,
+                                &column_text(row, "sha256").unwrap_or_default(),
+                                row.get("size_bytes").and_then(serde_json::Value::as_u64),
+                            )?;
+                        }
                         files
                             .into_iter()
                             .map(|(path, relative)| {

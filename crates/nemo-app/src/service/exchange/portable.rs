@@ -62,6 +62,14 @@ pub(super) fn is_executable_name(path: &str) -> bool {
     EXECUTABLE_EXTENSIONS.contains(&extension_of(path).as_str())
 }
 
+/// Clé de comparaison de deux noms de fichier : insensible à la casse et à la forme de
+/// normalisation Unicode, comme APFS, HFS+ et NTFS. `é` composé (NFC) et `e` suivi de
+/// l'accent combinant (NFD) désignent le même fichier sur macOS.
+pub(super) fn collision_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    name.nfc().collect::<String>().to_lowercase().nfc().collect()
+}
+
 /// Chemin qu'un système de fichiers insensible à la casse confondrait avec un
 /// autre, ou fichier dont le chemin est aussi le dossier d'un autre fichier :
 /// l'import échouerait au milieu de l'application, il est refusé au plan.
@@ -70,11 +78,11 @@ pub(super) fn refuse_path_collisions<'a>(
 ) -> Result<(), AppError> {
     let mut folded: BTreeMap<String, &str> = BTreeMap::new();
     for path in paths {
-        if let Some(other) = folded.insert(path.to_lowercase(), path)
+        if let Some(other) = folded.insert(collision_key(path), path)
             && other != path
         {
             return Err(refuse(format!(
-                "deux fichiers ne diffèrent que par la casse : {other} et {path}"
+                "deux fichiers ne diffèrent que par la casse ou la forme des accents : {other} et {path}"
             )));
         }
     }

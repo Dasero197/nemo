@@ -1397,6 +1397,35 @@
   saut de ligne et forger de fausses lignes dans le plan d'import
   (« Déjà présent »…). Les retours à la ligne et caractères de contrôle de ces
   noms deviennent des espaces dans le compte rendu.
+- Un package fabriqué à la main dont deux cours d'une année portaient le même
+  dossier (ou deux notions du même nom simplifié, deux documents de même
+  empreinte…) passait le plan, copiait ses fichiers, puis échouait à
+  l'application avec le texte SQL anglais brut. Le plan refuse maintenant ce
+  package en français, et une erreur d'application dit en français que rien
+  n'a été importé et propose `nemo import abandon <plan>` pour retirer le plan
+  resté « Planifié ».
+- `nemo export document` et les exports de cours ou d'année acceptaient un
+  document dont l'original avait été modifié à la main : le package était
+  « exporté » et `nemo import verify` l'acceptait, mais l'import le refusait
+  chez le destinataire. L'export refuse maintenant ce document en le nommant,
+  et `nemo import verify` contrôle que chaque original correspond à sa fiche.
+- Les exports de documents (ZIP ou dossier) et la vérification des chemins
+  d'un package ne distinguaient pas les noms qui ne diffèrent que par la forme
+  des accents (`é` composé ou décomposé) : sur macOS, l'un remplaçait l'autre.
+  Ces noms sont désormais traités comme identiques (suffixe ` (2)` à
+  l'export, refus à l'import).
+- Un nom de document comme `COM¹.pdf` ou `LPT²` (chiffres en exposant), que
+  Windows réserve, était exporté sans protection. Il reçoit maintenant le
+  même préfixe `_` que `COM1` ou `NUL`.
+- `nemo export --force` vers une archive ZIP, un dossier ou un package déjà
+  présent échouait sous Windows par « accès refusé » si le fichier était ouvert
+  un instant dans l'explorateur, une visionneuse ou l'antivirus. Le
+  remplacement est rejoué quelques fois, comme pour les autres écritures de
+  Nemo, et le message demande de fermer le fichier si le blocage persiste.
+- Un package chiffré dont l'en-tête avait été altéré affichait « phrase secrète
+  incorrecte » même avec la bonne phrase. Le chiffrement ne distingue pas les
+  deux cas : le message dit maintenant « phrase incorrecte ou en-tête altéré »
+  et propose de comparer le code de contrôle avec `--expect`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

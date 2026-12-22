@@ -1300,6 +1300,9 @@ fn export_destinations_are_checked_with_actionable_messages() -> TestResult {
 
     let wrong = package_error(nemo_package::PackageError::WrongPassphrase).to_string();
     assert!(!wrong.contains("conflit") && wrong.contains("relance"), "{wrong}");
+    // Un en-tête altéré donne la même erreur qu'une phrase fausse : le message le dit et
+    // oriente vers le code de contrôle.
+    assert!(wrong.contains("en-tête") && wrong.contains("--expect"), "{wrong}");
     let absent = package_write_error(
         nemo_package::PackageError::Io(std::io::ErrorKind::NotFound.into()),
         &missing,
@@ -1540,4 +1543,104 @@ fn package_labels_cannot_forge_lines_in_plan_or_outline() -> TestResult {
         assert!(!node.label.chars().any(char::is_control), "{:?}", node.label);
     }
     Ok(())
+}
+
+#[test]
+fn a_package_with_two_topics_of_the_same_slug_is_refused_at_the_plan() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("cours.nemo-pack");
+    export(&source.app, ExchangeScope::Course, &source.course_ref, &package)?;
+    let forged = directory.path().join("doublon.nemo-pack");
+    repack(&package, &forged, &|records, _| {
+        let Some(topic) = records.iter().find(|record| record.entity_type == "topic").cloned()
+        else {
+            return;
+        };
+        let other = "0190f0a0-0000-7000-8000-0000000000aa";
+        let mut copy = topic;
+        copy.id = nemo_package::record_id("topic", other);
+        copy.origin_id = other.to_owned();
+        copy.data["id"] = serde_json::Value::from(other);
+        records.push(copy);
+    })?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year("2026-2027")?;
+    let course = destination.create_course("Statistiques", None)?.id.short_ref();
+    let message = destination
+        .plan_import(&forged, &target(None, Some(&course)), &options(), &mut |_| {})
+        .err()
+        .ok_or_else(|| invalid("le doublon aurait dû être refusé au plan"))?
+        .to_string();
+    assert!(
+        message.contains("package refusé") && message.contains("même nom simplifié"),
+        "{message}"
+    );
+    assert!(!message.contains("UNIQUE"), "{message}");
+    assert!(destination.list_import_plans()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_refusal_at_apply_names_the_way_out_of_the_planned_plan() {
+    let refused = super::apply::with_abandon_hint(
+        CoreError::Conflict("package refusé : doublon".to_owned()),
+        "0190f0a0-0000-7000-8000-0000000000cc",
+    )
+    .to_string();
+    assert!(refused.contains("nemo import abandon <plan>"), "{refused}");
+    assert!(refused.contains("0190f0a0-0000-7000-8000-0000000000cc"), "{refused}");
+    assert!(refused.contains("rien n'a été importé"), "{refused}");
+    let other = super::apply::with_abandon_hint(CoreError::Persistence("disque".to_owned()), "x");
+    assert!(matches!(other, CoreError::Persistence(_)));
+}
+
+#[test]
+fn a_document_whose_original_was_edited_by_hand_is_not_exported() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let original = source.app.vault().resolve_relative(Path::new(&source.material_path))?;
+    std::fs::write(&original, "Texte réécrit à la main, plus long que l'original.")?;
+    let package = directory.path().join("edite.nemo-pack");
+    let message = export(&source.app, ExchangeScope::Document, &source.material_id, &package)
+        .err()
+        .ok_or_else(|| invalid("l'export aurait dû être refusé"))?
+        .to_string();
+    assert!(message.contains("a changé") && message.contains("support.txt"), "{message}");
+    assert!(message.contains("nemo restore"), "{message}");
+    assert!(!package.exists());
+    Ok(())
+}
+
+#[test]
+fn verifying_a_package_checks_each_original_against_its_card() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("document.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+    let forged = directory.path().join("fiche.nemo-pack");
+    repack(&package, &forged, &|records, _| {
+        if let Some(material) = record_of(records, "material") {
+            material.data["size_bytes"] = serde_json::Value::from(1);
+        }
+    })?;
+    let message = source
+        .app
+        .inspect_package(&forged, true, &ImportPackageOptions::default(), &mut |_| {})
+        .err()
+        .ok_or_else(|| invalid("la vérification aurait dû refuser la fiche"))?
+        .to_string();
+    assert!(message.contains("ne correspond pas à sa fiche"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn names_that_differ_only_by_unicode_form_or_case_collide() {
+    use super::portable::refuse_path_collisions;
+    let composed = "a/\u{e9}.txt";
+    let decomposed = "a/e\u{301}.txt";
+    assert!(refuse_path_collisions([composed, decomposed].into_iter()).is_err());
+    assert!(refuse_path_collisions([composed, "a/\u{c9}.txt"].into_iter()).is_err());
+    assert!(refuse_path_collisions([composed, "a/e.txt"].into_iter()).is_ok());
 }

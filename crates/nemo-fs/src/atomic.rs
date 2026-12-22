@@ -68,6 +68,19 @@ fn write_and_publish(
     rename_replacing(temporary, destination)
 }
 
+/// Remplace `to` par le fichier `from` (renommage), avec les nouvelles tentatives de
+/// [`write_atomic`] sous Windows quand un autre programme tient `to` ouvert un instant.
+///
+/// Pour publier un fichier écrit en flux (archive, copie volumineuse) dont le contenu ne
+/// tient pas en mémoire. `from` et `to` doivent être sur le même volume ; le dossier n'est pas
+/// synchronisé.
+///
+/// # Errors
+/// Renvoie l'erreur d'E/S du renommage, après les nouvelles tentatives si elle est passagère.
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    rename_replacing(from, to)
+}
+
 /// Sous Windows, un antivirus, l'indexeur ou un second écrivain qui remplace le
 /// même fichier le tiennent ouvert un instant : le remplacement est alors refusé
 /// (accès refusé, violation de partage ou de verrou). Quelques nouvelles

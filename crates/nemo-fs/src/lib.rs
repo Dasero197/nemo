@@ -32,7 +32,7 @@ mod space;
 pub mod sqlite;
 mod verbatim;
 
-pub use atomic::{Mode, write_atomic};
+pub use atomic::{Mode, replace_file, write_atomic};
 pub use private::{
     ExposedEntry, Exposure, create_dir_all_private, create_dir_private, ensure_private_file,
     find_exposed, private_append, private_create_new,

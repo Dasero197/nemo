@@ -18,6 +18,7 @@ nemo-shutdown.workspace = true
 chrono.workspace = true
 fs2.workspace = true
 hex.workspace = true
+unicode-normalization.workspace = true
 nemo-core = { path = "../nemo-core" }
 nemo-asr = { path = "../nemo-asr" }
 nemo-domain = { path = "../nemo-domain" }

@@ -120,7 +120,7 @@ pub enum PackageError {
     Cancelled,
     #[error("ce package est chiffré : indique sa phrase secrète")]
     PassphraseRequired,
-    #[error("phrase secrète incorrecte pour ce package")]
+    #[error("phrase secrète incorrecte pour ce package, ou en-tête du package altéré")]
     WrongPassphrase,
 }
 

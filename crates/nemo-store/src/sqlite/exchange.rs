@@ -248,12 +248,7 @@ impl ExchangeRepository for SqliteStore {
                     ),
                     rusqlite::params_from_iter(values),
                 )
-                .map_err(|error| {
-                    CoreError::Conflict(format!(
-                        "insertion impossible dans `{}` : {error}",
-                        table.table_name()
-                    ))
-                })?;
+                .map_err(|error| insertion_error(*table, &error))?;
             if let Some(id) = text(&row, "id") {
                 inserted_ids.push((*table, id));
             }
@@ -482,4 +477,43 @@ fn validate_typed_row(
             table.table_name()
         ))
     })
+}
+
+/// Erreur d'insertion d'une ligne importée, en français et sans le texte SQL d'origine :
+/// une contrainte refuse le package, toute autre erreur reste une erreur de base.
+fn insertion_error(table: ExchangeTable, error: &rusqlite::Error) -> CoreError {
+    let explained = nemo_fs::sqlite::explain(error, None, nemo_fs::sqlite::Role::VaultDatabase);
+    if explained.kind != nemo_fs::sqlite::Kind::Constraint {
+        return CoreError::Persistence(explained.message);
+    }
+    let detail = match nemo_fs::sqlite::unique_constraint_columns(error) {
+        Some(columns) => format!("doublon sur {}", columns.join(", ")),
+        None => "une référence vers un élément absent ou une valeur refusée".to_owned(),
+    };
+    CoreError::Conflict(format!(
+        "package refusé : une ligne de `{}` enfreint une règle de ce vault ({detail})",
+        table.table_name()
+    ))
+}
+
+#[cfg(test)]
+mod insertion_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_unique_violation_is_a_french_refusal_without_sql_text() {
+        let error = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
+            Some("UNIQUE constraint failed: courses.academic_year_id, courses.slug".to_owned()),
+        );
+        let CoreError::Conflict(message) = insertion_error(ExchangeTable::Courses, &error) else {
+            panic!("une contrainte refuse le package");
+        };
+        assert!(message.starts_with("package refusé"), "{message}");
+        assert!(
+            message.contains("doublon sur courses.academic_year_id, courses.slug"),
+            "{message}"
+        );
+        assert!(!message.contains("UNIQUE constraint"), "{message}");
+    }
 }

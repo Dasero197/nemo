@@ -4,7 +4,7 @@ use std::{fs, sync::Arc, thread, time::Duration};
 
 use crate::{
     Mode, lock, read_bounded, read_bounded_required, read_bounded_to_string, rename_no_replace,
-    write_atomic,
+    replace_file, write_atomic,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -17,6 +17,20 @@ fn an_atomic_write_round_trips_and_replaces_the_previous_content() -> TestResult
     write_atomic(&path, b"second", Mode::Private)?;
     assert_eq!(read_bounded(&path, 64)?.as_deref(), Some(&b"second"[..]));
     assert_eq!(leftover_temporaries(directory.path())?, 0);
+    Ok(())
+}
+
+#[test]
+fn replace_file_publishes_a_streamed_file_over_an_existing_one() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let destination = directory.path().join("archive.zip");
+    let staged = directory.path().join("archive.zip.partial");
+    fs::write(&destination, b"ancien")?;
+    fs::write(&staged, b"nouveau")?;
+    replace_file(&staged, &destination)?;
+    assert_eq!(fs::read(&destination)?, b"nouveau");
+    assert!(!staged.exists());
+    assert!(replace_file(&staged, &destination).is_err(), "source absente : erreur d'E/S");
     Ok(())
 }
 
