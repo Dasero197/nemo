@@ -1292,3 +1292,21 @@ fn topic_suggestions_require_human_review_before_taxonomy_changes()
     assert_eq!(app.current_context()?, context_before);
     Ok(())
 }
+
+#[test]
+fn a_review_revision_published_by_another_command_is_a_clear_conflict()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let relative = std::path::Path::new(".nemo/digests/runs/r/reviews/revision-000001.json");
+    app.write_new_review_revision(relative, b"{}")?;
+    let error = app
+        .write_new_review_revision(relative, b"{\"autre\":true}")
+        .err()
+        .ok_or("la seconde écriture de la même révision a été acceptée")?;
+    let message = error.to_string();
+    assert!(message.contains("`nemo review <run>`") && message.contains("recommence"), "{message}");
+    assert!(!message.contains("persistance") && !message.contains("immuable"), "{message}");
+    assert_eq!(std::fs::read(directory.path().join("vault").join(relative))?, b"{}");
+    Ok(())
+}

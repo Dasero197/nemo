@@ -95,13 +95,28 @@ impl SqliteStore {
     pub fn backup_to(&self, destination: impl AsRef<Path>) -> Result<(), StoreError> {
         let destination = destination.as_ref();
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)
+            // La copie de la base est privée comme la base elle-même (D2) : dossiers
+            // créés en 0700, fichier en 0600.
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(parent)
                 .map_err(|source| StoreError::Io { path: parent.to_path_buf(), cause: source })?;
         }
 
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
             .open(destination)
             .map_err(|source| StoreError::Io { path: destination.to_path_buf(), cause: source })?;
 

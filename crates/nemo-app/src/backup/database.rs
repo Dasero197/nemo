@@ -104,16 +104,6 @@ impl Drop for TemporaryRestoreDirectory {
     }
 }
 
-fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)
-}
-
 /// Copie un fichier en créant la destination en mode 0600 (la copie standard
 /// conserverait les droits, parfois plus larges, de la source).
 fn copy_private_file(source: &Path, destination: &Path) -> Result<(), BackupError> {

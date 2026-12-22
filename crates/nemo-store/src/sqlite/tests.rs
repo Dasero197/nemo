@@ -2267,10 +2267,16 @@ fn review_iteration_persists_choices_cursor_and_enforces_single_open_iteration()
         "une itération suspendue doit rester l'unique itération courante"
     );
     stale.choose("item-2", "reject", None)?;
+    let conflict = store
+        .save_review_iteration(&stale)
+        .err()
+        .ok_or("une révision périmée ne doit pas écraser le curseur courant")?
+        .to_string();
     assert!(
-        store.save_review_iteration(&stale).is_err(),
-        "une révision périmée ne doit pas écraser le curseur courant"
+        conflict.contains("`nemo iter show`") && conflict.contains("relance ton choix"),
+        "{conflict}"
     );
+    assert!(!conflict.contains("rechargez"), "{conflict}");
 
     let mut resumed = store.current_review_iteration()?.ok_or("itération courante absente")?;
     resumed.resume()?;

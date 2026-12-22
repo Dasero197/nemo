@@ -76,7 +76,7 @@ impl nemo_core::ReviewIterationRepository for SqliteStore {
         ).map_err(map_sql_error)?;
         if changed != 1 {
             return Err(CoreError::Conflict(
-                "l'itération a été modifiée par une autre opération ; rechargez son état courant"
+                "une autre commande a modifié l'itération en même temps ; vérifie son état avec `nemo iter show`, puis relance ton choix"
                     .to_owned(),
             ));
         }

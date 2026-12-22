@@ -819,3 +819,55 @@ fn a_file_present_in_the_vault_but_absent_from_the_copy_is_a_race()
     assert_eq!(lost, ["b.txt"]);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn backup_and_restore_keep_private_files_private() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    type Entry = (String, u32, bool);
+    fn modes(root: &Path) -> Result<Vec<Entry>, Box<dyn std::error::Error>> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(&directory)? {
+                let path = entry?.path();
+                let metadata = fs::symlink_metadata(&path)?;
+                found.push((
+                    path.display().to_string(),
+                    metadata.permissions().mode() & 0o777,
+                    metadata.is_dir(),
+                ));
+                if metadata.is_dir() {
+                    pending.push(path);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    let (directory, vault, store) = fixture()?;
+    let operation = vault.root().join("operations/abc/attempt-1");
+    fs::create_dir_all(&operation)?;
+    fs::write(operation.join("request.json"), b"{\"prompt\":\"secret\"}")?;
+    fs::set_permissions(operation.join("request.json"), fs::Permissions::from_mode(0o600))?;
+    // Un document d'origine lisible par tous dans le vault devient privé dans la copie.
+    fs::write(vault.root().join("notes.md"), b"cours")?;
+    fs::set_permissions(vault.root().join("notes.md"), fs::Permissions::from_mode(0o644))?;
+
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let backups = summary.path.parent().ok_or("dossier des sauvegardes")?.to_path_buf();
+    assert_eq!(fs::metadata(&backups)?.permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(&summary.path)?.permissions().mode() & 0o777, 0o700);
+    for (path, mode, is_dir) in modes(&summary.path)? {
+        assert_eq!(mode, if is_dir { 0o700 } else { 0o600 }, "{path}");
+    }
+
+    let destination = directory.path().join("restored");
+    restore_backup(&summary.path, &destination, false)?;
+    assert_eq!(fs::metadata(&destination)?.permissions().mode() & 0o777, 0o700);
+    for (path, mode, is_dir) in modes(&destination)? {
+        assert_eq!(mode, if is_dir { 0o700 } else { 0o600 }, "{path}");
+    }
+    Ok(())
+}

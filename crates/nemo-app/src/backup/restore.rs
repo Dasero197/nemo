@@ -45,7 +45,7 @@ pub(crate) fn restore_backup(
     Vault::ensure_available_space_at(destination_parent, required_space)?;
 
     // create_dir réserve la destination atomiquement et refuse tout chemin préexistant.
-    fs::create_dir(&destination).map_err(|source| {
+    create_private_directory(&destination).map_err(|source| {
         if source.kind() == std::io::ErrorKind::AlreadyExists {
             BackupError::DestinationExists(destination.clone())
         } else {
@@ -57,11 +57,15 @@ pub(crate) fn restore_backup(
         // Le marqueur empêche NemoApp::open d'accepter un dossier si le processus est
         // interrompu au milieu de la copie ou des migrations.
         let marker_path = destination.join(RESTORE_MARKER);
-        let mut marker = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&marker_path)
-            .map_err(|source| io_error(&marker_path, source))?;
+        let mut marker_options = OpenOptions::new();
+        marker_options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            marker_options.mode(0o600);
+        }
+        let mut marker =
+            marker_options.open(&marker_path).map_err(|source| io_error(&marker_path, source))?;
         marker
             .write_all(manifest.backup_id.as_bytes())
             .map_err(|source| io_error(&marker_path, source))?;

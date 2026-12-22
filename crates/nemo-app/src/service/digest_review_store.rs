@@ -180,7 +180,7 @@ impl NemoApp {
             .into());
         }
         let relative = review_directory.join(format!("revision-{revision:06}.json"));
-        self.write_new_digest_artifact(&relative, &bytes)?;
+        self.write_new_review_revision(&relative, &bytes)?;
         let absolute = self.vault.resolve_relative(&relative)?;
         let fingerprint = match Vault::fingerprint_file(&absolute) {
             Ok(value) => value,
@@ -194,5 +194,32 @@ impl NemoApp {
             relative_path: relative.to_string_lossy().replace('\\', "/"),
             sha256: fingerprint.sha256,
         })
+    }
+
+    /// Publie la révision N de la revue. Deux commandes de revue lancées en même
+    /// temps lisent la même révision N-1 : la seconde trouve la révision N déjà
+    /// publiée. Rien n'est perdu ni remplacé, mais sa décision n'est pas appliquée :
+    /// le message le dit et nomme la suite.
+    pub(super) fn write_new_review_revision(
+        &self,
+        relative: &Path,
+        bytes: &[u8],
+    ) -> Result<(), AppError> {
+        let _guard = nemo_shutdown::protect("écriture d'une révision de revue");
+        match self.vault.write_new(relative, bytes) {
+            Ok(_) => Ok(()),
+            Err(nemo_vault::VaultError::FileExists(_)) => Err(CoreError::Conflict(
+                "la revue de ce digest a été modifiée par une autre commande en même temps ; \
+                 ta décision n'est pas appliquée : consulte l'état avec `nemo review <run>`, \
+                 puis recommence"
+                    .to_owned(),
+            )
+            .into()),
+            Err(error) => Err(CoreError::Persistence(format!(
+                "création d'un artefact digest immuable {} : {error}",
+                relative.display()
+            ))
+            .into()),
+        }
     }
 }

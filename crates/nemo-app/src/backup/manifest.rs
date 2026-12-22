@@ -114,6 +114,6 @@ pub(super) fn write_manifest(
     let destination = backup_root.join(MANIFEST_FILE);
     let mut bytes = serde_json::to_vec_pretty(manifest)?;
     bytes.push(b'\n');
-    nemo_fs::write_atomic(&destination, &bytes, nemo_fs::Mode::Shared)
+    nemo_fs::write_atomic(&destination, &bytes, nemo_fs::Mode::Private)
         .map_err(|source| io_error(&destination, source))
 }

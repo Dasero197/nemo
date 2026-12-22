@@ -36,9 +36,9 @@ use database::{
     open_backup_database, validate_database_in_temporary_directory,
 };
 use filesystem::{
-    collect_payload_files, copy_directory, copy_restore_directory, estimate_backup_payload,
-    estimated_space_with_overhead, fingerprint_entry, is_media_file, optional_file_size,
-    parse_manifest_path, validate_restore_destination, verify_payload_tree,
+    collect_payload_files, copy_directory, copy_restore_directory, create_private_directory,
+    estimate_backup_payload, estimated_space_with_overhead, fingerprint_entry, is_media_file,
+    optional_file_size, parse_manifest_path, validate_restore_destination, verify_payload_tree,
 };
 use manifest::{read_backup_manifest, write_manifest};
 

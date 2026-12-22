@@ -45,7 +45,7 @@ pub(crate) fn create_backup(
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
         Ok(_) => return Err(BackupError::UnsafeEntry(backups_directory)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(&backups_directory)
+            create_private_directory(&backups_directory)
                 .map_err(|source| io_error(&backups_directory, source))?;
         }
         Err(source) => return Err(io_error(&backups_directory, source)),
@@ -67,11 +67,12 @@ pub(crate) fn create_backup(
                 "une autre sauvegarde porte le même identifiant provisoire".to_owned(),
             )
         })?;
-    fs::create_dir(&partial_root).map_err(|source| io_error(&partial_root, source))?;
+    create_private_directory(&partial_root).map_err(|source| io_error(&partial_root, source))?;
 
     let result = (|| {
         let payload_root = partial_root.join("payload");
-        fs::create_dir(&payload_root).map_err(|source| io_error(&payload_root, source))?;
+        create_private_directory(&payload_root)
+            .map_err(|source| io_error(&payload_root, source))?;
 
         // La base est prise AVANT les fichiers : un fichier est toujours écrit avant sa
         // ligne en base, donc tout ce que la base référence existe déjà quand on copie

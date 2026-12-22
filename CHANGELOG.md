@@ -1268,6 +1268,21 @@
   quand son fichier a disparu (il refuse toujours un fichier présent mais
   modifié), et `nemo doctor` liste les documents actifs sans original avec la
   commande qui les retire.
+- Deux `nemo iter choose` lancés en même temps sur la même itération : celui
+  qui perdait recevait un message au vouvoiement (« rechargez son état
+  courant ») sans commande. Il dit maintenant qu'une autre commande a modifié
+  l'itération, de vérifier son état avec `nemo iter show` et de relancer ton
+  choix.
+- Deux actions de `nemo review` lancées en même temps sur le même run : la
+  seconde échouait sur une erreur de persistance brute (« artefact digest
+  immuable … existe déjà »). Nemo explique maintenant que la revue a été
+  modifiée par une autre commande, que ta décision n'est pas appliquée, et de
+  consulter l'état avec `nemo review <run>` avant de recommencer.
+- `nemo backup` recopiait en 0644 les fichiers privés du vault (prompts
+  complets des opérations IA, journaux de run, manifeste) et créait ses
+  dossiers en 0755, et `nemo restore` produisait aussi des fichiers 0644. Les
+  sauvegardes et les vaults restaurés sont maintenant privés sous Unix :
+  dossiers en 0700, fichiers en 0600.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié
