@@ -75,8 +75,32 @@ fn initializes_lists_and_loads_a_named_theme_without_overwriting() {
     let bundle = load_theme(&themes, "academic").expect("chargement du thème");
     assert_eq!(bundle.theme.theme.name, "academic");
     assert!(bundle.template.contains("kit.render_item"));
-    assert_eq!(list_themes(&themes).expect("liste des thèmes"), ["academic"]);
+    assert_eq!(list_themes(&themes).expect("liste des thèmes").themes, ["academic"]);
     assert!(initialize_theme(&themes, "academic").is_err());
+}
+
+#[test]
+fn a_stray_directory_or_link_does_not_block_the_theme_list() {
+    let directory = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = directory.path().join("themes");
+    initialize_theme(&themes, "academic").expect("thème");
+    fs::create_dir(themes.join(".git")).expect("dossier caché");
+    fs::create_dir(themes.join("mon theme")).expect("nom inadmissible");
+    std::os::unix::fs::symlink(themes.join("academic"), themes.join("lnk")).expect("lien");
+    let listing = list_themes(&themes).expect("liste");
+    assert_eq!(listing.themes, ["academic"]);
+    assert_eq!(listing.ignored, [themes.join("lnk"), themes.join("mon theme")]);
+}
+
+#[test]
+fn an_existing_output_is_refused_with_a_way_out() {
+    let directory = tempfile::tempdir().expect("répertoire temporaire");
+    let existing = directory.path().join("lab.pdf.manifest.json");
+    fs::write(&existing, b"x").expect("fichier");
+    let message =
+        format!("{:#}", super::publish::ensure_output_absent(&existing).expect_err("refus"));
+    assert!(message.contains("existe déjà"), "{message}");
+    assert!(message.contains("--output") && message.contains(".manifest.json"), "{message}");
 }
 
 #[test]

@@ -119,7 +119,9 @@ pub(super) fn dispatch(
                             })?
                             .data;
                         let course_id = course.id.to_string();
-                        let records = list_pdf_builds(app, &course_id)?;
+                        let listing = list_pdf_builds(app, &course_id)?;
+                        warn_skipped_builds(&listing.skipped);
+                        let records = listing.records;
                         emit_pdf_builds(cli.json, &course_id, &course.name, &records)?;
                         return Ok(None);
                     }
@@ -158,7 +160,8 @@ pub(super) fn dispatch(
                     args.include.as_deref(),
                     args.exclude.as_deref(),
                     args.detail_level.into(),
-                )?;
+                )
+                .map_err(|error| with_export_hint(error.into()))?;
                 let session = app
                     .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
                         session_reference: args.session.clone(),
@@ -202,7 +205,7 @@ pub(super) fn dispatch(
                                 {
                                     Vec::new()
                                 }
-                                Err(error) => return Err(error.into()),
+                                Err(error) => return Err(with_export_hint(error.into())),
                             };
                             emit_pdf_export_catalog(
                                 cli.json,
@@ -233,7 +236,8 @@ pub(super) fn dispatch(
                                         resource_references: args.resources.clone(),
                                         options: options.clone(),
                                     },
-                                )?
+                                )
+                                .map_err(|error| with_export_hint(error.into()))?
                                 .data;
                             let output_path = match args.output.clone() {
                                 Some(path) => path,
@@ -340,7 +344,8 @@ pub(super) fn dispatch(
                                     resource_references: args.resources.clone(),
                                     options: options.clone(),
                                 },
-                            )?
+                            )
+                            .map_err(|error| with_export_hint(error.into()))?
                             .data;
                         let source = render_typst_source(&document, &theme)?;
                         write_new_export(output_path, source.as_bytes())?;

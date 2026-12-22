@@ -9,13 +9,18 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
     let directory = pdf_themes_directory()?;
     match command {
         PdfThemeCommand::List => {
-            let themes = pdf_export::list_themes(&directory)?;
+            let listing = pdf_export::list_themes(&directory)?;
+            let themes = listing.themes;
+            // Un nom hors UTF-8 ne se sérialise pas : on le rend avec remplacement.
+            let ignored: Vec<String> =
+                listing.ignored.iter().map(|path| path.to_string_lossy().into_owned()).collect();
             if json_output {
                 emit(
                     true,
                     &serde_json::json!({
                         "status": "themes_listed",
                         "themes": themes,
+                        "ignored": ignored,
                     }),
                 )?;
             } else if themes.is_empty() {
@@ -23,6 +28,14 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
             } else {
                 for theme in themes {
                     crate::nemo_println!("{theme}");
+                }
+            }
+            if !json_output {
+                for path in &listing.ignored {
+                    crate::nemo_eprintln!(
+                        "Avertissement : {} n'est pas un thème utilisable (nom hors lettres, chiffres, `-` et `_`, ou lien symbolique) ; renomme-le ou supprime-le.",
+                        path.display()
+                    );
                 }
             }
         }

@@ -1143,6 +1143,32 @@
   autres (principe, théorème ou loi, algorithme, piège courant...). Le jeu de
   démonstration contient maintenant un élément par catégorie, et la
   documentation des profils liste les 33 identifiants.
+- `nemo build` : une catégorie inconnue ou absente, ou une sélection vide,
+  donnait un message sans issue. Il nomme maintenant `nemo build
+  list-elements` pour voir les catégories disponibles, et `nemo review <run>
+  approve <item-id>` quand aucun élément n'est approuvé. Exclure avec
+  `--exclude` une catégorie que le digest ne contient pas n'est plus une
+  erreur : le résultat est celui qu'on voulait.
+- `nemo build` et `nemo build list-elements` sur une séance sans digest
+  répondaient « run digest introuvable » avec l'identifiant de la séance. Le
+  message nomme maintenant la séance, propose `nemo digest run` pour générer le
+  digest et `nemo digest runs list` pour voir les runs existants.
+- `nemo build list-builds` échouait en entier dès qu'un seul enregistrement du
+  catalogue était illisible, de schéma inconnu ou un lien symbolique. Les
+  autres builds sont listés ; chaque fichier écarté est signalé avec son
+  chemin, et le message dit de le supprimer s'il est abîmé.
+- Quand le PDF ou son manifeste existe déjà, `nemo build` dit désormais comment
+  s'en sortir : choisir un autre nom avec `--output`, ou supprimer le fichier
+  et son manifeste `.manifest.json`. `nemo history restore` donne la même
+  issue avec `--to`.
+- Un mot très long sans espace ni `/` ni `-` (hachage, chaîne en base64)
+  sortait de la carte et de la page dans un PDF, et le texte au-delà du bord
+  était perdu. Ces mots se coupent maintenant en fin de ligne.
+- `nemo config pdf theme list` échouait entièrement, sans nommer le dossier
+  fautif, dès que le répertoire des thèmes contenait un dossier parasite
+  (`.git`, nom avec espace) ou un lien symbolique. Les thèmes valides sont
+  listés ; les dossiers cachés sont ignorés et les autres entrées écartées sont
+  signalées avec leur chemin (et dans la clé `ignored` en JSON).
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

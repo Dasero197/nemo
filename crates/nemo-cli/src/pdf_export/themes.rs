@@ -109,10 +109,24 @@ pub fn initialize_theme(directory: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn list_themes(directory: &Path) -> Result<Vec<String>> {
+/// Thèmes installés, et entrées du répertoire qui ne peuvent pas en être un.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeListing {
+    pub themes: Vec<String>,
+    /// Dossiers au nom inadmissible, liens symboliques : jamais chargés, signalés.
+    pub ignored: Vec<PathBuf>,
+}
+
+/// Liste les thèmes. Une entrée qui n'est pas un thème utilisable (dossier caché
+/// comme `.git`, nom hors `[A-Za-z0-9_-]`, lien symbolique) n'empêche pas de
+/// lister les autres : les dossiers cachés sont passés sous silence, le reste
+/// est rendu dans `ignored` pour que l'appelant le signale.
+pub fn list_themes(directory: &Path) -> Result<ThemeListing> {
     let metadata = match fs::symlink_metadata(directory) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ThemeListing { themes: Vec::new(), ignored: Vec::new() });
+        }
         Err(error) => {
             return Err(error).with_context(|| {
                 format!("lecture du répertoire des thèmes {}", directory.display())
@@ -124,28 +138,31 @@ pub fn list_themes(directory: &Path) -> Result<Vec<String>> {
     }
 
     let mut themes = Vec::new();
+    let mut ignored = Vec::new();
     for entry in fs::read_dir(directory)
         .with_context(|| format!("lecture du répertoire des thèmes {}", directory.display()))?
     {
         let entry = entry.context("lecture d'une entrée de thème")?;
         let metadata = fs::symlink_metadata(entry.path())
             .with_context(|| format!("lecture des métadonnées de {}", entry.path().display()))?;
+        let name = entry.file_name().into_string().ok();
+        if name.as_deref().is_some_and(|name| name.starts_with('.')) {
+            continue;
+        }
         if metadata.file_type().is_symlink() {
-            bail!(
-                "un lien symbolique est interdit dans le répertoire des thèmes : {}",
-                entry.path().display()
-            );
+            ignored.push(entry.path());
+            continue;
         }
         if metadata.is_dir() {
-            let name = entry.file_name().into_string().map_err(|_| {
-                anyhow::anyhow!("un nom de thème contient des caractères non UTF-8")
-            })?;
-            validate_theme_name(&name)?;
-            themes.push(name);
+            match name {
+                Some(name) if validate_theme_name(&name).is_ok() => themes.push(name),
+                _ => ignored.push(entry.path()),
+            }
         }
     }
     themes.sort_unstable();
-    Ok(themes)
+    ignored.sort_unstable();
+    Ok(ThemeListing { themes, ignored })
 }
 
 pub fn validate_theme(directory: &Path, name: &str) -> Result<()> {

@@ -3827,6 +3827,32 @@ fn logs_and_pdf_themes_follow_the_xdg_directories() -> Result<()> {
     Ok(())
 }
 
+/// Une entrée ignorée dont le nom n'est pas de l'UTF-8 ne fait paniquer ni la sortie
+/// texte ni la sortie JSON de `config pdf theme list`.
+#[cfg(target_os = "linux")]
+#[test]
+fn pdf_theme_list_survives_a_non_utf8_ignored_entry() -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let output =
+        nemo_command(&config_home, &["config", "pdf", "theme", "init", "mon-theme"]).output()?;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let themes = config_home.join("nemo/pdf/themes");
+    fs::create_dir(themes.join(std::ffi::OsStr::from_bytes(b"mauvais-\xff")))?;
+    let plain = nemo_command(&config_home, &["config", "pdf", "theme", "list"]).output()?;
+    assert!(plain.status.success(), "{}", String::from_utf8_lossy(&plain.stderr));
+    assert!(String::from_utf8_lossy(&plain.stdout).contains("mon-theme"));
+    let json =
+        nemo_command(&config_home, &["--json", "config", "pdf", "theme", "list"]).output()?;
+    assert!(json.status.success(), "{}", String::from_utf8_lossy(&json.stderr));
+    let value: Value = serde_json::from_slice(&json.stdout)?;
+    let value = &value["data"];
+    assert_eq!(value["themes"][0], "mon-theme", "{value}");
+    assert_eq!(value["ignored"].as_array().map(Vec::len), Some(1), "{value}");
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn provider_request_accounting_prints_a_sentence_and_not_the_registry() -> Result<()> {
@@ -5079,5 +5105,51 @@ fn set_runtime_refuses_limits_toml_cannot_store() -> Result<()> {
     }
     let listed = nemo(&["config", "providers", "list"])?;
     assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
+    Ok(())
+}
+
+/// Lance Nemo sur un coffre et rend le texte d'erreur d'une commande qui échoue.
+fn nemo_error_text(vault: &Path, config_home: &Path, args: &[&str]) -> Result<String> {
+    let mut full = vec!["--vault", vault.to_str().context("chemin du coffre non UTF-8")?];
+    full.extend_from_slice(args);
+    let output = run_nemo_raw(config_home, &full)?;
+    assert!(!output.status.success(), "la commande aurait dû échouer : {args:?}");
+    Ok(String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+#[test]
+fn build_on_a_session_without_digest_names_the_session_and_the_command_to_run() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Optique"]))?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let session = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "session",
+            "new",
+            "--course",
+            &course_id,
+            "--date",
+            "2026-12-03",
+            "--title",
+            "Lentilles",
+        ]),
+    )?;
+    let session_id = required_string(&session, "id")?.to_owned();
+    for args in [
+        vec!["build", "--no-interactive", "--yes", &session_id],
+        vec!["build", "list-elements", &session_id],
+    ] {
+        let text = nemo_error_text(&vault, &config_home, &args)?;
+        assert!(text.contains("Lentilles"), "{text}");
+        assert!(text.contains("`nemo digest run`"), "{text}");
+        assert!(!text.contains(&session_id), "{text}");
+        assert!(!text.contains("run digest introuvable"), "{text}");
+    }
     Ok(())
 }

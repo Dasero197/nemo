@@ -20,7 +20,10 @@ pub(super) fn pdf_manifest_path(output: &Path) -> Result<PathBuf> {
 
 pub(super) fn ensure_output_absent(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(_) => bail!("le fichier existe déjà et ne sera pas écrasé : {}", path.display()),
+        Ok(_) => bail!(
+            "le fichier existe déjà et ne sera pas écrasé : {} ; choisis un autre nom avec `--output`, ou supprime ce fichier (et son manifeste `.manifest.json`) pour le remplacer",
+            path.display()
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => {
             Err(error).with_context(|| format!("vérification du fichier {}", path.display()))

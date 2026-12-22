@@ -221,6 +221,26 @@ fn exclude_removes_categories_from_profile() {
 }
 
 #[test]
+fn excluding_a_category_absent_from_the_catalog_is_not_an_error() {
+    let items = vec![
+        reviewed("a", DigestItemKind::Definition, ReviewState::Approved),
+        reviewed("b", DigestItemKind::Formula, ReviewState::Approved),
+    ];
+    let catalog = ElementCatalog::from_reviewed_items(&items);
+    let options = SelectionOptions::parse(
+        PdfProfile::Complete,
+        None,
+        Some("exercise"),
+        DetailLevel::Standard,
+    )
+    .expect("valid selection");
+    assert_eq!(
+        options.resolve(&catalog).expect("resolved"),
+        vec![ElementCategory::Definition, ElementCategory::Formula]
+    );
+}
+
+#[test]
 fn include_and_exclude_are_mutually_exclusive() {
     assert_eq!(
         SelectionOptions::parse(

@@ -428,7 +428,10 @@ pub(super) fn restore(
     let destination = parent.join(filename);
     match fs::symlink_metadata(&destination) {
         Ok(_) => {
-            bail!("la destination existe déjà et ne sera pas écrasée : {}", destination.display())
+            bail!(
+                "la destination existe déjà et ne sera pas écrasée : {} ; choisis un autre nom avec `--to`, ou supprime ce fichier pour le remplacer",
+                destination.display()
+            )
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {

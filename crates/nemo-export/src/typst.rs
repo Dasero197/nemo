@@ -83,7 +83,7 @@ pub fn render_typst_source(
     .map_err(render_error)?;
     writeln!(
         source,
-        "#set heading(numbering: none)\n#show heading: set text(font: ({}, {}, {}), weight: \"bold\")",
+        "#show regex(\"[^\\\\s/\\\\-]{{30,}}\"): it => it.text.clusters().join(sym.zws)\n#set heading(numbering: none)\n#show heading: set text(font: ({}, {}, {}), weight: \"bold\")",
         typst_string(&theme.typography.heading_font),
         typst_string(&theme.typography.body_font),
         typst_string(crate::GLYPH_COMPLEMENT_FONT_FAMILY)
@@ -913,6 +913,21 @@ mod tests {
         assert!(modules.nemo_kit.contains("RÉFÉRENCES"));
         assert!(modules.nemo_kit.contains("#let lead_content(value, category)"));
         assert!(typst_template_entry_point().contains("#render(doc, theme, kit)"));
+    }
+
+    #[test]
+    fn long_unbreakable_words_get_break_points_in_every_rendering_path() {
+        let rule = r#"show regex("[^\\s/\\-]{30,}"): it => it.text.clusters().join(sym.zws)"#;
+        let source = render_typst_source(
+            &document(&format!("Mot {}", "x".repeat(400))),
+            &PdfTheme::default(),
+        )
+        .expect("source Typst");
+        assert!(source.contains(&format!("#{rule}\n")), "{source}");
+        let modules =
+            render_typst_template_modules(&document("a"), &PdfTheme::default()).expect("modules");
+        assert!(modules.nemo_kit.contains(rule));
+        assert!(include_str!("../../../templates/default.typ").contains(rule));
     }
 
     #[test]

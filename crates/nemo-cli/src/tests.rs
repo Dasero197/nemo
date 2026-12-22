@@ -2755,8 +2755,29 @@ fn build_catalog_lists_outputs_by_course() -> Result<(), Box<dyn std::error::Err
     app.vault()
         .write_atomic(course_directory.join("fixture.json"), &serde_json::to_vec(&record)?)?;
 
-    let records = list_pdf_builds(&app, &course_id)?;
+    let records = list_pdf_builds(&app, &course_id)?.records;
     assert_eq!(records, vec![record]);
+
+    // Un enregistrement abîmé n'empêche pas de lister les autres : il est écarté et signalé.
+    let course_absolute = app.vault().resolve_relative(&course_directory)?;
+    std::fs::write(course_absolute.join("zz-garbage.json"), b"garbage")?;
+    std::fs::write(course_absolute.join("zz-schema.json"), br#"{"schema_version":99}"#)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        course_absolute.join("fixture.json"),
+        course_absolute.join("zz-link.json"),
+    )?;
+    let listing = list_pdf_builds(&app, &course_id)?;
+    assert_eq!(listing.records, records);
+    let skipped: Vec<_> = listing
+        .skipped
+        .iter()
+        .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
+        .collect();
+    assert!(skipped.contains(&"zz-garbage.json".to_owned()), "{skipped:?}");
+    assert!(skipped.contains(&"zz-schema.json".to_owned()), "{skipped:?}");
+    #[cfg(unix)]
+    assert!(skipped.contains(&"zz-link.json".to_owned()), "{skipped:?}");
     assert!(build_file_exists(&records[0].output_path)?);
     assert!(
         super::open_command(std::path::Path::new(&records[0].output_path))
@@ -4435,4 +4456,23 @@ fn the_guided_vault_section_survives_a_bad_path_and_a_bad_timezone()
     assert!(vault.join("nemo-vault.toml").exists());
     assert_eq!(session.vault_path, Some(vault.canonicalize()?));
     Ok(())
+}
+
+#[test]
+fn export_selection_errors_name_the_command_that_helps() {
+    use crate::cli::handlers::with_export_hint;
+    use nemo_export::ExportError;
+    let unknown = with_export_hint(ExportError::UnknownCategory("foo".to_owned()).into());
+    let text = format!("{unknown:#}");
+    assert!(text.contains("catégorie inconnue : foo"), "{text}");
+    assert!(text.contains("`nemo build list-elements`"), "{text}");
+    let through_app = with_export_hint(
+        nemo_app::AppError::Export(ExportError::CategoryUnavailable("exercise".to_owned())).into(),
+    );
+    assert!(format!("{through_app:#}").contains("`nemo build list-elements`"));
+    let empty = with_export_hint(nemo_app::AppError::Export(ExportError::EmptySelection).into());
+    let text = format!("{empty:#}");
+    assert!(text.contains("`nemo review <run> approve <item-id>`"), "{text}");
+    let other = with_export_hint(ExportError::TooManyItems.into());
+    assert!(!format!("{other:#}").contains("nemo "));
 }

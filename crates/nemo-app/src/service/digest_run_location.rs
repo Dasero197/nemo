@@ -35,11 +35,7 @@ impl NemoApp {
         let session_metadata = match fs::symlink_metadata(&session_directory_absolute) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(CoreError::NotFound {
-                    entity: "run digest",
-                    reference: session.id.to_string(),
-                }
-                .into());
+                return Err(no_digest_run_error(session));
             }
             Err(error) => {
                 return Err(CoreError::Persistence(format!(
@@ -145,11 +141,7 @@ impl NemoApp {
 
         successful_runs.sort_by_key(|(created_at, run_id)| (created_at.to_owned(), *run_id));
         let Some((_, latest_run_id)) = successful_runs.pop() else {
-            return Err(CoreError::NotFound {
-                entity: "run digest",
-                reference: session.id.to_string(),
-            }
-            .into());
+            return Err(no_digest_run_error(session));
         };
         self.resolve_digest_run_location(&latest_run_id.to_string())
     }
@@ -606,4 +598,13 @@ impl NemoApp {
             year,
         })
     }
+}
+
+/// Refus quand une séance n'a aucun run digest à relire : la séance est nommée
+/// (pas un identifiant de run) et la commande qui crée le digest est indiquée.
+fn no_digest_run_error(session: &Session) -> AppError {
+    AppError::Refused(format!(
+        "aucun digest à relire pour la séance « {} » ; génère-le avec `nemo digest run`, ou consulte les runs existants avec `nemo digest runs list`",
+        session.title
+    ))
 }

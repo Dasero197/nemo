@@ -60,8 +60,9 @@ impl SelectionOptions {
         }
         validate_category_vector(self.include.as_deref())?;
         validate_category_vector(self.exclude.as_deref())?;
-        let requested = self.include.as_ref().or(self.exclude.as_ref());
-        if let Some(categories) = requested {
+        // Demander une catégorie absente est une erreur ; en exclure une qui
+        // n'est pas là donne le résultat voulu, donc n'est pas refusé.
+        if let Some(categories) = &self.include {
             for category in categories {
                 if !catalog.contains(*category) {
                     return Err(ExportError::CategoryUnavailable(category.as_str().to_owned()));

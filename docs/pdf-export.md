@@ -76,6 +76,16 @@ destinés aux personnes qui souhaitent personnaliser la hiérarchie, l'ordre ou
 la structure des pages. Les commandes de gestion sont
 `nemo config pdf theme list|init|validate|demo`.
 
+`nemo config pdf theme list` ignore les dossiers cachés (`.git`) et signale, avec
+leur chemin, les autres entrées qui ne peuvent pas être un thème (nom hors
+lettres, chiffres, `-` et `_`, ou lien symbolique) sans bloquer la liste.
+
+Dans un PDF, un mot de 30 signes ou plus sans espace, `/` ni `-` (hachage,
+base64) reçoit des points de coupe invisibles pour tenir dans la carte ; copié
+depuis le PDF, il peut contenir des espaces de largeur nulle, y compris dans les
+blocs de code (sans cette coupe, un long jeton dépasserait de la page). Un template
+personnalisé qui n'utilise pas le kit de Nemo doit prévoir sa propre règle.
+
 `nemo config pdf theme demo` compile un PDF autonome avec le renderer intégré.
 `nemo config pdf theme demo <nom>` charge le `theme.toml`, le `template.typ` et les
 assets du thème installé, puis compile le même dataset de démonstration avec

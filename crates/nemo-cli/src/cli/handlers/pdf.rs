@@ -1,5 +1,33 @@
 use super::*;
 
+/// Complète une erreur de sélection d'export (`--include`, `--exclude`, profil)
+/// par la commande qui donne les noms valides ou qui approuve des éléments :
+/// la crate d'export ne connaît aucune commande.
+pub(crate) fn with_export_hint(error: anyhow::Error) -> anyhow::Error {
+    let hint = error.chain().find_map(|cause| {
+        let export = cause.downcast_ref::<nemo_export::ExportError>().or_else(|| {
+            match cause.downcast_ref::<nemo_app::AppError>() {
+                Some(nemo_app::AppError::Export(export)) => Some(export),
+                _ => None,
+            }
+        })?;
+        match export {
+            nemo_export::ExportError::UnknownCategory(_)
+            | nemo_export::ExportError::CategoryUnavailable(_) => {
+                Some("liste les catégories de ce digest avec `nemo build list-elements`")
+            }
+            nemo_export::ExportError::EmptySelection => Some(
+                "vérifie les catégories avec `nemo build list-elements`, ou approuve des éléments avec `nemo review <run> approve <item-id>`",
+            ),
+            _ => None,
+        }
+    });
+    match hint {
+        Some(hint) => anyhow::anyhow!("{error:#} ; {hint}"),
+        None => error,
+    }
+}
+
 pub(crate) fn emit_pdf_export_catalog(
     json: bool,
     catalog: &nemo_app::DigestExportCatalog,
@@ -126,15 +154,24 @@ pub(crate) fn record_pdf_build(
     Ok(record_path)
 }
 
-pub(crate) fn list_pdf_builds(
-    app: &NemoApp,
-    course_id: &str,
-) -> Result<Vec<PdfBuildCatalogRecord>> {
+/// Enregistrements de build lisibles d'un cours, et fichiers du catalogue écartés.
+pub(crate) struct PdfBuildListing {
+    pub(crate) records: Vec<PdfBuildCatalogRecord>,
+    /// Entrées illisibles, trop grosses, invalides ou liens symboliques : jamais
+    /// suivies ni listées, signalées à l'utilisateur.
+    pub(crate) skipped: Vec<PathBuf>,
+}
+
+/// Liste les builds d'un cours. Un enregistrement abîmé n'empêche pas de lister
+/// les autres : seul un dossier de catalogue invalide est une erreur.
+pub(crate) fn list_pdf_builds(app: &NemoApp, course_id: &str) -> Result<PdfBuildListing> {
     let relative_directory = PathBuf::from(PDF_BUILD_CATALOG_DIRECTORY).join(course_id);
     let directory = app.vault().resolve_relative(&relative_directory)?;
     let metadata = match fs::symlink_metadata(&directory) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(PdfBuildListing { records: Vec::new(), skipped: Vec::new() });
+        }
         Err(error) => {
             return Err(error)
                 .with_context(|| format!("lecture du catalogue {}", directory.display()));
@@ -145,6 +182,7 @@ pub(crate) fn list_pdf_builds(
     }
 
     let mut records = Vec::new();
+    let mut skipped = Vec::new();
     for entry in fs::read_dir(&directory)
         .with_context(|| format!("lecture du catalogue {}", directory.display()))?
     {
@@ -153,18 +191,24 @@ pub(crate) fn list_pdf_builds(
         let metadata = fs::symlink_metadata(&entry_path)
             .with_context(|| format!("lecture des métadonnées de {}", entry_path.display()))?;
         if metadata.file_type().is_symlink() {
-            bail!("lien symbolique interdit dans le catalogue : {}", entry_path.display());
+            skipped.push(entry_path);
+            continue;
         }
         if !metadata.is_file() || entry_path.extension().and_then(OsStr::to_str) != Some("json") {
             continue;
         }
         if metadata.len() > MAX_PDF_BUILD_RECORD_BYTES {
-            bail!("entrée de catalogue trop volumineuse : {}", entry_path.display());
+            skipped.push(entry_path);
+            continue;
         }
-        let bytes = fs::read(&entry_path)
-            .with_context(|| format!("lecture de {}", entry_path.display()))?;
-        let record: PdfBuildCatalogRecord = serde_json::from_slice(&bytes)
-            .with_context(|| format!("catalogue invalide : {}", entry_path.display()))?;
+        let Ok(bytes) = fs::read(&entry_path) else {
+            skipped.push(entry_path);
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<PdfBuildCatalogRecord>(&bytes) else {
+            skipped.push(entry_path);
+            continue;
+        };
         if record.schema_version != 1
             || record.artifact_kind != "nemo_build"
             || record.course_id != course_id
@@ -173,12 +217,24 @@ pub(crate) fn list_pdf_builds(
             || record.session_id.trim().is_empty()
             || record.session_title.trim().is_empty()
         {
-            bail!("entrée de build invalide : {}", entry_path.display());
+            skipped.push(entry_path);
+            continue;
         }
         records.push(record);
     }
     records.sort_by(|left, right| right.generated_at.cmp(&left.generated_at));
-    Ok(records)
+    skipped.sort_unstable();
+    Ok(PdfBuildListing { records, skipped })
+}
+
+/// Signale sur la sortie d'erreur les enregistrements de build écartés.
+pub(crate) fn warn_skipped_builds(skipped: &[PathBuf]) {
+    for path in skipped {
+        crate::nemo_eprintln!(
+            "Avertissement : enregistrement de build ignoré, illisible ou invalide : {} ; supprime-le s'il est abîmé.",
+            path.display()
+        );
+    }
 }
 
 pub(crate) fn build_file_exists(path: &str) -> Result<bool> {
