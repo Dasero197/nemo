@@ -57,6 +57,10 @@ pub(super) fn dispatch(
                     let session_reference = details.session.id.short_ref();
                     let vault_root = app.vault().root().to_path_buf();
                     let server_ready = std::cell::Cell::new(false);
+                    // L'activité couvre toute la commande, message de fin compris : sans
+                    // elle, un Ctrl+C confirmé terminerait le processus dès l'arrêt du
+                    // serveur, avant que « quiz non terminé » ne soit affiché.
+                    let web_quiz_activity = nemo_shutdown::activity("quiz web");
                     let served = nemo_web::run_quiz_web(
                         app,
                         &session_reference,
@@ -92,13 +96,15 @@ pub(super) fn dispatch(
                                 .map_err(|error| error.to_string())
                         },
                     );
-                    finish_web_quiz(
+                    let finished = finish_web_quiz(
                         &vault_root,
                         &session_reference,
                         server_ready.get(),
                         served,
                         cli.json,
-                    )?;
+                    );
+                    drop(web_quiz_activity);
+                    finished?;
                 }
                 Some(QuizCommand::Resume { reference }) => {
                     if !args.resources.is_empty() {
@@ -486,7 +492,10 @@ fn finish_web_quiz(
                 grade.total_count,
                 format_percent(grade.percentage())
             )),
-            None if completed => model.add_paragraph("Session close."),
+            None if details.session.state == nemo_app::QuizSessionState::Abandoned => {
+                model.add_paragraph("Session abandonnée.")
+            }
+            None if completed => model.add_paragraph("Session terminée sans note."),
             None => model.add_paragraph(format!(
                 "Quiz non terminé : reprends-le avec `{}`.",
                 crate::cli::hints::quiz_resume(session_reference)

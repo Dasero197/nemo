@@ -27,10 +27,14 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::shared::{
-    asset_response, constant_time_eq, detect_lan_ipv4, render_qr, wait_for_shutdown,
+    DRAIN_TIMEOUT, asset_response, constant_time_eq, detect_lan_ipv4, render_qr, serve_until,
+    wait_for_shutdown,
 };
 
 pub(super) const MAX_ANSWER_BODY_BYTES: usize = 8 * 1024;
+
+/// Délai accordé au client pour envoyer le corps d'une réponse.
+pub(super) const ANSWER_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const MAX_WEB_TTL_MINUTES: u64 = 1_440;
 
@@ -75,8 +79,12 @@ pub enum WebQuizError {
     InvalidTtl,
     #[error("la session de quiz est introuvable ou inaccessible : {0}")]
     App(String),
-    #[error("le serveur web de quiz ne peut pas démarrer : {0}")]
+    #[error("le serveur web de quiz ne peut pas démarrer")]
     Io(#[from] io::Error),
+    #[error(
+        "aucun réseau local privé détecté : connecte-toi à un réseau Wi-Fi ou Ethernet, ou lance `nemo quiz web` sans --lan"
+    )]
+    NoLocalNetwork,
     #[error("impossible de créer le QR code : {0}")]
     Qr(String),
     #[error("impossible de démarrer le runtime Tokio : {0}")]
@@ -152,7 +160,11 @@ impl BoundWebQuizServer {
         }
         let session_id = details.session.id;
         let token = Uuid::new_v4().to_string();
-        let advertised_ip = if options.lan { Some(detect_lan_ipv4()?) } else { None };
+        let advertised_ip = if options.lan {
+            Some(detect_lan_ipv4().ok_or(WebQuizError::NoLocalNetwork)?)
+        } else {
+            None
+        };
         let bind_ip = advertised_ip.unwrap_or(Ipv4Addr::LOCALHOST);
         let listener = TcpListener::bind(SocketAddr::from((bind_ip, 0))).await?;
         let port = listener.local_addr()?.port();
@@ -179,8 +191,7 @@ impl BoundWebQuizServer {
 
     pub(super) async fn serve(self) -> Result<(), WebQuizError> {
         let shutdown = wait_for_shutdown(self.shutdown_receiver, self.expires_at);
-        axum::serve(self.listener, self.router)
-            .with_graceful_shutdown(shutdown)
+        serve_until(self.listener, self.router, shutdown, DRAIN_TIMEOUT)
             .await
             .map_err(WebQuizError::Io)
     }
@@ -304,6 +315,13 @@ impl ApiError {
         }
     }
 
+    const fn request_timeout() -> Self {
+        Self {
+            status: StatusCode::REQUEST_TIMEOUT,
+            message: "La réponse n'est pas arrivée en entier dans le délai imparti.",
+        }
+    }
+
     const fn internal() -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -354,9 +372,14 @@ pub(super) async fn submit_answer(
     // L'authentification intervient avant toute lecture ou désérialisation du corps.
     let headers = request.headers().clone();
     authorize(&state, &headers)?;
-    let body = to_bytes(request.into_body(), MAX_ANSWER_BODY_BYTES)
-        .await
-        .map_err(|_| ApiError::payload_too_large())?;
+    // Un corps annoncé mais jamais terminé ne retient pas la connexion indéfiniment.
+    let body = tokio::time::timeout(
+        ANSWER_BODY_TIMEOUT,
+        to_bytes(request.into_body(), MAX_ANSWER_BODY_BYTES),
+    )
+    .await
+    .map_err(|_| ApiError::request_timeout())?
+    .map_err(|_| ApiError::payload_too_large())?;
     let request: SubmitAnswerRequest =
         serde_json::from_slice(&body).map_err(|_| ApiError::bad_request())?;
 

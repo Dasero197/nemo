@@ -1670,6 +1670,7 @@ dependencies = [
  "http",
  "http-body",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -2744,6 +2745,8 @@ dependencies = [
  "axum",
  "chrono",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "nemo-app",
  "nemo-config",
  "nemo-domain",

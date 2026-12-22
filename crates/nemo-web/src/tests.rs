@@ -4,7 +4,10 @@ use crate::{
         BoundWebQuizServer, MAX_ANSWER_BODY_BYTES, WebState, authorize, build_quiz_view,
         build_router,
     },
-    shared::{QR_QUIET_ZONE_MODULES, constant_time_eq, render_qr_for_width, wait_for_shutdown},
+    shared::{
+        HEADER_READ_TIMEOUT, QR_QUIET_ZONE_MODULES, constant_time_eq, render_qr_for_width,
+        serve_until, wait_for_shutdown,
+    },
     upload::{
         DeviceUploadState, build_upload_router, decode_upload_filename, extract_trycloudflare_url,
     },
@@ -197,7 +200,20 @@ fn uploaded_filenames_are_decoded_but_cannot_escape_the_staging_directory() {
         decode_upload_filename("rapport%20de%20TP%20%C3%A9t%C3%A9.pdf").ok().as_deref(),
         Some("rapport de TP été.pdf")
     );
-    for invalid in ["", "%2e%2e%2Fsecret", "a%2Fb.pdf", "a%5Cb.pdf", "%00", "%ZZ"] {
+    for invalid in [
+        "",
+        "%2e%2e%2Fsecret",
+        "a%2Fb.pdf",
+        "a%5Cb.pdf",
+        "%00",
+        "%ZZ",
+        // Noms sans aucun caractère visible : espace, insécable, largeur nulle, BOM.
+        "%20",
+        "%20%20%20",
+        "%C2%A0",
+        "%E2%80%8B",
+        "%EF%BB%BF%E2%80%8B%20",
+    ] {
         assert!(decode_upload_filename(invalid).is_err(), "accepted invalid filename {invalid}");
     }
 }
@@ -295,11 +311,15 @@ async fn live_upload_server_returns_the_file_and_stops_after_success() -> Result
     let address = listener.local_addr()?;
     let (router, state, mut shutdown_receiver) = upload_test_router(&directory, 100);
     let server_task = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
+        serve_until(
+            listener,
+            router,
+            async move {
                 let _ = shutdown_receiver.changed().await;
-            })
-            .await
+            },
+            Duration::from_secs(1),
+        )
+        .await
     });
 
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -1049,4 +1069,115 @@ async fn expired_token_is_rejected_by_the_http_api() -> Result<(), Box<dyn Error
     .await;
     assert_eq!(response.status(), StatusCode::GONE);
     Ok(())
+}
+
+#[tokio::test]
+async fn a_half_sent_request_does_not_keep_the_server_alive_after_shutdown()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (router, _state, _shutdown_receiver) = upload_test_router(&directory, 100);
+    let (stop_sender, mut stop_receiver) = watch::channel(false);
+    let server_task = tokio::spawn(async move {
+        serve_until(
+            listener,
+            router,
+            async move {
+                let _ = stop_receiver.changed().await;
+            },
+            Duration::from_millis(300),
+        )
+        .await
+    });
+
+    // Un client du réseau local laisse ses en-têtes inachevés, et un second ne
+    // termine jamais le corps annoncé.
+    let mut half_headers = tokio::net::TcpStream::connect(address).await?;
+    half_headers.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nX-A: ").await?;
+    let mut half_body = tokio::net::TcpStream::connect(address).await?;
+    half_body
+        .write_all(
+            format!(
+                "POST /upload HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TEST_TOKEN}\r\nX-Nemo-Filename: a.txt\r\nContent-Length: 10\r\n\r\nab"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let _ = stop_sender.send(true);
+    // Avant le correctif, `axum::serve` attendait ces connexions sans limite.
+    tokio::time::timeout(Duration::from_secs(3), server_task).await???;
+    drop((half_headers, half_body));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn unfinished_headers_are_cut_after_the_header_delay_without_any_shutdown()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (router, _state, _shutdown_receiver) = upload_test_router(&directory, 100);
+    let server_task = tokio::spawn(async move {
+        serve_until(listener, router, std::future::pending::<()>(), Duration::from_secs(1)).await
+    });
+
+    let mut client = tokio::net::TcpStream::connect(address).await?;
+    client.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nX-A: ").await?;
+    let started = tokio::time::Instant::now();
+    // Le serveur doit fermer la connexion de lui-même : la lecture se termine.
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received).await?;
+    let waited = started.elapsed();
+    assert!(waited >= HEADER_READ_TIMEOUT, "fermée trop tôt : {waited:?}");
+    assert!(waited < HEADER_READ_TIMEOUT + Duration::from_secs(5), "fermée trop tard : {waited:?}");
+    assert!(!server_task.is_finished(), "le serveur continue de servir");
+    server_task.abort();
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_body_that_never_ends_is_refused_after_a_delay() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (app, session_id) = create_test_quiz(&directory)?;
+    let router =
+        test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(600));
+    let (_sender, channel) = http_body_util::channel::Channel::<axum::body::Bytes>::new(1);
+    let response = call(
+        router,
+        build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::new(channel))?,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    Ok(())
+}
+
+#[test]
+fn network_errors_name_the_cause_once_and_the_command_to_run() {
+    let io_error = io::Error::other("cause-unique");
+    let quiz = anyhow_like(&WebQuizError::from(io_error));
+    assert_eq!(quiz.matches("cause-unique").count(), 1, "{quiz}");
+    let upload = anyhow_like(&WebUploadError::from(io::Error::other("cause-unique")));
+    assert_eq!(upload.matches("cause-unique").count(), 1, "{upload}");
+
+    let no_network = WebQuizError::NoLocalNetwork.to_string();
+    assert!(no_network.contains("`nemo quiz web`"), "{no_network}");
+    let no_network = WebUploadError::NoLocalNetwork.to_string();
+    assert!(no_network.contains("--upload-tunnel"), "{no_network}");
+    let no_upload = WebUploadError::NoUpload.to_string();
+    assert!(no_upload.contains("`nemo ingest add --upload"), "{no_upload}");
+}
+
+/// Le message et la chaîne des causes, comme l'affiche la CLI (`{:#}` d'anyhow).
+fn anyhow_like(error: &(dyn Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }

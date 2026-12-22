@@ -1296,6 +1296,28 @@
   les dossiers et fichiers lisibles par d'autres comptes (examen borné, avec la
   mention d'une vérification partielle sur un très gros vault) et donne la
   commande qui corrige, par exemple `chmod -R go-rwx <vault>`.
+- `nemo quiz web` et `nemo ingest add --upload` ne s'arrêtaient pas à
+  l'échéance tant qu'un appareil du réseau local gardait une requête à moitié
+  envoyée (en-têtes inachevés, corps annoncé mais jamais terminé) : une
+  personne sans jeton pouvait les garder en vie. Les serveurs coupent
+  maintenant une requête dont les en-têtes n'arrivent pas en 10 secondes,
+  refusent (408) une réponse de quiz dont le corps n'arrive pas en entier, et
+  n'attendent plus que 5 secondes les connexions restantes après l'arrêt.
+- Après un Ctrl+C confirmé, `nemo quiz web` quittait avant d'afficher
+  « Quiz non terminé : reprends-le avec `nemo quiz resume …` ». La commande
+  reste active jusqu'à ce message. Quand la session n'est plus en cours et n'a
+  pas de note, Nemo écrit « Session abandonnée. » ou « Session terminée sans
+  note. » au lieu de l'anglais « Session close. ».
+- Sans réseau privé, `nemo ingest add --upload` et `nemo quiz web --lan`
+  répétaient l'erreur système deux fois, en anglais, sans dire quoi faire. Nemo
+  l'affiche une seule fois, et un ordinateur sans réseau local reçoit un
+  message dédié : se connecter à un réseau, ou lancer `nemo quiz web` sans
+  `--lan` / `nemo ingest add --upload --upload-tunnel`. Le message « aucun
+  fichier n'a été reçu » nomme maintenant la commande à relancer.
+- `nemo ingest add --upload` acceptait un nom de fichier fait d'espaces ou de
+  caractères invisibles (espace insécable, espace de largeur nulle) : le
+  navigateur annonçait « Fichier reçu », puis l'import échouait sur un nom
+  vide. Le serveur refuse ce nom dès l'envoi (« Nom de fichier invalide »).
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

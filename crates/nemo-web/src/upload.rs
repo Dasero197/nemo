@@ -32,7 +32,8 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::shared::{
-    asset_response, constant_time_eq, detect_lan_ipv4, render_qr, wait_for_shutdown,
+    DRAIN_TIMEOUT, asset_response, constant_time_eq, detect_lan_ipv4, render_qr, serve_until,
+    wait_for_shutdown,
 };
 
 pub const MAX_DEVICE_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
@@ -78,13 +79,19 @@ impl UploadedFile {
 
 #[derive(Debug, Error)]
 pub enum WebUploadError {
-    #[error("le serveur d'import temporaire n'a pas pu démarrer : {0}")]
+    #[error("le serveur d'import temporaire n'a pas pu démarrer")]
     Io(#[from] io::Error),
+    #[error(
+        "aucun réseau local privé détecté : connecte-toi à un réseau Wi-Fi ou Ethernet, ou lance `nemo ingest add --upload --upload-tunnel --source <type>`"
+    )]
+    NoLocalNetwork,
     #[error("impossible de créer le QR code : {0}")]
     Qr(String),
     #[error("impossible de démarrer le runtime Tokio : {0}")]
     Runtime(String),
-    #[error("aucun fichier n'a été reçu ; relance la commande d'import")]
+    #[error(
+        "aucun fichier n'a été reçu (délai expiré ou arrêt demandé) ; relance `nemo ingest add --upload --source <type>`"
+    )]
     NoUpload,
     #[error("impossible de créer l'espace temporaire pour le fichier : {0}")]
     Temporary(String),
@@ -183,7 +190,7 @@ impl BoundDeviceUpload {
         let advertised_ip = if transport == DeviceUploadTransport::CloudflareQuickTunnel {
             Ipv4Addr::LOCALHOST
         } else {
-            detect_lan_ipv4()?
+            detect_lan_ipv4().ok_or(WebUploadError::NoLocalNetwork)?
         };
         let listener = TcpListener::bind(SocketAddr::from((advertised_ip, 0))).await?;
         let port = listener.local_addr()?.port();
@@ -215,9 +222,13 @@ impl BoundDeviceUpload {
 
     async fn serve(self) -> Result<String, WebUploadError> {
         let state = Arc::clone(&self.state);
-        axum::serve(self.listener, self.router)
-            .with_graceful_shutdown(wait_for_shutdown(self.shutdown_receiver, self.expires_at))
-            .await?;
+        serve_until(
+            self.listener,
+            self.router,
+            wait_for_shutdown(self.shutdown_receiver, self.expires_at),
+            DRAIN_TIMEOUT,
+        )
+        .await?;
         state.uploaded_name.lock().await.take().ok_or(WebUploadError::NoUpload)
     }
 }
@@ -493,6 +504,7 @@ pub(super) fn decode_upload_filename(value: &str) -> Result<String, UploadApiErr
     let filename = String::from_utf8(decoded).map_err(|_| UploadApiError::invalid_file())?;
     let path = Path::new(&filename);
     if filename.is_empty()
+        || filename.chars().all(is_invisible)
         || filename.len() > MAX_DEVICE_UPLOAD_FILENAME_BYTES
         || filename == "."
         || filename == ".."
@@ -503,6 +515,30 @@ pub(super) fn decode_upload_filename(value: &str) -> Result<String, UploadApiErr
         return Err(UploadApiError::invalid_file());
     }
     Ok(filename)
+}
+
+/// Espace ou caractère de format sans rendu (espace insécable, largeur nulle,
+/// marques de direction, BOM...) : un nom qui n'est fait que de cela ne désigne rien.
+fn is_invisible(character: char) -> bool {
+    character.is_whitespace()
+        || matches!(
+            character,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
 }
 
 fn hex_value(value: u8) -> Option<u8> {
