@@ -182,21 +182,41 @@ fn upload_test_router(
 #[test]
 fn retaining_an_uploaded_file_keeps_it_after_the_upload_handle_is_dropped()
 -> Result<(), Box<dyn Error>> {
-    let temporary_directory = tempfile::tempdir()?;
-    let path = temporary_directory.path().join("rapport.txt");
+    let work = tempfile::tempdir()?;
+    let staging = nemo_fs::scratch::ScratchGroup::create(work.path())?;
+    let path = staging.path().join("rapport.txt");
     std::fs::write(&path, "rapport reçu")?;
-    let uploaded = UploadedFile {
-        path: path.clone(),
-        original_name: "rapport.txt".to_owned(),
-        _temporary_directory: temporary_directory,
-    };
+    let group_path = staging.path().to_path_buf();
+    let uploaded =
+        UploadedFile { path: path.clone(), original_name: "rapport.txt".to_owned(), staging };
 
     let retained_path = uploaded.retain();
     assert_eq!(std::fs::read_to_string(&retained_path)?, "rapport reçu");
+    assert!(!retained_path.starts_with(work.path()), "hors du dossier que le balayage parcourt");
+    assert!(!group_path.exists(), "le dossier de réception est retiré");
+    assert_eq!(nemo_fs::scratch::sweep(work.path(), std::time::Duration::ZERO).removed, 0);
     let retained_directory = retained_path
         .parent()
         .ok_or_else(|| io::Error::other("le chemin conservé n'a pas de dossier parent"))?;
     std::fs::remove_dir_all(retained_directory)?;
+    Ok(())
+}
+
+#[test]
+fn a_reception_folder_left_by_a_killed_command_is_swept_by_the_next_reception()
+-> Result<(), Box<dyn Error>> {
+    let work = tempfile::tempdir()?;
+    let dead = work.path().join("0198-dead");
+    std::fs::create_dir_all(dead.join("received"))?;
+    std::fs::write(dead.join("lock"), b"")?;
+    std::fs::write(dead.join("received/partiel.bin"), vec![1_u8; 5000])?;
+    let live = nemo_fs::scratch::ScratchGroup::create(work.path())?;
+
+    let (reception, received) = crate::upload::open_reception(work.path())?;
+
+    assert!(!dead.exists(), "le dossier d'une réception tuée est balayé");
+    assert!(live.path().exists(), "celui d'une réception vivante est gardé");
+    assert!(received.is_dir() && received.starts_with(reception.path()));
     Ok(())
 }
 

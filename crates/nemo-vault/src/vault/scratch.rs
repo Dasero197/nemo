@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use nemo_fs::scratch::{self, SweepReport};
+use nemo_fs::scratch::{self, SweepReport, partial};
 
 use super::*;
 
@@ -49,6 +49,45 @@ impl Vault {
     #[must_use]
     pub fn scratch_root(&self, kind: &str) -> PathBuf {
         self.root.join(SCRATCH_RELATIVE).join(kind)
+    }
+
+    /// Retire ce qu'un arrêt brutal a laissé dans le vault : les dossiers de travail
+    /// de `.nemo/work` dont le propriétaire est mort (audio, réception depuis un
+    /// appareil) et les fichiers partiels (`.nemo-*.partial`) de `academic-years`
+    /// dont l'auteur n'existe plus, copies d'originaux et d'extractions comprises.
+    /// Un élément dont le verrou est tenu par un autre processus n'est jamais touché.
+    #[must_use]
+    pub fn sweep_crash_leftovers(&self) -> SweepReport {
+        self.crash_leftovers(true)
+    }
+
+    /// Comme [`Vault::sweep_crash_leftovers`], sans rien retirer : `removed` compte
+    /// les restes orphelins.
+    #[must_use]
+    pub fn crash_leftover_inventory(&self) -> SweepReport {
+        self.crash_leftovers(false)
+    }
+
+    fn crash_leftovers(&self, remove: bool) -> SweepReport {
+        let mut total = SweepReport::default();
+        let mut add = |report: SweepReport| {
+            total.removed += report.removed;
+            total.bytes = total.bytes.saturating_add(report.bytes);
+            total.kept += report.kept;
+        };
+        for kind in child_directories(&self.root.join(SCRATCH_RELATIVE)) {
+            add(if remove {
+                scratch::sweep(&kind, scratch::UNLOCKED_GROUP_MIN_AGE)
+            } else {
+                scratch::inspect(&kind, scratch::UNLOCKED_GROUP_MIN_AGE)
+            });
+        }
+        let mut pending = vec![self.root.join("academic-years")];
+        while let Some(directory) = pending.pop() {
+            add(if remove { partial::sweep(&directory) } else { partial::inspect(&directory) });
+            pending.extend(child_directories(&directory));
+        }
+        total
     }
 
     /// Retire les restes de travail audio laissés dans les dossiers de ressources
@@ -257,6 +296,94 @@ mod tests {
 
         assert_eq!((inventory.removed, inventory.bytes, inventory.kept), (1, 3, 1));
         assert!(abandoned.exists() && live.path().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn the_crash_sweep_removes_dead_partials_and_groups_but_keeps_live_ones() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path(), "Europe/Paris")?;
+        let material = vault.root().join("academic-years/2026/courses/c1_algo/materials/m1");
+        let derived = material.join("derived/extractions/run-1");
+        fs::create_dir_all(&derived)?;
+        let dead_copy = material.join(".nemo-copy-0198aabbccddeeff0011223344556601.partial");
+        let dead_extraction = derived.join(".nemo-copy-0198aabbccddeeff0011223344556602.partial");
+        fs::write(&dead_copy, b"12345")?;
+        fs::write(&dead_extraction, b"123")?;
+        let live = partial::PartialFile::create(&material, "copy")?;
+        let fresh = material.join(".nemo-copy-0198aabbccddeeff0011223344556603.partial");
+        fs::write(&fresh, b"x")?;
+        let ordinary = material.join("original.pdf");
+        fs::write(&ordinary, b"pdf")?;
+        let minute = Duration::from_secs(120);
+        for old in [&dead_copy, &dead_extraction, live.path(), &ordinary] {
+            age(old, minute)?;
+        }
+        let abandoned = vault.scratch_root("upload").join("0198-dead");
+        fs::create_dir_all(&abandoned)?;
+        fs::write(abandoned.join("lock"), b"")?;
+        fs::write(abandoned.join("partiel.bin"), b"1234567")?;
+        let held = scratch::ScratchGroup::create(&vault.scratch_root("upload"))?;
+
+        let inventory = vault.crash_leftover_inventory();
+        assert_eq!((inventory.removed, inventory.bytes), (3, 15));
+        assert!(dead_copy.exists() && abandoned.exists(), "l'inventaire ne retire rien");
+
+        let report = vault.sweep_crash_leftovers();
+
+        assert_eq!((report.removed, report.bytes), (3, 15));
+        assert!(!dead_copy.exists() && !dead_extraction.exists() && !abandoned.exists());
+        assert!(live.path().exists() && fresh.exists() && ordinary.exists());
+        assert!(held.path().exists());
+        assert_eq!(vault.sweep_crash_leftovers().removed, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_publishes_without_leaving_a_partial() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path(), "Europe/Paris")?;
+        let source = directory.path().join("source.bin");
+        fs::write(&source, vec![7_u8; 200_000])?;
+        let relative = "academic-years/2026/courses/c1_algo/materials/m1/original.bin";
+        vault.copy_file_new(&source, relative)?;
+        assert!(vault.copy_file_new(&source, relative).is_err(), "jamais de remplacement");
+        vault.copy_file_atomic(&source, relative)?;
+        vault.write_new("academic-years/2026/courses/c1_algo/materials/m1/note.txt", b"x")?;
+        let folder = vault.root().join("academic-years/2026/courses/c1_algo/materials/m1");
+        let leftovers = fs::read_dir(&folder)?
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".partial"))
+            .count();
+        assert_eq!(leftovers, 0);
+        assert_eq!(vault.crash_leftover_inventory().removed, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_directory_is_removed_and_one_with_content_is_kept() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path(), "Europe/Paris")?;
+        let run =
+            vault.ensure_directory("academic-years/a/materials/m/derived/extractions/run-1")?;
+        let kept =
+            vault.ensure_directory("academic-years/a/materials/m/derived/extractions/run-2")?;
+        fs::write(kept.join("whisper-output.json"), b"{}")?;
+        assert!(
+            vault
+                .remove_empty_directory("academic-years/a/materials/m/derived/extractions/run-1")?
+        );
+        assert!(!run.exists());
+        assert!(
+            !vault
+                .remove_empty_directory("academic-years/a/materials/m/derived/extractions/run-2")?
+        );
+        assert!(kept.join("whisper-output.json").exists());
+        assert!(
+            !vault
+                .remove_empty_directory("academic-years/a/materials/m/derived/extractions/run-9")?
+        );
+        assert!(vault.remove_empty_directory("../dehors").is_err(), "chemin hors du vault refusé");
         Ok(())
     }
 

@@ -174,17 +174,31 @@ pub fn list_themes(directory: &Path) -> Result<ThemeListing> {
     Ok(ThemeListing { themes, ignored })
 }
 
+/// Dossier fixe de la validation, à côté du dossier des thèmes : le dossier de
+/// travail de la compilation (`.nemo-work`) y vit, et le prochain PDF compilé
+/// ici balaie ce qu'un arrêt brutal y a laissé (un dossier temporaire du système
+/// ne serait jamais balayé).
+const VALIDATION_DIRECTORY: &str = "validation";
+
 pub fn validate_theme(directory: &Path, name: &str) -> Result<()> {
     let bundle = load_theme(directory, name)?;
     let document = demo_document()?;
-    let output_directory =
-        tempfile::tempdir().context("création du répertoire temporaire de validation")?;
-    compile_pdf_document(
-        &document,
-        &bundle.theme,
-        Some(&bundle),
-        &output_directory.path().join("theme-validation.pdf"),
-    )?;
+    let output_directory = directory.parent().unwrap_or(directory).join(VALIDATION_DIRECTORY);
+    nemo_fs::create_dir_all_private(&output_directory).with_context(|| {
+        format!("création du dossier de validation {}", output_directory.display())
+    })?;
+    let output = output_directory.join("theme-validation.pdf");
+    let manifest = super::publish::pdf_manifest_path(&output)?;
+    // Le PDF et son manifeste ne servent qu'à vérifier la compilation : retirés
+    // avant (reste d'un arrêt brutal) et après.
+    let remove_outputs = || {
+        let _removed = fs::remove_file(&output);
+        let _removed = fs::remove_file(&manifest);
+    };
+    remove_outputs();
+    let result = compile_pdf_document(&document, &bundle.theme, Some(&bundle), &output);
+    remove_outputs();
+    result?;
     Ok(())
 }
 

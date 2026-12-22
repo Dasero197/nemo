@@ -360,6 +360,23 @@ les contiennent) de la sauvegarde, de l'export `.nemo-pack` et du balayage. Deux
 styles de verrou coexistent : `nemo_fs::lock` (`File::try_lock`) pour les groupes
 de travail, `fs2` dans le magasin de ressources de `nemo-deps`.
 
+Restes d'un arrêt brutal (kill -9, coupure) : un seul mécanisme, dans
+`nemo_fs::scratch`. Un travail volumineux écrit soit dans un groupe verrouillé
+(`ScratchGroup`, dossier `<uuid>/` dont le fichier `lock` tombe avec le
+processus : audio, réception `--upload` sous `.nemo/work/upload/`, compilation PDF
+dans `.nemo-work/` à côté de la sortie), soit dans un fichier partiel
+(`scratch::partial::PartialFile`, `.nemo-<genre>-<uuid>.partial`) que son auteur
+garde verrouillé : copie d'original dans le vault, archive `.nemo-pack` dans le
+dossier de sortie. Le balayage retire ce dont le verrou est libre. Pour un fichier
+partiel, il exige en plus une minute sans écriture : un fichier d'une version qui
+ne le verrouillait pas, ou d'un système de fichiers sans verrous, ne doit pas être
+pris à un processus vivant. `NemoApp::open` balaie `.nemo/work/*` et les
+`.nemo-*.partial` de `academic-years/` ; un export, une compilation PDF et une
+réception balaient leur propre dossier. `nemo doctor` rend compte de ce qui a été
+retiré (contrôle `crash_leftovers`). Un programme externe qui écrit dans un
+fichier (Typst) n'a jamais de verrou sur ses données : son fichier vit dans un
+groupe.
+
 La capture utilise le port `AudioCaptureEngine` et l'adaptateur CPAL.
 `nemo audio devices` énumère les entrées ; un callback convertit les formats
 pris en charge vers PCM16 et pousse les frames dans une file SPSC bornée. Un

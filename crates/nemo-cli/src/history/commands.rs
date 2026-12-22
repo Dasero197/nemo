@@ -438,13 +438,15 @@ pub(super) fn restore(
             return Err(error).with_context(|| format!("inspection de {}", destination.display()));
         }
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(&parent)
+    // Un arrêt brutal laisse un fichier partiel reconnaissable, retiré par le
+    // prochain export ou restauration dans ce dossier.
+    let _swept = nemo_fs::scratch::partial::sweep(&parent);
+    let mut temporary = nemo_fs::scratch::partial::PartialFile::create(&parent, "restore")
         .with_context(|| format!("création du fichier temporaire dans {}", parent.display()))?;
-    temporary.write_all(&content).context("écriture de l'artefact restauré")?;
-    temporary.as_file().sync_all().context("synchronisation de l'artefact restauré")?;
+    temporary.file_mut().write_all(&content).context("écriture de l'artefact restauré")?;
+    temporary.sync().context("synchronisation de l'artefact restauré")?;
     temporary
-        .persist_noclobber(&destination)
-        .map_err(|error| error.error)
+        .publish_new(&destination)
         .with_context(|| format!("publication sans écrasement vers {}", destination.display()))?;
 
     if json_output {

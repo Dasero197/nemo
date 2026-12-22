@@ -260,6 +260,8 @@ pub struct NemoApp {
     /// Compte les pages d'un PDF (`pdfinfo`) pour valider `--pages` à l'import ;
     /// remplaçable dans les tests, qui ne disposent pas toujours de Poppler.
     pdf_page_counter: PdfPageCounter,
+    /// Restes d'un arrêt brutal retirés à l'ouverture du vault (`nemo doctor` les signale).
+    swept_crash_leftovers: nemo_fs::scratch::SweepReport,
 }
 
 /// Compteur de pages d'un PDF.

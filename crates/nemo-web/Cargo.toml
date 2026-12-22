@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 nemo-config.workspace = true
+nemo-fs.workspace = true
 nemo-shutdown.workspace = true
 chrono.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }

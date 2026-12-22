@@ -11,7 +11,8 @@
 //! - [`lock`] pose un verrou consultatif sur un fichier dédié ; le système le
 //!   libère si le processus meurt.
 //! - [`scratch`] range le travail d'une exécution dans un dossier verrouillé et
-//!   retire ceux dont le propriétaire est mort.
+//!   retire ceux dont le propriétaire est mort ; [`scratch::partial`] fait de même
+//!   pour un fichier volumineux écrit à côté de sa destination (`.nemo-*.partial`).
 //! - [`without_verbatim_prefix`] retire le préfixe `\\?\` que `canonicalize` produit sous Windows.
 //! - [`sqlite`] traduit une erreur SQLite en une phrase française qui nomme la cause
 //!   et la commande qui la résout.

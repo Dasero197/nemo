@@ -15,13 +15,12 @@ use nemo_export::{
     render_typst_template_modules, typst_template_entry_point,
 };
 use nemo_shutdown::process::{CapturePolicy, HeadTailCapture, failure_message};
-use tempfile::Builder as TempFileBuilder;
 
 use super::{
     manifest::build_export_manifest,
     publish::{
         ensure_output_absent, pdf_manifest_path, publish_without_overwrite, resolve_pdf_output,
-        write_stage_file, write_temp_path,
+        write_stage_file,
     },
     themes::{ThemeBundle, copy_optional_theme_assets, reject_package_imports},
 };
@@ -68,8 +67,58 @@ pub(super) fn compile_pdf_document_with_binary(
     let typst_version = typst_version(binary)?;
     ensure_minimum_typst_version(&typst_version)?;
 
-    let staging = tempfile::tempdir().context("création du répertoire de compilation Typst")?;
-    let stage = staging.path();
+    // Tout ce que la compilation écrit (polices, sources, PDF et manifeste provisoires) vit dans
+    // un dossier de travail verrouillé, à côté de la sortie (même volume : la publication est un
+    // renommage). Un arrêt brutal le laisse ; le prochain PDF écrit dans ce dossier le balaie.
+    let work_root = parent.join(WORK_DIRECTORY);
+    let _swept = nemo_fs::scratch::sweep(&work_root, nemo_fs::scratch::UNLOCKED_GROUP_MIN_AGE);
+    let group = nemo_fs::scratch::ScratchGroup::create(&work_root).with_context(|| {
+        format!("création du dossier de travail de la compilation Typst dans {}", parent.display())
+    })?;
+    // Un second Ctrl+C arrête le processus sans rien détruire : le dossier part avec lui.
+    let forced_exit_path = group.path().to_path_buf();
+    nemo_shutdown::on_exit(move || {
+        let _removed = fs::remove_dir_all(&forced_exit_path);
+    });
+    let result = compile_in_group(
+        document,
+        theme,
+        custom_theme,
+        &StagedOutput { group: group.path(), output: &output, manifest: &manifest_path },
+        &typst_version,
+        timeout,
+        binary,
+    );
+    drop(group);
+    nemo_fs::scratch::remove_root_if_empty(&work_root);
+    result
+}
+
+/// Dossier de travail créé à côté du PDF : `.nemo-work`, déjà reconnu comme reste de Nemo par
+/// les sauvegardes et les exports.
+const WORK_DIRECTORY: &str = ".nemo-work";
+
+/// Où compiler et où publier.
+struct StagedOutput<'a> {
+    group: &'a Path,
+    output: &'a Path,
+    manifest: &'a Path,
+}
+
+fn compile_in_group(
+    document: &ApprovedDigestDocument,
+    theme: &PdfTheme,
+    custom_theme: Option<&ThemeBundle>,
+    paths: &StagedOutput<'_>,
+    typst_version: &str,
+    timeout: Duration,
+    binary: &Path,
+) -> Result<PathBuf> {
+    let StagedOutput { group, output, manifest: manifest_path } = *paths;
+    let stage = group.join("stage");
+    let stage = stage.as_path();
+    nemo_fs::create_dir_private(stage)
+        .with_context(|| format!("création du répertoire de staging {}", stage.display()))?;
     nemo_fs::create_dir_private(stage.join("assets"))
         .with_context(|| format!("création du répertoire de staging {}", stage.display()))?;
     write_bundled_fonts(&stage.join(BUNDLED_FONTS_DIRECTORY))?;
@@ -90,12 +139,9 @@ pub(super) fn compile_pdf_document_with_binary(
     let main_path = stage.join("main.typ");
     write_stage_file(main_path.clone(), main_source.as_bytes())?;
 
-    let temporary_output = TempFileBuilder::new()
-        .prefix(".nemo-pdf-")
-        .suffix(".pdf")
-        .tempfile_in(&parent)
-        .with_context(|| format!("création du fichier PDF temporaire dans {}", parent.display()))?
-        .into_temp_path();
+    // Créé vide et privé (0600) avant Typst, qui y écrit sans changer ses droits.
+    let temporary_output = group.join("document.pdf");
+    write_stage_file(temporary_output.clone(), b"")?;
     compile_typst(
         stage,
         &main_path,
@@ -109,23 +155,18 @@ pub(super) fn compile_pdf_document_with_binary(
         document,
         theme,
         custom_theme,
-        &typst_version,
+        typst_version,
         assets,
         &temporary_output,
-        &output,
+        output,
     )?;
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).context("sérialisation du manifeste PDF")?;
-    let temporary_manifest = TempFileBuilder::new()
-        .prefix(".nemo-manifest-")
-        .suffix(".json")
-        .tempfile_in(&parent)
-        .with_context(|| format!("création du manifeste temporaire dans {}", parent.display()))?
-        .into_temp_path();
-    write_temp_path(&temporary_manifest, &manifest_bytes)?;
-    publish_without_overwrite(temporary_output, &output)?;
-    if let Err(error) = publish_without_overwrite(temporary_manifest, &manifest_path) {
-        let cleanup = fs::remove_file(&output);
+    let temporary_manifest = group.join("document.manifest.json");
+    write_stage_file(temporary_manifest.clone(), &manifest_bytes)?;
+    publish_without_overwrite(&temporary_output, output)?;
+    if let Err(error) = publish_without_overwrite(&temporary_manifest, manifest_path) {
+        let cleanup = fs::remove_file(output);
         if let Err(cleanup_error) = cleanup {
             bail!(
                 "{error:#}; le PDF publié n'a pas pu être retiré après l'échec du manifeste {}: {cleanup_error}",
@@ -135,7 +176,7 @@ pub(super) fn compile_pdf_document_with_binary(
         return Err(error)
             .with_context(|| format!("publication du manifeste PDF {}", manifest_path.display()));
     }
-    Ok(manifest_path)
+    Ok(manifest_path.to_path_buf())
 }
 
 fn is_text_file_busy(error: &std::io::Error) -> bool {

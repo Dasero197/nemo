@@ -49,11 +49,12 @@ pub struct DeviceUploadReady {
     pub qr_code: Option<String>,
 }
 
-/// Fichier reçu par le serveur temporaire. Le dossier temporaire est supprimé au drop.
+/// Fichier reçu par le serveur temporaire. Son dossier de réception, sous le dossier de
+/// travail du vault, est supprimé au drop.
 pub struct UploadedFile {
     pub(super) path: PathBuf,
     pub(super) original_name: String,
-    pub(super) _temporary_directory: tempfile::TempDir,
+    pub(super) staging: nemo_fs::scratch::ScratchGroup,
 }
 
 impl UploadedFile {
@@ -69,11 +70,32 @@ impl UploadedFile {
         &self.original_name
     }
 
-    /// Conserve le fichier reçu au lieu de le supprimer à la sortie du scope.
+    /// Conserve le fichier reçu au lieu de le supprimer à la sortie du scope : il est
+    /// déplacé hors du dossier de travail (que la commande suivante balaie) vers un
+    /// dossier à part du dossier temporaire du système, dont le chemin est rendu.
+    ///
+    /// En dernier recours, si le déplacement ne réussit pas, le fichier reste où il
+    /// est : son dossier de travail n'est alors plus verrouillé et n'est retiré
+    /// qu'après une heure, jamais à la sortie de la commande.
     #[must_use]
     pub fn retain(self) -> PathBuf {
-        let _directory = self._temporary_directory.keep();
-        self.path
+        let Self { path, original_name, staging } = self;
+        let kept = tempfile::Builder::new()
+            .prefix("nemo-recu-")
+            .tempdir()
+            .map(tempfile::TempDir::keep)
+            .ok()
+            .and_then(|directory| {
+                let target = directory.join(&original_name);
+                nemo_fs::rename_no_replace(&path, &target).ok().map(|()| target)
+            });
+        match kept {
+            Some(target) => target,
+            None => {
+                let _kept = staging.detach();
+                path
+            }
+        }
     }
 }
 
@@ -117,11 +139,10 @@ pub enum DeviceUploadTransport {
 #[tracing::instrument(skip_all, fields(operation = "web.upload.start"))]
 pub fn receive_file_over_lan(
     transport: DeviceUploadTransport,
+    staging_root: &Path,
     on_waiting: impl FnOnce(DeviceUploadReady) -> Result<(), String>,
 ) -> Result<UploadedFile, WebUploadError> {
-    let temporary_directory =
-        tempfile::tempdir().map_err(|error| WebUploadError::Temporary(error.to_string()))?;
-    let staging_directory = temporary_directory.path().to_path_buf();
+    let (temporary_directory, staging_directory) = open_reception(staging_root)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -169,7 +190,23 @@ pub fn receive_file_over_lan(
     })?;
 
     let path = staging_directory.join(&original_name);
-    Ok(UploadedFile { path, original_name, _temporary_directory: temporary_directory })
+    Ok(UploadedFile { path, original_name, staging: temporary_directory })
+}
+
+/// Prépare le dossier de réception : balaie celui d'une réception précédente tuée, puis
+/// réserve un dossier verrouillé sous `staging_root`, le dossier de travail du vault, pas le
+/// dossier temporaire du système (souvent en mémoire). Le fichier reçu va dans `received/`,
+/// à côté du fichier de verrou : son nom ne peut jamais entrer en collision avec lui.
+pub(super) fn open_reception(
+    staging_root: &Path,
+) -> Result<(nemo_fs::scratch::ScratchGroup, PathBuf), WebUploadError> {
+    let _swept = nemo_fs::scratch::sweep(staging_root, nemo_fs::scratch::UNLOCKED_GROUP_MIN_AGE);
+    let group = nemo_fs::scratch::ScratchGroup::create(staging_root)
+        .map_err(|error| WebUploadError::Temporary(error.to_string()))?;
+    let received = group.path().join("received");
+    nemo_fs::create_dir_private(&received)
+        .map_err(|error| WebUploadError::Temporary(error.to_string()))?;
+    Ok((group, received))
 }
 
 struct BoundDeviceUpload {

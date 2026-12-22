@@ -4082,6 +4082,101 @@ fn asr_defaults_and_provider_default_commands_print_sentences() -> Result<()> {
 
 /// Une destination d'export refusée est signalée avant toute saisie de phrase
 /// secrète, avec le chemin et l'option qui règle le problème.
+/// Tous les fichiers réguliers sous `root`, sans suivre de lien.
+fn walk_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                files.push(entry.path());
+            }
+        }
+    }
+    Ok(files)
+}
+
+#[test]
+fn leftovers_of_a_killed_command_are_swept_by_the_next_command_and_reported_by_doctor() -> Result<()>
+{
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let text = workspace.path().join("support.txt");
+    fs::write(&text, "Le present perfect associe have et le participe passé.")?;
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Anglais"]))?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(text.as_os_str().to_owned());
+    ingest.extend(string_args(&["--source", "professor_material", "--course", &course_id]));
+    run_nemo(&vault, &config_home, ingest)?;
+
+    // Ce qu'un `kill -9` laisse : les auteurs n'existent plus, leurs verrous sont libres.
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let age = |path: &Path| -> Result<()> {
+        fs::OpenOptions::new().write(true).open(path)?.set_modified(long_ago)?;
+        Ok(())
+    };
+    let material = walk_files(&vault.join("academic-years"))?
+        .into_iter()
+        .find(|path| {
+            path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("original"))
+        })
+        .context("original importé")?;
+    let copy_leftover =
+        material.with_file_name(".nemo-copy-0198aabbccddeeff0011223344556604.partial");
+    fs::write(&copy_leftover, vec![9_u8; 4096])?;
+    age(&copy_leftover)?;
+    let upload_leftover = vault.join(".nemo/work/upload/0198-dead");
+    fs::create_dir_all(upload_leftover.join("received"))?;
+    fs::write(upload_leftover.join("lock"), b"")?;
+    fs::write(upload_leftover.join("received/partiel.bin"), vec![1_u8; 5000])?;
+
+    let doctor = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
+
+    assert!(!copy_leftover.exists(), "le partiel d'une copie tuée est retiré");
+    assert!(!upload_leftover.exists(), "le dossier d'une réception tuée est retiré");
+    let check = doctor["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["name"] == "crash_leftovers"))
+        .context("contrôle crash_leftovers")?;
+    assert_eq!(check["status"], "ok");
+    let detail = check["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("2 reste(s) d'un arrêt brutal retiré(s)"), "{detail}");
+    assert!(detail.contains("9096 octets"), "{detail}");
+    let again = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
+    let detail = again["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["name"] == "crash_leftovers"))
+        .and_then(|check| check["detail"].as_str())
+        .context("contrôle crash_leftovers")?
+        .to_owned();
+    assert!(detail.contains("aucun reste"), "{detail}");
+
+    // Un export tué laisse son partiel dans le dossier de sortie : le prochain export l'y retire.
+    let out = workspace.path().join("out");
+    fs::create_dir(&out)?;
+    let export_leftover = out.join(".nemo-pack-0198aabbccddeeff0011223344556605.partial");
+    fs::write(&export_leftover, vec![3_u8; 4096])?;
+    age(&export_leftover)?;
+    let package = out.join("m.nemo-pack");
+    let mut export = string_args(&["export", "course", &course_id, "--compression", "fast", "-o"]);
+    export.push(package.as_os_str().to_owned());
+    run_nemo(&vault, &config_home, export)?;
+    assert!(package.exists());
+    assert!(
+        !export_leftover.exists(),
+        "le partiel d'un export tué est retiré par l'export suivant"
+    );
+    Ok(())
+}
+
 #[test]
 fn export_refuses_an_existing_or_unreachable_destination_with_an_actionable_message() -> Result<()>
 {

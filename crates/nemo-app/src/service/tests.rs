@@ -1511,6 +1511,14 @@ fn pdf_extraction_failure_is_kept_in_job_and_run_history() -> Result<(), Box<dyn
         Some("pdf_extraction_failed")
     );
     assert!(details.runs[0].output_path.is_none());
+    let extractions = app
+        .vault()
+        .root()
+        .join(Path::new(&imported.material.stored_path).parent().ok_or("dossier de la ressource")?)
+        .join("derived/extractions");
+    let empty_run_directories =
+        std::fs::read_dir(&extractions).map(|entries| entries.flatten().count()).unwrap_or(0);
+    assert_eq!(empty_run_directories, 0, "un échec ne laisse aucun dossier de run vide");
     Ok(())
 }
 
@@ -4084,6 +4092,44 @@ fn doctor_reports_orphan_audio_scratch_without_removing_it()
     assert!(warning.detail.contains("1 dossier(s)") && warning.detail.contains("6 octets"));
     assert!(warning.detail.contains("`nemo audio normalize`"), "{}", warning.detail);
     assert!(orphan.join("output.partial.wav").exists(), "le diagnostic ne retire rien");
+    Ok(())
+}
+
+#[test]
+fn opening_a_vault_sweeps_the_leftovers_of_a_killed_process_and_doctor_reports_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault_path = dir.path().join("vault");
+    let app = NemoApp::initialize(&vault_path, None)?;
+    let material = vault_path.join("academic-years/2026/courses/c1_algo/materials/m1");
+    std::fs::create_dir_all(&material)?;
+    let stale = material.join(".nemo-copy-0198aabbccddeeff0011223344556610.partial");
+    std::fs::write(&stale, b"12345678")?;
+    age_path(&stale, 3600)?;
+    let live = material.join(".nemo-copy-0198aabbccddeeff0011223344556611.partial");
+    std::fs::write(&live, b"x")?;
+    let check = |app: &NemoApp| -> Result<crate::DoctorCheck, Box<dyn std::error::Error>> {
+        app.doctor(false)
+            .checks
+            .into_iter()
+            .find(|check| check.name == "crash_leftovers")
+            .ok_or_else(|| "contrôle crash_leftovers absent".into())
+    };
+    // `initialize` ne balaie pas : seule la commande suivante le fait.
+    let warning = check(&app)?;
+    assert_eq!(warning.status, crate::CheckStatus::Warning);
+    assert!(warning.detail.contains("1 reste(s)") && warning.detail.contains("8 octets"));
+    assert!(warning.detail.contains("`nemo doctor`"), "{}", warning.detail);
+    assert!(stale.exists(), "le diagnostic ne retire rien");
+    drop(app);
+
+    let reopened = NemoApp::open(&vault_path)?;
+
+    assert!(!stale.exists(), "le reste d'un processus mort est retiré à l'ouverture");
+    assert!(live.exists(), "un fichier récent n'est jamais retiré");
+    let report = check(&reopened)?;
+    assert_eq!(report.status, crate::CheckStatus::Ok);
+    assert!(report.detail.contains("1 reste(s)") && report.detail.contains("8 octets"));
     Ok(())
 }
 

@@ -3,6 +3,34 @@
 use super::*;
 
 impl NemoApp {
+    /// Restes d'un arrêt brutal (copies d'originaux interrompues, dossiers de travail
+    /// orphelins). L'ouverture du vault retire ceux dont l'auteur est mort ; le contrôle
+    /// dit ce qui a été retiré et ce qui reste.
+    fn crash_leftovers_check(&self) -> DoctorCheck {
+        let remaining = self.vault.crash_leftover_inventory();
+        let swept = self.swept_crash_leftovers;
+        if remaining.removed > 0 {
+            return DoctorCheck {
+                name: "crash_leftovers".to_owned(),
+                status: CheckStatus::Warning,
+                detail: format!(
+                    "{} reste(s) d'un arrêt brutal ({} octets) n'ont pas pu être retirés ; la prochaine commande réessaiera (relance `nemo doctor`) ; sinon supprime à la main les fichiers `.nemo-*.partial` sous academic-years et les dossiers de `.nemo/work`",
+                    remaining.removed, remaining.bytes
+                ),
+            };
+        }
+        if swept.removed > 0 {
+            return ok_check(
+                "crash_leftovers",
+                format!(
+                    "{} reste(s) d'un arrêt brutal retiré(s) à l'ouverture du vault ({} octets libérés)",
+                    swept.removed, swept.bytes
+                ),
+            );
+        }
+        ok_check("crash_leftovers", "aucun reste d'un arrêt brutal")
+    }
+
     /// Diagnostics internes du vault et de l'application.
     /// Les dépendances système sont ajoutées par l'orchestrateur CLI depuis `nemo-deps`.
     pub fn doctor(&self, full: bool) -> DoctorReport {
@@ -47,6 +75,7 @@ impl NemoApp {
                 ),
             });
         }
+        checks.push(self.crash_leftovers_check());
         match self.store.integrity_check() {
             Ok(value) if value.eq_ignore_ascii_case("ok") => {
                 checks.push(ok_check("sqlite_integrity", "PRAGMA integrity_check: ok"))

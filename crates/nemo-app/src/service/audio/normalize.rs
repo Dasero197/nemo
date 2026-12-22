@@ -250,6 +250,7 @@ impl NemoApp {
             Err(error) => {
                 let _remove_audio = self.vault.remove_file(&output_relative);
                 let _remove_manifest = self.vault.remove_file(&output_manifest_relative);
+                let _remove_directory = self.vault.remove_empty_directory(&run_directory);
                 let failure_message = truncate_failure_message(&error.to_string());
                 if nemo_shutdown::token().is_requested() {
                     self.interrupt_after_shutdown(&job_reference, &failure_message)?;

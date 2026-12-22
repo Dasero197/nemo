@@ -31,11 +31,7 @@ FIXTURE = "fixture de test : publie un exécutable après chmod pour éviter ETX
 ALLOWED = {
     # Publication sans écrasement.
     "crates/nemo-core/src/publish.rs": (2, NO_CLOBBER + " (repli quand le lien physique échoue, puis copie entre deux volumes)"),
-    "crates/nemo-cli/src/history/commands.rs": (1, NO_CLOBBER),
-    "crates/nemo-cli/src/pdf_export/publish.rs": (1, NO_CLOBBER),
-    "crates/nemo-package/src/writer.rs": (1, "archive .nemo-pack écrite en flux, publiée sans écraser (avec --force, nemo_fs::replace_file remplace avec reprise)"),
     "crates/nemo-deps/src/transfer/download.rs": (1, "téléchargement écrit en flux puis vérifié avant publication ; le contenu ne tient pas en mémoire"),
-    "crates/nemo-vault/src/vault/files.rs": (2, "copie en flux d'un fichier importé avec son empreinte, et publication sans écrasement"),
     # Dossiers et fichiers déjà vérifiés.
     "crates/nemo-deps/src/store.rs": (7, MOVE_DIR),
     "crates/nemo-ai/src/operations/store.rs": (1, MOVE_DIR),

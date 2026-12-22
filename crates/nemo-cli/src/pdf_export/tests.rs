@@ -362,6 +362,90 @@ fn compilation_errors_are_reported_and_timeout_is_enforced() {
     );
 }
 
+fn names_in(directory: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(directory)
+        .expect("lecture du dossier")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_build_leaves_nothing_but_the_pdf_and_its_manifest_and_keeps_the_pdf_private() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let out = root.path().join("out");
+    fs::create_dir(&out).expect("dossier de sortie");
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor output do :; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+    compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &out.join("a.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("génération du PDF");
+    assert_eq!(names_in(&out), vec!["a.pdf".to_owned(), "a.pdf.manifest.json".to_owned()]);
+    let mode = fs::metadata(out.join("a.pdf")).expect("métadonnées").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "le PDF reste privé");
+
+    let failing = fake_typst(root.path(), "#!/bin/sh\necho 'échec' >&2\nexit 1\n");
+    assert!(
+        compile_pdf_document_with_binary(
+            &test_document(),
+            &PdfTheme::default(),
+            None,
+            &out.join("b.pdf"),
+            &failing,
+            COMPILE_TIMEOUT,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        names_in(&out),
+        vec!["a.pdf".to_owned(), "a.pdf.manifest.json".to_owned()],
+        "un échec ne laisse ni polices ni PDF provisoire"
+    );
+}
+
+#[test]
+fn the_next_build_sweeps_the_work_left_by_a_killed_one_and_spares_a_live_build() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let out = root.path().join("out");
+    let work = out.join(".nemo-work");
+    // Un build tué : dossier de travail, fichier de verrou libre, polices et PDF provisoire.
+    let dead = work.join("0198-dead");
+    fs::create_dir_all(dead.join("stage/fonts")).expect("dossier d'un build tué");
+    fs::write(dead.join("lock"), b"").expect("verrou libre");
+    fs::write(dead.join("stage/fonts/Inter.ttf"), vec![0_u8; 1024]).expect("polices");
+    fs::write(dead.join("document.pdf"), b"").expect("PDF provisoire");
+    let live = nemo_fs::scratch::ScratchGroup::create(&work).expect("build vivant");
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor output do :; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+
+    compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &out.join("a.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("génération du PDF");
+
+    assert!(!dead.exists(), "le travail d'un build tué est balayé");
+    assert!(live.path().exists(), "le travail d'un build vivant est gardé");
+    assert!(out.join("a.pdf").exists());
+    drop(live);
+}
+
 /// Faux Typst qui consigne ses arguments dans `log` puis publie un PDF minimal.
 fn recording_typst(root: &Path, version: &str, log: &Path) -> PathBuf {
     let path = root.join("typst");

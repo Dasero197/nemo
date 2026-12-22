@@ -224,6 +224,28 @@ fn cancellation_leaves_no_partial_file() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn the_next_export_removes_the_partial_left_by_a_killed_one_and_spares_a_live_one() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let dead = directory.path().join(".nemo-pack-0198aabbccddeeff0011223344556609.partial");
+    fs::write(&dead, vec![1_u8; 4096])?;
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::OpenOptions::new().write(true).open(&dead)?.set_modified(long_ago)?;
+    let live = nemo_fs::scratch::partial::PartialFile::create(directory.path(), "pack")?;
+    fs::OpenOptions::new().write(true).open(live.path())?.set_modified(long_ago)?;
+    let ordinary = directory.path().join("notes.partial");
+    fs::write(&ordinary, b"a moi")?;
+    fs::OpenOptions::new().write(true).open(&ordinary)?.set_modified(long_ago)?;
+
+    let path = sample(directory.path(), CompressionProfile::Fast)?;
+
+    assert!(path.exists());
+    assert!(!dead.exists(), "le partiel d'un export tué est retiré");
+    assert!(live.path().exists(), "le partiel d'un export vivant est gardé");
+    assert!(ordinary.exists(), "un fichier qui n'est pas de Nemo n'est jamais touché");
+    Ok(())
+}
+
 // --- Paquets malveillants ou abîmés -------------------------------------------------
 
 /// Entrée brute d'une archive forgée : chemin, type et contenu.

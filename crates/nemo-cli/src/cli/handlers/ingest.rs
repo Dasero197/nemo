@@ -28,42 +28,49 @@ pub(crate) fn run_ingest_add(
         // Après un Ctrl+C confirmé, le processus ne doit pas sortir avant que le message
         // « aucun fichier reçu » et la commande à relancer soient affichés.
         let exit_hold = crate::cli::shutdown::ExitHold::arm("Annonce de l'envoi interrompu");
-        let received = nemo_web::receive_file_over_lan(transport, |ready| {
-            let transport = match ready.transport {
-                nemo_web::DeviceUploadTransport::Lan => "lan",
-                nemo_web::DeviceUploadTransport::CloudflareQuickTunnel => "cloudflare_quick_tunnel",
-            };
-            let mut model = nemo_core::PresentationModel::with_title("Import depuis un appareil");
-            let mut details = nemo_core::KeyValueGroup::with_title("Serveur temporaire");
-            details
-                .add("Adresse", ready.access_url.clone())
-                .add("Transport", transport)
-                .add("Expiration", format!("{} seconde(s)", ready.expires_in_seconds))
-                .add("Taille maximale", format!("{} octets", ready.max_bytes));
-            model.add_key_values(details);
-            if let Some(qr_code) = ready.qr_code {
-                model.add_heading("QR code");
-                model.add_paragraph(qr_code);
-            } else {
-                model.add_paragraph(
-                    "Terminal trop étroit pour afficher le QR ; utilise l'adresse ci-dessus.",
-                );
-            }
-            model.add_paragraph("Le serveur s'arrêtera dès que le transfert sera terminé ou à l'expiration du délai.");
-            if json_output {
-                model = model.with_data(serde_json::json!({
-                    "event": "device_upload_waiting",
-                    "url": ready.access_url,
-                    "expires_in_seconds": ready.expires_in_seconds,
-                    "max_bytes": ready.max_bytes,
-                    "transport": transport,
-                }));
-                crate::cli::output::emit_model_to_stderr(true, &model)
-                    .map_err(|error| error.to_string())
-            } else {
-                crate::cli::output::emit_model(false, &model).map_err(|error| error.to_string())
-            }
-        });
+        let received = nemo_web::receive_file_over_lan(
+            transport,
+            &app.vault().scratch_root("upload"),
+            |ready| {
+                let transport = match ready.transport {
+                    nemo_web::DeviceUploadTransport::Lan => "lan",
+                    nemo_web::DeviceUploadTransport::CloudflareQuickTunnel => {
+                        "cloudflare_quick_tunnel"
+                    }
+                };
+                let mut model =
+                    nemo_core::PresentationModel::with_title("Import depuis un appareil");
+                let mut details = nemo_core::KeyValueGroup::with_title("Serveur temporaire");
+                details
+                    .add("Adresse", ready.access_url.clone())
+                    .add("Transport", transport)
+                    .add("Expiration", format!("{} seconde(s)", ready.expires_in_seconds))
+                    .add("Taille maximale", format!("{} octets", ready.max_bytes));
+                model.add_key_values(details);
+                if let Some(qr_code) = ready.qr_code {
+                    model.add_heading("QR code");
+                    model.add_paragraph(qr_code);
+                } else {
+                    model.add_paragraph(
+                        "Terminal trop étroit pour afficher le QR ; utilise l'adresse ci-dessus.",
+                    );
+                }
+                model.add_paragraph("Le serveur s'arrêtera dès que le transfert sera terminé ou à l'expiration du délai.");
+                if json_output {
+                    model = model.with_data(serde_json::json!({
+                        "event": "device_upload_waiting",
+                        "url": ready.access_url,
+                        "expires_in_seconds": ready.expires_in_seconds,
+                        "max_bytes": ready.max_bytes,
+                        "transport": transport,
+                    }));
+                    crate::cli::output::emit_model_to_stderr(true, &model)
+                        .map_err(|error| error.to_string())
+                } else {
+                    crate::cli::output::emit_model(false, &model).map_err(|error| error.to_string())
+                }
+            },
+        );
         let uploaded = match received {
             Ok(uploaded) => {
                 exit_hold.release();

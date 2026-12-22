@@ -184,7 +184,6 @@ impl NemoApp {
 
         let processing_result =
             (|| -> Result<(nemo_docs::ExtractionOutput, String, u64), AppError> {
-                self.vault.ensure_directory(&run_directory)?;
                 self.update_processing_progress(&job_reference, ProcessingStage::Extract, 0.10)?;
 
                 progress(ExecutionProgress::activity("Extraction PDF native/OCR en cours"));
@@ -292,6 +291,7 @@ impl NemoApp {
             Ok(result) => result,
             Err(error) => {
                 let _remove_output = self.vault.remove_file(&output_relative);
+                let _remove_directory = self.vault.remove_empty_directory(&run_directory);
                 let failure_message = truncate_failure_message(&error.to_string());
                 if nemo_shutdown::token().is_requested() {
                     self.interrupt_after_shutdown(&job_reference, &failure_message)?;

@@ -1426,6 +1426,39 @@
   incorrecte » même avec la bonne phrase. Le chiffrement ne distingue pas les
   deux cas : le message dit maintenant « phrase incorrecte ou en-tête altéré »
   et propose de comparer le code de contrôle avec `--expect`.
+- Un `nemo ingest add` ou un `nemo import apply` tué en pleine copie (kill -9,
+  coupure de courant) laissait dans le dossier du document un fichier caché
+  `.nemo-….partial` de plusieurs centaines de Mo, que rien ne retirait ni ne
+  signalait. Les fichiers partiels de Nemo portent un nom reconnaissable et
+  restent verrouillés tant que leur auteur vit : la commande suivante retire
+  ceux dont l'auteur n'existe plus et qui n'ont pas été écrits depuis une
+  minute, et `nemo doctor` indique ce qui a été retiré (contrôle
+  `crash_leftovers`).
+- Un `nemo export` tué en cours d'écriture laissait un fichier caché
+  `.nemo-pack-….partial` dans le dossier de sortie, même après un export réussi
+  ensuite dans ce dossier. L'export suivant le retire s'il est abandonné, et
+  garde celui d'un export encore en cours.
+- La génération d'un PDF tuée en cours de compilation (kill -9) laissait le
+  dossier de compilation (polices, sources) dans le dossier temporaire du
+  système, ainsi qu'un PDF et un manifeste provisoires vides dans le dossier de
+  sortie. Tout vit maintenant dans un dossier de travail verrouillé `.nemo-work`
+  à côté du PDF, retiré à la fin, et balayé par le PDF suivant écrit dans ce
+  dossier. Le PDF provisoire reste privé (0600). Typst, lancé dans son propre
+  groupe de processus, n'est pas arrêté par un kill -9 de Nemo : il se termine
+  seul.
+- Après un premier Ctrl+C confirmé puis un second (arrêt forcé) pendant la
+  compilation d'un PDF, le dossier de compilation (polices, quelques Mio)
+  restait dans le dossier temporaire du système. Il est retiré avant la sortie.
+- `nemo ingest add --upload` tué (kill -9) laissait le dossier de réception, avec
+  le fichier partiel (jusqu'à 512 Mio), dans le dossier temporaire du système,
+  souvent en mémoire, sans que rien le retire. La réception se fait maintenant
+  sous `.nemo/work/upload/` du vault, dans un dossier verrouillé que la commande
+  suivante balaie. Un fichier reçu conservé après un échec est déplacé hors de
+  ce dossier de travail.
+- Une extraction PDF, une normalisation audio ou une transcription qui échouait
+  ou était annulée laissait un dossier `run-…` vide sous `derived/`. L'extraction
+  PDF ne crée plus son dossier avant d'écrire, et les trois commandes retirent
+  le dossier s'il est resté vide.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

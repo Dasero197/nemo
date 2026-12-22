@@ -7,6 +7,7 @@ use std::{
 };
 
 use chrono::Utc;
+use nemo_fs::scratch::partial::{self, PartialFile};
 
 use crate::{
     CompressionProfile, PackageEncryption, PackageError, PackagePhase, PackageProgress,
@@ -213,11 +214,11 @@ impl PackageBuilder {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
             _ => PathBuf::from("."),
         };
-        let temporary = tempfile::Builder::new()
-            .prefix(".nemo-pack-")
-            .suffix(".partial")
-            .tempfile_in(&directory)?;
-        let file = temporary.as_file().try_clone()?;
+        // Partiel reconnaissable, verrouillé tant que l'export vit : après un arrêt brutal,
+        // le prochain export dans ce dossier le retire (`partial::sweep`).
+        let _swept = partial::sweep(&directory);
+        let partial = PartialFile::create(&directory, "pack")?;
+        let file = partial.try_clone_file()?;
         let sink = HashingWriter::new(BufWriter::with_capacity(1 << 20, file));
         let sink = OutputSink::new(sink, options.encryption.as_ref())?;
         let mut tar = tar::Builder::new(FramedEncoder::new(sink, options.profile)?);
@@ -289,13 +290,11 @@ impl PackageBuilder {
         file.sync_all()?;
         drop(file);
         if options.overwrite {
-            let staged = temporary.into_temp_path();
-            nemo_fs::replace_file(&staged, output).map_err(PackageError::Io)?;
-            // Renommé : plus rien à supprimer à la destruction du chemin temporaire.
-            let _ = staged.keep();
+            partial.publish_replacing(output)
         } else {
-            temporary.persist_noclobber(output).map_err(|error| PackageError::Io(error.error))?;
+            partial.publish_new(output)
         }
+        .map_err(PackageError::Io)?;
         Ok(PackageSummary {
             path: output.to_path_buf(),
             sha256,

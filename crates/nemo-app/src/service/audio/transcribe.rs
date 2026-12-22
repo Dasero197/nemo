@@ -490,6 +490,8 @@ impl NemoApp {
             Err(error) => {
                 let _remove_transcript = self.vault.remove_file(&transcript_relative);
                 let _remove_quarantine = self.vault.remove_file(&quarantine_relative);
+                // Le JSON brut de l'ASR, s'il existe, garde le dossier : il sert à la récupération.
+                let _remove_directory = self.vault.remove_empty_directory(&run_directory);
                 let mut failure_message = truncate_failure_message(&error.to_string());
                 let raw_output_exists = self
                     .vault

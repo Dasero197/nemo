@@ -17,6 +17,8 @@ use uuid::Uuid;
 
 use crate::lock::{self, LockGuard};
 
+pub mod partial;
+
 /// Nom du fichier de verrou d'un groupe.
 const LOCK_FILE: &str = "lock";
 
@@ -49,11 +51,20 @@ impl ScratchGroup {
     /// test y retire le dossier, comme un balayage concurrent qui aurait gagné
     /// la course.
     fn create_with(root: &Path, after_lock: &mut dyn FnMut(&Path)) -> io::Result<Self> {
-        crate::create_dir_all_private(root)?;
         let mut last_error = None;
         for _ in 0..CREATE_ATTEMPTS {
+            // La racine est recréée à chaque essai : un appelant qui la retire quand elle
+            // est vide (`remove_root_if_empty`) peut la retirer entre deux étapes.
+            crate::create_dir_all_private(root)?;
             let path = root.join(Uuid::now_v7().to_string());
-            crate::create_dir_private(&path)?;
+            match crate::create_dir_private(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    last_error = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             match lock::try_exclusive(&path.join(LOCK_FILE)) {
                 Ok(Some(guard)) => {
                     after_lock(&path);
@@ -91,12 +102,30 @@ impl ScratchGroup {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Garde le dossier au lieu de le retirer, et rend son chemin. Dernier recours :
+    /// le fichier de verrou est supprimé, donc un balayage ne retire le dossier
+    /// qu'après [`UNLOCKED_GROUP_MIN_AGE`], jamais aussitôt que le processus meurt.
+    #[must_use]
+    pub fn detach(self) -> PathBuf {
+        let _removed = fs::remove_file(self.path.join(LOCK_FILE));
+        let path = self.path.clone();
+        // Pas de `Drop` : le dossier reste. La poignée du verrou est fermée à la fin du processus.
+        std::mem::forget(self);
+        path
+    }
 }
 
 impl Drop for ScratchGroup {
     fn drop(&mut self) {
         let _remove_result = fs::remove_dir_all(&self.path);
     }
+}
+
+/// Retire `root` s'il est vide : le dernier groupe parti, plus rien ne le justifie.
+/// Meilleur effort ; un dossier non vide ou concurrent reste en place.
+pub fn remove_root_if_empty(root: &Path) {
+    let _ignored = fs::remove_dir(root);
 }
 
 /// Ce qu'un balayage a retiré (ou, en lecture seule, trouvé) et ce qu'il a gardé.
@@ -299,6 +328,37 @@ mod tests {
         assert_eq!(report, SweepReport { removed: 1, bytes: 5, kept: 1 });
         assert!(!dead.exists());
         assert!(alive.path().join("output.partial.wav").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_detached_group_stays_and_is_only_swept_once_old() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let group = ScratchGroup::create(root.path())?;
+        fs::write(group.path().join("received"), b"recu")?;
+        let path = group.detach();
+        assert!(path.join("received").exists());
+        assert!(!path.join(LOCK_FILE).exists());
+        assert_eq!(sweep(root.path(), HOUR).removed, 0, "récent : gardé");
+        age(&path.join("received"), 2 * HOUR)?;
+        age(&path, 2 * HOUR)?;
+        assert_eq!(sweep(root.path(), HOUR).removed, 1, "ancien : balayé");
+        Ok(())
+    }
+
+    #[test]
+    fn removing_an_empty_root_leaves_a_busy_one() -> TestResult {
+        let base = tempfile::tempdir()?;
+        let root = base.path().join("work");
+        let group = ScratchGroup::create(&root)?;
+        remove_root_if_empty(&root);
+        assert!(root.exists(), "un groupe vivant garde sa racine");
+        drop(group);
+        remove_root_if_empty(&root);
+        assert!(!root.exists());
+        // La racine retirée est recréée à la création suivante.
+        let again = ScratchGroup::create(&root)?;
+        assert!(again.path().exists());
         Ok(())
     }
 

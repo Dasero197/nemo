@@ -265,6 +265,15 @@ impl Vault {
         }
     }
 
+    /// Retire le dossier `relative` s'il est vide, sans jamais toucher à son contenu ; un
+    /// dossier absent ou qui contient encore quelque chose reste tel quel. Sert à un
+    /// traitement échoué ou annulé, qui ne laisse alors aucun dossier de run vide.
+    pub fn remove_empty_directory(&self, relative: impl AsRef<Path>) -> Result<bool, VaultError> {
+        let path = self.resolve_relative(relative)?;
+        // Absent, non vide ou refusé : le dossier reste, ce n'est pas une erreur.
+        Ok(fs::remove_dir(&path).is_ok())
+    }
+
     /// Calcule SHA-256 et taille sans altérer le fichier.
     pub fn fingerprint_file(path: impl AsRef<Path>) -> Result<FileFingerprint, VaultError> {
         let path = path.as_ref();

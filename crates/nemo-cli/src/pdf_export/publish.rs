@@ -8,7 +8,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use tempfile::TempPath;
 
 pub(super) fn pdf_manifest_path(output: &Path) -> Result<PathBuf> {
     let (output, _) = resolve_pdf_output(output)?;
@@ -29,18 +28,6 @@ pub(super) fn ensure_output_absent(path: &Path) -> Result<()> {
             Err(error).with_context(|| format!("vérification du fichier {}", path.display()))
         }
     }
-}
-
-pub(super) fn write_temp_path(path: &TempPath, contents: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(path)
-        .with_context(|| format!("ouverture du manifeste temporaire {}", path.display()))?;
-    file.write_all(contents)
-        .and_then(|()| file.sync_all())
-        .with_context(|| format!("écriture du manifeste temporaire {}", path.display()))?;
-    Ok(())
 }
 
 /// L'extension du chemin est `extension`, sans tenir compte de la casse : sous
@@ -67,10 +54,10 @@ pub(super) fn resolve_pdf_output(path: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((parent.join(file_name), parent))
 }
 
-pub(super) fn publish_without_overwrite(temporary: TempPath, output: &Path) -> Result<()> {
-    temporary
-        .persist_noclobber(output)
-        .map_err(|error| error.error)
+/// Publie le fichier provisoire `temporary` sous `output` sans jamais remplacer un fichier existant
+/// (lien physique, ou copie exclusive sans liens), puis synchronise le dossier.
+pub(super) fn publish_without_overwrite(temporary: &Path, output: &Path) -> Result<()> {
+    nemo_fs::rename_no_replace(temporary, output)
         .with_context(|| format!("publication atomique du PDF {}", output.display()))?;
     #[cfg(unix)]
     File::open(output.parent().unwrap_or(Path::new(".")))

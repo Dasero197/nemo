@@ -373,6 +373,8 @@ impl NemoApp {
                 Err(error) => {
                     let _remove_transcript = self.vault.remove_file(&transcript_relative);
                     let _remove_quarantine = self.vault.remove_file(&quarantine_relative);
+                    let _remove_directory =
+                        self.vault.remove_empty_directory(&recovery_run_directory);
                     self.fail_processing_job(
                         &recovery_job_reference,
                         "transcription_recovery_failed",

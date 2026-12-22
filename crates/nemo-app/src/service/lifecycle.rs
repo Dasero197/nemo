@@ -109,7 +109,20 @@ impl NemoApp {
         nemo_config::initialize()?;
         let vault = Vault::open(path)?;
         refuse_missing_database(&vault)?;
-        Self::from_vault(vault)
+        // Un arrêt brutal (kill -9, coupure) laisse des fichiers de travail dont l'auteur est
+        // mort : la commande suivante les retire, `nemo doctor` en rend compte.
+        let swept = vault.sweep_crash_leftovers();
+        if swept.removed > 0 {
+            tracing::info!(
+                target: "nemo::vault",
+                removed = swept.removed,
+                bytes = swept.bytes,
+                "restes d'un arrêt brutal retirés"
+            );
+        }
+        let mut app = Self::from_vault(vault)?;
+        app.swept_crash_leftovers = swept;
+        Ok(app)
     }
 
     pub(super) fn from_vault(vault: Vault) -> Result<Self, AppError> {
@@ -224,6 +237,7 @@ impl NemoApp {
             context_usage: std::sync::Mutex::default(),
             context_observer: std::sync::Mutex::new(None),
             pdf_page_counter: poppler_page_counter(),
+            swept_crash_leftovers: nemo_fs::scratch::SweepReport::default(),
         };
         if let Some((preferences, engine)) = injected {
             let runtime = app.build_asr_runtime(preferences, Some(engine))?;
