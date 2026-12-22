@@ -75,7 +75,7 @@ impl RemoteAsrEngine {
         let work_directory =
             self.work_root.join(work_key(&audio.sha256, &identity, self.segment_ms, options));
         purge_stale_work_directories(&self.work_root, &work_directory);
-        fs::create_dir_all(&work_directory).map_err(|error| {
+        nemo_fs::create_dir_all_private(&work_directory).map_err(|error| {
             remote_error("checkpoint", format!("création du dossier de reprise : {error}"))
         })?;
         // Deux transcriptions du même audio partageraient ce dossier : la

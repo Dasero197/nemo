@@ -128,7 +128,7 @@ impl ResourceStore {
 
     /// Crée la racine et les dossiers de la clé sans traverser de lien.
     fn ensure_resource_directory(&self, key: &ResourceKey) -> Result<PathBuf> {
-        std::fs::create_dir_all(&self.root).map_err(|error| {
+        nemo_fs::create_dir_all_private(&self.root).map_err(|error| {
             DepsError::io(format!("création de {}", self.root.display()), &error)
         })?;
         let mut current = self.root.clone();
@@ -143,7 +143,7 @@ impl ResourceStore {
                     ));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    match std::fs::create_dir(&current) {
+                    match nemo_fs::create_dir_private(&current) {
                         Ok(()) => {}
                         // Une autre opération Nemo vient de le créer : on
                         // vérifie qu'il s'agit bien d'un dossier ordinaire.
@@ -266,7 +266,7 @@ impl ResourceStore {
                 format!("{} n'est pas un dossier", path.display()),
             )),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&path).map_err(|error| {
+                nemo_fs::create_dir_private(&path).map_err(|error| {
                     DepsError::io(format!("création de {}", path.display()), &error)
                 })?;
                 Ok(path)

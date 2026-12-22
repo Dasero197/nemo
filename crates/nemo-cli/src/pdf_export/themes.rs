@@ -97,10 +97,10 @@ pub fn load_theme(directory: &Path, name: &str) -> Result<ThemeBundle> {
 
 pub fn initialize_theme(directory: &Path, name: &str) -> Result<()> {
     validate_theme_name(name)?;
-    fs::create_dir_all(directory)
+    nemo_fs::create_dir_all_private(directory)
         .with_context(|| format!("création du répertoire des thèmes {}", directory.display()))?;
     let theme_dir = directory.join(name);
-    fs::create_dir(&theme_dir).with_context(|| {
+    nemo_fs::create_dir_private(&theme_dir).with_context(|| {
         format!(
             "création du thème {} (un thème existant ne sera pas remplacé)",
             theme_dir.display()
@@ -113,7 +113,7 @@ pub fn initialize_theme(directory: &Path, name: &str) -> Result<()> {
         toml::to_string_pretty(&theme).context("sérialisation du thème de départ")?;
     write_new_file(&theme_dir.join("theme.toml"), theme_source.as_bytes())?;
     write_new_file(&theme_dir.join("template.typ"), DEFAULT_TEMPLATE.as_bytes())?;
-    fs::create_dir(theme_dir.join("assets"))
+    nemo_fs::create_dir_private(theme_dir.join("assets"))
         .with_context(|| format!("création du répertoire assets de {}", theme_dir.display()))?;
     Ok(())
 }
@@ -280,7 +280,7 @@ fn copy_asset_directory(
         let destination_path = destination.join(entry.file_name());
         let relative_asset_path = relative_path.join(entry.file_name());
         if metadata.is_dir() {
-            fs::create_dir(&destination_path).with_context(|| {
+            nemo_fs::create_dir_private(&destination_path).with_context(|| {
                 format!("création du dossier d'assets {}", destination_path.display())
             })?;
             copy_asset_directory(

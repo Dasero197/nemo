@@ -689,7 +689,8 @@ impl TranscribeSetStore {
             ));
         }
         let serialized = set.to_toml()?;
-        fs::create_dir_all(&self.root).map_err(|source| io_error(&self.root, source))?;
+        nemo_fs::create_dir_all_private(&self.root)
+            .map_err(|source| io_error(&self.root, source))?;
         self.validate_existing_root()?;
         #[cfg(unix)]
         {

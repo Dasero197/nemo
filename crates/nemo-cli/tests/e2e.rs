@@ -5220,6 +5220,68 @@ fn vault_with_content(workspace: &Path, config_home: &Path) -> Result<PathBuf> {
     Ok(vault)
 }
 
+/// Éléments sous `root` accessibles au groupe ou aux autres comptes.
+#[cfg(unix)]
+fn exposed_entries(root: &Path) -> Result<Vec<String>> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut exposed = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            exposed.push(format!("{:o} {}", mode, path.display()));
+        }
+        if metadata.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                pending.push(entry?.path());
+            }
+        }
+    }
+    Ok(exposed)
+}
+
+#[cfg(unix)]
+#[test]
+fn everything_nemo_creates_in_the_vault_and_in_backups_is_private_and_doctor_flags_old_vaults()
+-> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let (code, _stdout, stderr) = run_nemo_raw_human(&vault, &config_home, &["backup"])?;
+    assert_eq!(code, Some(0), "{stderr}");
+
+    // La racine du vault est créée par Nemo : tout, racine comprise, est privé.
+    assert_eq!(exposed_entries(&vault)?, Vec::<String>::new());
+
+    let privacy_check = |vault: &Path| -> Result<Value> {
+        let report = run_nemo(vault, &config_home, string_args(&["doctor", "--json"]))?;
+        report["checks"]
+            .as_array()
+            .and_then(|checks| checks.iter().find(|check| check["name"] == "vault_privacy"))
+            .cloned()
+            .context("contrôle vault_privacy absent")
+    };
+    let check = privacy_check(&vault)?;
+    assert_eq!(check["status"], "ok", "{check}");
+
+    // Un vault créé par une version qui suivait l'umask est signalé, sans être modifié.
+    let original = vault.join("nemo-vault.toml");
+    fs::set_permissions(&original, fs::Permissions::from_mode(0o644))?;
+    fs::set_permissions(vault.join("academic-years"), fs::Permissions::from_mode(0o755))?;
+    let check = privacy_check(&vault)?;
+    assert_eq!(check["status"], "warning", "{check}");
+    let detail = check["detail"].as_str().context("détail absent")?;
+    assert!(detail.contains("lisibles par d'autres comptes"), "{detail}");
+    assert!(detail.contains("chmod -R go-rwx"), "{detail}");
+    assert_eq!(fs::metadata(&original)?.permissions().mode() & 0o777, 0o644);
+    Ok(())
+}
+
 #[test]
 fn a_vault_whose_database_vanished_is_refused_and_never_recreated_empty() -> Result<()> {
     let workspace = tempfile::tempdir()?;

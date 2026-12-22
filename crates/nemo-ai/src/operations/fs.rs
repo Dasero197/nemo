@@ -199,7 +199,7 @@ impl AiOperationStore {
         bytes: &[u8],
     ) -> Result<(), AiStorageError> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| {
+            nemo_fs::create_dir_all_private(parent).map_err(|error| {
                 AiStorageError::Persistence(format!(
                     "création du dossier opération IA {}: {error}",
                     parent.display()

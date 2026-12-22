@@ -77,7 +77,7 @@ impl AsrModelLock {
 }
 
 fn open_lock_file(cache_root: &Path, engine: AsrEngineId, name: &str) -> CoreResult<File> {
-    fs::create_dir_all(cache_root).map_err(|error| {
+    nemo_fs::create_dir_all_private(cache_root).map_err(|error| {
         CoreError::Persistence(format!(
             "création du cache des modèles ASR {} : {error}",
             cache_root.display()
@@ -106,7 +106,7 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, name: &str) -> CoreRes
             )));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Err(source) = fs::create_dir(&lock_directory)
+            if let Err(source) = nemo_fs::create_dir_private(&lock_directory)
                 && source.kind() != io::ErrorKind::AlreadyExists
             {
                 return Err(CoreError::Persistence(format!(

@@ -33,6 +33,7 @@ impl NemoApp {
                 detail: format!("espace disponible non vérifié : {error}"),
             }),
         }
+        checks.push(vault_privacy_check(self.vault.root()));
         let orphans = self.vault.audio_scratch_inventory(super::audio::legacy_scratch_min_age());
         if orphans.removed == 0 {
             checks.push(ok_check("audio_scratch", "aucun dossier de travail audio orphelin"));
@@ -131,4 +132,56 @@ impl NemoApp {
     pub fn doctor_use_case(&self, input: &crate::DoctorInput) -> ApplicationResult<DoctorReport> {
         ApplicationResult::ok(self.doctor(input.full))
     }
+}
+
+/// Nombre maximal d'éléments examinés pour les droits du vault : un très gros
+/// vault ne fait pas durer `nemo doctor`, et la vérification partielle est dite.
+const PRIVACY_SCAN_LIMIT: usize = 200_000;
+
+/// Nombre d'exemples cités dans le message.
+const PRIVACY_SAMPLE: usize = 3;
+
+/// Signale un vault dont des dossiers ou fichiers sont accessibles par le groupe
+/// ou d'autres comptes (créé par une version qui suivait l'umask). Rien n'est
+/// modifié : la commande qui corrige est nommée. Sous Windows, les droits sont
+/// hérités du profil de l'utilisateur et il n'y a rien à vérifier.
+fn vault_privacy_check(root: &Path) -> DoctorCheck {
+    if !cfg!(unix) {
+        return ok_check("vault_privacy", "droits hérités du profil de l'utilisateur (Windows)");
+    }
+    let exposure = nemo_fs::find_exposed(root, PRIVACY_SCAN_LIMIT, PRIVACY_SAMPLE);
+    let partial = if exposure.complete {
+        String::new()
+    } else {
+        format!(
+            " ; vérification partielle : seuls les {} premiers éléments ont été examinés",
+            exposure.examined
+        )
+    };
+    if exposure.exposed == 0 {
+        return ok_check(
+            "vault_privacy",
+            format!("dossiers et fichiers du vault réservés à ton compte{partial}"),
+        );
+    }
+    let examples = exposure
+        .samples
+        .iter()
+        .map(|entry| format!("{} ({:03o})", entry.path.display(), entry.mode))
+        .collect::<Vec<_>>()
+        .join(", ");
+    DoctorCheck {
+        name: "vault_privacy".to_owned(),
+        status: CheckStatus::Warning,
+        detail: format!(
+            "{} élément(s) du vault lisibles par d'autres comptes, par exemple {examples}{partial} ; réserve-les à ton compte avec `chmod -R go-rwx {}`",
+            exposure.exposed,
+            shell_quote(root),
+        ),
+    }
+}
+
+/// Protège un chemin pour le shell : apostrophes simples, doublées au besoin.
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }

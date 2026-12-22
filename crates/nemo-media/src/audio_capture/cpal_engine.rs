@@ -154,9 +154,7 @@ impl AudioCaptureEngine for CpalAudioCaptureEngine {
             ));
         }
 
-        let partial_file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let partial_file = nemo_fs::private_create_new()
             .open(&options.partial_path)
             .map_err(|error| capture_error("create_partial", error.to_string()))?;
         let sync_file = partial_file

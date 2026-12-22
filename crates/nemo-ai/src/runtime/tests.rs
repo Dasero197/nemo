@@ -865,3 +865,23 @@ fn a_damaged_local_registry_is_not_blamed_on_the_provider() {
     assert!(text.contains("supprime-le"), "{text}");
     assert!(!text.contains("fournisseur LLM a refusé"), "{text}");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_runtime_registry_and_its_owner_lock_are_private() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("ai/runtime.sqlite3");
+    let _manager = ProviderRuntimeManager::open(&path)?;
+    let mut files =
+        vec![path.clone(), path.with_extension("sqlite3-wal"), path.with_extension("sqlite3-shm")];
+    for entry in std::fs::read_dir(directory.path().join("ai/runtime-owners"))? {
+        files.push(entry?.path());
+    }
+    assert!(files.len() >= 4, "le verrou du propriétaire doit exister");
+    for candidate in files.into_iter().filter(|candidate| candidate.exists()) {
+        let mode = std::fs::metadata(&candidate)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{}", candidate.display());
+    }
+    Ok(())
+}

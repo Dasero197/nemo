@@ -100,3 +100,21 @@ fn a_damaged_usage_catalog_is_explained_in_french_with_its_path()
     assert!(!message.contains("not a database"), "{message}");
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn the_usage_database_and_its_wal_files_are_private() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("ai/usage.sqlite3");
+    let _store = AiUsageStore::open(&path)?;
+    for candidate in
+        [path.clone(), path.with_extension("sqlite3-wal"), path.with_extension("sqlite3-shm")]
+    {
+        if candidate.exists() {
+            let mode = std::fs::metadata(&candidate)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", candidate.display());
+        }
+    }
+    Ok(())
+}

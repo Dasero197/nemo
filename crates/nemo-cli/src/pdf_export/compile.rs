@@ -70,7 +70,7 @@ pub(super) fn compile_pdf_document_with_binary(
 
     let staging = tempfile::tempdir().context("création du répertoire de compilation Typst")?;
     let stage = staging.path();
-    fs::create_dir(stage.join("assets"))
+    nemo_fs::create_dir_private(stage.join("assets"))
         .with_context(|| format!("création du répertoire de staging {}", stage.display()))?;
     write_bundled_fonts(&stage.join(BUNDLED_FONTS_DIRECTORY))?;
 
@@ -320,7 +320,7 @@ fn write_bundled_fonts(directory: &Path) -> Result<()> {
     for font in nemo_export::BUNDLED_FONTS {
         let path = directory.join(font.path);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).with_context(|| {
+            nemo_fs::create_dir_all_private(parent).with_context(|| {
                 format!("création du répertoire des polices {}", parent.display())
             })?;
         }
@@ -418,7 +418,7 @@ fn compile_typst(
     binary: &Path,
 ) -> Result<()> {
     let packages = stage.join("packages");
-    fs::create_dir(&packages).with_context(|| {
+    nemo_fs::create_dir_private(&packages).with_context(|| {
         format!("création du répertoire des packages Typst {}", packages.display())
     })?;
     let mut command = Command::new(binary);

@@ -15,8 +15,8 @@ impl Vault {
         let parent = destination
             .parent()
             .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
-        fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
-        nemo_fs::write_atomic(&destination, contents, nemo_fs::Mode::Shared)
+        nemo_fs::create_dir_all_private(parent).map_err(|source| io_error(parent, source))?;
+        nemo_fs::write_atomic(&destination, contents, nemo_fs::Mode::Private)
             .map_err(|source| io_error(&destination, source))?;
         Ok(destination)
     }
@@ -35,20 +35,15 @@ impl Vault {
         let parent = destination
             .parent()
             .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
-        fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+        nemo_fs::create_dir_all_private(parent).map_err(|source| io_error(parent, source))?;
         if fs::symlink_metadata(&destination).is_ok() {
             return Err(VaultError::FileExists(destination));
         }
         let temp = parent.join(format!(".nemo-{}.partial", Uuid::now_v7()));
         let result = (|| {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&temp).map_err(|source| io_error(&temp, source))?;
+            let mut file = nemo_fs::private_create_new()
+                .open(&temp)
+                .map_err(|source| io_error(&temp, source))?;
             file.write_all(contents).map_err(|source| io_error(&temp, source))?;
             file.sync_all().map_err(|source| io_error(&temp, source))?;
             drop(file);
@@ -92,7 +87,7 @@ impl Vault {
         let parent = destination
             .parent()
             .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, error))?;
         match fs::hard_link(&existing, &destination) {
             Ok(()) => {
                 if let Ok(directory) = File::open(parent) {
@@ -131,13 +126,11 @@ impl Vault {
         let parent = destination
             .parent()
             .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, error))?;
         let temp = parent.join(format!(".nemo-{}.partial", Uuid::now_v7()));
         let result = (|| {
             let mut input = File::open(source).map_err(|error| io_error(source, error))?;
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
+            let mut output = nemo_fs::private_create_new()
                 .open(&temp)
                 .map_err(|error| io_error(&temp, error))?;
             let mut hasher = Sha256::new();

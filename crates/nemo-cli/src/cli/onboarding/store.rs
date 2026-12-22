@@ -75,7 +75,7 @@ impl OnboardingStore {
     /// fermeture de la garde, donc aussi quand le processus meurt.
     pub(super) fn try_lock(&self) -> Result<Option<nemo_fs::lock::LockGuard>> {
         let directory = self.path.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(directory)
+        nemo_fs::create_dir_all_private(directory)
             .with_context(|| format!("création de {}", directory.display()))?;
         let lock = directory.join(ONBOARDING_LOCK_FILE);
         nemo_fs::lock::try_exclusive(&lock)
@@ -163,7 +163,7 @@ impl OnboardingStore {
     pub(super) fn save(&self, state: &OnboardingState) -> Result<()> {
         let text = state.to_toml()?;
         if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).with_context(|| {
+            nemo_fs::create_dir_all_private(parent).with_context(|| {
                 format!("création du dossier de configuration {}", parent.display())
             })?;
         }

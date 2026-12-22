@@ -112,7 +112,7 @@ pub(super) fn rewrite_contents(
                 let new_sha = hex::encode(sha2::Sha256::digest(&output));
                 let target = rewritten_dir.join(&new_sha);
                 if !target.exists() {
-                    fs::create_dir_all(rewritten_dir).map_err(|error| {
+                    nemo_fs::create_dir_all_private(rewritten_dir).map_err(|error| {
                         CoreError::Persistence(format!("répertoire de réécriture : {error}"))
                     })?;
                     // Écriture complète puis publication : un arrêt brutal ne laisse
@@ -124,7 +124,7 @@ pub(super) fn rewrite_contents(
                     let staged =
                         rewritten_dir.join(format!(".{new_sha}.{}.partial", uuid::Uuid::now_v7()));
                     let staged_write = (|| {
-                        let mut file = fs::File::create_new(&staged)?;
+                        let mut file = nemo_fs::private_create_new().open(&staged)?;
                         std::io::Write::write_all(&mut file, &output)?;
                         file.sync_all()
                     })();

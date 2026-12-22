@@ -109,14 +109,13 @@ fn ensure_directory(path: &Path) -> Result<PathBuf> {
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(path)
+            nemo_fs::create_dir_all_private(path)
                 .with_context(|| format!("création du répertoire de logs {}", path.display()))?;
             let metadata = fs::symlink_metadata(path)
                 .with_context(|| format!("inspection du répertoire de logs {}", path.display()))?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 bail!("le répertoire de logs a changé pendant sa création : {}", path.display());
             }
-            restrict_to_owner(path)?;
         }
         Err(error) => {
             return Err(error)
@@ -126,24 +125,6 @@ fn ensure_directory(path: &Path) -> Result<PathBuf> {
 
     fs::canonicalize(path)
         .with_context(|| format!("résolution du répertoire de logs {}", path.display()))
-}
-
-/// Retire les droits groupe/autres d'un répertoire de logs que Nemo vient de créer.
-fn restrict_to_owner(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(path)?.permissions();
-        let private_mode = permissions.mode() & !0o077;
-        if permissions.mode() != private_mode {
-            permissions.set_mode(private_mode);
-            fs::set_permissions(path, permissions)
-                .with_context(|| format!("protection du répertoire de logs {}", path.display()))?;
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 fn daily_log_path(directory: &Path, date: NaiveDate, max_bytes: u64) -> io::Result<PathBuf> {

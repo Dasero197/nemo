@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
@@ -39,7 +39,7 @@ impl Vault {
     /// Crée le layout sans écraser une configuration existante.
     pub fn initialize(path: impl AsRef<Path>, timezone: &str) -> Result<Self, VaultError> {
         let requested = path.as_ref();
-        fs::create_dir_all(requested).map_err(|source| io_error(requested, source))?;
+        nemo_fs::create_dir_all_private(requested).map_err(|source| io_error(requested, source))?;
         let root = fs::canonicalize(requested).map_err(|source| io_error(requested, source))?;
         let restore_marker = root.join(".nemo-restore-in-progress");
         match fs::symlink_metadata(&restore_marker) {
@@ -62,7 +62,8 @@ impl Vault {
             "backups-manifests",
         ] {
             let directory = root.join(relative);
-            fs::create_dir_all(&directory).map_err(|source| io_error(&directory, source))?;
+            nemo_fs::create_dir_all_private(&directory)
+                .map_err(|source| io_error(&directory, source))?;
         }
         let config = VaultConfig {
             schema_version: VaultConfig::CURRENT_SCHEMA_VERSION,
@@ -249,7 +250,8 @@ impl Vault {
     /// Crée un répertoire interne après validation de tous ses segments.
     pub fn ensure_directory(&self, relative: impl AsRef<Path>) -> Result<PathBuf, VaultError> {
         let directory = self.resolve_relative(relative)?;
-        fs::create_dir_all(&directory).map_err(|source| io_error(&directory, source))?;
+        nemo_fs::create_dir_all_private(&directory)
+            .map_err(|source| io_error(&directory, source))?;
         Ok(directory)
     }
 
@@ -336,11 +338,8 @@ fn write_if_absent(path: &Path, contents: &[u8]) -> Result<(), VaultError> {
     write_new_file(path, contents)
 }
 fn write_new_file(path: &Path, contents: &[u8]) -> Result<(), VaultError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|source| io_error(path, source))?;
+    let mut file =
+        nemo_fs::private_create_new().open(path).map_err(|source| io_error(path, source))?;
     file.write_all(contents).map_err(|source| io_error(path, source))?;
     file.sync_all().map_err(|source| io_error(path, source))
 }
@@ -509,6 +508,42 @@ mod tests {
         std::fs::create_dir_all(document.parent().ok_or("parent")?)?;
         std::fs::write(&document, "contenu")?;
         assert!(vault.holds_content()?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn everything_the_vault_creates_is_private_whatever_the_umask()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::initialize(temp.path().join("nouveau/vault"), "UTC")?;
+        vault.write_atomic("academic-years/a/notes/n.md", b"note")?;
+        vault.write_new("academic-years/a/notes/m.md", b"note")?;
+        let source = temp.path().join("source.txt");
+        std::fs::write(&source, b"original")?;
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644))?;
+        vault.copy_file_new(&source, "academic-years/a/materials/original.txt")?;
+        vault.copy_file_atomic(&source, "academic-years/a/materials/second.txt")?;
+        let mut entries = Vec::new();
+        let mut pending = vec![vault.root().to_path_buf()];
+        while let Some(path) = pending.pop() {
+            let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
+            entries.push((path.clone(), mode));
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path)? {
+                    pending.push(entry?.path());
+                }
+            }
+        }
+        assert!(entries.len() > 10);
+        for (path, mode) in entries {
+            let expected = if path.is_dir() { 0o700 } else { 0o600 };
+            assert_eq!(mode, expected, "{}", path.display());
+        }
+        // Les dossiers que Nemo crée au-dessus du vault le sont aussi.
+        let parent = temp.path().join("nouveau");
+        assert_eq!(std::fs::metadata(parent)?.permissions().mode() & 0o777, 0o700);
         Ok(())
     }
 }

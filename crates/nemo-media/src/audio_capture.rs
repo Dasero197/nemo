@@ -5,7 +5,7 @@
 //! dans le thread writer.
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::BufWriter,
     path::{Path, PathBuf},
     sync::{

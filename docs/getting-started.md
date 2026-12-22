@@ -403,6 +403,11 @@ Détails : [Import et export](./import-export.md).
 ## 13. Quand quelque chose bloque
 
 - **Un outil manque** : `nemo doctor`, puis `nemo deps tools install --needed`.
+- **`nemo doctor` signale des éléments du vault lisibles par d'autres comptes** :
+  le vault a été créé par une version qui suivait l'umask. Les dossiers et
+  fichiers que Nemo crée sont maintenant réservés à ton compte (0700 et 0600
+  sous Unix) ; pour un vault plus ancien, applique la commande que le diagnostic
+  donne (`chmod -R go-rwx <vault>`). Nemo ne modifie jamais ces droits de lui-même.
 - **« Référence ambiguë » ou « aucune séance »** : `nemo context show`, puis
   `nemo context use <ref>` ou une référence explicite.
 - **« le cours est terminé / archivé »** : `nemo course reopen <cours>`.

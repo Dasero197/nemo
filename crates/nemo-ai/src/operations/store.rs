@@ -45,7 +45,7 @@ impl AiOperationStore {
             attempts: Vec::new(),
             evaluations: Vec::new(),
         };
-        fs::create_dir_all(self.operation_dir(&operation_id)).map_err(|error| {
+        nemo_fs::create_dir_all_private(self.operation_dir(&operation_id)).map_err(|error| {
             AiStorageError::Persistence(format!("création opération IA {}: {error}", operation_id))
         })?;
         self.write_json(&self.record_path(&operation_id), &record)?;
@@ -83,7 +83,7 @@ impl AiOperationStore {
         }
 
         let operations_root = self.operations_root();
-        fs::create_dir_all(&operations_root).map_err(|error| {
+        nemo_fs::create_dir_all_private(&operations_root).map_err(|error| {
             AiStorageError::Persistence(format!("création du dossier des opérations IA : {error}"))
         })?;
         Self::ensure_real_directory_if_present(&operations_root, "le dossier des opérations IA")?;
@@ -93,13 +93,13 @@ impl AiOperationStore {
         let ai_root = self.vault.join("ai");
         let staging_root = ai_root.join("operation-staging");
         Self::ensure_real_directory_if_present(&ai_root, "le dossier des données IA")?;
-        fs::create_dir_all(&staging_root).map_err(|error| {
+        nemo_fs::create_dir_all_private(&staging_root).map_err(|error| {
             AiStorageError::Persistence(format!("création du staging des opérations IA : {error}"))
         })?;
         Self::ensure_real_directory_if_present(&ai_root, "le dossier des données IA")?;
         Self::ensure_real_directory_if_present(&staging_root, "le staging des opérations IA")?;
         let staging_dir = staging_root.join(format!("{}-{}", operation_id, Uuid::now_v7()));
-        fs::create_dir(&staging_dir).map_err(|error| {
+        nemo_fs::create_dir_private(&staging_dir).map_err(|error| {
             AiStorageError::Persistence(format!("création du staging d'un appel IA : {error}"))
         })?;
 
@@ -197,14 +197,14 @@ impl AiOperationStore {
             return Err(AiStorageError::Conflict("la tentative IA est déjà terminée".to_owned()));
         }
         let next_state = record.state.transition_to(AiOperationState::Generated)?;
-        fs::create_dir_all(self.operation_dir(operation_id)).map_err(|error| {
+        nemo_fs::create_dir_all_private(self.operation_dir(operation_id)).map_err(|error| {
             AiStorageError::Persistence(format!("dossier réponse brute: {error}"))
         })?;
         let attempt_number = attempt.number;
         let attempt_dir =
             self.operation_dir(operation_id).join(format!("attempt-{attempt_number}"));
         Self::ensure_real_directory_if_present(&attempt_dir, "le dossier de tentative IA")?;
-        fs::create_dir_all(&attempt_dir).map_err(|error| {
+        nemo_fs::create_dir_all_private(&attempt_dir).map_err(|error| {
             AiStorageError::Persistence(format!("dossier tentative IA: {error}"))
         })?;
         Self::ensure_real_directory_if_present(&attempt_dir, "le dossier de tentative IA")?;
@@ -426,7 +426,7 @@ impl AiOperationStore {
         };
         let evaluations_root = self.operation_dir(&record.operation_id).join("evaluations");
         Self::ensure_real_directory_if_present(&evaluations_root, "le dossier des évaluations IA")?;
-        fs::create_dir_all(&evaluations_root).map_err(|error| {
+        nemo_fs::create_dir_all_private(&evaluations_root).map_err(|error| {
             AiStorageError::Persistence(format!("création du dossier des évaluations IA: {error}"))
         })?;
         Self::ensure_real_directory_if_present(&evaluations_root, "le dossier des évaluations IA")?;
@@ -457,7 +457,7 @@ impl AiOperationStore {
         }
 
         let evaluation_dir = evaluations_root.join(format!("evaluation-{number:06}"));
-        fs::create_dir(&evaluation_dir).map_err(|error| {
+        nemo_fs::create_dir_private(&evaluation_dir).map_err(|error| {
             AiStorageError::Persistence(format!("création du dossier d'évaluation IA: {error}"))
         })?;
         Self::ensure_real_directory_if_present(&evaluation_dir, "le dossier d'évaluation IA")?;

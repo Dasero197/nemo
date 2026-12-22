@@ -368,6 +368,9 @@ fn exclusive_lock(path: &Path) -> Result<Option<AiRunLock>, AiStorageError> {
             explained.message
         ))
     };
+    nemo_fs::ensure_private_file(path).map_err(|error| {
+        AiStorageError::Persistence(format!("verrouillage de l'opération IA : {error}"))
+    })?;
     let connection = rusqlite::Connection::open(path).map_err(lock_error)?;
     connection.busy_timeout(std::time::Duration::ZERO).map_err(lock_error)?;
     match connection.execute_batch("BEGIN EXCLUSIVE") {
@@ -385,7 +388,7 @@ fn exclusive_lock(path: &Path) -> Result<Option<AiRunLock>, AiStorageError> {
 }
 
 fn ensure_directory(directory: &Path) -> Result<(), AiStorageError> {
-    fs::create_dir_all(directory)
+    nemo_fs::create_dir_all_private(directory)
         .map_err(|error| persistence("création du dossier d'opération IA", &error))?;
     let metadata = fs::symlink_metadata(directory)
         .map_err(|error| persistence("inspection du dossier d'opération IA", &error))?;
@@ -417,6 +420,18 @@ mod tests {
     use super::AiRunStore;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[cfg(unix)]
+    #[test]
+    fn run_lock_files_are_private() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir()?;
+        let lock = directory.path().join("run.lock");
+        let held = super::exclusive_lock(&lock)?;
+        assert!(held.is_some());
+        assert_eq!(std::fs::metadata(&lock)?.permissions().mode() & 0o777, 0o600);
+        Ok(())
+    }
 
     const CHILD_VAULT_ENV: &str = "NEMO_AI_RUN_LOCK_CHILD_VAULT";
     const CHILD_OPERATION_ENV: &str = "NEMO_AI_RUN_LOCK_CHILD_OPERATION";

@@ -107,15 +107,10 @@ impl Drop for TemporaryRestoreDirectory {
 /// Copie un fichier en créant la destination en mode 0600 (la copie standard
 /// conserverait les droits, parfois plus larges, de la source).
 fn copy_private_file(source: &Path, destination: &Path) -> Result<(), BackupError> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
     let mut input = fs::File::open(source).map_err(|error| io_error(source, error))?;
-    let mut output = options.open(destination).map_err(|error| io_error(destination, error))?;
+    let mut output = nemo_fs::private_create_new()
+        .open(destination)
+        .map_err(|error| io_error(destination, error))?;
     std::io::copy(&mut input, &mut output).map_err(|error| io_error(destination, error))?;
     Ok(())
 }

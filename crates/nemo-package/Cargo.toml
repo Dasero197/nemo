@@ -11,6 +11,7 @@ description = "Format de package portable Nemo : archive tar+zstd fortement comp
 age.workspace = true
 chrono.workspace = true
 hex.workspace = true
+nemo-fs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

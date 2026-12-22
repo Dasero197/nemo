@@ -207,7 +207,7 @@ fn ensure_directory(path: &Path) -> Result<()> {
             ErrorKind::UnsafeArchive,
             format!("{} traverse un lien ou un fichier de l'archive", path.display()),
         )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::create_dir(path)
+        Err(error) if error.kind() == io::ErrorKind::NotFound => nemo_fs::create_dir_private(path)
             .map_err(|error| DepsError::io(format!("création de {}", path.display()), &error)),
         Err(error) => Err(DepsError::io(format!("inspection de {}", path.display()), &error)),
     }

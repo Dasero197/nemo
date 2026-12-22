@@ -74,7 +74,7 @@ fn copy_then_publish(source: &Path, destination: &Path) -> io::Result<()> {
         destination.with_file_name(format!(".nemo-{name}.{}.partial", std::process::id()));
     let published = (|| {
         let mut input = fs::File::open(source)?;
-        let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
+        let mut output = nemo_fs::private_create_new().open(&partial)?;
         io::copy(&mut input, &mut output)?;
         output.sync_all()?;
         drop(output);

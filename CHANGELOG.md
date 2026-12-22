@@ -1283,6 +1283,19 @@
   dossiers en 0755, et `nemo restore` produisait aussi des fichiers 0644. Les
   sauvegardes et les vaults restaurés sont maintenant privés sous Unix :
   dossiers en 0700, fichiers en 0600.
+- Le vault et les dossiers d'état de Nemo suivaient l'umask : originaux,
+  extractions, transcriptions, digests, `nemo-vault.toml`, `state.sqlite3` et
+  PDF construits étaient en 0644 (dossiers en 0755), lisibles par un autre
+  compte d'une machine partagée. Ce que Nemo crée dans le vault, dans ses
+  dossiers de travail et ses caches est maintenant privé sous Unix (dossiers en
+  0700, fichiers en 0600), par un seul mécanisme de `nemo-fs` ; les modèles et
+  outils téléchargés ou dépaquetés gardent les droits de leur archive, mais
+  leurs dossiers sont en 0700, ce qui les protège. Seuls les fichiers écrits à
+  un chemin que tu choisis hors du vault suivent ton umask.
+  Un vault existant n'est pas modifié en silence : `nemo doctor` signale
+  les dossiers et fichiers lisibles par d'autres comptes (examen borné, avec la
+  mention d'une vérification partielle sur un très gros vault) et donne la
+  commande qui corrige, par exemple `chmod -R go-rwx <vault>`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

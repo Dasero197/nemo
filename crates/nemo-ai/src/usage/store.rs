@@ -20,13 +20,16 @@ pub(super) const ADDED_COLUMNS: &[(&str, &str)] = &[
 impl AiUsageStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AiStorageError> {
         if let Some(parent) = path.as_ref().parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
+            nemo_fs::create_dir_all_private(parent).map_err(|error| {
                 AiStorageError::Persistence(format!(
                     "création du répertoire de consommation IA : {error}"
                 ))
             })?;
         }
         let at = |error: rusqlite::Error| sql_error_at(&error, Some(path.as_ref()));
+        nemo_fs::ensure_private_file(path.as_ref()).map_err(|error| {
+            AiStorageError::Persistence(format!("création de la base de consommation IA : {error}"))
+        })?;
         let connection = Connection::open(path.as_ref()).map_err(at)?;
         connection.busy_timeout(std::time::Duration::from_secs(10)).map_err(at)?;
         nemo_fs::sqlite::enable_wal(&connection).map_err(at)?;

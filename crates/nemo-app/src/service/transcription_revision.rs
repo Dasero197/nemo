@@ -212,14 +212,7 @@ pub(super) fn acquire_transcription_revision_lock(
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let mut options = OpenOptions::new();
-            options.read(true).write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&absolute) {
+            match nemo_fs::private_create_new().read(true).open(&absolute) {
                 Ok(file) => {
                     FileExt::try_lock_exclusive(&file).map_err(|error| {
                         CoreError::Conflict(format!(

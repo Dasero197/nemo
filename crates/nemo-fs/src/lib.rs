@@ -3,6 +3,8 @@
 //! - [`write_atomic`] publie un fichier complet ou rien : fichier temporaire au nom
 //!   unique dans le même dossier, synchronisation, renommage, puis synchronisation
 //!   du dossier. Une destination symbolique ou non régulière est refusée.
+//! - [`create_dir_all_private`], [`private_create_new`] et [`find_exposed`] posent et
+//!   vérifient la politique de droits privés (dossiers 0700, fichiers 0600 sous Unix).
 //! - [`read_bounded`] lit un fichier régulier sans dépasser une taille donnée.
 //! - [`rename_no_replace`] déplace un fichier sans jamais écraser la destination ;
 //!   [`rename_dir_no_replace`] publie de même un dossier construit à côté.
@@ -22,6 +24,7 @@
 
 mod atomic;
 pub mod lock;
+mod private;
 mod read;
 mod rename;
 pub mod scratch;
@@ -30,6 +33,10 @@ pub mod sqlite;
 mod verbatim;
 
 pub use atomic::{Mode, write_atomic};
+pub use private::{
+    ExposedEntry, Exposure, create_dir_all_private, create_dir_private, ensure_private_file,
+    find_exposed, private_append, private_create_new,
+};
 pub use read::{read_bounded, read_bounded_required, read_bounded_to_string};
 pub use rename::{rename_dir_no_replace, rename_no_replace};
 pub use space::{available_space, available_space_near};

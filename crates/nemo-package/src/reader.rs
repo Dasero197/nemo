@@ -389,9 +389,9 @@ impl PackageReader {
                         Some(root) => {
                             let target = root.join(&path);
                             if let Some(parent) = target.parent() {
-                                fs::create_dir_all(parent)?;
+                                nemo_fs::create_dir_all_private(parent)?;
                             }
-                            let mut file = File::create_new(&target)?;
+                            let mut file = nemo_fs::private_create_new().open(&target)?;
                             let result = copy_tracked(&mut reader, &mut file, &mut tracker);
                             file.sync_all()?;
                             result
@@ -471,9 +471,9 @@ fn check_entry<R: Read>(entry: &tar::Entry<'_, R>, expected_path: &str) -> Packa
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        nemo_fs::create_dir_all_private(parent)?;
     }
-    let mut file = File::create_new(path)?;
+    let mut file = nemo_fs::private_create_new().open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }

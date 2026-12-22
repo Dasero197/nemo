@@ -403,7 +403,8 @@ fn write_cache(
     latest_version: Option<&str>,
 ) -> Result<()> {
     let parent = path.parent().context("répertoire du cache des mises à jour absent")?;
-    fs::create_dir_all(parent).context("création du répertoire du cache des mises à jour")?;
+    nemo_fs::create_dir_all_private(parent)
+        .context("création du répertoire du cache des mises à jour")?;
     let bytes = serde_json::to_vec(&UpdateCache {
         checked_at,
         latest_version: latest_version.map(str::to_owned),

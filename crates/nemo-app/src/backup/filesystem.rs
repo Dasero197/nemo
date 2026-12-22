@@ -297,17 +297,12 @@ pub(super) fn copy_and_fingerprint(
 
     let result = (|| {
         let mut input = File::open(source).map_err(|error| io_error(source, error))?;
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // Une sauvegarde est au moins aussi privée que le vault : le prompt
-            // complet d'une opération IA (0600 à la source) ne devient jamais lisible
-            // par les autres comptes.
-            options.mode(0o600);
-        }
-        let mut output = options.open(destination).map_err(|error| io_error(destination, error))?;
+        // Une sauvegarde est au moins aussi privée que le vault : le prompt
+        // complet d'une opération IA (0600 à la source) ne devient jamais lisible
+        // par les autres comptes.
+        let mut output = nemo_fs::private_create_new()
+            .open(destination)
+            .map_err(|error| io_error(destination, error))?;
         let mut hasher = Sha256::new();
         let mut size_bytes = 0_u64;
         let mut buffer = [0_u8; 64 * 1024];
@@ -480,23 +475,12 @@ pub(super) fn is_media_file(path: &Path) -> bool {
     )
 }
 
-/// Crée un dossier en mode 0700 sous Unix (le dossier parent doit exister).
+/// Crée un dossier privé (0700 sous Unix ; le dossier parent doit exister).
 pub(super) fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    private_directory_builder(false).create(path)
+    nemo_fs::create_dir_private(path)
 }
 
 /// Comme `create_private_directory`, en créant aussi les parents manquants.
 pub(super) fn create_private_directory_all(path: &Path) -> std::io::Result<()> {
-    private_directory_builder(true).create(path)
-}
-
-fn private_directory_builder(recursive: bool) -> fs::DirBuilder {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(recursive);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
+    nemo_fs::create_dir_all_private(path)
 }

@@ -11,7 +11,7 @@ pub(super) fn config_parent(path: &Path) -> &Path {
 pub(super) fn ensure_directory_chain(path: &Path, label: &str) -> Result<(), ProviderConfigError> {
     let trusted = trusted_base(path);
     if let Some(base) = &trusted {
-        fs::create_dir_all(base).map_err(|error| {
+        nemo_fs::create_dir_all_private(base).map_err(|error| {
             ProviderConfigError::Invalid(format!(
                 "création de {label} {} : {error}",
                 base.display()
@@ -28,7 +28,7 @@ pub(super) fn ensure_directory_chain(path: &Path, label: &str) -> Result<(), Pro
         match fs::symlink_metadata(&current) {
             Ok(metadata) => validate_directory_metadata(&metadata, &current, label)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match fs::create_dir(&current) {
+                match nemo_fs::create_dir_private(&current) {
                     Ok(()) => {}
                     Err(create_error)
                         if create_error.kind() == std::io::ErrorKind::AlreadyExists => {}

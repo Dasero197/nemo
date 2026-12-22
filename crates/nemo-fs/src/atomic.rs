@@ -15,7 +15,8 @@ pub enum Mode {
     /// registres, état. Le défaut pour tout fichier de l'utilisateur.
     Private,
     /// Droits par défaut du processus (umask) : fichiers destinés à être lus par
-    /// d'autres programmes.
+    /// d'autres programmes. Jamais pour ce que Nemo range dans le vault ou ses
+    /// dossiers d'état : ceux-là sont privés.
     Shared,
 }
 

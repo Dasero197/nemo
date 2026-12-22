@@ -49,11 +49,11 @@ impl ScratchGroup {
     /// test y retire le dossier, comme un balayage concurrent qui aurait gagné
     /// la course.
     fn create_with(root: &Path, after_lock: &mut dyn FnMut(&Path)) -> io::Result<Self> {
-        fs::create_dir_all(root)?;
+        crate::create_dir_all_private(root)?;
         let mut last_error = None;
         for _ in 0..CREATE_ATTEMPTS {
             let path = root.join(Uuid::now_v7().to_string());
-            fs::create_dir(&path)?;
+            crate::create_dir_private(&path)?;
             match lock::try_exclusive(&path.join(LOCK_FILE)) {
                 Ok(Some(guard)) => {
                     after_lock(&path);

@@ -113,12 +113,10 @@ pub(super) struct RuntimeOwner {
 
 impl RuntimeOwner {
     fn acquire(directory: PathBuf) -> std::io::Result<Self> {
-        std::fs::create_dir_all(&directory)?;
+        nemo_fs::create_dir_all_private(&directory)?;
         let id = uuid::Uuid::now_v7().simple().to_string();
-        let file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(directory.join(format!("{id}.lock")))?;
+        let file =
+            nemo_fs::private_create_new().write(true).open(directory.join(format!("{id}.lock")))?;
         file.try_lock_exclusive()?;
         Ok(Self { id, directory, _lock: file })
     }
@@ -203,11 +201,14 @@ impl ProviderRuntimeManager {
     /// Ouvre (ou crée) un registre persistant partagé entre processus.
     pub fn open(path: &Path) -> Result<Self, LlmError> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
+            nemo_fs::create_dir_all_private(parent).map_err(|error| {
                 LlmError::LocalRegistry(format!("dossier du registre runtime IA : {error}"))
             })?;
         }
         let at = |error: rusqlite::Error| ledger_error_at(&error, Some(path));
+        nemo_fs::ensure_private_file(path).map_err(|error| {
+            LlmError::LocalRegistry(format!("création du registre runtime IA : {error}"))
+        })?;
         let connection = Connection::open(path).map_err(at)?;
         connection.busy_timeout(Duration::from_secs(10)).map_err(at)?;
         nemo_fs::sqlite::enable_wal(&connection).map_err(at)?;

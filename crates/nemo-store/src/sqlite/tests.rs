@@ -2818,3 +2818,24 @@ fn merged_topics_are_redirected_when_a_package_travels_between_vaults()
     assert_eq!(linked, 0);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_new_database_and_its_wal_files_are_private() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("nouveau/.nemo/state.sqlite3");
+    let store = SqliteStore::open_or_create(&path)?;
+    for entry in [path.parent().ok_or("parent")?, path.as_path()] {
+        let expected = if entry.is_dir() { 0o700 } else { 0o600 };
+        assert_eq!(fs::metadata(entry)?.permissions().mode() & 0o777, expected);
+    }
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+        if sidecar.exists() {
+            assert_eq!(fs::metadata(&sidecar)?.permissions().mode() & 0o777, 0o600);
+        }
+    }
+    drop(store);
+    Ok(())
+}

@@ -201,7 +201,7 @@ impl AiCheckpointStore {
             .parent()
             .ok_or_else(|| AiStorageError::Conflict("chemin de fan-in invalide".to_owned()))?;
         ensure_real_directory(parent)?;
-        fs::create_dir_all(parent)
+        nemo_fs::create_dir_all_private(parent)
             .map_err(|error| persist_error("création du dossier de checkpoint", error))?;
         let record = ReduceFanIn {
             semantic_version: semantic_version.to_owned(),
@@ -267,7 +267,7 @@ impl AiCheckpointStore {
             .parent()
             .ok_or_else(|| AiStorageError::Conflict("chemin de checkpoint invalide".to_owned()))?;
         ensure_real_directory(parent)?;
-        fs::create_dir_all(parent)
+        nemo_fs::create_dir_all_private(parent)
             .map_err(|error| persist_error("création du dossier de checkpoint", error))?;
         ensure_real_directory(parent)?;
 

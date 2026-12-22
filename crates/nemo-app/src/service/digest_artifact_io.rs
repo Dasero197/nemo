@@ -21,7 +21,7 @@ impl NemoApp {
                 relative.display()
             ))
         })?;
-        fs::create_dir_all(parent).map_err(|error| {
+        nemo_fs::create_dir_all_private(parent).map_err(|error| {
             CoreError::Persistence(format!(
                 "création du répertoire de l'artefact digest {} : {error}",
                 parent.display()

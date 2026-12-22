@@ -674,19 +674,7 @@ impl NemoApp {
             .ok_or_else(|| CoreError::Conflict("dossier parent du digest absent".to_owned()))?;
         self.vault.ensure_directory(parent_directory)?;
         let absolute = self.vault.resolve_relative(run_directory)?;
-        let created = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                let mut builder = fs::DirBuilder::new();
-                builder.mode(0o700);
-                builder.create(&absolute)
-            }
-            #[cfg(not(unix))]
-            {
-                fs::create_dir(&absolute)
-            }
-        };
+        let created = nemo_fs::create_dir_private(&absolute);
         created.map_err(|error| {
             CoreError::Persistence(format!(
                 "création du dossier immuable du digest {} : {error}",

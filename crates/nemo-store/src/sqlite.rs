@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    fs::{self, OpenOptions},
+    fs,
     path::{Path, PathBuf},
     str::FromStr,
     sync::{Mutex, MutexGuard},
@@ -65,9 +65,13 @@ impl SqliteStore {
     pub fn open_or_create(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            nemo_fs::create_dir_all_private(parent)
                 .map_err(|source| StoreError::Io { path: parent.to_path_buf(), cause: source })?;
         }
+        // La base est privée dès sa création ; SQLite donne à `-wal` et `-shm` les
+        // droits du fichier principal.
+        nemo_fs::ensure_private_file(&path)
+            .map_err(|source| StoreError::Io { path: path.clone(), cause: source })?;
         let connection =
             Connection::open(&path).map_err(|error| StoreError::from(error).at(&path))?;
         let prepare = |connection: &Connection| -> Result<(), StoreError> {
@@ -95,28 +99,12 @@ impl SqliteStore {
     pub fn backup_to(&self, destination: impl AsRef<Path>) -> Result<(), StoreError> {
         let destination = destination.as_ref();
         if let Some(parent) = destination.parent() {
-            // La copie de la base est privée comme la base elle-même (D2) : dossiers
-            // créés en 0700, fichier en 0600.
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder
-                .create(parent)
+            // La copie de la base est privée comme la base elle-même (D2).
+            nemo_fs::create_dir_all_private(parent)
                 .map_err(|source| StoreError::Io { path: parent.to_path_buf(), cause: source })?;
         }
 
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options
+        nemo_fs::private_create_new()
             .open(destination)
             .map_err(|source| StoreError::Io { path: destination.to_path_buf(), cause: source })?;
 

@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsString,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -761,15 +761,13 @@ impl AudioEngine for FfmpegAudioEngine {
             )
         })?;
         let temporary_output = group.path().join("output.partial.wav");
-        OpenOptions::new().write(true).create_new(true).open(&temporary_output).map_err(
-            |error| {
-                external_error(
-                    "ffmpeg",
-                    "prepare_output",
-                    format!("création du fichier temporaire : {error}"),
-                )
-            },
-        )?;
+        nemo_fs::private_create_new().open(&temporary_output).map_err(|error| {
+            external_error(
+                "ffmpeg",
+                "prepare_output",
+                format!("création du fichier temporaire : {error}"),
+            )
+        })?;
 
         let conversion_result = (|| {
             let voice_enhancement_tool = self.normalize_to_temp(

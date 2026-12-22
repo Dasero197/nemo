@@ -4068,6 +4068,37 @@ fn doctor_reports_orphan_audio_scratch_without_removing_it()
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_flags_a_vault_readable_by_other_accounts_and_names_the_fix()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let check = |app: &NemoApp| -> Result<crate::DoctorCheck, Box<dyn std::error::Error>> {
+        app.doctor(false)
+            .checks
+            .into_iter()
+            .find(|check| check.name == "vault_privacy")
+            .ok_or_else(|| "contrôle vault_privacy absent".into())
+    };
+    assert_eq!(check(&app)?.status, crate::CheckStatus::Ok);
+
+    let config = app.vault().root().join("nemo-vault.toml");
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644))?;
+    let warning = check(&app)?;
+    assert_eq!(warning.status, crate::CheckStatus::Warning);
+    assert!(warning.detail.contains("1 élément(s)"), "{}", warning.detail);
+    assert!(warning.detail.contains("nemo-vault.toml (644)"), "{}", warning.detail);
+    assert!(warning.detail.contains("`chmod -R go-rwx '"), "{}", warning.detail);
+    assert_eq!(
+        std::fs::metadata(&config)?.permissions().mode() & 0o777,
+        0o644,
+        "le diagnostic ne modifie rien"
+    );
+    Ok(())
+}
+
 #[test]
 fn open_refuses_a_vault_whose_database_vanished_but_recreates_an_empty_vault()
 -> Result<(), Box<dyn std::error::Error>> {

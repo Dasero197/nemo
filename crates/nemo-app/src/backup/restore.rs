@@ -57,15 +57,9 @@ pub(crate) fn restore_backup(
         // Le marqueur empêche NemoApp::open d'accepter un dossier si le processus est
         // interrompu au milieu de la copie ou des migrations.
         let marker_path = destination.join(RESTORE_MARKER);
-        let mut marker_options = OpenOptions::new();
-        marker_options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            marker_options.mode(0o600);
-        }
-        let mut marker =
-            marker_options.open(&marker_path).map_err(|source| io_error(&marker_path, source))?;
+        let mut marker = nemo_fs::private_create_new()
+            .open(&marker_path)
+            .map_err(|source| io_error(&marker_path, source))?;
         marker
             .write_all(manifest.backup_id.as_bytes())
             .map_err(|source| io_error(&marker_path, source))?;

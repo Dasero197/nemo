@@ -108,7 +108,7 @@ fn move_legacy_models(legacy: &Path, root: &Path) -> CoreResult<bool> {
         return Ok(false);
     }
     if let Some(parent) = root.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
+        nemo_fs::create_dir_all_private(parent).map_err(|error| {
             CoreError::Persistence(format!("création de {} : {error}", parent.display()))
         })?;
     }

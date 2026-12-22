@@ -48,11 +48,8 @@ impl NemoApp {
     pub(super) fn acquire_import_lock(&self) -> Result<fs::File, AppError> {
         let directory = self.vault.ensure_directory(IMPORTS_DIRECTORY)?;
         let path = directory.join(LOCK_FILE);
-        let file = fs::OpenOptions::new()
+        let file = nemo_fs::private_append()
             .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
             .open(&path)
             .map_err(|error| CoreError::Persistence(format!("verrou d'import : {error}")))?;
         let acquired = nemo_fs::lock::try_lock_file(&file)
@@ -279,8 +276,7 @@ impl NemoApp {
             header.push(b'\n');
             self.vault.write_atomic(&journal_relative, &header)?;
         }
-        let mut journal = fs::OpenOptions::new()
-            .append(true)
+        let mut journal = nemo_fs::private_append()
             .open(self.vault.resolve_relative(&journal_relative)?)
             .map_err(|error| CoreError::Persistence(format!("journal d'import : {error}")))?;
 
