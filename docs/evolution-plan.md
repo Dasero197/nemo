@@ -195,7 +195,7 @@ découpage de la séance (plages de pages ou plusieurs séances). Voir
 - Échap pendant un quiz interactif termine sur `erreur: sélection annulée`, sans la
   commande de reprise. Mettre en pause proprement et afficher `nemo quiz resume <ref>`.
 - `nemo quiz web` refuse `--count`, `--course`, `--topic`, `--repeat-after-days` et
-  `--mode` placés après `web` (seuls `--resource` et `--answer` sont globaux). Les rendre
+  `--mode` placés après `web` (seul `--resource` est global). Les rendre
   globaux.
 - `nemo questions list` s'arrête à 50 questions, les plus récentes d'abord, sans indiquer
   le total : les questions actives disparaissent derrière les brouillons. Afficher

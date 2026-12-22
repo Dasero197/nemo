@@ -60,9 +60,13 @@ pub(crate) fn command(notice: &Notice) -> Command {
 }
 
 /// Lance la commande sans bloquer et récupère son statut sur un fil dédié.
-pub(crate) fn show(notice: &Notice) -> std::io::Result<()> {
+pub(crate) fn show(notice: &Notice, prepare: Option<fn(&mut Command)>) -> std::io::Result<()> {
+    let mut command = command(notice);
+    if let Some(prepare) = prepare {
+        prepare(&mut command);
+    }
     let mut child =
-        command(notice).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     std::thread::Builder::new().name("nemo-notify-system".to_owned()).spawn(move || {
         let _status = child.wait();
     })?;

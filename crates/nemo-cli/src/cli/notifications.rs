@@ -110,7 +110,9 @@ pub(super) fn install(interactive: bool) {
     nemo_notify::install(nemo_notify::Notifier::new(
         policy,
         protocol,
-        Arc::new(nemo_notify::SystemSink),
+        Arc::new(nemo_notify::SystemSink::new().with_prepare(|command| {
+            nemo_shutdown::process::scrub_secrets(command);
+        })),
     ));
     nemo_notify::focus::set_allowed(focus_detection);
     let _label = COMMAND_LABEL.get_or_init(command_label);

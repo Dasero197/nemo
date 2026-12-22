@@ -233,28 +233,37 @@ impl BoundDeviceUpload {
     }
 }
 
-struct StartedCloudflareTunnel {
-    url: String,
-    child: Child,
+pub(super) struct StartedCloudflareTunnel {
+    pub(super) url: String,
+    pub(super) child: Child,
 }
 
 async fn start_cloudflare_quick_tunnel(
     port: u16,
 ) -> Result<StartedCloudflareTunnel, WebUploadError> {
-    let mut child = TokioCommand::new("cloudflared")
+    start_tunnel_program("cloudflared", port).await
+}
+
+pub(super) async fn start_tunnel_program(
+    program: impl AsRef<std::ffi::OsStr>,
+    port: u16,
+) -> Result<StartedCloudflareTunnel, WebUploadError> {
+    // Outil tiers exposé au réseau : il ne reçoit aucune clé d'API de l'environnement.
+    let mut command = std::process::Command::new(program);
+    command
         .args(["tunnel", "--no-autoupdate", "--url"])
         .arg(format!("http://127.0.0.1:{port}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                WebUploadError::CloudflaredMissing
-            } else {
-                WebUploadError::TunnelStart(error.to_string())
-            }
-        })?;
+        .stderr(Stdio::piped());
+    nemo_shutdown::process::scrub_secrets(&mut command);
+    let mut child = TokioCommand::from(command).spawn().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            WebUploadError::CloudflaredMissing
+        } else {
+            WebUploadError::TunnelStart(error.to_string())
+        }
+    })?;
 
     let stderr = child
         .stderr

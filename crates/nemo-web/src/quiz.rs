@@ -427,12 +427,12 @@ pub(super) async fn submit_answer(
         question_id: next_question.question_id.to_string(),
         version_id: next_question.version_id.to_string(),
         selected_option_ids: request.option_ids,
-        elapsed_ms: request.elapsed_ms,
+        elapsed_ms: request.elapsed_ms.map(|elapsed| elapsed.min(MAX_ANSWER_ELAPSED_MS)),
     };
     let graded = tokio::task::spawn_blocking(move || app.answer_quiz_use_case(&answer_input))
         .await
         .map_err(|_| ApiError::internal())?
-        .map_err(|_| ApiError::invalid_answer())?
+        .map_err(answer_error)?
         .data;
 
     let updated = load_session_details(&state).await?;
@@ -466,6 +466,17 @@ pub(super) async fn submit_answer(
         completed,
         score,
     }))
+}
+
+/// Durée maximale retenue pour une réponse : un onglet resté ouvert plus longtemps
+/// garde sa réponse, avec cette durée plafonnée, au lieu d'être refusé au stockage.
+const MAX_ANSWER_ELAPSED_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Seules les erreurs qui tiennent à la réponse elle-même (question retirée, version
+/// changée, option refusée) disent que la réponse ne correspond pas ; une erreur de
+/// stockage ou de verrou est une erreur interne, pas une faute du navigateur.
+pub(super) fn answer_error(error: nemo_app::AppError) -> ApiError {
+    if error.is_rejected_request() { ApiError::invalid_answer() } else { ApiError::internal() }
 }
 
 pub(super) async fn load_session_details(

@@ -110,6 +110,7 @@ pub(super) fn dispatch(
                 let program_display = program.to_string_lossy();
                 let mut command = std::process::Command::new(&program);
                 command.args(&arguments).arg(&path);
+                nemo_shutdown::process::scrub_secrets(&mut command);
                 // Au premier plan : l'éditeur garde le terminal et son Ctrl+C.
                 match nemo_shutdown::process::foreground_child(
                     format!("éditeur {program_display}"),

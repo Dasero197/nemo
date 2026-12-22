@@ -209,3 +209,18 @@ fn durations_are_human_readable() {
     assert_eq!(format_duration(Duration::from_secs(250)), "4 min 10 s");
     assert_eq!(format_duration(Duration::from_secs(3_900)), "1 h 05 min");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_system_command_is_prepared_before_it_is_launched() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PREPARED: AtomicBool = AtomicBool::new(false);
+    fn prepare(command: &mut std::process::Command) {
+        PREPARED.store(true, Ordering::SeqCst);
+        // Aucun programme n'est trouvé : le test n'affiche rien.
+        command.env("PATH", "/nonexistent");
+    }
+    let notice = Notice::new(NoticeKind::TaskCompleted, "titre", "corps");
+    assert!(system::show(&notice, Some(prepare)).is_err());
+    assert!(PREPARED.load(Ordering::SeqCst));
+}

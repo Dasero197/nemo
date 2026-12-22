@@ -49,7 +49,9 @@ pub(crate) fn open_in_system_app(path: &Path) -> Result<PathBuf> {
         // quand l'ouverture réussit : seul l'échec du lancement est une erreur. Aucun
         // interpréteur (`cmd /C start`) n'est utilisé, le nom du fichier n'est jamais analysé.
         let display_path = nemo_fs::without_verbatim_prefix(&path);
-        ProcessCommand::new("explorer.exe")
+        let mut command = ProcessCommand::new("explorer.exe");
+        nemo_shutdown::process::scrub_secrets(&mut command);
+        command
             .arg(&display_path)
             .status()
             .context("impossible de lancer l'explorateur de fichiers")?;
@@ -85,10 +87,10 @@ pub(crate) fn try_open_created_file(path: &Path, json: bool) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_system_opener(program: &str, path: &Path, label: &str) -> Result<()> {
-    let output = ProcessCommand::new(program)
-        .arg(path)
-        .output()
-        .with_context(|| format!("impossible de lancer {program}"))?;
+    let mut command = ProcessCommand::new(program);
+    nemo_shutdown::process::scrub_secrets(&mut command);
+    let output =
+        command.arg(path).output().with_context(|| format!("impossible de lancer {program}"))?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
         let detail = detail.trim();

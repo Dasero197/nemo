@@ -93,6 +93,6 @@
       size /= 1024;
       unit = units[index];
     }
-    return `${size.toFixed(1)} ${unit}`;
+    return `${size.toFixed(1).replace(".", ",")} ${unit}`;
   }
 })();

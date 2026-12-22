@@ -26,6 +26,17 @@
   } catch (_) {}
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
 
+  // Même présentation que le terminal : virgule décimale, deux décimales, espace
+  // insécable avant « % ».
+  function formatPercent(value) {
+    return `${value.toFixed(2).replace(".", ",")}\u00a0%`;
+  }
+
+  function scoreText(score) {
+    const noun = score.correct_count > 1 ? "bonnes réponses" : "bonne réponse";
+    return `${score.correct_count} ${noun} sur ${score.total_count} · ${formatPercent(score.percentage)}`;
+  }
+
   function setStatus(message, canRetry) {
     statusText.textContent = message;
     retry.hidden = !canRetry;
@@ -72,6 +83,27 @@
     document.querySelector("#progress-bar").value = (view.answered_count / Math.max(view.question_count, 1)) * 100;
   }
 
+  // Après la réponse : les bonnes options sont marquées, un choix erroné aussi, et les
+  // cases sont figées pour que la correction ne puisse plus être modifiée.
+  function revealCorrectOptions(correctIds, selected) {
+    options.querySelectorAll(".option").forEach((label) => {
+      const input = label.querySelector("input");
+      const isCorrect = correctIds.includes(input.value);
+      const wasSelected = selected.includes(input.value);
+      input.disabled = true;
+      label.classList.toggle("correct", isCorrect);
+      label.classList.toggle("incorrect", wasSelected && !isCorrect);
+      const mark = label.querySelector(".mark");
+      if (mark) mark.remove();
+      if (isCorrect || (wasSelected && !isCorrect)) {
+        const badge = document.createElement("strong");
+        badge.className = "mark";
+        badge.textContent = isCorrect ? "Bonne réponse" : "Réponse erronée";
+        label.append(badge);
+      }
+    });
+  }
+
   function render(view) {
     currentView = view;
     status.hidden = true;
@@ -82,7 +114,7 @@
       result.hidden = false;
       const score = view.score;
       document.querySelector("#score").textContent = score
-        ? `${score.correct_count} bonne(s) réponse(s) sur ${score.total_count} · ${score.percentage.toFixed(1)} %`
+        ? scoreText(score)
         : "Session enregistrée.";
       return;
     }
@@ -90,6 +122,7 @@
     result.hidden = true;
     quiz.hidden = false;
     feedback.hidden = true;
+    continueButton.hidden = false;
     updateProgress(view);
     const question = view.questions[view.current_index];
     if (!question) {
@@ -183,15 +216,17 @@
         ? "Question passée"
         : feedbackResult.is_correct ? "Bonne réponse" : "Réponse incorrecte";
       document.querySelector("#feedback-explanation").textContent = feedbackResult.explanation;
+      revealCorrectOptions(feedbackResult.correct_option_ids || [], selected);
       feedback.hidden = false;
       if (feedbackResult.completed && feedbackResult.score) {
-        document.querySelector("#feedback-explanation").textContent += ` · Score : ${feedbackResult.score.correct_count}/${feedbackResult.score.total_count} (${feedbackResult.score.percentage.toFixed(1)} %).`;
+        document.querySelector("#feedback-explanation").textContent += ` · Score : ${feedbackResult.score.correct_count}/${feedbackResult.score.total_count} (${formatPercent(feedbackResult.score.percentage)}).`;
       }
       if (feedbackResult.completed) {
-        quiz.hidden = true;
+        // La correction de la dernière question reste lisible au-dessus du score.
+        continueButton.hidden = true;
         result.hidden = false;
         document.querySelector("#score").textContent = feedbackResult.score
-          ? `${feedbackResult.score.correct_count} bonne(s) réponse(s) sur ${feedbackResult.score.total_count} · ${feedbackResult.score.percentage.toFixed(1)} %`
+          ? scoreText(feedbackResult.score)
           : "Session enregistrée.";
         return;
       }

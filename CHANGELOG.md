@@ -1101,8 +1101,9 @@
   paquets) héritaient de tout l'environnement, clés d'API des fournisseurs
   comprises. Les variables dont le nom finit par `_API_KEY`, `_APIKEY`,
   `_SECRET_KEY` ou `_SECRET_ACCESS_KEY`, et la variable d'identifiant d'un
-  profil lue par Nemo, ne leur sont plus transmises ; le reste de
-  l'environnement (`PATH`, `HOME`, CUDA, proxys) est inchangé.
+  profil lue par Nemo, ne leur sont plus transmises, pas plus qu'aux
+  commandes de notification du système ; le reste de l'environnement
+  (`PATH`, `HOME`, CUDA, proxys) est inchangé.
 - Le message de progression du chargement du modèle faster-whisper et
   l'avertissement sur une position audio hors durée écrivaient les secondes
   avec un point décimal ; ils utilisent la virgule, comme le reste de
@@ -1337,6 +1338,38 @@
   même lien reste valable. Le champ est vidé après l'échec, le message dit de
   choisir de nouveau le fichier et nomme `nemo ingest add --upload --source <type>`
   pour un lien expiré ou incomplet.
+- Quiz web : les pourcentages s'affichaient avec un point décimal (« 33.3 % »)
+  et un pluriel approximatif (« bonne(s) réponse(s) »), à la différence du
+  terminal (« 33,33 % »). La page écrit maintenant « 33,33 % » avec la virgule
+  décimale et accorde « bonne réponse » / « bonnes réponses » ; la page
+  d'import affiche aussi ses tailles avec la virgule (« 69,6 Mio »).
+- Quiz web : après une réponse incorrecte, la page n'indiquait jamais quelle
+  était la bonne réponse, alors que le serveur la renvoyait. Les bonnes
+  options sont maintenant marquées (« Bonne réponse »), le choix erroné aussi,
+  et les cases sont figées ; la correction de la dernière question reste
+  visible au-dessus du score.
+- `nemo ingest add --upload --upload-tunnel` lançait `cloudflared`, un outil
+  tiers exposé au réseau, en lui laissant toutes les clés d'API de
+  l'environnement (`OPENAI_API_KEY`, variables des profils d'IA). Elles ne lui
+  sont plus transmises. Le même retrait s'applique à l'installateur de
+  `nemo update`, à l'éditeur de `nemo transcript edit`, à Git (`nemo history`)
+  et à l'ouverture de fichiers (`nemo open`) : aucun de ces programmes n'en a
+  besoin.
+- `nemo quiz web --answer a` acceptait `--answer` sans rien en faire : le
+  serveur démarrait et aucune réponse n'était enregistrée. `--answer` n'existe
+  plus que pour `nemo quiz` et `nemo quiz resume` (il disparaît de l'aide des
+  autres sous-commandes), et `nemo quiz --answer a web` est refusé avant de
+  créer la session, avec un message qui dit que les réponses se donnent dans le
+  navigateur.
+- Quiz web : une réponse dont la durée était absurde (plus de 9 × 10¹⁸ ms) ou
+  toute erreur de stockage ou de verrou répondait « La réponse ne correspond
+  pas à la question attendue », ce qui était faux. La durée est plafonnée à
+  24 heures et seules les erreurs qui tiennent à la réponse elle-même gardent ce
+  message ; une erreur interne répond « Opération impossible pour cette
+  session ».
+- `nemo ingest add --upload` : après un Ctrl+C confirmé, Nemo pouvait sortir
+  avant d'afficher « aucun fichier n'a été reçu » et la commande à relancer.
+  Il attend maintenant d'avoir écrit ce message, puis sort avec le code 130.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

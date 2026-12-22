@@ -306,6 +306,39 @@ fn quick_tunnel_url_parser_accepts_trycloudflare_and_rejects_other_text() {
     );
 }
 
+/// Le tunnel est un programme tiers exposé au réseau : il ne reçoit pas les clés d'API
+/// de l'environnement de Nemo (variable de profil comprise), mais garde le reste.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_tunnel_program_does_not_inherit_secrets() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Variable réellement héritée du processus de test, déclarée comme secret de profil.
+    let inherited = "CARGO_PKG_NAME";
+    assert!(std::env::var_os(inherited).is_some(), "cargo définit {inherited} pour les tests");
+    nemo_shutdown::process::register_secret_env(inherited);
+
+    let directory = tempfile::tempdir()?;
+    let log = directory.path().join("env.log");
+    let program = directory.path().join("fake-cloudflared");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nprintf 'secret=%s path=%s' \"${{{inherited}-absent}}\" \"${{PATH:+present}}\" > '{}'\necho 'https://calm.trycloudflare.com' >&2\nexec sleep 30\n",
+            log.display()
+        ),
+    )?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+
+    let mut started = crate::upload::start_tunnel_program(&program, 1).await?;
+    let _ = started.child.kill().await;
+    let _ = started.child.wait().await;
+
+    assert_eq!(started.url, "https://calm.trycloudflare.com");
+    assert_eq!(std::fs::read_to_string(&log)?, "secret=absent path=present");
+    Ok(())
+}
+
 #[tokio::test]
 async fn upload_page_has_one_unfiltered_file_picker_and_no_other_actions()
 -> Result<(), Box<dyn Error>> {
@@ -740,6 +773,35 @@ async fn correct_answer_is_persisted_quiz_finishes_and_replay_is_rejected()
     assert_eq!(view["answered_count"], 1);
     assert_eq!(view["score"]["correct_count"], 1);
     Ok(())
+}
+
+#[tokio::test]
+async fn an_absurd_answer_duration_is_capped_instead_of_refused_as_a_wrong_answer()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (app, session_id) = create_test_quiz(&directory)?;
+    let details = app.show_quiz_session(&session_id.to_string())?;
+    let question_id = details.plan.ordered_questions[0].question_id.to_string();
+    let router = test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
+    let payload = serde_json::json!({
+        "question_id": question_id,
+        "option_ids": ["a"],
+        "elapsed_ms": u64::MAX,
+    })
+    .to_string();
+    let response = call(
+        router,
+        build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from(payload))?,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    Ok(())
+}
+
+#[test]
+fn a_refused_answer_says_it_does_not_match() {
+    let refused = nemo_app::AppError::Refused("x".to_owned());
+    assert_eq!(crate::quiz::answer_error(refused).status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]
@@ -1267,6 +1329,21 @@ fn quiz_page_survives_network_loss_reload_and_long_options() {
         include_str!("../assets/style.css")
             .contains(".option span { min-width: 0; overflow-wrap: anywhere;")
     );
+}
+
+#[test]
+fn web_pages_use_the_decimal_comma_and_show_the_correct_answer() {
+    let quiz = include_str!("../assets/app.js");
+    assert!(!quiz.contains("bonne(s)"), "le pluriel s'accorde");
+    assert!(quiz.contains("replace(\".\", \",\")"), "virgule décimale dans les pourcentages");
+    assert!(quiz.contains("bonnes réponses") && quiz.contains("bonne réponse"));
+    assert!(
+        quiz.contains("correct_option_ids"),
+        "la bonne réponse envoyée par le serveur doit être affichée"
+    );
+    assert!(!quiz.contains("percentage.toFixed(1)"));
+    let upload = include_str!("../assets/upload.js");
+    assert!(upload.contains("toFixed(1).replace(\".\", \",\")"), "tailles avec virgule");
 }
 
 #[test]

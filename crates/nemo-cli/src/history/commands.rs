@@ -239,7 +239,7 @@ pub(super) fn sync(
     if remote.is_empty() || remote == "." {
         bail!("aucun remote upstream n'est configuré pour `{branch}`");
     }
-    let upstream = Command::new("git")
+    let upstream = scrubbed(Command::new("git"))
         .args(["rev-parse", "--symbolic-full-name", "--verify", "HEAD@{upstream}"])
         .current_dir(vault_root)
         .output()
@@ -358,7 +358,7 @@ pub(super) fn sync(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let push = Command::new("git")
+    let push = scrubbed(Command::new("git"))
         .args(["push", "--", &remote, &format!("{head}:{merge_ref}")])
         .current_dir(vault_root)
         .stdin(Stdio::inherit())

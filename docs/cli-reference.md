@@ -3622,8 +3622,8 @@ Arguments:
   <REFERENCE>  Session de quiz : identifiant complet ou court
 
 Options:
-      --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
       --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
+      --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
 ```
 
 ## `nemo quiz abandon`
@@ -3638,7 +3638,6 @@ Arguments:
 
 Options:
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
-      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
 ```
 
 ## `nemo quiz show`
@@ -3653,7 +3652,6 @@ Arguments:
 
 Options:
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
-      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
 ```
 
 ## `nemo quiz sessions`
@@ -3667,7 +3665,6 @@ Options:
       --course <COURSE>       Limite aux sessions de ce cours ; sinon tous les cours
       --limit <LIMIT>         Nombre maximal de sessions affichées [default: 20]
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
-      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
 ```
 
 ## `nemo quiz export-anki`
@@ -3682,7 +3679,6 @@ Options:
       --course <COURSE>       Cours cible ; sinon cours courant ou cours unique de l'année active
       --topic <TOPICS>        Filtre inclusif par notion ; option répétable
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
-      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
 ```
 
 ## `nemo quiz web`
@@ -3696,7 +3692,6 @@ Options:
       --lan                   Autorise explicitement les connexions depuis le réseau local
       --ttl <TTL>             Durée de validité du serveur et du jeton (1 à 1440 minutes) [default: 30]
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
-      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
 ```
 
 ## `nemo stats`

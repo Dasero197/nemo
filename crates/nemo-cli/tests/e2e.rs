@@ -5548,3 +5548,162 @@ fn restore_refuses_a_destination_inside_a_vault_and_backup_never_publishes_a_par
     assert!(!stdout.contains("(os error 2): No such"), "{stdout}");
     Ok(())
 }
+
+#[test]
+fn quiz_answer_is_refused_where_it_would_be_ignored() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+
+    let vault_arg = vault.to_string_lossy().into_owned();
+    for subcommand in [&["web"][..], &["sessions"], &["show", "x"]] {
+        // Placée après la sous-commande, l'option n'existe plus (clap la refuse).
+        let mut after = vec!["--vault", vault_arg.as_str(), "quiz"];
+        after.extend_from_slice(subcommand);
+        after.extend(["--answer", "a"]);
+        let output = run_nemo_raw(&config_home, &after)?;
+        assert!(!output.status.success(), "quiz {subcommand:?} --answer doit être refusé");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--answer"), "{stderr}");
+
+        // Placée avant, elle est acceptée par clap : Nemo la refuse avant tout démarrage.
+        let mut before = vec!["--vault", vault_arg.as_str(), "quiz", "--answer", "a"];
+        before.extend_from_slice(subcommand);
+        let output = run_nemo_raw(&config_home, &before)?;
+        assert!(!output.status.success(), "quiz --answer a {subcommand:?} doit être refusé");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--answer ne s'utilise que pour répondre"), "{stderr}");
+        // Le navigateur n'est évoqué que pour `quiz web`.
+        assert_eq!(stderr.contains("navigateur"), subcommand == ["web"], "{stderr}");
+    }
+
+    // Rien n'a été créé : le refus précède le démarrage de la session.
+    let sessions = run_nemo(&vault, &config_home, string_args(&["quiz", "sessions"]))?;
+    assert_eq!(sessions.as_array().map(Vec::len), Some(0), "{sessions}");
+
+    // `resume` garde son --answer (l'aide de `quiz web` ne le montre plus).
+    let help = run_nemo_raw(&config_home, &["quiz", "web", "--help"])?;
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("--answer"));
+    let help = run_nemo_raw(&config_home, &["quiz", "resume", "--help"])?;
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--answer"));
+    Ok(())
+}
+
+/// Le tunnel est un programme tiers exposé au réseau : les clés d'API de
+/// l'environnement ne lui sont pas transmises.
+#[cfg(unix)]
+#[test]
+fn the_upload_tunnel_program_does_not_see_api_keys() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+
+    let bin = workspace.path().join("bin");
+    fs::create_dir_all(&bin)?;
+    let log = workspace.path().join("tunnel-env.log");
+    write_executable(
+        &bin.join("cloudflared"),
+        &format!(
+            "#!/bin/sh\nprintf 'ENVSEEN OPENAI_API_KEY=%s\\n' \"${{OPENAI_API_KEY-absent}}\" > '{}'\necho 'https://calm.trycloudflare.com' >&2\nexec sleep 20\n",
+            log.display()
+        ),
+    )?;
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned())
+    );
+    let mut child = isolated_nemo_command(&config_home)
+        .env("PATH", path)
+        .env("OPENAI_API_KEY", "FAKE-OPENAI-9")
+        .args(["--vault"])
+        .arg(&vault)
+        .args([
+            "--no-interactive",
+            "ingest",
+            "add",
+            "--upload",
+            "--upload-tunnel",
+            "--source",
+            "other",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("lancement du binaire Nemo")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut seen = String::new();
+    while std::time::Instant::now() < deadline {
+        seen = fs::read_to_string(&log).unwrap_or_default();
+        if seen.ends_with('\n') {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(seen.trim(), "ENVSEEN OPENAI_API_KEY=absent");
+    Ok(())
+}
+
+/// Après un arrêt demandé, l'envoi ne laisse pas le processus sortir avant d'avoir
+/// dit qu'aucun fichier n'est arrivé et quelle commande relancer.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_upload_says_nothing_was_received_and_exits_130() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+
+    let bin = workspace.path().join("bin");
+    fs::create_dir_all(&bin)?;
+    let ready = workspace.path().join("tunnel-ready");
+    write_executable(
+        &bin.join("cloudflared"),
+        &format!(
+            "#!/bin/sh\necho started > '{}'\necho 'https://calm.trycloudflare.com' >&2\nexec sleep 20\n",
+            ready.display()
+        ),
+    )?;
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned())
+    );
+    let child = isolated_nemo_command(&config_home)
+        .env("PATH", path)
+        .args(["--vault"])
+        .arg(&vault)
+        .args([
+            "--no-interactive",
+            "ingest",
+            "add",
+            "--upload",
+            "--upload-tunnel",
+            "--source",
+            "other",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("lancement du binaire Nemo")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !ready.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Laisse le serveur afficher son adresse avant l'interruption.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let signalled = Command::new("kill").args(["-INT", &child.id().to_string()]).status()?;
+    assert!(signalled.success());
+    let output = child.wait_with_output().context("attente du binaire Nemo")?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("aucun fichier n'a été reçu"), "{stderr}");
+    assert!(stderr.contains("nemo ingest add --upload --source <type>"), "{stderr}");
+    Ok(())
+}

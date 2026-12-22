@@ -307,6 +307,7 @@ fn run_installer(installer: ReleaseInstaller) -> Result<()> {
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
+        nemo_shutdown::process::scrub_secrets(&mut command);
         // Au premier plan : Ctrl+C appartient à l'installateur, qui sait se
         // nettoyer ; Nemo attend sa fin.
         match nemo_shutdown::process::foreground_child("installateur Nemo", &mut command)
@@ -341,7 +342,9 @@ try {
 "#,
         )
         .context("écriture du lanceur temporaire Windows")?;
-        let child = ProcessCommand::new("powershell.exe")
+        let mut powershell = ProcessCommand::new("powershell.exe");
+        nemo_shutdown::process::scrub_secrets(&mut powershell);
+        let child = powershell
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&wrapper_path)
             .arg("-ParentProcessId")

@@ -244,7 +244,26 @@ pub trait Sink: Send + Sync {
 }
 
 /// Canal réel : `/dev/tty` (ou `CONOUT$`) et commande système.
-pub struct SystemSink;
+#[derive(Default)]
+pub struct SystemSink {
+    prepare: Option<fn(&mut std::process::Command)>,
+}
+
+impl SystemSink {
+    /// Canal réel sans préparation de la commande système.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Prépare la commande système juste avant son lancement (l'appelant y
+    /// retire par exemple les secrets de l'environnement).
+    #[must_use]
+    pub fn with_prepare(mut self, prepare: fn(&mut std::process::Command)) -> Self {
+        self.prepare = Some(prepare);
+        self
+    }
+}
 
 impl Sink for SystemSink {
     fn write_terminal(&self, sequence: &str) -> std::io::Result<()> {
@@ -252,7 +271,7 @@ impl Sink for SystemSink {
     }
 
     fn show_system(&self, notice: &Notice) -> std::io::Result<()> {
-        system::show(notice)
+        system::show(notice, self.prepare)
     }
 }
 

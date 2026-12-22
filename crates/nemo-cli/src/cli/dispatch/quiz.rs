@@ -9,6 +9,20 @@ pub(super) fn dispatch(
 ) -> Result<Option<Command>> {
     match command {
         Command::Quiz(args) => {
+            // --answer ne sert qu'à répondre : au démarrage d'un quiz et à sa reprise. Une
+            // sous-commande qui l'ignorerait en silence (web, show, sessions…) le refuse.
+            if !args.answers.is_empty()
+                && !matches!(args.action, None | Some(QuizCommand::Resume { .. }))
+            {
+                let browser = if matches!(args.action, Some(QuizCommand::Web { .. })) {
+                    " ; avec `quiz web`, les réponses se donnent dans le navigateur"
+                } else {
+                    ""
+                };
+                bail!(
+                    "--answer ne s'utilise que pour répondre à un quiz (`nemo quiz --answer <réponse>` ou `nemo quiz resume <session> --answer <réponse>`){browser}"
+                );
+            }
             match args.action {
                 None => {
                     let defaults = load_defaults(&defaults_config_path()?)?;
@@ -106,7 +120,10 @@ pub(super) fn dispatch(
                     drop(web_quiz_activity);
                     finished?;
                 }
-                Some(QuizCommand::Resume { reference }) => {
+                Some(QuizCommand::Resume { reference, answers }) => {
+                    // `--answer` placé avant ou après `resume` compte de la même façon.
+                    let answers: Vec<String> =
+                        args.answers.iter().chain(answers.iter()).cloned().collect();
                     if !args.resources.is_empty() {
                         bail!("--resource ne s'utilise qu'au démarrage d'un quiz");
                     }
@@ -120,7 +137,7 @@ pub(super) fn dispatch(
                         && io::stdin().is_terminal()
                         && io::stdout().is_terminal();
                     if !interactive
-                        && args.answers.is_empty()
+                        && answers.is_empty()
                         && details.session.state == nemo_app::QuizSessionState::InProgress
                     {
                         let mut model = presentation_from_data(
@@ -133,7 +150,7 @@ pub(super) fn dispatch(
                         ));
                         emit_presentation(cli.json, &model)?;
                     } else {
-                        run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
+                        run_quiz_flow(&app, details, &answers, interactive, cli.json)?;
                     }
                 }
                 Some(QuizCommand::Abandon { references }) => {

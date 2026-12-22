@@ -69,6 +69,25 @@ impl From<nemo_ai::AiError> for AppError {
 }
 
 impl AppError {
+    /// Indique que l'erreur vient de la demande elle-même (donnée invalide, élément
+    /// introuvable ou en conflit) et non d'un défaut de stockage, de verrou ou de
+    /// composant externe.
+    #[must_use]
+    pub const fn is_rejected_request(&self) -> bool {
+        matches!(
+            self,
+            Self::Domain(_)
+                | Self::Digest(_)
+                | Self::Refused(_)
+                | Self::Core(
+                    nemo_core::CoreError::Domain(_)
+                        | nemo_core::CoreError::NotFound { .. }
+                        | nemo_core::CoreError::AmbiguousReference { .. }
+                        | nemo_core::CoreError::Conflict(_)
+                )
+        )
+    }
+
     /// Indique que l'initialisation a trouvé un vault Nemo déjà présent.
     #[must_use]
     pub fn is_vault_already_initialized(&self) -> bool {
@@ -200,5 +219,14 @@ mod tests {
         ));
 
         assert_eq!(error.application_failure().code, "digest_validation_error");
+    }
+
+    #[test]
+    fn a_storage_failure_is_not_a_rejected_request() {
+        let storage = AppError::Core(nemo_core::CoreError::Persistence("disque".to_owned()));
+        let conflict = AppError::Core(nemo_core::CoreError::Conflict("déjà".to_owned()));
+        assert!(!storage.is_rejected_request());
+        assert!(conflict.is_rejected_request());
+        assert!(AppError::Refused("non".to_owned()).is_rejected_request());
     }
 }

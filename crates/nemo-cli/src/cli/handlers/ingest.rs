@@ -25,7 +25,10 @@ pub(crate) fn run_ingest_add(
         } else {
             nemo_web::DeviceUploadTransport::Lan
         };
-        let uploaded = nemo_web::receive_file_over_lan(transport, |ready| {
+        // Après un Ctrl+C confirmé, le processus ne doit pas sortir avant que le message
+        // « aucun fichier reçu » et la commande à relancer soient affichés.
+        let exit_hold = crate::cli::shutdown::ExitHold::arm("Annonce de l'envoi interrompu");
+        let received = nemo_web::receive_file_over_lan(transport, |ready| {
             let transport = match ready.transport {
                 nemo_web::DeviceUploadTransport::Lan => "lan",
                 nemo_web::DeviceUploadTransport::CloudflareQuickTunnel => "cloudflare_quick_tunnel",
@@ -60,7 +63,28 @@ pub(crate) fn run_ingest_add(
             } else {
                 crate::cli::output::emit_model(false, &model).map_err(|error| error.to_string())
             }
-        })?;
+        });
+        let uploaded = match received {
+            Ok(uploaded) => {
+                exit_hold.release();
+                uploaded
+            }
+            Err(error) if nemo_shutdown::token().is_requested() => {
+                let shown = crate::cli::output::emit_notice_to_stderr(
+                    json_output,
+                    crate::cli::output::PresentationEventClass::Warning,
+                    &error.to_string(),
+                    "Envoi interrompu",
+                    nemo_core::BadgeTone::Warning,
+                );
+                exit_hold.release();
+                shown?;
+                return Err(
+                    anyhow::Error::from(nemo_shutdown::Interrupted).context(error.to_string())
+                );
+            }
+            Err(error) => return Err(error.into()),
+        };
         let original_name = uploaded.original_name().to_owned();
         // Un fichier reçu (parfois lourd, envoyé depuis un téléphone) n'est jamais perdu :
         // toute erreur après la réception le conserve et donne son chemin.

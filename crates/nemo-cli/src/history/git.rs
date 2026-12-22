@@ -3,8 +3,14 @@ use std::ffi::{OsStr, OsString};
 
 use super::*;
 
+/// Commande sans les clés d'API héritées : Git n'en a pas besoin.
+pub(super) fn scrubbed(mut command: Command) -> Command {
+    nemo_shutdown::process::scrub_secrets(&mut command);
+    command
+}
+
 pub(super) fn ensure_repository(vault_root: &Path) -> Result<()> {
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(vault_root)
         .output()
@@ -32,7 +38,7 @@ where
     S: AsRef<std::ffi::OsStr>,
 {
     // Chemins candidats passés tels quels : `*`, `?` ou `[` ne sont jamais des motifs.
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .args(args)
         .env("GIT_LITERAL_PATHSPECS", "1")
         .current_dir(vault_root)
@@ -80,6 +86,7 @@ pub(crate) fn run_git_history_with_binary(
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    nemo_shutdown::process::scrub_secrets(&mut command);
     // Au premier plan : Git, son éditeur et son pager gardent le terminal et son
     // Ctrl+C ; Nemo attend leur fin et rend leur code.
     let outcome = nemo_shutdown::process::foreground_child("Git", &mut command)
