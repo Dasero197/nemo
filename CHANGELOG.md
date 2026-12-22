@@ -1108,6 +1108,13 @@
   moment, à l'écriture de son `current.json`, le contenu neuf, jamais vérifié,
   restait actif. L'ancienne copie reprend maintenant sa place et la commande
   signale l'échec.
+- `nemo ai usage --days` avec une durée démesurée (par exemple `4000000000`)
+  faisait planter Nemo. La commande refuse maintenant la valeur et indique de
+  choisir une durée plus courte.
+- `nemo config providers set-runtime` acceptait des limites (`--tpm`,
+  `--cooldown-max-seconds`) trop grandes pour le fichier des fournisseurs :
+  il devenait illisible et il fallait l'éditer à la main. Ces valeurs sont
+  maintenant refusées avant toute écriture.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

@@ -5020,3 +5020,64 @@ fn asr_configuration_states_are_readable_french_without_raw_json_keys() -> Resul
     assert!(local.get("default_model").is_some(), "{local}");
     Ok(())
 }
+
+/// Avec un profil IA configuré, des valeurs par défaut invalides donnent le
+/// message « Configuration invalide » et le code 1, jamais une panique.
+#[cfg(target_os = "linux")]
+#[test]
+fn invalid_shipped_defaults_report_a_message_even_with_a_provider_profile() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["config", "providers", "add", "loc", "--kind", "ollama", "--model", "m"]),
+    )?;
+    let bad = workspace.path().join("bad_defaults.json");
+    fs::write(&bad, "{")?;
+    for args in [&["year", "list"][..], &["--help"][..]] {
+        let output = nemo_command(&config_home, args).env("NEMO_DEFAULTS_PATH", &bad).output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?} : {stderr}");
+        assert!(stderr.contains("Configuration invalide"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+    Ok(())
+}
+
+/// Une fenêtre `--days` hors du calendrier est refusée par un message, sans panique.
+#[test]
+fn ai_usage_refuses_an_unrepresentable_days_window() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let output =
+        nemo_command(workspace.path(), &["ai", "usage", "--days", "4000000000"]).output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--days 4000000000"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    Ok(())
+}
+
+/// Une limite d'exécution au-delà de ce que TOML sait écrire est refusée, et le
+/// fichier des fournisseurs reste lisible.
+#[cfg(target_os = "linux")]
+#[test]
+fn set_runtime_refuses_limits_toml_cannot_store() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let nemo = |args: &[&str]| run_nemo_raw(&config_home, args);
+    assert!(
+        nemo(&["config", "providers", "add", "fk", "--kind", "ollama", "--model", "m"])?
+            .status
+            .success()
+    );
+    for option in ["--tpm", "--cooldown-max-seconds"] {
+        let refused =
+            nemo(&["config", "providers", "set-runtime", "fk", option, "18446744073709551615"])?;
+        assert!(!refused.status.success(), "{option}");
+    }
+    let listed = nemo(&["config", "providers", "list"])?;
+    assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
+    Ok(())
+}

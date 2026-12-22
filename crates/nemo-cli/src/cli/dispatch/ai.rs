@@ -140,9 +140,21 @@ struct AiUsageReport {
     groups: Vec<nemo_ai::AiUsageAggregate>,
 }
 
+/// Début de la fenêtre des `days` derniers jours, ou une erreur si la date
+/// sortirait du calendrier représentable.
+fn usage_window_start(days: u32) -> Result<chrono::DateTime<chrono::Utc>> {
+    chrono::Duration::try_days(i64::from(days))
+        .and_then(|window| chrono::Utc::now().checked_sub_signed(window))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "`--days {days}` remonte avant la plus ancienne date que Nemo sait représenter ; indique une durée plus courte (par exemple `nemo ai usage --days 365`)"
+            )
+        })
+}
+
 fn ai_usage_report(args: &AiUsageArgs) -> Result<AiUsageReport> {
     let engine = AiEngine::load(&provider_config_store()?).context("chargement du moteur IA")?;
-    let since = args.days.map(|days| chrono::Utc::now() - chrono::Duration::days(i64::from(days)));
+    let since = args.days.map(usage_window_start).transpose()?;
     let query = nemo_ai::AiUsageQuery {
         since,
         until: None,

@@ -661,7 +661,7 @@ impl NemoApp {
             disposition: run_disposition(
                 resumed,
                 validated_before_resume,
-                report.reused_checkpoints,
+                reused_for_disposition(report.reused_checkpoints, report.reused_result),
             ),
             abandoned_run_references: Vec::new(),
         })
@@ -697,6 +697,12 @@ impl NemoApp {
     }
 }
 
+/// Réutilisations à compter pour l'origine du run. Une opération déjà terminée
+/// est servie d'un bloc : son résultat réutilisé compte, sans point de reprise.
+fn reused_for_disposition(reused_checkpoints: u64, reused_result: bool) -> u64 {
+    reused_checkpoints.max(u64::from(reused_result))
+}
+
 /// Origine d'un run : génération, reprise, ou reprise qui a tout rejoué parce
 /// qu'aucune des étapes déjà validées n'a pu être réutilisée.
 fn run_disposition(
@@ -721,6 +727,13 @@ mod disposition_tests {
         assert_eq!(run_disposition(true, 12, 12), DigestRunDisposition::Resumed);
         assert_eq!(run_disposition(true, 12, 3), DigestRunDisposition::Resumed);
         assert_eq!(run_disposition(true, 12, 0), DigestRunDisposition::ResumedReplayed);
+        // Une opération terminée, servie d'un bloc, compte comme une réutilisation.
+        let reused = reused_for_disposition(0, true);
+        assert_eq!(run_disposition(true, 12, reused), DigestRunDisposition::Resumed);
+        assert_eq!(
+            run_disposition(true, 12, reused_for_disposition(0, false)),
+            DigestRunDisposition::ResumedReplayed
+        );
         // Rien n'était validé : il n'y avait rien à réutiliser.
         assert_eq!(run_disposition(true, 0, 0), DigestRunDisposition::Resumed);
     }

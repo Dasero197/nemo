@@ -121,7 +121,6 @@ pub(crate) use support::{
 
 pub(crate) fn run() -> Result<ExitCode> {
     nemo_notify::mark_start();
-    register_user_credential_variables();
     let result = dispatch::run();
     notifications::command_finished(&result);
     result

@@ -31,6 +31,9 @@ pub(super) fn run() -> Result<ExitCode> {
         super::output::emit_model_to_stderr(false, &model)?;
         return Ok(ExitCode::from(1));
     }
+    // La configuration IA charge les valeurs par défaut : la lire avant le
+    // contrôle ci-dessus ferait paniquer au lieu d'afficher le message.
+    super::register_user_credential_variables();
     // Les correspondances brutes donnent aussi le nom de la commande, que la
     // proposition de l'accueil consulte.
     let parsed = {

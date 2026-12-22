@@ -1,6 +1,9 @@
 //! Limites de quota, de concurrence et de cooldown déclarées par un profil.
 use super::*;
 
+/// Plus grande valeur qu'un entier TOML peut porter.
+const MAX_RUNTIME_LIMIT: u64 = i64::MAX as u64;
+
 /// Limites d'exécution non secrètes appliquées par le gestionnaire runtime.
 ///
 /// Les quotas RPM/TPM restent optionnels : Nemo ne déduit jamais les limites
@@ -91,6 +94,33 @@ impl ProviderRuntimeConfig {
                 "les quotas et l'attente maximale doivent être positifs lorsqu'ils sont configurés"
                     .to_owned(),
             ));
+        }
+        // TOML ne lit pas d'entier au-delà de `i64::MAX` : une valeur plus grande
+        // écrirait un fichier que plus aucune commande ne peut relire.
+        for (name, option, value) in [
+            ("max_tokens_per_minute", Some("--tpm"), self.max_tokens_per_minute),
+            (
+                "cooldown_base_seconds",
+                Some("--cooldown-base-seconds"),
+                Some(self.cooldown_base_seconds),
+            ),
+            (
+                "cooldown_max_seconds",
+                Some("--cooldown-max-seconds"),
+                Some(self.cooldown_max_seconds),
+            ),
+            ("max_tokens_per_day", None, self.max_tokens_per_day),
+            ("max_quota_wait_seconds", None, self.max_quota_wait_seconds),
+        ] {
+            if value.is_some_and(|value| value > MAX_RUNTIME_LIMIT) {
+                let subject = match option {
+                    Some(option) => format!("{option} (runtime.{name})"),
+                    None => format!("runtime.{name}"),
+                };
+                return Err(ProviderConfigError::Invalid(format!(
+                    "{subject} ne peut pas dépasser {MAX_RUNTIME_LIMIT}"
+                )));
+            }
         }
         if let Some(zone) = &self.daily_reset_timezone
             && zone.parse::<chrono_tz::Tz>().is_err()

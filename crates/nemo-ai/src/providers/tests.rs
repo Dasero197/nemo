@@ -958,3 +958,42 @@ fn a_bad_variable_name_is_refused_with_the_option_the_user_typed() {
         assert!(!message.contains("credential_env"), "{message}");
     }
 }
+
+#[test]
+fn an_oversized_runtime_limit_names_the_option_the_user_typed() {
+    let config = ProviderRuntimeConfig {
+        max_tokens_per_minute: Some(u64::MAX),
+        ..ProviderRuntimeConfig::default()
+    };
+    let message = config.validate().err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(message.contains("--tpm"), "{message}");
+    let config = ProviderRuntimeConfig {
+        cooldown_base_seconds: u64::MAX,
+        ..ProviderRuntimeConfig::default()
+    };
+    let message = config.validate().err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(message.contains("--cooldown-base-seconds"), "{message}");
+}
+
+#[test]
+fn runtime_limits_above_the_toml_integer_range_are_refused() {
+    for change in [
+        |config: &mut ProviderRuntimeConfig, value| config.max_tokens_per_minute = Some(value),
+        |config: &mut ProviderRuntimeConfig, value| config.cooldown_max_seconds = value,
+        |config: &mut ProviderRuntimeConfig, value| config.max_tokens_per_day = Some(value),
+        |config: &mut ProviderRuntimeConfig, value| config.max_quota_wait_seconds = Some(value),
+    ] {
+        let mut config = ProviderRuntimeConfig::default();
+        change(&mut config, u64::MAX);
+        assert!(config.validate().is_err());
+        let mut config = ProviderRuntimeConfig::default();
+        change(&mut config, i64::MAX as u64);
+        assert!(config.validate().is_ok());
+    }
+    let config = ProviderRuntimeConfig {
+        cooldown_base_seconds: u64::MAX,
+        cooldown_max_seconds: u64::MAX,
+        ..ProviderRuntimeConfig::default()
+    };
+    assert!(config.validate().is_err());
+}
