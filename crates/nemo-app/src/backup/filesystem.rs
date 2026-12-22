@@ -93,6 +93,19 @@ pub(super) fn verify_payload_tree(
     Ok(())
 }
 
+/// Entrées de la racine du vault laissées hors du payload. `.nemo` est
+/// parcouru, mais seuls les brouillons de transcription (corrections de
+/// l'utilisateur, absentes ailleurs tant qu'elles ne sont pas validées) y sont
+/// retenus : la base y est ajoutée par l'API Backup de SQLite, et les sauvegardes
+/// et fichiers de travail n'ont pas à être copiés.
+fn is_excluded_from_backup(relative: &Path, name: &str, depth: usize) -> bool {
+    match depth {
+        1 => matches!(name, ".git" | ".cache" | "models"),
+        2 => relative.starts_with(".nemo") && name != TRANSCRIPT_WORKSPACES_DIRECTORY,
+        _ => false,
+    }
+}
+
 pub(super) fn copy_directory(
     source_root: &Path,
     relative_directory: &Path,
@@ -120,7 +133,7 @@ pub(super) fn copy_directory(
             .map_err(|_| BackupError::UnsafeEntry(source_path.clone()))?;
         let name = source_path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
         let depth = relative.components().count();
-        if depth == 1 && matches!(name, ".nemo" | ".git" | ".cache" | "models") {
+        if is_excluded_from_backup(relative, name, depth) {
             continue;
         }
         if name == ".env" || (name.starts_with(".env.") && name != ".env.example") {
@@ -186,7 +199,7 @@ pub(super) fn estimate_backup_payload(
             .map_err(|_| BackupError::UnsafeEntry(source_path.clone()))?;
         let name = source_path.file_name().and_then(|value| value.to_str()).unwrap_or_default();
         let depth = relative.components().count();
-        if depth == 1 && matches!(name, ".nemo" | ".git" | ".cache" | "models") {
+        if is_excluded_from_backup(relative, name, depth) {
             continue;
         }
         if name == ".env" || (name.starts_with(".env.") && name != ".env.example") {

@@ -14,6 +14,9 @@ const RECEIPT_FILE: &str = ".nemo-receipt.json";
 const CURRENT_FILE: &str = "current.json";
 const LOCK_FILE: &str = ".lock";
 const STAGING_PREFIX: &str = ".staging-";
+/// Nom de travail d'un dossier de version en cours de suppression : le
+/// renommage est atomique, un dossier à moitié supprimé reste donc reconnaissable.
+const REMOVING_PREFIX: &str = ".removing-";
 const DOWNLOADS_DIR: &str = ".downloads";
 const RECEIPT_SCHEMA_VERSION: u32 = 1;
 
@@ -85,6 +88,24 @@ impl Drop for Staging {
     }
 }
 
+/// Traduit l'échec d'un bail partagé : un verrou tenu par une installation ou
+/// un retrait est un conflit à réessayer ; toute autre erreur (volume sans
+/// verrous, erreur d'E/S) en est une que réessayer ne change pas.
+fn lease_lock_error(key: &ResourceKey, error: &std::fs::TryLockError) -> DepsError {
+    match error {
+        std::fs::TryLockError::WouldBlock => DepsError::new(
+            ErrorKind::Conflict,
+            format!(
+                "{key} est en cours d'installation ou de retrait ; réessaie quand cette \
+                 opération est terminée"
+            ),
+        ),
+        std::fs::TryLockError::Error(error) => {
+            DepsError::io(format!("verrou partagé de {key}"), error)
+        }
+    }
+}
+
 /// Racine du stockage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceStore {
@@ -122,9 +143,20 @@ impl ResourceStore {
                     ));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    std::fs::create_dir(&current).map_err(|error| {
-                        DepsError::io(format!("création de {}", current.display()), &error)
-                    })?;
+                    match std::fs::create_dir(&current) {
+                        Ok(()) => {}
+                        // Une autre opération Nemo vient de le créer : on
+                        // vérifie qu'il s'agit bien d'un dossier ordinaire.
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            accept_existing_directory(&current)?;
+                        }
+                        Err(error) => {
+                            return Err(DepsError::io(
+                                format!("création de {}", current.display()),
+                                &error,
+                            ));
+                        }
+                    }
                 }
                 Err(error) => {
                     return Err(DepsError::io(
@@ -141,12 +173,27 @@ impl ResourceStore {
     pub fn lock(&self, key: &ResourceKey) -> Result<ResourceLock> {
         let directory = self.ensure_resource_directory(key)?;
         let file = open_lock_file(&directory.join(LOCK_FILE))?;
-        file.try_lock_exclusive().map_err(|_| {
-            DepsError::new(
-                ErrorKind::Conflict,
-                format!("une autre opération Nemo modifie déjà {key}"),
-            )
-        })?;
+        let acquired = nemo_fs::lock::try_lock_file(&file)
+            .map_err(|error| DepsError::io(format!("verrou de {key}"), &error))?;
+        if !acquired {
+            // Un verrou partagé encore acquérable prouve qu'aucun écrivain ne
+            // tient la ressource : les bloqueurs sont des traitements qui
+            // l'exécutent (baux). Le sondage est relâché aussitôt.
+            let used_by_a_job = open_lock_file(&directory.join(LOCK_FILE))
+                .is_ok_and(|probe| probe.try_lock_shared().is_ok());
+            let message = if used_by_a_job {
+                format!(
+                    "{key} est utilisée par un traitement en cours ; relance la commande \
+                     quand il est terminé"
+                )
+            } else {
+                format!(
+                    "une autre opération Nemo modifie déjà {key} ; relance la commande \
+                     quand elle est terminée"
+                )
+            };
+            return Err(DepsError::new(ErrorKind::Conflict, message));
+        }
         Ok(ResourceLock { key: key.clone(), directory, file })
     }
 
@@ -168,15 +215,7 @@ impl ResourceStore {
             }
         }
         let file = open_lock_file(&directory.join(LOCK_FILE))?;
-        file.try_lock_shared().map_err(|_| {
-            DepsError::new(
-                ErrorKind::Conflict,
-                format!(
-                    "{key} est en cours d'installation ou de retrait ; réessaie quand cette \
-                     opération est terminée"
-                ),
-            )
-        })?;
+        file.try_lock_shared().map_err(|error| lease_lock_error(key, &error))?;
         Ok(Some(ResourceLease { file }))
     }
 
@@ -348,32 +387,80 @@ impl ResourceStore {
             // reçu nomme cette ressource sont retirés ; le reste n'est jamais touché.
             let work = name.starts_with(STAGING_PREFIX)
                 || name.starts_with(".replaced-")
+                || name.starts_with(REMOVING_PREFIX)
                 || name == DOWNLOADS_DIR;
             let version = read_json::<Receipt>(&path.join(RECEIPT_FILE))
                 .ok()
                 .flatten()
                 .is_some_and(|receipt| receipt.key == *key);
-            if work || version {
+            if work {
                 std::fs::remove_dir_all(&path).map_err(|error| {
                     DepsError::io(format!("suppression de {}", path.display()), &error)
                 })?;
-                removed |= !work;
+            } else if version {
+                retire_directory(&path)?;
+                removed = true;
             }
         }
-        // Le verrou est retiré tant qu'il est tenu : une opération concurrente
-        // échoue sur l'ancien fichier ou repart d'un nouveau, jamais les deux.
-        let _ = std::fs::remove_file(lock.directory.join(LOCK_FILE));
+        // Le fichier de verrou n'est jamais supprimé : retiré tant qu'il est
+        // tenu, une opération concurrente pourrait verrouiller l'ancien inode
+        // pendant qu'une autre en crée un nouveau, et les deux croiraient
+        // posséder la ressource. Le dossier ne contient plus que ce fichier.
         drop(lock);
-        let _ = std::fs::remove_dir(&directory);
         Ok(removed.then(|| Removal { key: key.clone(), version, directory }))
+    }
+
+    /// Vrai si le magasin détient du contenu de cette ressource : un pointeur
+    /// de version (même illisible) ou une version dont le reçu nomme la clé.
+    /// Un dossier qui ne contient plus que son fichier de verrou (ressource
+    /// retirée, installation qui a échoué) n'est pas une ressource installée.
+    #[must_use]
+    pub fn is_managed(&self, key: &ResourceKey) -> bool {
+        let directory = self.resource_directory(key);
+        if std::fs::symlink_metadata(directory.join(CURRENT_FILE)).is_ok() {
+            return true;
+        }
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let work = name.starts_with(STAGING_PREFIX)
+                || name.starts_with(".replaced-")
+                || name.starts_with(REMOVING_PREFIX)
+                || name == DOWNLOADS_DIR;
+            !work
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && read_json::<Receipt>(&entry.path().join(RECEIPT_FILE))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|receipt| receipt.key == *key)
+        })
     }
 
     /// Ressources publiées sous la racine.
     pub fn list(&self) -> Result<Vec<Installed>> {
         let mut installed = Vec::new();
-        self.collect(&self.root, 0, &mut installed)?;
+        let mut problems = Vec::new();
+        self.collect(&self.root, 0, &mut installed, &mut problems);
+        if let Some((_, error)) = problems.into_iter().next() {
+            return Err(error);
+        }
         installed.sort_by(|left, right| left.key.cmp(&right.key));
         Ok(installed)
+    }
+
+    /// Comme [`Self::list`], mais une ressource dont le pointeur ou le reçu est
+    /// illisible ou incohérent est rendue à part, avec son erreur, au lieu
+    /// d'interrompre le parcours : de quoi diagnostiquer le magasin.
+    #[must_use]
+    pub fn list_with_problems(&self) -> (Vec<Installed>, Vec<(ResourceKey, DepsError)>) {
+        let mut installed = Vec::new();
+        let mut problems = Vec::new();
+        self.collect(&self.root, 0, &mut installed, &mut problems);
+        installed.sort_by(|left, right| left.key.cmp(&right.key));
+        problems.sort_by(|left, right| left.0.cmp(&right.0));
+        (installed, problems)
     }
 
     fn collect(
@@ -381,12 +468,13 @@ impl ResourceStore {
         directory: &Path,
         depth: usize,
         installed: &mut Vec<Installed>,
-    ) -> Result<()> {
+        problems: &mut Vec<(ResourceKey, DepsError)>,
+    ) {
         if depth > 4 {
-            return Ok(());
+            return;
         }
         let Ok(entries) = std::fs::read_dir(directory) else {
-            return Ok(());
+            return;
         };
         if depth > 0 && directory.join(CURRENT_FILE).is_file() {
             let relative = directory
@@ -394,22 +482,23 @@ impl ResourceStore {
                 .ok()
                 .and_then(Path::to_str)
                 .map(|path| path.replace('\\', "/"));
-            if let Some(key) = relative.and_then(|relative| ResourceKey::new(&relative).ok())
-                && let Some(resource) = self.current(&key)?
-            {
-                installed.push(resource);
+            if let Some(key) = relative.and_then(|relative| ResourceKey::new(&relative).ok()) {
+                match self.current(&key) {
+                    Ok(Some(resource)) => installed.push(resource),
+                    Ok(None) => {}
+                    Err(error) => problems.push((key, error)),
+                }
             }
-            return Ok(());
+            return;
         }
         for entry in entries.flatten() {
             let name = entry.file_name();
             if entry.file_type().is_ok_and(|kind| kind.is_dir())
                 && !name.to_string_lossy().starts_with('.')
             {
-                self.collect(&entry.path(), depth.saturating_add(1), installed)?;
+                self.collect(&entry.path(), depth.saturating_add(1), installed, problems);
             }
         }
-        Ok(())
     }
 
     /// Retire les préparations abandonnées et les versions non courantes.
@@ -435,9 +524,7 @@ impl ResourceStore {
         if previous == Some(refused.version.as_str())
             && let Some(aside) = self.latest_replaced(lock, &refused.version)
         {
-            std::fs::remove_dir_all(&refused.directory).map_err(|error| {
-                DepsError::io(format!("suppression de {}", refused.directory.display()), &error)
-            })?;
+            retire_directory(&refused.directory)?;
             return std::fs::rename(&aside, &refused.directory).map_err(|error| {
                 DepsError::io(format!("rétablissement de {}", refused.directory.display()), &error)
             });
@@ -458,9 +545,7 @@ impl ResourceStore {
             })?,
             None => {}
         }
-        std::fs::remove_dir_all(&refused.directory).map_err(|error| {
-            DepsError::io(format!("suppression de {}", refused.directory.display()), &error)
-        })
+        retire_directory(&refused.directory)
     }
 
     /// Copie la plus récente mise de côté par `publish` pour cette version.
@@ -499,12 +584,42 @@ impl ResourceStore {
             // Une copie mise de côté n'est retirée qu'avec les versions périmées :
             // `roll_back` doit pouvoir la rétablir jusque-là.
             let replaced = stale_versions && name.starts_with(".replaced-");
-            if name.starts_with(STAGING_PREFIX) || replaced || stale_version {
-                let _ = std::fs::remove_dir_all(entry.path());
+            if name.starts_with(STAGING_PREFIX)
+                || name.starts_with(REMOVING_PREFIX)
+                || replaced
+                || stale_version
+            {
+                if stale_version {
+                    let _ = retire_directory(&entry.path());
+                } else {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
             }
         }
         Ok(())
     }
+}
+
+/// Supprime un dossier de version : il est d'abord renommé en nom de travail
+/// (`.removing-*`), car `remove_dir_all` peut détruire `receipt.json` avant la
+/// fin ; interrompue, la suppression laisse un dossier que `remove`, `prune` et
+/// `is_managed` reconnaissent et balaient.
+fn retire_directory(path: &Path) -> Result<()> {
+    let target = set_aside(path)?;
+    std::fs::remove_dir_all(&target)
+        .map_err(|error| DepsError::io(format!("suppression de {}", target.display()), &error))
+}
+
+/// Renomme un dossier de version en dossier de travail `.removing-*`.
+fn set_aside(path: &Path) -> Result<PathBuf> {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let target = path.with_file_name(format!("{REMOVING_PREFIX}{name}-{stamp}"));
+    std::fs::rename(path, &target)
+        .map_err(|error| DepsError::io(format!("mise de côté de {}", path.display()), &error))?;
+    Ok(target)
 }
 
 /// Le point d'entrée annoncé doit être un fichier ordinaire de la version.
@@ -578,6 +693,18 @@ fn write_json_synced(path: &Path, value: &impl Serialize) -> Result<()> {
         .map_err(|error| DepsError::io(format!("publication de {}", path.display()), &error))
 }
 
+/// Un dossier créé entre-temps par une autre opération Nemo est accepté ; un lien
+/// symbolique ou un fichier au même chemin est refusé.
+fn accept_existing_directory(path: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Ok(());
+    }
+    Err(DepsError::new(
+        ErrorKind::Conflict,
+        format!("{} n'est pas un dossier ordinaire", path.display()),
+    ))
+}
+
 fn open_lock_file(path: &Path) -> Result<File> {
     std::fs::OpenOptions::new()
         .create(true)
@@ -613,6 +740,57 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_path_is_accepted_only_when_it_is_a_real_directory() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("dir");
+        std::fs::create_dir(&directory)?;
+        accept_existing_directory(&directory)?;
+        let file = root.path().join("file");
+        std::fs::write(&file, b"x")?;
+        let mut rejected = vec![file];
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&directory, &link)?;
+            rejected.push(link);
+        }
+        for path in rejected {
+            let error = accept_existing_directory(&path).err().ok_or("refus attendu")?;
+            assert_eq!(error.kind, ErrorKind::Conflict);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sibling_nested_keys_can_be_locked_concurrently_on_a_fresh_store() -> TestResult {
+        for round in 0..20 {
+            let root = tempfile::tempdir()?;
+            let store = std::sync::Arc::new(ResourceStore::new(root.path()));
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let handles: Vec<_> = ["asr-models/whisper-cpp/small", "asr-models/whisper-cpp/medium"]
+                .into_iter()
+                .map(|name| {
+                    let store = store.clone();
+                    let barrier = barrier.clone();
+                    std::thread::spawn(move || -> Result<()> {
+                        let key = ResourceKey::new(name)?;
+                        barrier.wait();
+                        let _lock = store.lock(&key)?;
+                        Ok(())
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle
+                    .join()
+                    .map_err(|_| "thread paniqué")?
+                    .map_err(|error| format!("manche {round} : {error}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_lease_makes_lock_and_remove_fail_fast() -> TestResult {
         let directory = tempfile::tempdir()?;
         let store = ResourceStore::new(directory.path().join("resources"));
@@ -622,11 +800,40 @@ mod tests {
         for error in [store.lock(&key).err(), store.remove(&key).err()] {
             let error = error.ok_or("refus attendu")?;
             assert_eq!(error.kind, ErrorKind::Conflict);
-            assert!(error.message.contains("modifie déjà typst"), "{}", error.message);
+            assert!(error.message.contains("typst est utilisée par un traitement en cours"));
+            assert!(!error.message.contains("modifie déjà"), "{}", error.message);
         }
         assert!(store.current(&key)?.is_some(), "la ressource reste en place");
         drop(lease);
         assert!(store.remove(&key)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_writer_is_told_another_operation_modifies_the_resource() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path().join("resources"));
+        let key = ResourceKey::new("typst")?;
+        let _lock = store.lock(&key)?;
+        let error = store.lock(&key).err().ok_or("refus attendu")?;
+        assert_eq!(error.kind, ErrorKind::Conflict);
+        assert!(error.message.contains("modifie déjà typst"), "{}", error.message);
+        assert!(!error.message.contains("traitement en cours"), "{}", error.message);
+        Ok(())
+    }
+
+    #[test]
+    fn a_lease_error_tells_a_held_lock_from_a_lock_that_cannot_be_taken() -> TestResult {
+        let key = ResourceKey::new("deep-filter")?;
+        let held = lease_lock_error(&key, &std::fs::TryLockError::WouldBlock);
+        assert_eq!(held.kind, ErrorKind::Conflict);
+        assert!(held.message.contains("en cours d'installation ou de retrait"), "{}", held.message);
+
+        let unsupported = std::fs::TryLockError::Error(std::io::Error::from_raw_os_error(5));
+        let failed = lease_lock_error(&key, &unsupported);
+        assert_eq!(failed.kind, ErrorKind::Io);
+        assert!(failed.message.contains("verrou partagé de deep-filter"), "{}", failed.message);
+        assert!(!failed.message.contains("réessaie"), "{}", failed.message);
         Ok(())
     }
 
@@ -803,6 +1010,46 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_removal_leaves_a_directory_that_prune_and_remove_sweep() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        let key = ResourceKey::new("tool")?;
+        let leftover = store.root().join("tool/.removing-1.0.0-42");
+        std::fs::create_dir_all(leftover.join("bin"))?;
+        std::fs::write(leftover.join("bin/tool"), b"partiel")?;
+        assert!(!store.is_managed(&key), "un reste de suppression n'est pas une installation");
+        let lock = store.lock(&key)?;
+        store.prune(&lock)?;
+        drop(lock);
+        assert!(!leftover.exists(), "prune balaie le reste");
+
+        std::fs::create_dir_all(&leftover)?;
+        assert!(store.remove(&key)?.is_none());
+        assert!(!leftover.exists(), "remove balaie le reste");
+        Ok(())
+    }
+
+    #[test]
+    fn removal_renames_the_version_before_deleting_it() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("1.0.0");
+        std::fs::create_dir_all(path.join("bin"))?;
+        std::fs::write(path.join("receipt.json"), b"{}")?;
+        let aside = set_aside(&path)?;
+        assert!(!path.exists());
+        let name = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        assert!(name.starts_with(REMOVING_PREFIX), "{name}");
+        assert!(aside.join("receipt.json").is_file(), "le contenu n'est pas encore supprimé");
+        std::fs::remove_dir_all(&aside)?;
+        let path = directory.path().join("2.0.0");
+        std::fs::create_dir_all(&path)?;
+        retire_directory(&path)?;
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn verification_detects_tampering_and_removal_keeps_unknown_files() -> TestResult {
         let directory = tempfile::tempdir()?;
         let store = ResourceStore::new(directory.path());
@@ -831,6 +1078,26 @@ mod tests {
     }
 
     #[test]
+    fn removal_keeps_the_lock_file_so_exclusion_survives() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        let key = ResourceKey::new("tool")?;
+        let lock = store.lock(&key)?;
+        store.publish(&lock, stage(&store, &lock, b"ok")?, "1.0.0", "t", source(), None)?;
+        drop(lock);
+        let lock_path = store.root().join("tool").join(LOCK_FILE);
+        assert!(lock_path.is_file());
+        assert!(store.remove(&key)?.is_some());
+        assert!(lock_path.is_file(), "le fichier de verrou n'est jamais supprimé");
+        let held = store.lock(&key)?;
+        assert_eq!(store.lock(&key).err().map(|error| error.kind), Some(ErrorKind::Conflict));
+        assert_eq!(store.lease(&key).err().map(|error| error.kind), Some(ErrorKind::Conflict));
+        drop(held);
+        assert!(store.remove(&key)?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_corrupted_pointer_does_not_prevent_removal() -> TestResult {
         let directory = tempfile::tempdir()?;
         let store = ResourceStore::new(directory.path());
@@ -844,7 +1111,45 @@ mod tests {
         let removal = store.remove(&key)?;
         assert_eq!(removal.map(|removal| removal.version), Some(None));
         assert!(!installed.directory.exists());
-        assert!(!store.root().join("tool").exists());
+        assert!(!store.root().join("tool/1.0.0").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_resource_is_no_longer_managed() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        let key = ResourceKey::new("tool")?;
+        assert!(!store.is_managed(&key));
+        let lock = store.lock(&key)?;
+        assert!(!store.is_managed(&key), "un verrou seul ne fait pas une installation");
+        store.publish(&lock, stage(&store, &lock, b"ok")?, "1.0.0", "t", source(), None)?;
+        drop(lock);
+        assert!(store.is_managed(&key));
+        assert!(store.remove(&key)?.is_some());
+        assert!(store.root().join("tool").exists(), "le verrou reste");
+        assert!(!store.is_managed(&key));
+        assert!(store.remove(&key)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_corrupted_entry_is_reported_next_to_the_healthy_ones() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        for name in ["good", "bad"] {
+            let key = ResourceKey::new(name)?;
+            let lock = store.lock(&key)?;
+            store.publish(&lock, stage(&store, &lock, b"ok")?, "1.0.0", "t", source(), None)?;
+        }
+        std::fs::write(store.root().join("bad/current.json"), b"{tronqu")?;
+        assert!(store.list().is_err());
+        let (installed, problems) = store.list_with_problems();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].key.as_str(), "good");
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].0.as_str(), "bad");
+        assert!(store.is_managed(&problems[0].0));
         Ok(())
     }
 

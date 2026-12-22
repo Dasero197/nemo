@@ -185,12 +185,8 @@ découpage de la séance (plages de pages ou plusieurs séances). Voir
 
 ### 5.2 `nemo ai` et messages d'échec
 
-- `nemo ai show` refuse l'identifiant court qu'affiche `nemo ai list` : résoudre la forme
-  courte comme le font les autres commandes.
 - L'échec `cannot_reduce` s'affiche comme un « conflit », suivi d'un `core_error`
   générique : message dédié qui cite les contournements du §5.1.
-- Opérations orphelines : une opération `question_drafts` interrompue reste `running`
-  (observé le 2026-12-11). La signaler dans `nemo ai list` et proposer de la clore.
 
 ### 5.3 Quiz et questions
 

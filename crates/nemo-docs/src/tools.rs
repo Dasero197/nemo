@@ -33,6 +33,33 @@ pub(super) fn run_command(
     tool: &'static str,
     command: &mut Command,
 ) -> Result<Output, DocumentError> {
+    let limit = match tool {
+        "pdftotext" | "pdfimages" | "pdfinfo" => DOCUMENT_TOOL_TIMEOUT,
+        _ => PAGE_TOOL_TIMEOUT,
+    };
+    run_command_within(tool, command, Limits { run: limit, reader_grace: READER_GRACE })
+}
+
+/// Délais de supervision d'un outil, injectables pour les tests.
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    /// Durée maximale de l'outil, lecture de ses flux comprise.
+    pub(super) run: std::time::Duration,
+    /// Temps laissé aux flux pour se fermer après la fin de l'outil, avant de
+    /// terminer les processus qu'il aurait laissés derrière lui.
+    pub(super) reader_grace: std::time::Duration,
+}
+
+/// Temps laissé aux flux d'un outil terminé avant de terminer son groupe.
+const READER_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// Temps laissé aux flux, une fois le groupe terminé, avant d'y renoncer.
+const READER_ABANDON: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub(super) fn run_command_within(
+    tool: &'static str,
+    command: &mut Command,
+    limits: Limits,
+) -> Result<Output, DocumentError> {
     use nemo_shutdown::process::{CapturePolicy, failure_message, spawn_capture};
     use std::process::Stdio;
     use std::time::Duration;
@@ -53,10 +80,7 @@ pub(super) fn run_command(
         spawn_capture(stdout, CapturePolicy::Complete { max: MAX_TOOL_STDOUT_BYTES });
     let stderr_reader = spawn_capture(stderr, CapturePolicy::Diagnostic);
     let shutdown = nemo_shutdown::token();
-    let limit = match tool {
-        "pdftotext" | "pdfimages" | "pdfinfo" => DOCUMENT_TOOL_TIMEOUT,
-        _ => PAGE_TOOL_TIMEOUT,
-    };
+    let limit = limits.run;
     let started = std::time::Instant::now();
     let status = loop {
         if shutdown.is_requested() {
@@ -79,6 +103,38 @@ pub(super) fn run_command(
             }
         }
     };
+    // L'outil a fini, mais un processus qu'il a laissé derrière lui peut garder
+    // ses flux ouverts : on attend les lecteurs sans jamais ignorer l'arrêt
+    // demandé ni la limite de temps.
+    let exited = std::time::Instant::now();
+    let mut group_terminated = false;
+    loop {
+        if stdout_reader.is_finished() && stderr_reader.is_finished() {
+            break;
+        }
+        if shutdown.is_requested() {
+            guard.terminate();
+            wait_readers(&stdout_reader, &stderr_reader, READER_ABANDON);
+            return Err(DocumentError::Interrupted { tool });
+        }
+        if started.elapsed() >= limit {
+            guard.terminate();
+            wait_readers(&stdout_reader, &stderr_reader, READER_ABANDON);
+            return Err(DocumentError::ToolTimeout { tool, seconds: limit.as_secs() });
+        }
+        if !group_terminated && exited.elapsed() >= limits.reader_grace {
+            guard.terminate();
+            group_terminated = true;
+        } else if group_terminated && exited.elapsed() >= limits.reader_grace + READER_ABANDON {
+            return Err(DocumentError::ToolFailed {
+                tool,
+                message: format!(
+                    "un processus lancé par l'outil {tool} garde sa sortie ouverte après sa fin"
+                ),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     drop(guard);
     let join = |reader: std::thread::JoinHandle<std::io::Result<_>>| {
         reader
@@ -101,6 +157,17 @@ pub(super) fn run_command(
     Ok(Output { status, stdout: stdout.bytes(), stderr: stderr.bytes() })
 }
 
+fn wait_readers<T>(
+    first: &std::thread::JoinHandle<T>,
+    second: &std::thread::JoinHandle<T>,
+    patience: std::time::Duration,
+) {
+    let started = std::time::Instant::now();
+    while !(first.is_finished() && second.is_finished()) && started.elapsed() < patience {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -117,7 +184,7 @@ mod tests {
     fn stdout_is_returned_whole() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let tool = fake_tool(dir.path(), "#!/bin/sh\nprintf 'Pages: 3\\n'\n")?;
-        let output = run_command("pdfinfo", &mut Command::new(tool))?;
+        let output = run_with("pdfinfo", &tool, quick(60_000, 2_000))?;
         assert_eq!(output.stdout, b"Pages: 3\n");
         Ok(())
     }
@@ -129,12 +196,84 @@ mod tests {
             dir.path(),
             "#!/bin/sh\nhead -c 20480 /dev/zero | tr '\\0' 'x' >&2\necho >&2\necho 'Syntax Error: FINAL_ERROR' >&2\nexit 3\n",
         )?;
-        let Err(error) = run_command("pdftotext", &mut Command::new(tool)) else {
+        let Err(error) = run_with("pdftotext", &tool, quick(60_000, 2_000)) else {
             return Err("l'outil aurait dû échouer".into());
         };
         let message = error.to_string();
         assert!(message.starts_with("l'outil pdftotext a terminé avec le code 3"), "{message}");
         assert!(message.ends_with("Syntax Error: FINAL_ERROR"), "{message}");
+        Ok(())
+    }
+
+    /// Un exécutable écrit à l'instant peut être refusé le temps qu'un autre
+    /// test, en parallèle, referme son descripteur : on réessaie.
+    fn run_with(tool: &'static str, path: &Path, limits: Limits) -> Result<Output, DocumentError> {
+        let mut attempts = 0;
+        loop {
+            match run_command_within(tool, &mut Command::new(path), limits) {
+                Err(DocumentError::ToolLaunch { source, .. })
+                    if source.raw_os_error() == Some(26) && attempts < 50 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn quick(run_ms: u64, grace_ms: u64) -> Limits {
+        Limits {
+            run: std::time::Duration::from_millis(run_ms),
+            reader_grace: std::time::Duration::from_millis(grace_ms),
+        }
+    }
+
+    #[test]
+    fn a_descendant_holding_the_pipes_does_not_hang_the_call()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = fake_tool(dir.path(), "#!/bin/sh\nsleep 600 &\nprintf 'Pages: 3\\n'\n")?;
+        let started = std::time::Instant::now();
+        let output = run_with("pdfinfo", &tool, quick(60_000, 200))?;
+        assert_eq!(output.stdout, b"Pages: 3\n");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        Ok(())
+    }
+
+    #[test]
+    fn the_time_limit_applies_while_a_descendant_holds_the_pipes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = fake_tool(dir.path(), "#!/bin/sh\nsleep 600 &\n")?;
+        let Err(error) = run_with("pdfinfo", &tool, quick(300, 60_000)) else {
+            return Err("la limite de temps aurait dû s'appliquer".into());
+        };
+        assert!(matches!(error, DocumentError::ToolTimeout { .. }), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_tool_that_never_ends_times_out() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = fake_tool(dir.path(), "#!/bin/sh\nexec sleep 600\n")?;
+        let Err(error) = run_with("pdftoppm", &tool, quick(300, 200)) else {
+            return Err("l'outil aurait dû être arrêté".into());
+        };
+        assert!(matches!(error, DocumentError::ToolTimeout { .. }), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_flooded_stderr_is_drained_and_the_call_succeeds() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let tool = fake_tool(
+            dir.path(),
+            "#!/bin/sh\nhead -c 5000000 /dev/zero | tr '\\0' 'x' >&2\nprintf 'ok\\n'\n",
+        )?;
+        let output = run_with("pdftotext", &tool, quick(60_000, 200))?;
+        assert_eq!(output.stdout, b"ok\n");
         Ok(())
     }
 }

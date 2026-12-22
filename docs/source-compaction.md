@@ -3,8 +3,9 @@
 Une séance peut produire beaucoup de texte : une heure de cours enregistrée
 donne environ 60 000 caractères de transcription, avec ses hésitations, ses
 répétitions et ses apartés. La compaction réduit ce texte avant le Digest, pour
-qu'il tienne dans moins de requêtes et coûte moins cher, sans perdre ce qu'il
-enseigne.
+qu'il tienne dans moins de requêtes et coûte moins cher au Digest, sans perdre
+ce qu'il enseigne. La compaction elle-même a un coût : voir « Coût de la
+compaction » plus bas.
 
 Elle a trois modes.
 
@@ -50,13 +51,35 @@ nemo digest run
 une compaction est attachée au texte exact d'un extrait, et un extrait obtenu
 avec d'autres options (par exemple avec l'OCR) est un autre texte.
 
+## Coût de la compaction
+
+`nemo compact run` ne demande aucune confirmation et n'a ni plan ni estimation :
+`nemo digest plan` et `nemo digest estimate` ne s'appliquent pas à la
+compaction. Le nettoyage et la condensation font environ un appel par 300
+jetons de source, quelle que soit la fenêtre du modèle : la sortie recopie
+l'entrée, donc le budget de sortie d'une unité borne sa taille (environ 870
+jetons de texte pour une sortie de 16 384 jetons). Pour 120 Ko de source, une
+séance fait de l'ordre de 130 appels avec une fenêtre de 65 536 jetons, 250 avec
+32 768, et jusqu'à 480 avec une petite fenêtre ; 480 Ko en font environ quatre
+fois plus. La compaction n'est donc rentable que si le Digest qui suit en
+économise davantage : préfère un modèle à grande fenêtre ou peu cher, et vérifie
+d'abord la taille de la séance avec `nemo compact show`. Une exécution
+interrompue reprend sans refaire les appels déjà payés.
+
 Un extrait déjà compacté dans le mode demandé n'est pas recompacté.
 `--recompute` les refait tous. Un extrait refusé par les contrôles de fidélité
 garde sa normalisation ; une nouvelle exécution le soumet de nouveau au modèle.
 Un lot que le modèle refuse, ou une unité absente de sa réponse, n'empêche pas
-d'enregistrer les autres extraits : le motif du refus est affiché. Une opération interrompue reprend là où elle
-s'était arrêtée : elle passe par le moteur `nemo-ai` comme les autres
-fonctionnalités IA (quotas, reprises, fournisseurs de secours, `nemo ai list`).
+d'enregistrer les autres extraits : le motif du refus est affiché.
+
+Une opération interrompue (Ctrl+C) ou échouée reprend là où elle s'était
+arrêtée : elle passe par le moteur `nemo-ai` comme les autres fonctionnalités
+IA (quotas, reprises, fournisseurs de secours, `nemo ai list`). La commande de
+reprise affichée reprend les options qui déterminent l'opération (`--provider`,
+`--model`, `--exclude`, options OCR, `--recompute`) : une autre valeur vise une
+autre opération et repart de zéro. Avec `--recompute`, la relance reprend
+l'opération incomplète de mêmes entrées ; une fois terminée, un nouveau
+`--recompute` crée une nouvelle opération.
 
 ## Choix de la compaction au moment du Digest
 

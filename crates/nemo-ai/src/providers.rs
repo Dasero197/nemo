@@ -51,8 +51,15 @@ pub enum ProviderConfigError {
         "configuration fournisseur invalide : un serveur distant doit utiliser HTTPS ; HTTP ne chiffre ni la clé ni les textes envoyés et n'est accepté sans autorisation explicite que vers cette machine"
     )]
     InsecureHttp,
-    #[error("fournisseur `{0}` introuvable")]
+    #[error("profil fournisseur `{0}` introuvable")]
     NotFound(String),
+    #[error("connexion `{0}` introuvable ; crée-la avec `nemo config providers connections add`")]
+    ConnectionNotFound(String),
+    /// Aucun profil ne déclare la capacité demandée et aucun défaut ne la couvre.
+    #[error(
+        "aucun profil fournisseur ne déclare la capacité `{0}` ; ajoute-en un avec `nemo config providers add <id> --kind <type> --model <modèle> --capability <capacité>`"
+    )]
+    NoCompatibleProfile(crate::AiCapability),
     /// Une autre commande tient le verrou du registre au-delà de l'attente permise.
     #[error("une autre commande Nemo modifie la configuration IA ; réessaie dans un instant")]
     Busy,

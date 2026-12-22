@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::ffi::OsString;
+use std::path::Path;
 
 /// ShellKind dans lequel une commande affichée sera collée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,11 +116,28 @@ pub(crate) fn render_nemo_os(arguments: &[OsString], shell: ShellKind) -> String
         .join(" ")
 }
 
+/// Arguments de `nemo doctor`, sur le vault donné s'il y en a un.
+pub(crate) fn doctor_arguments(vault: Option<&Path>) -> Vec<String> {
+    let mut arguments = Vec::new();
+    if let Some(vault) = vault {
+        arguments.push("--vault".to_owned());
+        arguments.push(vault.to_string_lossy().into_owned());
+    }
+    arguments.push("doctor".to_owned());
+    arguments
+}
+
 /// Enchaîne des commandes `nemo` : chacune ne part que si la précédente a réussi,
 /// puis `nemo doctor` s'exécute toujours, pour montrer ce qui est prêt et ce qui
-/// manque encore.
-pub(crate) fn render_chain_then_doctor(commands: &[Vec<String>], shell: ShellKind) -> String {
-    let doctor = "nemo doctor";
+/// manque encore. Le diagnostic vise `vault` quand il est donné : une commande copiée
+/// dans un autre terminal ne retrouve pas l'option `--vault` de la ligne d'origine.
+pub(crate) fn render_chain_then_doctor(
+    commands: &[Vec<String>],
+    vault: Option<&Path>,
+    shell: ShellKind,
+) -> String {
+    let doctor = render_nemo(&doctor_arguments(vault), shell);
+    let doctor = doctor.as_str();
     let commands: Vec<String> =
         commands.iter().map(|arguments| render_nemo(arguments, shell)).collect();
     if commands.is_empty() {
@@ -346,6 +364,21 @@ mod tests {
     }
 
     #[test]
+    fn the_final_doctor_targets_the_vault_it_was_given() {
+        let downloads = vec![vec!["deps".to_owned(), "tools".to_owned(), "install".to_owned()]];
+        let vault = Some(Path::new("/data/mon vault"));
+        assert_eq!(
+            render_chain_then_doctor(&downloads, vault, ShellKind::Posix),
+            "nemo deps tools install; nemo --vault '/data/mon vault' doctor"
+        );
+        assert_eq!(
+            render_chain_then_doctor(&[], vault, ShellKind::Posix),
+            "nemo --vault '/data/mon vault' doctor"
+        );
+        assert_eq!(doctor_arguments(None), ["doctor"]);
+    }
+
+    #[test]
     fn downloads_chain_on_success_and_end_with_doctor() {
         let downloads = vec![
             vec!["deps".to_owned(), "tools".to_owned(), "install".to_owned(), "ffmpeg".to_owned()],
@@ -357,18 +390,18 @@ mod tests {
             ],
         ];
         assert_eq!(
-            render_chain_then_doctor(&downloads, ShellKind::Posix),
+            render_chain_then_doctor(&downloads, None, ShellKind::Posix),
             "nemo deps tools install ffmpeg && nemo deps asr-models download small; nemo doctor"
         );
         assert_eq!(
-            render_chain_then_doctor(&downloads, ShellKind::Cmd),
+            render_chain_then_doctor(&downloads, None, ShellKind::Cmd),
             "nemo deps tools install ffmpeg && nemo deps asr-models download small & nemo doctor"
         );
         assert_eq!(
-            render_chain_then_doctor(&downloads, ShellKind::PowerShell),
+            render_chain_then_doctor(&downloads, None, ShellKind::PowerShell),
             "nemo deps tools install ffmpeg; if ($?) { nemo deps asr-models download small }; nemo doctor"
         );
-        assert_eq!(render_chain_then_doctor(&[], ShellKind::PowerShell), "nemo doctor");
+        assert_eq!(render_chain_then_doctor(&[], None, ShellKind::PowerShell), "nemo doctor");
         assert_eq!(
             ShellKind::for_hints(),
             if cfg!(windows) { ShellKind::PowerShell } else { ShellKind::Posix }

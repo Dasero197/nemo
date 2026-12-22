@@ -24,8 +24,8 @@ pub use application::{
 };
 pub use asr::{
     AsrEngineId, AsrEngineRequest, AsrIdentifierError, AsrModelId, AsrPreferences,
-    ModelArtifactFormat, REMOTE_SEGMENT_SECONDS_RANGE, ResolvedModelArtifact, validate_language,
-    validate_profile_id,
+    ModelArtifactFormat, REMOTE_SEGMENT_SECONDS_RANGE, ResolvedModelArtifact,
+    validate_existing_profile_id, validate_language, validate_profile_id,
 };
 pub use audio::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,

@@ -144,7 +144,10 @@ fn is_private_host(host: &str) -> bool {
         return address.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80;
     }
     let name = host.trim_end_matches('.').to_ascii_lowercase();
-    !name.contains('.')
+    // Un seul nom sans point est local, sauf s'il s'écrit comme un nombre : les
+    // clients résolvent `134744072` ou `0x08080808` en une adresse IPv4 publique.
+    let numeric = name.starts_with("0x") || name.bytes().all(|byte| byte.is_ascii_digit());
+    (!name.contains('.') && !numeric)
         || name.ends_with(".local")
         || name.ends_with(".lan")
         || name.ends_with(".home.arpa")
@@ -180,6 +183,8 @@ mod tests {
             ("http://box.home.arpa", PrivateNetworkHttp),
             ("http://NAS.LOCAL", PrivateNetworkHttp),
             ("http://8.8.8.8", PublicHttp),
+            ("http://134744072", PublicHttp),
+            ("http://0x08080808", PublicHttp),
             ("http://example.com/v1", PublicHttp),
             ("http://172.32.0.1", PublicHttp),
             ("http://172.15.0.1", PublicHttp),

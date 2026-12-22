@@ -6,6 +6,7 @@
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use nemo_core::{
@@ -168,8 +169,35 @@ fn write_rendered<W: Write>(writer: &mut W, mut rendered: String, newline: bool)
     if !newline && rendered.ends_with('\n') {
         rendered.pop();
     }
-    writer.write_all(rendered.as_bytes())?;
-    writer.flush()
+    writer.write_all(rendered.as_bytes()).and_then(|()| writer.flush()).map_err(mark_output_error)
+}
+
+/// Cause portée par une erreur d'écriture `BrokenPipe` de la présentation : seule
+/// une sortie fermée par son lecteur se tait, pas un tube cassé venu d'ailleurs
+/// (connexion réseau, entrée d'un processus fils).
+#[derive(Debug)]
+pub(crate) struct OutputClosed;
+
+impl fmt::Display for OutputClosed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("sortie fermée par son lecteur")
+    }
+}
+
+impl std::error::Error for OutputClosed {}
+
+/// Marque une erreur d'écriture de la présentation fermée par le lecteur.
+fn mark_output_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        io::Error::new(io::ErrorKind::BrokenPipe, OutputClosed)
+    } else {
+        error
+    }
+}
+
+/// Une erreur d'écriture de la présentation indique-t-elle une sortie fermée ?
+pub(crate) fn is_output_closed(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<OutputClosed>())
 }
 
 /// Émet un modèle complet vers stdout. Le choix Pretty/JSON ne change pas le modèle métier.
@@ -249,11 +277,11 @@ pub(crate) fn render_model_to<W: Write>(
     } else {
         PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {})
     };
-    writer.write_all(rendered.as_bytes())?;
-    if !rendered.ends_with('\n') {
-        writer.write_all(b"\n")?;
-    }
-    writer.flush()?;
+    let written = writer
+        .write_all(rendered.as_bytes())
+        .and_then(|()| if rendered.ends_with('\n') { Ok(()) } else { writer.write_all(b"\n") })
+        .and_then(|()| writer.flush());
+    written.map_err(mark_output_error)?;
     Ok(())
 }
 
@@ -331,19 +359,55 @@ fn render_transient_model_stderr(model: &PresentationModel, replace_line: bool) 
     }
     let color = stderr_color();
     let mut lock = stderr.lock();
+    write_transient_model(&mut lock, model, replace_line, live, color)
+}
+
+/// Nombre de questions qui tiennent actuellement le terminal : tant qu'il est non nul,
+/// les états transitoires ne s'écrivent plus.
+static TRANSIENT_PAUSES: AtomicUsize = AtomicUsize::new(0);
+
+/// Garde qui suspend les états transitoires (la ligne de progression) tant qu'une
+/// question attend sa réponse : sans elle, le prochain rafraîchissement efface la
+/// question de l'écran. Les messages persistants restent affichés.
+pub(crate) struct TransientPause(());
+
+/// Suspend les états transitoires jusqu'à la libération de la garde retournée.
+pub(crate) fn pause_transient_stderr() -> TransientPause {
+    TRANSIENT_PAUSES.fetch_add(1, Ordering::SeqCst);
+    // Attend la fin d'une trame déjà en cours d'écriture : elle tient le verrou.
+    drop(io::stderr().lock());
+    TransientPause(())
+}
+
+impl Drop for TransientPause {
+    fn drop(&mut self) {
+        TRANSIENT_PAUSES.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn write_transient_model<W: Write>(
+    out: &mut W,
+    model: &PresentationModel,
+    replace_line: bool,
+    live: bool,
+    color: bool,
+) -> io::Result<()> {
+    if replace_line && TRANSIENT_PAUSES.load(Ordering::SeqCst) > 0 {
+        return Ok(());
+    }
     let mut rendered =
         PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {});
     while rendered.ends_with('\n') {
         rendered.pop();
     }
     if replace_line && live {
-        lock.write_all(b"\r\x1b[2K")?;
+        out.write_all(b"\r\x1b[2K")?;
     }
-    lock.write_all(rendered.as_bytes())?;
+    out.write_all(rendered.as_bytes())?;
     if !live {
-        lock.write_all(b"\n")?;
+        out.write_all(b"\n")?;
     }
-    lock.flush()
+    out.flush()
 }
 
 pub(crate) fn finish_transient_stderr() -> io::Result<()> {
@@ -366,7 +430,34 @@ mod tests {
         BadgeTone, KeyValueGroup, PresentationModel, PresentationRenderer, PrettyRenderer,
     };
 
-    use super::{notice_model, render_model_to, render_paragraph_to};
+    use super::{
+        notice_model, pause_transient_stderr, render_model_to, render_paragraph_to,
+        write_transient_model,
+    };
+
+    #[test]
+    fn transient_frames_stay_silent_while_a_question_is_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let model = notice_model("| One-Shot", "Digest", BadgeTone::Info);
+        let mut before = Vec::new();
+        write_transient_model(&mut before, &model, true, true, false)?;
+        assert!(!before.is_empty());
+
+        let pause = pause_transient_stderr();
+        let mut during = Vec::new();
+        write_transient_model(&mut during, &model, true, true, false)?;
+        assert!(during.is_empty(), "le spinner a redessiné par-dessus la question");
+        // Un message persistant reste affiché.
+        let mut persistent = Vec::new();
+        write_transient_model(&mut persistent, &model, false, true, false)?;
+        assert!(!persistent.is_empty());
+
+        drop(pause);
+        let mut after = Vec::new();
+        write_transient_model(&mut after, &model, true, true, false)?;
+        assert!(!after.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn pretty_output_has_exactly_one_terminal_newline() -> Result<(), Box<dyn std::error::Error>> {

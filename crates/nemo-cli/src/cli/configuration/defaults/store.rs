@@ -122,8 +122,15 @@ pub(crate) fn migrate_retired_audio_profile(config_directory: &Path) -> Result<V
     )
 }
 
-/// `audio.profile` présent dans `defaults.toml` marque la reprise faite : un
-/// choix plus récent n'est jamais remplacé. Si les deux anciennes clés
+/// Fichier du dossier de configuration qui marque la reprise faite ou écartée :
+/// l'ancienne clé reste dans le `defaults.json` installé, et sans ce marqueur un
+/// `defaults reset` la ferait reprendre à nouveau.
+const AUDIO_PROFILE_MIGRATED_MARKER: &str = "audio-profile-migrated";
+
+/// `audio.profile` présent dans `defaults.toml` écarte la reprise : un
+/// choix plus récent n'est jamais remplacé. Le marqueur
+/// `audio-profile-migrated` consigne la reprise ou cet abandon, pour qu'elle
+/// n'ait lieu qu'une fois même après `defaults reset`. Si les deux anciennes clés
 /// divergent, celle de la transcription l'emporte et la note nomme l'autre. Un
 /// fichier qui ne valide pas n'est pas touché.
 pub(crate) fn migrate_retired_audio_profile_from(
@@ -139,9 +146,21 @@ pub(crate) fn migrate_retired_audio_profile_from(
     let Some((key, raw)) = chosen.next() else {
         return Ok(Vec::new());
     };
+    let marker = config_directory.join(AUDIO_PROFILE_MIGRATED_MARKER);
+    if marker.exists() {
+        return Ok(Vec::new());
+    }
+    let mark_done = || {
+        nemo_fs::write_atomic(&marker, b"", nemo_fs::Mode::Private)
+            .with_context(|| format!("écriture de {}", marker.display()))
+    };
     let defaults_path = config_directory.join("defaults.toml");
     let mut defaults = read_defaults_unvalidated(&defaults_path)?;
-    if defaults.values.contains_key(nemo_core::AUDIO_PROFILE_KEY) || defaults.validate().is_err() {
+    if defaults.validate().is_err() {
+        return Ok(Vec::new());
+    }
+    if defaults.values.contains_key(nemo_core::AUDIO_PROFILE_KEY) {
+        mark_done()?;
         return Ok(Vec::new());
     }
     // Les alias de `AudioEnhancementPreset` sont le vocabulaire de 0.5.2.
@@ -155,6 +174,7 @@ pub(crate) fn migrate_retired_audio_profile_from(
     let name = nemo_core::audio_profile_name(profile);
     defaults.values.insert(nemo_core::AUDIO_PROFILE_KEY.to_owned(), name.to_owned());
     save_defaults(&defaults_path, &defaults)?;
+    mark_done()?;
     let ignored = match chosen.next() {
         Some((other, value)) if value != raw => format!(" ; `{other}` valait `{value}`, ignoré"),
         _ => String::new(),

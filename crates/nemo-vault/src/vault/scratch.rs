@@ -77,8 +77,15 @@ impl Vault {
     fn legacy_audio_scratch(&self, min_age: Duration, remove: bool) -> SweepReport {
         let mut total = SweepReport::default();
         for run in self.audio_run_directories() {
-            let matcher =
-                |path: &Path| path.file_name().is_some_and(|name| is_scratch_path(Path::new(name)));
+            // Un `normalized.wav` sans `normalization.json` voisin est publié mais jamais
+            // déclaré : le processus s'est arrêté entre les deux (SIGKILL, coupure de
+            // courant). Aucun lecteur ne l'utilise sans son manifeste.
+            let undeclared = !run.join("normalization.json").exists();
+            let matcher = |path: &Path| {
+                path.file_name().is_some_and(|name| {
+                    is_scratch_path(Path::new(name)) || (undeclared && name == "normalized.wav")
+                })
+            };
             let report = if remove {
                 scratch::sweep_stale_files(&run, matcher, min_age)
             } else {
@@ -189,6 +196,7 @@ mod tests {
         fs::write(old_directory.join("source.wav"), b"123456")?;
         fs::write(&fresh_file, b"x")?;
         fs::write(&normalized, b"audio")?;
+        fs::write(run.join("normalization.json"), b"{}")?;
         let day = Duration::from_secs(86_400);
         age(&old_directory.join("source.wav"), day)?;
         age(&old_directory, day)?;
@@ -204,6 +212,28 @@ mod tests {
         assert_eq!((report.removed, report.bytes, report.kept), (2, 10, 1));
         assert!(!old_file.exists() && !old_directory.exists());
         assert!(fresh_file.exists() && normalized.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_sweep_removes_an_old_normalized_wav_that_has_no_manifest() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path(), "Europe/Paris")?;
+        let run = run_directory(&vault)?;
+        let normalized = run.join("normalized.wav");
+        fs::write(&normalized, b"audio")?;
+
+        let fresh = vault.sweep_legacy_audio_scratch(Duration::from_secs(3600));
+        assert_eq!((fresh.removed, fresh.kept), (0, 1));
+        assert!(normalized.exists(), "une publication récente peut encore être déclarée");
+
+        age(&normalized, Duration::from_secs(86_400))?;
+        let inventory = vault.audio_scratch_inventory(Duration::from_secs(3600));
+        assert_eq!((inventory.removed, inventory.bytes), (1, 5));
+        assert!(normalized.exists(), "l'inventaire ne retire rien");
+        let report = vault.sweep_legacy_audio_scratch(Duration::from_secs(3600));
+        assert_eq!((report.removed, report.bytes), (1, 5));
+        assert!(!normalized.exists());
         Ok(())
     }
 

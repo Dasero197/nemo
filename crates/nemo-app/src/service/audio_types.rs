@@ -80,6 +80,8 @@ pub struct AudioCaptureRecoveryCandidate {
     pub job_reference: String,
     pub job_state: Option<String>,
     pub recoverable: bool,
+    /// Vrai tant que le processus Nemo qui a créé la capture tourne encore.
+    pub creator_alive: bool,
     pub warning: Option<String>,
 }
 

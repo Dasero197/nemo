@@ -1,6 +1,26 @@
 //! Regroupement des unités et des résultats en requêtes tenant dans les fenêtres du modèle.
 use super::*;
 
+/// Place minimale (en jetons) qu'une unité Map doit laisser au contenu au-delà
+/// de ses consignes fixes ; en dessous, le plan dégénère en milliers d'unités
+/// de quelques octets.
+const MIN_USEFUL_UNIT_CONTENT_TOKENS: u64 = 128;
+
+/// Empreinte du contenu d'un élément (charge utile et provenance), pour
+/// distinguer deux éléments de même identifiant.
+fn work_item_content_hash(item: &AiWorkItem) -> Result<u64, AiError> {
+    use std::hash::{Hash, Hasher};
+    let serialized = serde_json::to_vec(&(&item.payload, &item.provenance)).map_err(|error| {
+        AiError::Strategy(format!(
+            "impossible de mesurer le contenu de l'unité `{}` : {error}",
+            item.id
+        ))
+    })?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serialized.hash(&mut hasher);
+    Ok(hasher.finish())
+}
+
 pub(super) fn work_item_content_size(item: &AiWorkItem) -> Result<usize, AiError> {
     serde_json::to_vec(&(&item.payload, &item.provenance))
         .map(|serialized| serialized.len())
@@ -53,16 +73,52 @@ impl AiExecutionEngine {
         input_budget: u32,
         output_budget: u32,
     ) -> Result<Vec<Vec<AiWorkItem>>, AiError> {
+        self.pack_map_items_suggesting(
+            profile,
+            strategy,
+            source,
+            input_budget,
+            output_budget,
+            Some(source),
+        )
+    }
+
+    /// Regroupe les unités Map. `suggest_for` porte les éléments sur lesquels une
+    /// fenêtre de remplacement est vérifiée quand la fenêtre actuelle est
+    /// refusée ; `None` désactive la suggestion (vérification d'une candidate).
+    fn pack_map_items_suggesting(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        source: &[AiWorkItem],
+        input_budget: u32,
+        output_budget: u32,
+        suggest_for: Option<&[AiWorkItem]>,
+    ) -> Result<Vec<Vec<AiWorkItem>>, AiError> {
         let mut batches = Vec::new();
         let mut current: Vec<AiWorkItem> = Vec::new();
         let mut tokenizer = LocalTokenizer::new();
-        let mut reserved_ids = HashSet::with_capacity(source.len());
+        let mut reserved_ids = HashMap::<String, u64>::with_capacity(source.len());
         for item in source {
-            if item.id.trim().is_empty() || !reserved_ids.insert(item.id.clone()) {
+            if item.id.trim().is_empty()
+                || reserved_ids.insert(item.id.clone(), work_item_content_hash(item)?).is_some()
+            {
                 return Err(AiError::Strategy(
                     "les unités Map doivent avoir des identifiants non vides et uniques".to_owned(),
                 ));
             }
+        }
+        // Les consignes fixes sont les mêmes pour toutes les unités : une fenêtre
+        // qui ne laisse pas de place au contenu est refusée avant de planifier
+        // des milliers d'unités, quelle que soit la taille des éléments.
+        if !source.is_empty() {
+            self.ensure_fixed_prompt_fits(
+                profile,
+                strategy,
+                input_budget,
+                output_budget,
+                suggest_for,
+            )?;
         }
         let mut pending: Vec<AiWorkItem> = source.to_vec();
         let mut cursor = 0;
@@ -103,24 +159,47 @@ impl AiExecutionEngine {
                         item.id
                     )));
                 }
-                for part in &split {
-                    if part.id.trim().is_empty()
-                        || part.id == item.id
-                        || !reserved_ids.insert(part.id.clone())
-                    {
-                        return Err(AiError::Strategy(format!(
-                            "le découpage métier de `{}` doit produire des identifiants non vides, uniques et nouveaux",
-                            item.id
-                        )));
+                let mut kept = Vec::with_capacity(split.len());
+                for part in split {
+                    if part.id.trim().is_empty() || part.id == item.id {
+                        return Err(Self::split_identifier_error(&item));
                     }
-                    let part_content_size = work_item_content_size(part)?;
+                    let part_content_size = work_item_content_size(&part)?;
                     if part_content_size >= original_content_size {
+                        // Un élément déjà plus petit que le budget de contenu qui
+                        // ne tient pas : ce sont les consignes fixes qui
+                        // remplissent la fenêtre, pas la stratégie qui se trompe.
+                        if original_content_size
+                            <= usize::try_from(input_budget).unwrap_or(usize::MAX)
+                        {
+                            return Err(self.window_too_small(
+                                profile,
+                                strategy,
+                                input_budget,
+                                output_budget,
+                                suggest_for,
+                            )?);
+                        }
                         return Err(AiError::Strategy(format!(
                             "le découpage métier de `{}` ne réduit pas strictement la taille du contenu ; la subdivision doit progresser à chaque niveau",
                             item.id
                         )));
                     }
+                    // Deux éléments aux plages qui se chevauchent peuvent se
+                    // découper en une même moitié : une partie identique (même
+                    // identifiant, même contenu) à une partie déjà réservée est
+                    // déjà couverte, elle n'est pas replanifiée.
+                    let hash = work_item_content_hash(&part)?;
+                    match reserved_ids.get(&part.id) {
+                        Some(existing) if *existing == hash => {}
+                        Some(_) => return Err(Self::split_identifier_error(&item)),
+                        None => {
+                            reserved_ids.insert(part.id.clone(), hash);
+                            kept.push(part);
+                        }
+                    }
                 }
+                split = kept;
                 drop(pending.splice(cursor..=cursor, split.drain(..)));
                 continue;
             }
@@ -152,6 +231,182 @@ impl AiExecutionEngine {
             batches.push(current);
         }
         Ok(batches)
+    }
+
+    fn split_identifier_error(item: &AiWorkItem) -> AiError {
+        AiError::Strategy(format!(
+            "le découpage métier de `{}` doit produire des identifiants non vides, uniques et nouveaux",
+            item.id
+        ))
+    }
+
+    /// Vérifie qu'une unité vide (consignes et schéma seuls) tient dans la
+    /// fenêtre du modèle et y laisse assez de place pour du contenu utile.
+    /// Sinon aucun découpage ne peut aider : l'erreur nomme la taille minimale
+    /// et les commandes qui corrigent.
+    fn ensure_fixed_prompt_fits(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        input_budget: u32,
+        output_budget: u32,
+        suggest_for: Option<&[AiWorkItem]>,
+    ) -> Result<(), AiError> {
+        match Self::fixed_prompt_refusal(profile, strategy, input_budget, output_budget)? {
+            Some(planned) => Err(self.window_too_small_error(
+                profile,
+                strategy,
+                &planned,
+                output_budget,
+                suggest_for,
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Unité vide qui ne laisse pas assez de place au contenu, ou `None` si la
+    /// fenêtre convient (ou si la stratégie ne sait pas bâtir d'unité vide).
+    fn fixed_prompt_refusal(
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        input_budget: u32,
+        output_budget: u32,
+    ) -> Result<Option<planning::AiPlannedRequest>, AiError> {
+        let Some(planned) = Self::plan_empty_unit(profile, strategy, input_budget, output_budget)?
+        else {
+            return Ok(None);
+        };
+        let headroom =
+            u64::from(planned.input_budget).saturating_sub(planned.input_tokens_upper_bound);
+        let useful = (u64::from(input_budget) / 4).max(MIN_USEFUL_UNIT_CONTENT_TOKENS);
+        Ok((!planned.fits() || headroom < useful).then_some(planned))
+    }
+
+    /// Fenêtre (multiple de 1 024 jetons) vérifiée pour ces éléments : à sortie
+    /// maximale et réserves du profil inchangées, le même regroupement que la
+    /// planification réelle y réussit. Le test n'est pas monotone en la fenêtre
+    /// (les budgets dérivent de réserves et de plafonds) : la dichotomie ne
+    /// garantit donc pas le minimum, mais la valeur rendue est toujours
+    /// vérifiée. `None` si aucune fenêtre raisonnable ne convient.
+    fn smallest_workable_window(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        source: &[AiWorkItem],
+    ) -> Option<u32> {
+        const STEP: u32 = 1_024;
+        const CEILING: u32 = 4_194_304;
+        let current = profile.max_context_tokens?;
+        let workable = |window: u32| -> bool {
+            let mut candidate = profile.clone();
+            candidate.max_context_tokens = Some(window);
+            if candidate.max_input_tokens.is_some_and(|input| input >= current) {
+                candidate.max_input_tokens = Some(window);
+            }
+            let Ok(budgets) = candidate.token_budgets() else {
+                return false;
+            };
+            self.pack_map_items_suggesting(
+                &candidate,
+                strategy,
+                source,
+                budgets.map_input_tokens,
+                budgets.map_output_tokens,
+                None,
+            )
+            .is_ok()
+        };
+        let mut low = current.div_ceil(STEP).max(1).saturating_mul(STEP);
+        let mut high = low;
+        while !workable(high) {
+            low = high;
+            high = high.checked_mul(2).filter(|next| *next <= CEILING)?;
+        }
+        // `low` ne convient pas (ou vaut `high`), `high` convient : dichotomie.
+        while high.saturating_sub(low) > STEP {
+            let middle = low + ((high - low) / 2).div_ceil(STEP) * STEP;
+            if middle >= high {
+                break;
+            }
+            if workable(middle) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        Some(high)
+    }
+
+    /// Erreur « fenêtre trop petite » construite depuis l'unité vide.
+    fn window_too_small(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        input_budget: u32,
+        output_budget: u32,
+        suggest_for: Option<&[AiWorkItem]>,
+    ) -> Result<AiError, AiError> {
+        match Self::plan_empty_unit(profile, strategy, input_budget, output_budget)? {
+            Some(planned) => Ok(self.window_too_small_error(
+                profile,
+                strategy,
+                &planned,
+                output_budget,
+                suggest_for,
+            )),
+            None => Ok(AiError::CannotReduce(format!(
+                "la fenêtre du modèle `{}` est trop petite pour cette opération. Déclare la vraie fenêtre avec `nemo config providers set-model-limits <profil> --max-context-tokens N` (profil `{}`), ou choisis un autre profil avec `--provider`",
+                profile.model, profile.id
+            ))),
+        }
+    }
+
+    fn plan_empty_unit(
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        input_budget: u32,
+        output_budget: u32,
+    ) -> Result<Option<planning::AiPlannedRequest>, AiError> {
+        let Ok(template) = strategy.build_map(&[]) else {
+            return Ok(None);
+        };
+        let mut tokenizer = LocalTokenizer::new();
+        let unit_content = template.user_prompt.clone();
+        let request = template.into_request(profile, output_budget);
+        planning::plan_content_stage_request(
+            profile,
+            &request,
+            &mut tokenizer,
+            &unit_content,
+            input_budget,
+            0,
+        )
+        .map(Some)
+    }
+
+    fn window_too_small_error(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        planned: &planning::AiPlannedRequest,
+        output_budget: u32,
+        suggest_for: Option<&[AiWorkItem]>,
+    ) -> AiError {
+        let required = suggest_for
+            .and_then(|source| self.smallest_workable_window(profile, strategy, source))
+            .filter(|window| profile.max_context_tokens.is_none_or(|current| *window > current));
+        let need = required.map_or_else(String::new, |window| {
+            format!(
+                " Une fenêtre de {window} jetons suffit pour ce contenu (vérifié par un regroupement d'essai) : remplace N par cette valeur."
+            )
+        });
+        AiError::CannotReduce(format!(
+            "la fenêtre du modèle `{}` est trop petite pour cette opération : les consignes fixes (environ {fixed} jetons) occupent presque tout le budget d'entrée d'une unité ({unit} jetons, sortie de {output_budget} jetons réservée) et ne laissent pas assez de place pour le contenu.{need} Déclare la vraie fenêtre avec `nemo config providers set-model-limits <profil> --max-context-tokens N` (profil `{}`), ou choisis un autre profil avec `--provider`",
+            profile.model,
+            profile.id,
+            fixed = planned.input_tokens_upper_bound,
+            unit = planned.input_budget
+        ))
     }
 
     pub(super) fn fits_alone_in_safe_window(

@@ -11,7 +11,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use nemo_core::{AsrEngineId, AsrIdentifierError, validate_profile_id};
+use nemo_core::{
+    AsrEngineId, AsrIdentifierError, validate_existing_profile_id, validate_profile_id,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -171,16 +173,28 @@ impl VadParameters {
     /// Paramètres au format `vad_parameters` de faster-whisper.
     fn faster_whisper_json(&self) -> Value {
         let mut parameters = json!({
-            "threshold": self.threshold,
+            "threshold": f32_json(self.threshold),
             "min_speech_duration_ms": self.min_speech_duration_ms,
             "min_silence_duration_ms": self.min_silence_duration_ms,
             "speech_pad_ms": self.speech_pad_ms,
         });
         if let Some(value) = self.max_speech_duration_s {
-            parameters["max_speech_duration_s"] = json!(value);
+            parameters["max_speech_duration_s"] = f32_json(value);
         }
         parameters
     }
+}
+
+/// Convertit un `f32` du set en JSON par sa plus courte forme décimale :
+/// `json!` l'élargirait en `f64` (0.6 deviendrait 0.6000000238418579) et les
+/// options enregistrées ne correspondraient plus au TOML du set.
+fn f32_json(value: f32) -> Value {
+    value
+        .to_string()
+        .parse::<f64>()
+        .ok()
+        .and_then(serde_json::Number::from_f64)
+        .map_or_else(|| json!(value), Value::Number)
 }
 
 impl TranscribeSet {
@@ -205,7 +219,7 @@ impl TranscribeSet {
                 self.schema_version, TRANSCRIBE_SET_SCHEMA_VERSION
             )));
         }
-        validate_profile_id(&self.id).map_err(TranscribeSetError::Identifier)?;
+        validate_existing_profile_id(&self.id).map_err(TranscribeSetError::Identifier)?;
         validate_display_text(&self.name, "name", 80)?;
         validate_display_text(&self.description, "description", 512)?;
         if !(1..=64).contains(&self.common.execution.threads) {
@@ -263,10 +277,10 @@ impl TranscribeSet {
                     "compute_type": options.compute_type,
                     "beam_size": self.common.decoding.beam_size,
                     "condition_on_previous_text": options.condition_on_previous_text,
-                    "temperature": options.temperature,
-                    "compression_ratio_threshold": options.compression_ratio_threshold,
-                    "log_prob_threshold": options.log_prob_threshold,
-                    "no_speech_threshold": options.no_speech_threshold,
+                    "temperature": options.temperature.iter().copied().map(f32_json).collect::<Vec<_>>(),
+                    "compression_ratio_threshold": f32_json(options.compression_ratio_threshold),
+                    "log_prob_threshold": f32_json(options.log_prob_threshold),
+                    "no_speech_threshold": f32_json(options.no_speech_threshold),
                     "vad_filter": options.vad_filter,
                 });
                 // Les options facultatives ne sont transmises que si le set les
@@ -275,14 +289,14 @@ impl TranscribeSet {
                     projected["best_of"] = json!(value);
                 }
                 if let Some(value) = options.repetition_penalty {
-                    projected["repetition_penalty"] = json!(value);
+                    projected["repetition_penalty"] = f32_json(value);
                 }
                 if let Some(value) = options.no_repeat_ngram_size {
                     projected["no_repeat_ngram_size"] = json!(value);
                 }
                 if let Some(value) = options.hallucination_silence_threshold {
                     // faster-whisper n'applique ce seuil qu'avec les horodatages par mot.
-                    projected["hallucination_silence_threshold"] = json!(value);
+                    projected["hallucination_silence_threshold"] = f32_json(value);
                     projected["word_timestamps"] = json!(true);
                 }
                 // Les réglages VAD ne servent que si le VAD est actif : le
@@ -301,18 +315,18 @@ impl TranscribeSet {
                 let mut projected = json!({
                     "beam_size": self.common.decoding.beam_size,
                     "condition_on_previous_text": options.condition_on_previous_text,
-                    "temperature": options.temperature,
-                    "temperature_increment": options.temperature_increment,
-                    "no_speech_threshold": options.no_speech_threshold,
+                    "temperature": f32_json(options.temperature),
+                    "temperature_increment": f32_json(options.temperature_increment),
+                    "no_speech_threshold": f32_json(options.no_speech_threshold),
                 });
                 if let Some(value) = options.best_of {
                     projected["best_of"] = json!(value);
                 }
                 if let Some(value) = options.entropy_threshold {
-                    projected["entropy_threshold"] = json!(value);
+                    projected["entropy_threshold"] = f32_json(value);
                 }
                 if let Some(value) = options.log_prob_threshold {
-                    projected["log_prob_threshold"] = json!(value);
+                    projected["log_prob_threshold"] = f32_json(value);
                 }
                 if options.suppress_non_speech_tokens {
                     projected["suppress_non_speech_tokens"] = json!(true);
@@ -511,13 +525,20 @@ impl TranscribeSetStore {
     }
 
     pub fn load(&self, id: &str) -> Result<TranscribeSet, TranscribeSetError> {
-        validate_profile_id(id).map_err(TranscribeSetError::Identifier)?;
+        validate_existing_profile_id(id).map_err(TranscribeSetError::Identifier)?;
         if id == BUILTIN_STANDARD_ID {
             return TranscribeSet::builtin_standard();
         }
-        self.validate_existing_root()?;
         let path = self.root.join(format!("{id}.toml"));
-        let set = read_set_file(&path)?;
+        // Un répertoire ou un fichier absent signifie « set inconnu », pas une panne d'accès.
+        let set = match self.validate_existing_root().and_then(|()| read_set_file(&path)) {
+            Err(TranscribeSetError::Io { cause, .. })
+                if cause.kind() == io::ErrorKind::NotFound =>
+            {
+                return Err(TranscribeSetError::NotFound(id.to_owned()));
+            }
+            other => other?,
+        };
         if set.id != id {
             return Err(TranscribeSetError::Invalid(format!(
                 "l'ID `{}` ne correspond pas à la référence `{id}` du fichier {}",
@@ -556,7 +577,7 @@ impl TranscribeSetStore {
                     path.display()
                 ))
             })?;
-            validate_profile_id(file_stem).map_err(TranscribeSetError::Identifier)?;
+            validate_existing_profile_id(file_stem).map_err(TranscribeSetError::Identifier)?;
             if file_stem == BUILTIN_STANDARD_ID {
                 return Err(TranscribeSetError::Invalid(
                     "un fichier utilisateur ne peut pas remplacer le set intégré `standard`"
@@ -635,7 +656,7 @@ impl TranscribeSetStore {
 
     /// Supprime un set utilisateur ; le set intégré et le set par défaut sont protégés.
     pub fn delete(&self, id: &str, default_id: Option<&str>) -> Result<(), TranscribeSetError> {
-        validate_profile_id(id).map_err(TranscribeSetError::Identifier)?;
+        validate_existing_profile_id(id).map_err(TranscribeSetError::Identifier)?;
         if id == BUILTIN_STANDARD_ID {
             return Err(TranscribeSetError::Invalid(
                 "le Transcribe Set intégré `standard` ne peut pas être supprimé".to_owned(),
@@ -660,6 +681,8 @@ impl TranscribeSetStore {
 
     fn save_new(&self, set: &TranscribeSet) -> Result<(), TranscribeSetError> {
         set.validate()?;
+        // Un nouvel ID ne doit pas être un nom réservé Windows ; les sets existants restent lisibles.
+        validate_profile_id(&set.id).map_err(TranscribeSetError::Identifier)?;
         if set.id == BUILTIN_STANDARD_ID {
             return Err(TranscribeSetError::Invalid(
                 "le profil intégré `standard` est protégé".to_owned(),
@@ -802,7 +825,7 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), TranscribeSetError> {
 }
 
 fn io_error(path: &Path, source: io::Error) -> TranscribeSetError {
-    TranscribeSetError::Io { path: path.to_path_buf(), source }
+    TranscribeSetError::Io { path: path.to_path_buf(), cause: source }
 }
 
 /// Erreurs de lecture, validation et persistance des Transcribe Sets.
@@ -812,12 +835,14 @@ pub enum TranscribeSetError {
     Invalid(String),
     #[error(transparent)]
     Identifier(#[from] AsrIdentifierError),
-    #[error("impossible d'accéder à {path} : {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
+    // L'erreur système est affichée ici et n'est volontairement pas une `source` : sinon
+    // les rapports d'erreur en chaîne la répéteraient.
+    #[error("impossible d'accéder à {path} : {cause}")]
+    Io { path: PathBuf, cause: io::Error },
+    #[error(
+        "Transcribe Set `{0}` introuvable ; liste les sets avec `nemo config asr local transcribe-set list`"
+    )]
+    NotFound(String),
     #[error("TOML invalide dans {path} : {source}")]
     Parse {
         path: PathBuf,
@@ -1090,6 +1115,42 @@ vad_filter = false
         let loaded = imported.import_file(&import_path)?;
         assert_eq!(loaded.id, "standard-cpu");
         assert!(imported.import_file(&import_path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_set_saved_under_a_windows_reserved_id_stays_usable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let sets = root.path().join("transcribe-sets");
+        fs::create_dir_all(&sets)?;
+        let source = TranscribeSet::builtin_standard()?
+            .to_toml()?
+            .replace("id = \"standard\"", "id = \"aux\"");
+        fs::write(sets.join("aux.toml"), source)?;
+        let store = TranscribeSetStore::new(&sets);
+        assert_eq!(store.load("aux")?.id, "aux");
+        assert!(store.list()?.iter().any(|summary| summary.id == "aux"));
+        // Le cloner sous un nom permis reste possible ; en créer un nouveau sous ce nom, non.
+        store.clone_set("aux", "aux-fr")?;
+        assert!(store.clone_set(BUILTIN_STANDARD_ID, "nul").is_err());
+        store.delete("aux", None)?;
+        Ok(())
+    }
+
+    #[test]
+    fn loading_an_unknown_set_names_the_list_command() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let store = TranscribeSetStore::new(root.path().join("transcribe-sets"));
+        let message = store.load("absent").err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(message.contains("`absent` introuvable"), "{message}");
+        assert!(message.contains("`nemo config asr local transcribe-set list`"), "{message}");
+        let message = store
+            .clone_set("absent", "copie")
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("introuvable"), "{message}");
         Ok(())
     }
 

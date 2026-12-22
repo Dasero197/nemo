@@ -323,6 +323,39 @@ fn resolve_audio_choice(
     noise_sample_seconds: Option<u64>,
 ) -> Result<(nemo_core::AudioEnhancementPreset, Option<nemo_core::VoiceEnhancement>)> {
     let preferences = super::super::configuration::audio_preferences()?;
+    let (profile, selected) =
+        select_audio_choice(&preferences, enhance, voice_enhancement, noise_sample_seconds)?;
+    let Some((method, origin)) = selected else {
+        return Ok((profile, None));
+    };
+    let enhancement = preferences.voice_enhancement_with(method);
+    let tool =
+        run_with_cli_progress_only("audio.voice_enhancement.preflight", cli.json, |progress| {
+            app.preflight_voice_enhancement(enhancement, progress)
+        })?;
+    if !cli.json {
+        crate::nemo_eprintln!(
+            "Débruitage vocal : {} ({}, {origin}).",
+            describe_voice_enhancement(enhancement),
+            tool.version
+        );
+    }
+    Ok((profile, Some(enhancement)))
+}
+
+/// Profil audio et débruiteur retenus (avec l'origine du débruiteur) : l'option
+/// de la commande l'emporte sur `nemo config audio`. `--noise-sample-seconds`
+/// règle la réduction de bruit du profil, que remplace tout débruiteur : le
+/// combiner à l'un d'eux est refusé plutôt qu'ignoré.
+fn select_audio_choice(
+    preferences: &nemo_core::AudioPreferences,
+    enhance: Option<AudioEnhancementArg>,
+    voice_enhancement: Option<VoiceEnhancementChoice>,
+    noise_sample_seconds: Option<u64>,
+) -> Result<(
+    nemo_core::AudioEnhancementPreset,
+    Option<(nemo_core::VoiceEnhancementMethod, &'static str)>,
+)> {
     let profile = enhance.map_or(preferences.profile, Into::into);
     let (method, origin) = match voice_enhancement {
         Some(choice) => (choice.into(), "demandé pour cette commande"),
@@ -342,19 +375,7 @@ fn resolve_audio_choice(
             "--noise-sample-seconds et `--voice-enhancement {name}` s'excluent : le débruiteur remplace la réduction de bruit du profil"
         );
     }
-    let enhancement = preferences.voice_enhancement_with(method);
-    let tool =
-        run_with_cli_operation_events("audio.voice_enhancement.preflight", cli.json, |progress| {
-            app.preflight_voice_enhancement(enhancement, progress)
-        })?;
-    if !cli.json {
-        crate::nemo_eprintln!(
-            "Débruitage vocal : {} ({}, {origin}).",
-            describe_voice_enhancement(enhancement),
-            tool.version
-        );
-    }
-    Ok((profile, Some(enhancement)))
+    Ok((profile, Some((method, origin))))
 }
 
 fn describe_voice_enhancement(enhancement: nemo_core::VoiceEnhancement) -> String {
@@ -370,6 +391,20 @@ fn describe_voice_enhancement(enhancement: nemo_core::VoiceEnhancement) -> Strin
             if settings.post_filter { ", post-filtre" } else { "" }
         ),
     }
+}
+
+/// Ce que change un recalcul pour la révision approuvée d'un run existant : le
+/// nouveau run devient la cible de `transcript show`, `edit`, `validate` et
+/// `reconcile`, alors que les digests gardent l'ancienne révision jusqu'à la
+/// validation du nouveau run.
+fn recompute_consequence(reference: &str, approved: bool) -> String {
+    if !approved {
+        return String::new();
+    }
+    let validate = crate::cli::hints::transcript_validate(reference);
+    format!(
+        " Les digests gardent la révision approuvée actuelle tant que le nouveau run n'est pas validé (`{validate}`)."
+    )
 }
 
 /// Une transcription réussie existe déjà. En terminal, demande s'il faut la
@@ -388,16 +423,94 @@ fn confirm_transcription_recompute(
         existing.created_at.format("%Y-%m-%d %H:%M UTC"),
     );
     let show = crate::cli::hints::transcript_show(reference);
+    let consequence = recompute_consequence(reference, existing.approved_in_any_run);
     if !interactive {
         bail!(
-            "{summary} Relance avec `--recompute` (ou `--yes`) pour tout retranscrire ; pour la consulter : `{show}`."
+            "{summary} Relance avec `--recompute` (ou `--yes`) pour tout retranscrire ; pour la consulter : `{show}`.{consequence}"
         );
     }
     crate::nemo_eprintln!("{summary}");
     let options = [
         format!("Garder la transcription existante (consulter : `{show}`)"),
-        "Tout retranscrire : nouveau calcul complet (en distant, de nouvelles requêtes sur le quota)"
-            .to_owned(),
+        format!(
+            "Tout retranscrire : nouveau calcul complet (en distant, de nouvelles requêtes sur le quota).{consequence}"
+        ),
     ];
     Ok(prompt_function_key_choice("Retranscrire cette ressource ?", &options)? == 1)
+}
+
+#[cfg(test)]
+mod recompute_tests {
+    use super::{
+        AudioEnhancementArg, VoiceEnhancementChoice, recompute_consequence, select_audio_choice,
+    };
+    use nemo_core::{AudioEnhancementPreset, AudioPreferences, VoiceEnhancementMethod};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn preferences(
+        voice_enhancement: Option<VoiceEnhancementMethod>,
+    ) -> Result<AudioPreferences, Box<dyn std::error::Error>> {
+        let mut preferences = AudioPreferences::from_layers(
+            &nemo_config::defaults().user_defaults,
+            &std::collections::BTreeMap::new(),
+        )?;
+        preferences.voice_enhancement = voice_enhancement;
+        Ok(preferences)
+    }
+
+    #[test]
+    fn a_noise_preamble_is_refused_with_any_voice_enhancer() -> TestResult {
+        // Défaut de `nemo config audio` : le message propose `none`.
+        let defaults = preferences(Some(VoiceEnhancementMethod::Rnnoise))?;
+        let error = select_audio_choice(&defaults, None, None, Some(3))
+            .err()
+            .ok_or("refus attendu")?
+            .to_string();
+        assert!(error.contains("--voice-enhancement none"), "{error}");
+        // Option de la commande : les deux options s'excluent.
+        let error = select_audio_choice(
+            &preferences(None)?,
+            None,
+            Some(VoiceEnhancementChoice::DeepFilter),
+            Some(3),
+        )
+        .err()
+        .ok_or("refus attendu")?
+        .to_string();
+        assert!(error.contains("s'excluent"), "{error}");
+        // Sans débruiteur, le préambule reste permis.
+        let (_, selected) =
+            select_audio_choice(&defaults, None, Some(VoiceEnhancementChoice::None), Some(3))?;
+        assert!(selected.is_none());
+        assert!(select_audio_choice(&preferences(None)?, None, None, Some(3)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn the_command_options_win_over_the_configured_defaults() -> TestResult {
+        let defaults = preferences(Some(VoiceEnhancementMethod::Rnnoise))?;
+        let method = |choice| -> Result<_, Box<dyn std::error::Error>> {
+            let (_, selected) = select_audio_choice(&defaults, None, choice, None)?;
+            Ok(selected.map(|(method, _)| method))
+        };
+        assert_eq!(method(None)?, Some(VoiceEnhancementMethod::Rnnoise));
+        assert_eq!(
+            method(Some(VoiceEnhancementChoice::DeepFilter))?,
+            Some(VoiceEnhancementMethod::DeepFilter)
+        );
+        assert_eq!(method(Some(VoiceEnhancementChoice::None))?, None);
+        let (profile, _) =
+            select_audio_choice(&defaults, Some(AudioEnhancementArg::Minimal), None, None)?;
+        assert_eq!(profile, AudioEnhancementPreset::Minimal);
+        Ok(())
+    }
+
+    #[test]
+    fn recompute_consequence_warns_only_when_a_run_is_approved() {
+        assert_eq!(recompute_consequence("cours", false), "");
+        let text = recompute_consequence("cours", true);
+        assert!(text.contains("digests gardent la révision approuvée"), "{text}");
+        assert!(text.contains("`nemo transcript validate"), "{text}");
+    }
 }

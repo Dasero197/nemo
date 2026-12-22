@@ -276,9 +276,13 @@ impl CredentialBindings {
     /// Entrées sans propriétaire et retraits en attente, d'après `registry`.
     pub(super) fn report(&self, registry: &ProviderRegistry) -> LedgerReport {
         let mut report = LedgerReport::default();
+        let in_use = slots_in_use(registry);
         for (slot, binding) in &self.slots {
             let target = binding.target();
-            if binding.pending_delete {
+            // Un retrait annoncé n'est « en attente » que si le registre a bien
+            // quitté la cible liée : une modification interrompue avant
+            // l'écriture du registre laisse la clé envoyée comme avant.
+            if binding.pending_delete && in_use.get(slot) != Some(&target) {
                 report.pending.push(RemovedKey { slot: slot.clone(), base_url: target.base_url });
                 continue;
             }

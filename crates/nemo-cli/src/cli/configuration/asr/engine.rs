@@ -71,7 +71,15 @@ pub(super) fn run_asr_engine_command(command: AsrEngineCommand, json: bool) -> R
             )
         }
         AsrEngineCommand::Set { engine } => {
-            emit(json, &apply_asr_engine(parse_asr_engine(&engine)?)?)
+            let state = apply_asr_engine(parse_asr_engine(&engine)?)?;
+            let mut sentences = vec![
+                format!("Moteur par défaut : {}.", state["default_engine"].as_str().unwrap_or("?")),
+                "Il est utilisé dès la prochaine transcription.".to_owned(),
+            ];
+            if let Some(warning) = state["warning"].as_str() {
+                sentences.push(capitalized_sentence(warning));
+            }
+            emit_saved(json, "Moteur par défaut enregistré", sentences, &state)
         }
     }
 }
@@ -85,7 +93,7 @@ pub(crate) fn apply_asr_engine(engine: AsrEngineId) -> Result<serde_json::Value>
     candidate.values.insert("asr.default_engine".to_owned(), engine.to_string());
     let preferences = resolved_preferences(&candidate)?;
     let set =
-        transcribe_set_store()?.load(&preferences.default_transcribe_set).with_context(|| {
+        load_transcribe_set(&transcribe_set_store()?, &preferences.default_transcribe_set, || {
             format!("chargement du Transcribe Set `{}`", preferences.default_transcribe_set)
         })?;
     set.validate_for_engine(engine).with_context(|| {
@@ -99,8 +107,11 @@ pub(crate) fn apply_asr_engine(engine: AsrEngineId) -> Result<serde_json::Value>
     let remote = (!engine.uses_local_model()).then(|| remote_model_state(&preferences));
     if let Some(state) = remote.as_ref().filter(|state| state["status"] != "resolved") {
         anyhow::bail!(
-            "impossible de sélectionner {engine} : {}",
-            state["error"].as_str().unwrap_or("profil de transcription introuvable")
+            "impossible de sélectionner {engine} : {} ; {}",
+            state["error"].as_str().unwrap_or("profil de transcription introuvable"),
+            state["guidance"]
+                .as_str()
+                .unwrap_or("choisis-en un avec `nemo config asr remote set-provider <id>`")
         );
     }
     // La configuration n'est remplacée qu'après validation complète de la nouvelle combinaison.
@@ -118,6 +129,6 @@ pub(crate) fn apply_asr_engine(engine: AsrEngineId) -> Result<serde_json::Value>
         "remote_model":remote,
         "default_transcribe_set":preferences.default_transcribe_set,
         "warning":warning,
-        "note":"le moteur sera utilisé à la prochaine ouverture d'une instance NemoApp",
+        "note":"le moteur est utilisé dès la prochaine transcription",
     }))
 }

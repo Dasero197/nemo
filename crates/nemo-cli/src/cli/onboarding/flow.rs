@@ -83,13 +83,29 @@ pub(crate) fn run_onboarding(
     vault_path: Option<&Path>,
 ) -> Result<OnboardingOutcome> {
     if !can_ask(json, no_interactive) {
-        bail!(
-            "l'accueil pose des questions : lance `nemo onboarding` dans un terminal ; sans terminal, `nemo guide` affiche le guide et `nemo setup` accepte ses options"
-        );
+        bail!("{}", cannot_ask_message(json, no_interactive));
     }
     let store = OnboardingStore::open()?;
     let guard = lock_or_refuse(&store)?;
     failed_into_error(run_onboarding_locked(args, vault_path, &store, guard)?)
+}
+
+/// Pourquoi l'accueil ne peut pas poser ses questions : une option qui les coupe
+/// se retire, l'absence de terminal se règle en ouvrant un terminal.
+fn cannot_ask_message(json: bool, no_interactive: bool) -> String {
+    let option = match (json, no_interactive) {
+        (true, true) => Some("`--json` et `--no-interactive`"),
+        (true, false) => Some("`--json`"),
+        (false, true) => Some("`--no-interactive`"),
+        (false, false) => None,
+    };
+    let remedy = match option {
+        Some(option) => format!("retire {option} pour que `nemo onboarding` puisse t'interroger"),
+        None => "lance `nemo onboarding` dans un terminal".to_owned(),
+    };
+    format!(
+        "l'accueil pose des questions : {remedy} ; sans questions, `nemo guide` affiche le guide et `nemo setup --section vault` ou `nemo setup --section ai --provider <type> --model <modèle>` configurent sans terminal"
+    )
 }
 
 /// `nemo onboarding` seul n'a pas de commande à proposer ensuite : l'échec d'une étape
@@ -273,7 +289,7 @@ fn run_step(step: OnboardingStep, badge: &str, session: &mut SetupSession) -> Re
         }
         None => {
             let downloads = final_downloads(&session.downloads)?;
-            offer_downloads(&downloads)?;
+            offer_downloads(&downloads, session.vault_path.as_deref())?;
         }
     }
     Ok(())
@@ -321,6 +337,21 @@ fn overview(start: OnboardingStep) -> PresentationModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_refusal_names_the_option_to_drop_or_the_terminal_to_open() {
+        let json = cannot_ask_message(true, false);
+        assert!(json.contains("retire `--json`"), "{json}");
+        let quiet = cannot_ask_message(false, true);
+        assert!(quiet.contains("retire `--no-interactive`"), "{quiet}");
+        let both = cannot_ask_message(true, true);
+        assert!(both.contains("`--json` et `--no-interactive`"), "{both}");
+        let pipe = cannot_ask_message(false, false);
+        assert!(pipe.contains("dans un terminal") && !pipe.contains("retire"), "{pipe}");
+        for message in [json, quiet, pipe] {
+            assert!(message.contains("nemo guide") && message.contains("nemo setup --section"));
+        }
+    }
 
     #[test]
     fn a_second_onboarding_is_refused_while_the_first_holds_the_lock() -> Result<()> {

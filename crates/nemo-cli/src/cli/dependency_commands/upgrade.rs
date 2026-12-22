@@ -33,8 +33,10 @@ pub(super) fn upgrade_dependencies(
             json,
             no_interactive,
         )? {
-            crate::nemo_println!("Mise à jour annulée.");
-            return Ok(());
+            return emit_presentation(
+                json,
+                &declined("Mise à jour des dépendances", "Mise à jour annulée.")?,
+            );
         }
     }
     let inspector = context.inspector();

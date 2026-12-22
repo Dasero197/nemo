@@ -170,7 +170,7 @@ fn credential_hint(
     known: Option<(&nemo_ai::ProviderRegistry, &nemo_ai::StoredCredentialResolver)>,
 ) -> String {
     let mut commands = Vec::with_capacity(profiles.len());
-    let mut unreachable: Option<String> = None;
+    let mut keyring_causes: Vec<String> = Vec::new();
     let mut variables = Vec::new();
     let mut elsewhere = Vec::new();
     for profile_id in profiles {
@@ -189,13 +189,19 @@ fn credential_hint(
             }
             if let (Some(failure), Some(error)) =
                 (inspection.keyring_failure, inspection.keyring_error)
-                && failure.is_unreachable()
             {
-                unreachable.get_or_insert(error);
-                variables.push(format!(
-                    "aide : pour `{profile_id}`, {}",
-                    crate::cli::environment_key_advice(registry, profile)
-                ));
+                if !keyring_causes.contains(&error) {
+                    keyring_causes.push(error);
+                }
+                // Doublons, entrée corrompue… : enregistrer la clé n'y change rien et
+                // le message du trousseau nomme déjà l'action ; la variable d'environnement
+                // n'est proposée que si le trousseau est injoignable.
+                if failure.is_unreachable() {
+                    variables.push(format!(
+                        "aide : pour `{profile_id}`, {}",
+                        crate::cli::environment_key_advice(registry, profile)
+                    ));
+                }
                 continue;
             }
         }
@@ -213,10 +219,10 @@ fn credential_hint(
             commands.join(" ; ")
         ));
     }
-    if let Some(error) = unreachable {
+    for error in keyring_causes {
         lines.push(format!("aide : {error}"));
-        lines.append(&mut variables);
     }
+    lines.append(&mut variables);
     lines.append(&mut elsewhere);
     lines.join("\n")
 }
@@ -272,6 +278,7 @@ mod tests {
             nemo_ai::LlmError::ProviderFallbackExhausted {
                 summary: "cloud (profil indisponible localement)".to_owned(),
                 missing_credential_profiles: vec!["cloud".to_owned(), "backup".to_owned()],
+                failures: Vec::new(),
             },
         ));
         assert_eq!(missing_credential_profiles(&exhausted), ["cloud", "backup"]);
@@ -306,6 +313,31 @@ mod tests {
         assert!(lines[1].contains("coffre de test en panne"), "{hint}");
         assert!(lines[2].starts_with("aide : pour `cloud`, "), "{hint}");
         assert!(lines[2].contains("--api-key-env ANTHROPIC_API_KEY"), "{hint}");
+        Ok(())
+    }
+
+    /// Un trousseau en doublon n'est pas un identifiant absent : l'aide donne la
+    /// cause du trousseau, sans proposer d'enregistrer la clé ni une variable.
+    #[test]
+    fn an_ambiguous_keyring_names_its_cause_instead_of_a_missing_credential() -> anyhow::Result<()>
+    {
+        let mut registry = nemo_ai::ProviderRegistry::default();
+        let mut profile =
+            ProviderProfile::new("cloud".to_owned(), ProviderKind::Anthropic, "model".to_owned());
+        profile.max_context_tokens = Some(8_192);
+        profile.max_supported_output_tokens = Some(1_024);
+        registry.upsert(profile)?;
+        let directory = tempfile::tempdir()?;
+        let secrets = std::sync::Arc::new(nemo_ai::MemorySecretStore::default());
+        secrets.fail_on_with("provider:cloud", nemo_ai::SecretStoreFailure::Ambiguous);
+        let resolver = nemo_ai::AiConfigStore::new(directory.path().join("providers.toml"))
+            .with_secret_store(secrets)
+            .credential_resolver();
+        let hint = credential_hint(&["cloud".to_owned()], Some((&registry, &resolver)));
+        assert_eq!(hint.lines().count(), 1, "{hint}");
+        assert!(hint.contains("provider:cloud"), "{hint}");
+        assert!(!hint.contains("set-credential"), "{hint}");
+        assert!(!hint.contains("--api-key-env"), "{hint}");
         Ok(())
     }
 

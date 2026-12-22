@@ -721,6 +721,22 @@ fn a_used_connection_cannot_be_removed_and_detaching_keeps_the_target()
 }
 
 #[test]
+fn an_unknown_profile_or_connection_is_named_for_what_it_is() {
+    let mut registry = ProviderRegistry::default();
+    assert_eq!(
+        registry.remove("x").map_err(|error| error.to_string()),
+        Err("profil fournisseur `x` introuvable".to_owned())
+    );
+    let message = registry.remove_connection("x").err().map(|error| error.to_string());
+    assert_eq!(
+        message.as_deref(),
+        Some("connexion `x` introuvable ; crée-la avec `nemo config providers connections add`")
+    );
+    let message = registry.attach_connection("p", "x").err().map(|error| error.to_string());
+    assert!(message.is_some_and(|message| message.starts_with("connexion `x` introuvable")));
+}
+
+#[test]
 fn openai_compatible_connections_require_an_explicit_url() {
     let connection = ProviderConnection::new("router".to_owned(), ProviderKind::OpenAiCompatible);
     assert!(connection.validate().is_err());
@@ -925,4 +941,20 @@ fn environment_variable_names_are_checked_for_the_prompt() {
     assert!(!is_valid_environment_name("gemini_key"));
     assert!(!is_valid_environment_name("1KEY"));
     assert!(!is_valid_environment_name("MA CLE"));
+}
+
+#[test]
+fn a_bad_variable_name_is_refused_with_the_option_the_user_typed() {
+    let mut connection = gemini_connection("google");
+    connection.credential_env = Some("bad-name".to_owned());
+    let mut profile = profile("gemini-main", ProviderKind::Gemini);
+    profile.credential_env = Some("bad-name".to_owned());
+    for message in [
+        connection.validate().err().map(|error| error.to_string()),
+        profile.validate().err().map(|error| error.to_string()),
+    ] {
+        let message = message.unwrap_or_default();
+        assert!(message.contains("(--api-key-env)"), "{message}");
+        assert!(!message.contains("credential_env"), "{message}");
+    }
 }

@@ -1,4 +1,7 @@
-use crate::{AiCapability, ProviderKind, ProviderProfile, StructuredRequest, StructuredResponse};
+use crate::{
+    AiCapability, ProviderConfigError, ProviderKind, ProviderProfile, StructuredRequest,
+    StructuredResponse,
+};
 
 #[test]
 fn capability_names_are_stable_and_functional() {
@@ -50,6 +53,53 @@ fn provider_defaults_are_independent_by_capability() {
     let decision_default = registry.resolve_for(AiCapability::Decision, None);
     assert!(matches!(text_default, Ok(value) if value.profile.id == "text-main"));
     assert!(matches!(decision_default, Ok(value) if value.profile.id == "judge-main"));
+}
+
+#[test]
+fn missing_capability_default_names_the_capability_and_the_command_that_adds_a_profile() {
+    let registry = crate::ProviderRegistry::default();
+    let Err(error) = registry.resolve_for(AiCapability::Transcription, None) else {
+        panic!("an empty registry cannot resolve a capability");
+    };
+    assert_eq!(error, ProviderConfigError::NoCompatibleProfile(AiCapability::Transcription));
+    let text = error.to_string();
+    assert!(!text.contains("introuvable"), "{text}");
+    assert!(text.contains("la capacité `transcription`"), "{text}");
+    assert!(text.contains("nemo config providers add"), "{text}");
+    assert!(text.contains("--capability <capacité>"), "{text}");
+}
+
+#[test]
+fn undeclared_model_limits_name_the_commands_that_declare_them() {
+    let profile = ProviderProfile::new("p1".to_owned(), ProviderKind::Ollama, "m".to_owned());
+    let Err(error) = profile.token_budgets() else {
+        panic!("a profile without limits has no budgets");
+    };
+    let text = error.to_string();
+    assert!(text.contains("`p1`"), "{text}");
+    assert!(!text.contains("providers refresh"), "{text}");
+    assert!(
+        text.contains("nemo config providers set-context-limit <profil> --tokens <n>"),
+        "{text}"
+    );
+    assert!(text.contains("nemo config providers set-model-limits <profil>"), "{text}");
+}
+
+#[test]
+fn undeclared_model_limits_offer_refresh_only_where_the_provider_publishes_them() {
+    let profile = ProviderProfile::new("g1".to_owned(), ProviderKind::Gemini, "m".to_owned());
+    let Err(error) = profile.token_budgets() else {
+        panic!("a profile without limits has no budgets");
+    };
+    let text = error.to_string();
+    assert!(text.contains("nemo config providers refresh --profile <profil> --no-probe"), "{text}");
+    let profile = ProviderProfile::new("o1".to_owned(), ProviderKind::OpenAi, "m".to_owned());
+    let Err(error) = profile.token_budgets() else {
+        panic!("a profile without limits has no budgets");
+    };
+    let text = error.to_string();
+    assert!(!text.contains("providers refresh"), "{text}");
+    assert!(text.contains("nemo config providers set-model-limits <profil>"), "{text}");
 }
 
 #[test]
@@ -114,4 +164,68 @@ fn structured_request_rejects_invalid_bounds() {
     let mut invalid = request;
     invalid.temperature = f32::NAN;
     assert!(invalid.validate().is_err());
+}
+
+#[test]
+fn an_overloaded_provider_is_transient_like_a_503() {
+    use crate::{LlmError, LlmFailureKind};
+    for status in [503, 529] {
+        let error =
+            LlmError::ProviderHttpStatus { status, retry_after: None, message: String::new() };
+        assert!(error.is_retryable(), "{status}");
+        assert!(error.is_fallback_eligible(), "{status}");
+        assert_eq!(error.failure_kind().1, LlmFailureKind::Unavailable, "{status}");
+        assert_eq!(error.safe_failure_code(), format!("HTTP {status}"));
+    }
+}
+
+#[test]
+fn rejected_keys_missing_models_and_unreadable_replies_have_their_own_failure_kind() {
+    use crate::{LlmError, LlmFailureKind};
+    let http =
+        |status| LlmError::ProviderHttpStatus { status, retry_after: None, message: String::new() };
+    assert_eq!(http(401).failure_kind().1, LlmFailureKind::CredentialRejected);
+    assert_eq!(http(403).failure_kind().1, LlmFailureKind::CredentialRejected);
+    assert_eq!(http(404).failure_kind().1, LlmFailureKind::ModelNotFound);
+    assert_eq!(
+        LlmError::InvalidResponse("réponse bloquée par le fournisseur (SAFETY)".to_owned())
+            .failure_kind()
+            .1,
+        LlmFailureKind::Blocked
+    );
+    assert_eq!(
+        LlmError::unreadable_response("réponse HTTP non JSON").failure_kind().1,
+        LlmFailureKind::InvalidResponse
+    );
+    assert_eq!(
+        LlmError::InvalidResponse("JSON des questions non conforme : champ absent".to_owned())
+            .failure_kind()
+            .1,
+        LlmFailureKind::Other
+    );
+    assert_eq!(LlmError::Transport("coupé".to_owned()).failure_kind().1, LlmFailureKind::Transport);
+    let wait = |quota| {
+        LlmError::ProviderQuotaWaitExceeded {
+            profile_id: "p".to_owned(),
+            quota,
+            retry_after_ms: 5_000,
+        }
+        .failure_kind()
+        .1
+    };
+    assert_eq!(wait("cooldown"), LlmFailureKind::CoolingDown { retry_after_ms: 5_000 });
+    assert_eq!(
+        wait("rpm"),
+        LlmFailureKind::QuotaWait { quota: "rpm", retry_after_ms: Some(5_000) }
+    );
+    assert_eq!(
+        wait("concurrency"),
+        LlmFailureKind::QuotaWait { quota: "concurrency", retry_after_ms: None }
+    );
+    assert_eq!(
+        LlmError::InvalidResponse("réponse tronquée par le fournisseur (length)".to_owned())
+            .failure_kind()
+            .1,
+        LlmFailureKind::OutputTruncated
+    );
 }

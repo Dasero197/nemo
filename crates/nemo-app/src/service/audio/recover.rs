@@ -16,11 +16,26 @@ impl NemoApp {
     ) -> Result<TranscriptionOutcome, AppError> {
         progress(ExecutionProgress::activity("Inspection du job de transcription à récupérer"));
         let source_details = self.show_processing_job(job_reference)?;
-        if source_details.job.job_type != ProcessingJobType::Transcription
-            || !matches!(source_details.job.state, JobState::Failed | JobState::Interrupted)
-        {
+        if source_details.job.job_type != ProcessingJobType::Transcription {
             return Err(CoreError::Conflict(
-                "la récupération exige un job de transcription échoué ou interrompu".to_owned(),
+                "la récupération exige un job de transcription".to_owned(),
+            )
+            .into());
+        }
+        if source_details.job.state == JobState::Running {
+            return Err(CoreError::Conflict(
+                "ce job de transcription est marqué en cours ; s'il a été tué (arrêt brutal, coupure), annule-le avec `nemo jobs cancel <job>`, puis relance `nemo transcript recover <job>` (ou `nemo transcribe <ressource>` si aucun JSON brut n'a été écrit)"
+                    .to_owned(),
+            )
+            .into());
+        }
+        if !matches!(
+            source_details.job.state,
+            JobState::Failed | JobState::Interrupted | JobState::Cancelled
+        ) {
+            return Err(CoreError::Conflict(
+                "la récupération exige un job de transcription échoué, interrompu ou annulé ; relance `nemo transcribe <ressource>` si le traitement n'a pas abouti"
+                    .to_owned(),
             )
             .into());
         }
@@ -52,12 +67,21 @@ impl NemoApp {
                 is_supported_asr_engine(&run.engine)
                     && matches!(
                         run.state,
-                        ProcessingRunState::Failed | ProcessingRunState::Interrupted
+                        ProcessingRunState::Failed
+                            | ProcessingRunState::Interrupted
+                            | ProcessingRunState::Cancelled
                     )
             })
-            .ok_or_else(|| CoreError::NotFound {
-                entity: "run ASR échoué à récupérer",
-                reference: source_details.job.id.short_ref(),
+            .ok_or_else(|| {
+                let has_asr_run =
+                    source_details.runs.iter().any(|run| is_supported_asr_engine(&run.engine));
+                CoreError::Conflict(if has_asr_run {
+                    "aucun run ASR échoué à récupérer dans ce job ; relance `nemo transcribe <ressource>`"
+                        .to_owned()
+                } else {
+                    "ce job n'a pas de run de transcription : c'est une normalisation audio (ou un job sans run), pas une transcription ; relance `nemo transcribe <ressource>`"
+                        .to_owned()
+                })
             })?;
 
         let material_directory = Path::new(&material.stored_path)
@@ -70,6 +94,13 @@ impl NemoApp {
             .join("whisper-output.json");
         let raw_output_path = raw_output_relative.to_string_lossy().replace('\\', "/");
         let raw_output_absolute = self.vault.resolve_relative(&raw_output_relative)?;
+        if !raw_output_absolute.exists() {
+            return Err(CoreError::Conflict(
+                "aucun JSON ASR brut pour ce job : rien à récupérer ; relance `nemo transcribe <ressource>` (en distant, les morceaux déjà reçus sont repris)"
+                    .to_owned(),
+            )
+            .into());
+        }
         let raw_bytes =
             read_regular_file_limited(&raw_output_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
         if raw_bytes.is_empty() {

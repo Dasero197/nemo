@@ -153,7 +153,7 @@ impl Controller {
             return Ok(ChildOutcome::Interrupted);
         }
         let interrupts_before = self.foreground_interrupts();
-        let mut child = command.spawn()?;
+        let mut child = spawn_retrying_busy(command)?;
         let pid = child.id();
         let id = self.register_foreground(pid);
         // Une activité gracieuse : elle n'appelle aucune confirmation, et l'arrêt
@@ -167,6 +167,31 @@ impl Controller {
         let interrupted = self.is_requested() || self.foreground_interrupts() != interrupts_before;
         Ok(outcome(status, interrupted))
     }
+}
+
+/// Nombre de relances d'un lancement refusé parce que le programme est encore ouvert
+/// en écriture.
+const BUSY_SPAWN_RETRIES: u32 = 40;
+
+/// Lance `command`, en réessayant brièvement quand le système répond « fichier texte
+/// occupé » (ETXTBSY). Un programme qui vient d'être écrit reste refusé tant qu'un
+/// processus en train d'en lancer un autre garde encore sa copie du descripteur
+/// d'écriture, ce qui ne dure que quelques microsecondes.
+fn spawn_retrying_busy(command: &mut Command) -> std::io::Result<Child> {
+    let mut attempt = 0;
+    loop {
+        match command.spawn() {
+            Err(error) if is_text_file_busy(&error) && attempt < BUSY_SPAWN_RETRIES => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn is_text_file_busy(error: &std::io::Error) -> bool {
+    cfg!(unix) && error.raw_os_error() == Some(26)
 }
 
 /// Classe un statut de sortie. `interrupted` : un Ctrl+C ou une demande d'arrêt
@@ -272,4 +297,42 @@ fn run_taskkill(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+#[cfg(all(test, unix))]
+mod busy_spawn_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_program_still_open_for_writing_is_launched_once_it_is_released()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let program = dir.path().join("fake");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n")?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        let writer = std::fs::OpenOptions::new().append(true).open(&program)?;
+        assert!(
+            matches!(Command::new(&program).spawn(), Err(error) if is_text_file_busy(&error)),
+            "le programme ouvert en écriture doit être refusé"
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(writer);
+        });
+        let mut command = Command::new(&program);
+        let mut child = spawn_retrying_busy(&mut command)?;
+        assert!(child.wait()?.success());
+        release.join().map_err(|_| "thread de libération")?;
+        Ok(())
+    }
+
+    #[test]
+    fn another_launch_error_is_returned_at_once() {
+        let mut command = Command::new("/nonexistent/nemo-program");
+        assert!(matches!(
+            spawn_retrying_busy(&mut command),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ));
+    }
 }

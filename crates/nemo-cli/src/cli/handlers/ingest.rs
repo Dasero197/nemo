@@ -104,6 +104,9 @@ pub(crate) fn run_ingest_add(
     }
 
     let path = args.path.as_deref().context("indique un chemin local ou utilise --upload")?;
+    if !path.exists() {
+        bail!("le fichier à importer est introuvable : {}", path.display());
+    }
     let noise_sample_duration_ms = resolve_ingest_noise_sample(
         app,
         path,

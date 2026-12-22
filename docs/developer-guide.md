@@ -27,7 +27,7 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 | ALSA (Linux) | En-têtes requis pour compiler la capture audio CPAL | Paquet de développement de la distribution (par ex. `libasound2-dev` sur Debian/Ubuntu ou `alsa-lib-devel` sur Fedora) |
 | FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps tools install --needed` ou `nemo deps tools install --needed` |
 | Poppler | Extraction PDF | Même commande `nemo deps tools install --needed` |
-| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo deps asr-models download` |
+| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper s'installe avec `nemo deps tools install`, les modèles se téléchargent avec `nemo deps asr-models download` |
 | Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps tools install tesseract typst` pour les deux premiers ; `nemo deps tools install --all` pour tout l'optionnel |
 | Git, CMake, Make et compilateur C++ | Construction de whisper.cpp | Prérequis conditionnels décrits par `nemo-deps` ; Windows utilise les composants C++ x64 de Visual Studio Build Tools, pas GNU Make |
 
@@ -142,6 +142,9 @@ nemo/
 │   ├── nemo-notify/      # Notifications hors focus : politique, OSC, focus reporting (primitive)
 │   ├── nemo-redact/      # Masquage des secrets, partagé par nemo-core et nemo-ai (primitive)
 │   ├── nemo-export/      # Sélection documentaire, thèmes et rendu Typst/PDF
+│   ├── nemo-fs/          # Écritures atomiques, verrous et dossiers de travail (primitive)
+│   ├── nemo-onboarding/  # Pages du guide, étapes de configuration guidée, état de reprise (aucune dépendance Nemo)
+│   ├── nemo-package/     # Format d'échange `.nemo-pack` (primitive)
 │   ├── nemo-web/         # Serveur local de quiz et réception de fichiers
 │   └── nemo-quiz/        # Logique quiz pure
 ├── config/defaults.json  # Valeurs par défaut centralisées
@@ -177,7 +180,7 @@ Issue → branche feature/xxx → commits atomiques → PR → revue → merge
 **Avant de commencer :**
 
 1. Ouvre (ou trouve) une Issue décrivant le problème/fonctionnalité.
-2. Crée une branche depuis `main` : `git checkout -b feat/ma-fonctionnalite`.
+2. Crée une branche depuis `develop` : `git checkout develop && git checkout -b feature/ma-fonctionnalite` (ou `fix/…` pour un correctif).
 3. Un patch = un objectif métier précis. Ne mélange pas refactorisation et fonctionnalité.
 
 ---
@@ -233,8 +236,13 @@ un contrôle ciblé ou un lot complet :
 # Tâches disponibles
 ./scripts/verify.sh --list
 
-# Les mêmes contrôles de qualité que le job dédié de la CI
+# Les contrôles de qualité de la CI en local, sans les avis RustSec
 ./scripts/verify.sh quality
+
+# Avis RustSec (Internet requis) et version minimale de Rust (chaîne Rust
+# minimale requise) : ni `quality`, ni `all`, ni `prepare-release.sh` ne les
+# lancent ; la CI les vérifie (`quality advisories` et le job `msrv`)
+./scripts/verify.sh advisories msrv
 
 # Contrats, tests et contrôle des licences
 # (`contracts` inclut le contrôle d'architecture `ai-architecture`)
@@ -511,12 +519,12 @@ Voir [Moteur IA `nemo-ai`](./nemo-ai-engine.md).
 
 ### Ajouter ou modifier une dépendance externe
 
-Le catalogue canonique se trouve dans `crates/nemo-deps/src/lib.rs` (`DEPENDENCY_CATALOG`).
+Le catalogue canonique se trouve dans `crates/nemo-deps/src/catalog.rs` (`RESOURCE_CATALOG`).
 Une modification de dépendance doit mettre à jour, selon le cas :
 
-1. `DependencyId` et son tableau exhaustif `DependencyId::ALL` ;
-2. `DependencySpec` : fonctionnalité, importance, stratégie de vérification et arguments ;
-3. les candidats par plateforme, leur capacité et leurs prérequis ;
+1. `ResourceId` et son tableau exhaustif `ResourceId::ALL` (`model.rs`) ;
+2. `ResourceSpec` : fonctionnalité, importance, stratégie de vérification (`Probe`) et arguments ;
+3. les `Candidate` par plateforme, leur capacité et leurs prérequis ;
 4. les tests de catalogue, de plateforme, d'unicité et de cohérence du graphe ;
 5. `docs/dependencies.md` et les guides utilisateur lorsque le comportement visible change.
 
@@ -526,8 +534,8 @@ gestionnaire) qui n'est contrôlé que s'il est atteignable depuis un candidat d
 résolution pertinent sur la plateforme courante. Ne crée pas de liste parallèle
 dans `nemo-cli`, `nemo-app` ou un guide utilisateur.
 
-Les stratégies `VerificationProbe` sont interprétées à la frontière CLI dans
-`crates/nemo-cli/src/cli/dependency_commands.rs`. Toute nouvelle variante doit
+Les stratégies `Probe` sont interprétées par `crates/nemo-deps/src/detect.rs`
+et, à la frontière CLI, par `crates/nemo-cli/src/cli/dependency_commands.rs`. Toute nouvelle variante doit
 être prise en charge dans les chemins de diagnostic et d'installation ; les
 matches exhaustifs doivent faire échouer la compilation tant que le traitement
 n'est pas complet. Un contrôle de Doctor doit être en lecture seule, borné,

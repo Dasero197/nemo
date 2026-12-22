@@ -143,8 +143,35 @@ pub(super) fn collect(
     use crate::cli::hints;
     let mut rows = Rows::default();
     let mut reports = Vec::new();
-    for installed in store.list().context("lecture du magasin de ressources")? {
-        if let Some(report) = store.verify(&installed.key).context("vérification")? {
+    let (listed, unreadable) = store.list_with_problems();
+    // Un pointeur ou un reçu illisible est une ressource abîmée à signaler,
+    // pas une raison de ne rien diagnostiquer.
+    for (key, error) in unreadable {
+        rows.record(
+            key.as_str(),
+            None,
+            0,
+            VerifyState::Damaged,
+            vec![error.to_string()],
+            Some(repair_hint(key.as_str())),
+        );
+    }
+    for installed in listed {
+        let report = match store.verify(&installed.key) {
+            Ok(report) => report,
+            Err(error) => {
+                rows.record(
+                    installed.key.as_str(),
+                    Some(installed.version.clone()),
+                    0,
+                    VerifyState::Damaged,
+                    vec![error.to_string()],
+                    Some(repair_hint(installed.key.as_str())),
+                );
+                continue;
+            }
+        };
+        if let Some(report) = report {
             let damaged = !report.problems.is_empty();
             rows.record(
                 report.key.as_str(),
@@ -277,6 +304,21 @@ mod tests {
         let (_directory, store, models) = roots()?;
         let collected = collect(&store, &models, &[])?;
         assert!(collected.rows.is_empty() && collected.reports.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_pointer_is_reported_without_hiding_the_other_resources() -> TestResult {
+        let (directory, store, models) = roots()?;
+        publish_typst(&store, b"binaire")?;
+        let key = resource_key(ResourceId::DeepFilter);
+        std::fs::create_dir_all(directory.path().join(key.as_str()))?;
+        std::fs::write(directory.path().join(key.as_str()).join("current.json"), b"{tronqu")?;
+        let collected = collect(&store, &models, &[])?;
+        assert_eq!(row(&collected, "typst")?.state, VerifyState::Intact);
+        let broken = row(&collected, key.as_str())?;
+        assert_eq!(broken.state, VerifyState::Damaged);
+        assert!(broken.repair.is_some());
         Ok(())
     }
 

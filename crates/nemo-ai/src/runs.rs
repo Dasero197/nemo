@@ -52,6 +52,11 @@ pub enum AiRunPolicy {
     /// Recalcul complet demandé explicitement : nouvelle opération, aucun
     /// checkpoint ni résultat antérieur réutilisé.
     Recompute,
+    /// Recalcul complet demandé, sans payer deux fois : reprend l'opération
+    /// la plus récente aux mêmes entrées quand elle est incomplète
+    /// (interrompue, échouée ou arrêtée net), sinon crée une nouvelle
+    /// opération comme `Recompute`. Un résultat terminé n'est jamais servi.
+    RecomputeOrResume,
 }
 
 /// Manifeste d'une opération complète.

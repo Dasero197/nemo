@@ -117,7 +117,7 @@ pub(super) fn transcription_section(session: &mut SetupSession, badge: &str) -> 
                 apply_remote_provider(&profile.id)?;
                 apply_asr_engine(AsrEngineId::Remote)?;
                 commands.push(hints::asr_remote_set_provider(&profile.id).to_string());
-                commands.push("nemo config asr engine set remote".to_owned());
+                commands.push(hints::asr_engine_set("remote").to_string());
                 rows.push(("Moteur", engine_label(AsrEngineId::Remote).to_owned()));
                 rows.push(("Profil", format!("{} ({})", profile.id, profile.model)));
             }
@@ -304,7 +304,11 @@ pub(super) fn audio_section(session: &mut SetupSession, badge: &str) -> Result<(
         && let Some(status) = voice_enhancement_status_of(method)?
     {
         let name = voice_enhancement_name(Some(method));
-        match resource_action(status.state, name, &status.detail) {
+        // Un `deep-filter` du système trop ancien se remplace par la copie
+        // gérée ; seule la variable d'override l'en empêche.
+        let replaceable = method == VoiceEnhancementMethod::DeepFilter
+            && std::env::var_os("NEMO_DEEP_FILTER_BIN").is_none();
+        match resource_action(status.state, name, &status.detail, replaceable) {
             ResourceAction::Nothing => {}
             ResourceAction::Download(note) => {
                 session.add_download(&hints::voice_enhancement_install(name, true));
@@ -336,6 +340,7 @@ fn resource_action(
     state: VoiceEnhancementResourceState,
     name: &str,
     detail: &str,
+    replaceable: bool,
 ) -> ResourceAction {
     match state {
         VoiceEnhancementResourceState::Installed => ResourceAction::Nothing,
@@ -344,7 +349,12 @@ fn resource_action(
                 "Les ressources de {name} seront téléchargées à la fin."
             ))
         }
-        // Télécharger des ressources ne répare pas un FFmpeg qui ne sait pas les lire.
+        // Un `deep-filter` du système inutilisable est remplacé par la copie gérée.
+        VoiceEnhancementResourceState::Unusable if replaceable => ResourceAction::Download(
+            format!("Les ressources de {name} seront téléchargées à la fin."),
+        ),
+        // Télécharger des ressources ne répare pas un FFmpeg qui ne sait pas les lire,
+        // ni un exécutable imposé par une variable d'environnement.
         VoiceEnhancementResourceState::Unusable => ResourceAction::Note(format!(
             "{name} est choisi mais inutilisable : {detail}. Corrige-le puis relance `nemo doctor`."
         )),
@@ -531,14 +541,31 @@ mod resource_action_tests {
     #[test]
     fn only_missing_or_damaged_resources_queue_a_download() {
         use VoiceEnhancementResourceState::{Damaged, Installed, Missing, Unusable};
-        assert_eq!(resource_action(Installed, "RNNoise", ""), ResourceAction::Nothing);
+        assert_eq!(resource_action(Installed, "RNNoise", "", false), ResourceAction::Nothing);
         for state in [Missing, Damaged] {
-            assert!(matches!(resource_action(state, "RNNoise", ""), ResourceAction::Download(_)));
+            assert!(matches!(
+                resource_action(state, "RNNoise", "", false),
+                ResourceAction::Download(_)
+            ));
         }
-        let ResourceAction::Note(note) = resource_action(Unusable, "RNNoise", "sans arnndn") else {
+        let ResourceAction::Note(note) = resource_action(Unusable, "RNNoise", "sans arnndn", false)
+        else {
             panic!("un FFmpeg inutilisable ne met aucun téléchargement en file");
         };
         assert!(note.contains("sans arnndn") && note.contains("`nemo doctor`"));
+    }
+
+    #[test]
+    fn an_outdated_system_deep_filter_is_replaced_by_the_managed_copy() {
+        use VoiceEnhancementResourceState::Unusable;
+        assert!(matches!(
+            resource_action(Unusable, "deep-filter", "trop ancien", true),
+            ResourceAction::Download(_)
+        ));
+        assert!(matches!(
+            resource_action(Unusable, "deep-filter", "imposé", false),
+            ResourceAction::Note(_)
+        ));
     }
 
     #[test]

@@ -17,7 +17,7 @@
 - Sans option de verbosité explicite, `RUST_LOG` fournit le filtre avancé du fichier ; `--info` et `--debug` ont priorité sur cette variable. `NEMO_LOG_DIR` permet de choisir explicitement le dossier des journaux.
 - `--no-interactive` refuse toute question interactive.
 - `--yes` confirme les opérations qui affichent un aperçu et demandent normalement un accord ; il saute aussi la proposition de l'accueil.
-- Toutes les confirmations suivent la même règle : Nemo ne pose la question que sans `--json`, sans `--no-interactive`, et avec un terminal en entrée comme en sortie. Sinon il n'exécute rien ou demande `--yes`. Les réponses `o`, `oui`, `y` et `yes` valent accord.
+- Toutes les confirmations suivent la même règle : Nemo ne pose la question que sans `--json`, sans `--no-interactive`, et avec un terminal en entrée comme en sortie. Sinon il n'exécute rien ou demande `--yes`. Sur un terminal sans touches de fonction (`TERM` absent ou `dumb`, `stty` absent), tape `o`, `oui`, `y` ou `yes` pour accepter ; sinon F1 = Oui et F2 = Non. Sans terminal, Nemo ne pose pas la question.
 - La vérification périodique des releases se configure avec `nemo config defaults set update.check false|true`. `nemo upgrade` (alias `nemo update`) ignore ce réglage et le cache, vérifie en ligne puis lance l'installateur officiel à jour.
 - `NO_COLOR` (valeur non vide) désactive les couleurs. `TERM` absent ou égal à `dumb` désactive aussi les couleurs, les touches F1–F12 et les lignes réécrites sur place : les choix se font alors au numéro. Sous Windows, l'absence de `TERM` est normale et n'a pas cet effet.
 - `-h/--help` affiche l’aide ; `-V/--version` affiche la version.
@@ -26,12 +26,13 @@
 
 | Code | Sens |
 | --- | --- |
-| 0 | Succès, aide (`--help`) ou version (`--version`), accueil terminé, ou en pause (Échap) avec `nemo onboarding` seul ; lancé depuis la proposition du premier lancement, l'accueil est suivi de la page « Ta commande » (voir 75). |
+| 0 | Succès, aide (`--help`) ou version (`--version`), accueil terminé, en pause (Échap) avec `nemo onboarding` seul, ou interrompu par Échap dans `nemo setup` (la section à reprendre est nommée) ; lancé depuis la proposition du premier lancement, l'accueil est suivi de la page « Ta commande » (voir 75). |
 | 1 | Les valeurs par défaut livrées avec Nemo ne se chargent pas (réinstalle Nemo). |
 | 2 | Commande en erreur (message `erreur: …`) ou arguments invalides. |
 | 75 | Premier lancement : tu as suivi l'accueil, puis choisi « Pas maintenant » (ou Échap) à la page « Ta commande » : la commande que tu avais tapée n'a pas été lancée. Une chaîne de commandes avec `&&` s'arrête là. |
 | 129 | Fermeture du terminal (SIGHUP). |
 | 130 | Ctrl+C, ou commande interrompue (programme lancé par Nemo interrompu, saisie interrompue). |
+| 141 | La sortie est lue par un programme qui s'est arrêté avant la fin (par exemple `\| head`) : aucun message. |
 | 143 | SIGTERM. |
 
 Une commande relancée après l'accueil (« Lancer maintenant ») rend son propre code. Pour
@@ -100,8 +101,9 @@ Sinon le focus est inconnu et `notifications.when_focus_unknown` décide (`notif
 défaut, ou `skip`). C'est toujours le cas sous Windows, où le focus n'est pas suivi.
 Sous tmux, active `set -g focus-events on` pour que le focus soit transmis.
 
-Rien n'est envoyé avec `--json`, `--no-interactive`, hors terminal, ou avec la
-variable d'environnement `NEMO_NO_NOTIFY=1`. Les notifications ne contiennent que des
+Rien n'est envoyé avec `--json`, `--no-interactive`, hors terminal, sur un
+terminal sans capacités (`TERM` absent ou `dumb`), ou avec la variable
+d'environnement `NEMO_NO_NOTIFY=1`. Les notifications ne contiennent que des
 libellés courts ; un message d'erreur y est expurgé des secrets.
 
 | Clé | Valeurs | Défaut |
@@ -189,7 +191,7 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 - Cycle de vie d'un cours : `active` (en cours), `ended` (terminé), `archived` (archivé) ; chaque état peut revenir aux autres.
   - `nemo course end <cours>...` termine un cours (ou le désarchive en terminé) : documents et séances sont figés. Import (`ingest add`, `ingest record`, `--upload`, reprise d'une capture), `doc link`, `doc unlink`, `doc remove`, changement de portion de pages, import de paquet qui ajoute des documents, création et archivage de séance sont refusés. Transcription, extraction, digest, compaction, notions, questions, lecture et quiz restent possibles.
   - `nemo course reopen <cours>...` remet en cours un cours terminé ou archivé.
-  - `nemo course archive <cours>... [--jobs cancel|interrupt]` rend le cours en lecture seule : plus aucun traitement, revue, nouvelle séance, renommage ni modification ; les quiz restent possibles. Un traitement actif bloque l'archivage, sauf `--jobs cancel` (annulé) ou `--jobs interrupt` (interrompu, relançable avec `nemo jobs retry` après désarchivage). Un traitement qui s'exécute dans un autre terminal est seulement marqué : son processus n'est pas arrêté (Ctrl+C dans ce terminal).
+  - `nemo course archive <cours>... [--jobs cancel|interrupt]` rend le cours en lecture seule : plus aucun traitement, revue, nouvelle séance, renommage ni modification ; les quiz restent possibles. Un traitement actif bloque l'archivage, sauf `--jobs cancel` (annulé) ou `--jobs interrupt` (interrompu ; une transcription interrompue se refait avec `nemo transcribe <ressource> --recompute`). Un traitement qui s'exécute dans un autre terminal est seulement marqué : son processus n'est pas arrêté (Ctrl+C dans ce terminal).
   - La déduction implicite d'un cours ou d'une séance considère les cours non archivés ; une nouvelle séance déduite ne peut naître que dans un cours en cours.
 - `nemo audio list [--session <référence>] [--course <référence>] [--year <référence>]` liste les ressources audio persistées.
 - `nemo audio show <audio-id> [--session <référence>] [--course <référence>] [--year <référence>]` affiche leurs métadonnées techniques et leur état inspectable.
@@ -202,7 +204,7 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 
 - `nemo transcribe <ressource> [--language <code>] [--prompt <texte>] [--lexicon <fichier>] [--replace-prompt] [--replace-lexicon] [--enhance minimal|speech|lecture-room] [--voice-enhancement none|rnnoise|deep-filter]` utilise le profil ASR du cours propriétaire puis les options explicites de l'exécution ; le profil audio et le débruiteur viennent de `nemo config audio` quand les options sont absentes. En mode interactif, l'audio est préparé et présenté à l'écoute avant le lancement de Whisper.
 - `nemo transcript recover <job>` crée une récupération locale depuis le JSON brut d'un job Whisper échoué/interrompu, sans relancer l'inférence. Le job historique et le JSON brut restent intacts.
-- `nemo transcript show <ressource>` affiche la transcription la plus récente.
+- `nemo transcript show <ressource>` affiche la révision approuvée du run le plus récent (son brut s'il n'en a pas). Après `nemo transcribe --recompute`, `show`, `edit`, `validate` et `reconcile` visent le nouveau run ; les digests gardent l'ancienne révision approuvée jusqu'à la validation du nouveau run.
 - `nemo transcript edit <ressource>` prépare/ouvre un document de travail persistant ; enregistrer ou fermer un éditeur ne valide jamais. `path` affiche son chemin, `validate` approuve explicitement une nouvelle révision et `reconcile` réévalue la quarantaine sans valider le transcript principal.
 
 ## Configuration ASR
@@ -245,7 +247,7 @@ Règle de relance, identique pour toutes ces opérations :
 Suivi des opérations :
 
 - `nemo ai list [--type <type>] [--limit <n>]` liste les opérations du moteur dans le vault, les plus récentes d'abord (`digest`, `digest_source_questions`, `digest_enrichment`, `question_drafts`, `topic_suggestions`, `source_compaction_cleaning`, `source_compaction_condensation`).
-- `nemo ai show <operation-id>` affiche l'état, le rapport d'exécution et les unités validées (checkpoints) : étape, profil, modèle, version de prompt, appel fournisseur et usage.
+- `nemo ai show <opération>` (identifiant complet ou référence courte de `nemo ai list`) affiche l'état, le rapport d'exécution et les unités validées (checkpoints) : étape, profil, modèle, version de prompt, appel fournisseur et usage.
 - `nemo ai usage [--days <n>] [--operation <id>] [--type <type>] [--provider <profil>] [--model <modèle>] [--by profile|kind|model|capability|operation|day]` totalise la consommation enregistrée par `nemo-ai` pour tous les vaults (requêtes, jetons estimés et rapportés, durée, attentes de quota, coûts connus) et peut la regrouper. Les coûts n'apparaissent que si une tarification est configurée.
 - `nemo digest runs show <run>` donne le diagnostic d'un run Digest précis (étapes, budgets, usage, opération nemo-ai).
 
@@ -262,14 +264,18 @@ domaine ; les réglages qui s'en servent vivent dans `nemo config`. Aucune de
 ces commandes n'ouvre le vault.
 
 - `nemo deps list` donne la vue d'ensemble : outils (statut, méthode retenue et
-  replis pour la plateforme courante), modèles ASR installés ou par défaut, et
-  débruiteurs vocaux.
+  replis pour la plateforme courante), modèles ASR installés ou par défaut,
+  artefacts ASR partagés et débruiteurs vocaux. Avec `--json`, `data` porte
+  `target`, `resources`, `asr_models`, `asr_auxiliary_artifacts` et
+  `voice_enhancement`.
 - `nemo deps verify` revérifie, hors ligne et domaine par domaine, ce que Nemo a
   installé : les reçus du magasin (outils, modèles), le VAD et les modèles RNNoise
   contre les empreintes figées dans Nemo, `deep-filter` par son reçu. Il indique
   la commande qui répare une ressource altérée et n'échoue que dans ce cas. Un
   modèle ASR jamais vérifié donne un avertissement qui renvoie vers
-  `nemo deps asr-models verify <modèle>`, un contrôle en ligne.
+  `nemo deps asr-models verify <modèle>`, un contrôle en ligne. Avec `--json`,
+  `data` porte `resources`, `domains` et `summary` (ressources intactes, à
+  avertissement et altérées).
 
 ### Outils : `nemo deps tools`
 
@@ -300,6 +306,8 @@ résolution sur la plateforme courante. Il reste en lecture seule.
 
 Les options globales `--json` et `--no-interactive` exigent `--yes` pour exécuter un plan d'installation.
 
+Dans tout `nemo deps`, répondre non à une confirmation (installation, mise à jour ou suppression, y compris `asr-models remove`) ne modifie rien et se termine avec le code 0 ; le JSON porte `{"status":"cancelled"}`.
+
 ### Modèles ASR : `nemo deps asr-models`
 
 - `nemo deps asr-models list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local ; `show` indique aussi l'intégrité connue (`verified`, `altered`, `unverified` ou `missing`).
@@ -311,7 +319,7 @@ Les options globales `--json` et `--no-interactive` exigent `--yes` pour exécut
 ### Débruiteurs vocaux : `nemo deps voice-enhancement`
 
 - `nemo deps voice-enhancement list` indique si les ressources de chaque débruiteur sont installées et intactes. RNNoise y est `inutilisable` (`unusable` en JSON) quand le FFmpeg utilisé n'a pas le filtre `arnndn` ou ne peut pas être interrogé : réinstaller les modèles n'y change rien, `nemo doctor` donne la cause.
-- `nemo deps voice-enhancement install rnnoise` télécharge les six modèles RNNoise épinglés (SHA-256 vérifiés) dans le magasin de ressources ; `nemo deps voice-enhancement install deep-filter` installe l'exécutable DeepFilterNet3 de la plateforme (release 0.5.6, SHA-256 épinglé). Relancée, l'installation revérifie les ressources et remplace une version altérée ou trop ancienne. La copie de `deep-filter` installée par Nemo est vérifiée contre sa version et son SHA-256 épinglés à chaque usage, par `list` et par `nemo doctor` : une copie qui ne correspond plus est `altérée` et `install deep-filter` la remplace. Un `deep-filter` du système (`PATH`, `~/.local/bin`) ou de `NEMO_DEEP_FILTER_BIN` reste accepté à partir de la version 0.5.6, mais il est « non épinglé » : `list` le dit, sa version et son SHA-256 sont consignés avec la mention `(non épinglé …)` dans les options du run, et `install deep-filter` répond `system_provided` (code 0, rien n'est téléchargé). `install deep-filter --managed` installe la copie épinglée de Nemo, qui passe alors avant le `PATH` mais pas avant `NEMO_DEEP_FILTER_BIN`. L'installation de `deep-filter` se termine par un test de fonctionnement (une seconde de silence traitée, sortie relue) : en cas d'échec elle est annulée et la version précédente reste en place ; sans FFmpeg utilisable le test est ignoré (`smoke_test` : `skipped`, `passed` ou `not_run` dans le JSON). `--managed` est refusé pour RNNoise, dont les modèles sont toujours épinglés.
+- `nemo deps voice-enhancement install rnnoise` télécharge les six modèles RNNoise épinglés (SHA-256 vérifiés) dans le magasin de ressources ; `nemo deps voice-enhancement install deep-filter` installe l'exécutable DeepFilterNet3 de la plateforme (release 0.5.6, SHA-256 épinglé). Relancée, l'installation revérifie les ressources et remplace une version altérée, ou un `deep-filter` du système trop ancien ou qui ne répond pas (`inutilisable`, `unusable` en JSON) ; si `NEMO_DEEP_FILTER_BIN` désigne un exécutable inutilisable, elle est refusée et il faut corriger ou retirer la variable. La copie de `deep-filter` installée par Nemo est vérifiée contre sa version et son SHA-256 épinglés à chaque usage, par `list` et par `nemo doctor` : une copie qui ne correspond plus est `altérée` et `install deep-filter` la remplace. Un `deep-filter` du système (`PATH`, `~/.local/bin`) ou de `NEMO_DEEP_FILTER_BIN` reste accepté à partir de la version 0.5.6, mais il est « non épinglé » : `list` le dit, sa version et son SHA-256 sont consignés avec la mention `(non épinglé …)` dans les options du run, et `install deep-filter` répond `system_provided` (code 0, rien n'est téléchargé). `install deep-filter --managed` installe la copie épinglée de Nemo, qui passe alors avant le `PATH` mais pas avant `NEMO_DEEP_FILTER_BIN`. L'installation de `deep-filter` se termine par un test de fonctionnement (une seconde de silence traitée, sortie relue) : en cas d'échec, ou de Ctrl+C pendant ce test, elle est annulée et la version précédente reste en place ; sans FFmpeg utilisable le test est ignoré (`smoke_test` : `skipped`, `passed` ou `not_run` dans le JSON). `--managed` est refusé pour RNNoise, dont les modèles sont toujours épinglés.
 - `nemo deps voice-enhancement remove rnnoise|deep-filter` retire les ressources installées par Nemo, après confirmation (`--yes` hors terminal) ; un `deep-filter` du système n'est jamais touché.
 
 Le débruiteur appliqué par défaut se choisit avec `nemo config audio` (voir [Configuration audio](#configuration-audio)).
@@ -1299,7 +1307,7 @@ Commands:
   set-request-accounting  Configure les surcoûts en tokens ajoutés par le format de requête
   set-budget-ratios       Modifie les ratios de budget one-shot/Map-Reduce du profil, communs à toutes les opérations IA
   set-runtime             Configure les limites RPM/TPM/RPD, la concurrence et le cooldown d'un profil
-  set-retry               Configure les nouvelles tentatives d'un profil après une erreur transitoire (délai dépassé, transport, HTTP 408/425/429/500/502/503/504)
+  set-retry               Configure les nouvelles tentatives d'un profil après une erreur transitoire (délai dépassé, transport, HTTP 408/425/429/500/502/503/504/529)
   set-credential          Enregistre un identifiant dans le trousseau système via une saisie masquée
   credential-status       Vérifie la disponibilité de l'identifiant sans afficher sa valeur
   remove-credential       Supprime l'identifiant d'un profil du trousseau système
@@ -1808,7 +1816,7 @@ Options:
 ## `nemo config providers set-retry`
 
 ```text
-Configure les nouvelles tentatives d'un profil après une erreur transitoire (délai dépassé, transport, HTTP 408/425/429/500/502/503/504)
+Configure les nouvelles tentatives d'un profil après une erreur transitoire (délai dépassé, transport, HTTP 408/425/429/500/502/503/504/529)
 
 Usage: nemo config providers set-retry [OPTIONS] <ID>
 
@@ -1898,9 +1906,10 @@ Usage: nemo upgrade [OPTIONS]
 ```
 
 La commande `upgrade` n'accepte pas `--json`, car les sorties de l'installateur
-sont relayées directement. Elle télécharge le script depuis la branche `main` ;
-sur Windows, le processus d'installation attend la fermeture de Nemo avant de
-remplacer le binaire en cours d'utilisation.
+sont relayées directement. Elle télécharge l'installateur de la dernière
+release GitHub et vérifie sa somme SHA-256 avant de l'exécuter ; sur Windows,
+le processus d'installation attend la fermeture de Nemo avant de remplacer le
+binaire en cours d'utilisation.
 
 ## `nemo year`
 
@@ -2085,7 +2094,7 @@ Arguments:
   <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références archivent chacune
 
 Options:
-      --jobs <ACTION>   Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt ceux en cours (relançables après désarchivage). Sans option, l'archivage est refusé tant qu'un traitement est actif [possible values: cancel, interrupt]
+      --jobs <ACTION>   Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt ceux en cours (un digest se relance, une transcription se refait avec `--recompute`). Sans option, l'archivage est refusé tant qu'un traitement est actif [possible values: cancel, interrupt]
 ```
 
 ## `nemo session`
@@ -2563,11 +2572,11 @@ Usage: nemo transcript [OPTIONS] <COMMAND>
 
 Commands:
   recover    Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence
-  show       Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe)
-  edit       Prépare ou ouvre un document de travail ; enregistrer/fermer ne valide jamais
+  show       Affiche ou exporte la révision approuvée du run le plus récent (ou son brut s'il n'en a pas)
+  edit       Prépare ou ouvre le document de travail du run le plus récent ; enregistrer/fermer ne valide jamais
   path       Affiche le chemin absolu d'un document de travail, sans ouvrir d'éditeur
-  validate   Valide explicitement le brouillon et crée une nouvelle révision approuvée
-  reconcile  Réévalue la quarantaine et ajoute les blocs valides au brouillon principal sans l'approuver
+  validate   Valide explicitement le brouillon du run le plus récent et crée une nouvelle révision approuvée
+  reconcile  Réévalue la quarantaine du run le plus récent et ajoute les blocs valides au brouillon principal sans l'approuver
 ```
 
 ## `nemo transcript recover`
@@ -2584,7 +2593,7 @@ Arguments:
 ## `nemo transcript show`
 
 ```text
-Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe)
+Affiche ou exporte la révision approuvée du run le plus récent (ou son brut s'il n'en a pas)
 
 Usage: nemo transcript show [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
@@ -2617,7 +2626,7 @@ Options:
 ## `nemo transcript edit`
 
 ```text
-Prépare ou ouvre un document de travail ; enregistrer/fermer ne valide jamais
+Prépare ou ouvre le document de travail du run le plus récent ; enregistrer/fermer ne valide jamais
 
 Usage: nemo transcript edit [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
@@ -2658,7 +2667,7 @@ manuellement dans n'importe quel éditeur compatible.
 ## `nemo transcript validate`
 
 ```text
-Valide explicitement le brouillon et crée une nouvelle révision approuvée
+Valide explicitement le brouillon du run le plus récent et crée une nouvelle révision approuvée
 
 Usage: nemo transcript validate [OPTIONS] <RESOURCE>...
 
@@ -2679,7 +2688,7 @@ terminal, `--yes` confirme. En JSON, `pending_removals` les compte.
 ## `nemo transcript reconcile`
 
 ```text
-Réévalue la quarantaine et ajoute les blocs valides au brouillon principal sans l'approuver
+Réévalue la quarantaine du run le plus récent et ajoute les blocs valides au brouillon principal sans l'approuver
 
 Usage: nemo transcript reconcile [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
@@ -2873,7 +2882,7 @@ Avant toute génération, `digest run` calcule sans appel IA l'empreinte métier
 
 - **Dans un terminal**, sans `--json` ni `--no-interactive`, Nemo pose une question dès qu'un run existe : reprendre, abandonner, réutiliser, recalculer ou annuler.
 - **Sinon**, Nemo applique les règles automatiques :
-  - Un run incomplet aux mêmes entrées est repris ; seules ses étapes non validées sont rejouées.
+  - Un run incomplet aux mêmes entrées est repris ; seules ses étapes non validées sont rejouées. Si les limites du profil ont changé depuis, le découpage change et aucune étape validée n'est réutilisable : tout est rejoué, et le résultat l'indique (`disposition: resumed_replayed`).
   - Un run terminé aux mêmes entrées est renvoyé tel quel (`disposition: reused_existing`), sans nouveau run ni appel fournisseur.
   - Un run incomplet sur d'autres entrées bloque la génération jusqu'à `--resume <run>` ou `--abandon`.
 - `--recompute` crée toujours un nouveau run. Il est refusé tant qu'un run incomplet attend une décision.
@@ -3712,7 +3721,7 @@ Inspecte une opération : état, rapport et unités validées (checkpoints)
 Usage: nemo ai show [OPTIONS] <OPERATION_ID>
 
 Arguments:
-  <OPERATION_ID>  Identifiant exact de l'opération (voir `nemo ai list`)
+  <OPERATION_ID>  Identifiant complet ou référence courte de l'opération (voir `nemo ai list`)
 ```
 
 ## `nemo ai usage`
@@ -3902,7 +3911,7 @@ Usage: nemo jobs [OPTIONS] <COMMAND>
 Commands:
   list    Liste les jobs récents
   show    Affiche un job et son historique de tentatives
-  retry   Remet en file un ou plusieurs jobs échoués ou interrompus
+  retry   Remet en file un ou plusieurs jobs échoués ou interrompus (digests uniquement)
   cancel  Annule un ou plusieurs jobs en attente ou en cours
 ```
 
@@ -3932,7 +3941,7 @@ Arguments:
 ## `nemo jobs retry`
 
 ```text
-Remet en file un ou plusieurs jobs échoués ou interrompus
+Remet en file un ou plusieurs jobs échoués ou interrompus (digests uniquement)
 
 Usage: nemo jobs retry [OPTIONS] <JOB>...
 

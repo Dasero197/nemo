@@ -382,21 +382,19 @@ impl NemoApp {
         Ok(files)
     }
 
-    /// Exporte une année, un cours, une séance ou un document dans un package `.nemo-pack`.
-    pub fn export_package(
+    /// Résout la racine d'un export : identifiant, libellé et contexte d'origine.
+    fn export_root(
         &self,
-        input: &ExportPackageInput,
-        progress: &mut ProgressCallback<'_>,
-    ) -> Result<ExportPackageReport, AppError> {
-        let _activity = nemo_shutdown::activity("export du package");
-        let shutdown = nemo_shutdown::token();
-        let (root_id, label, origin_context) = match input.scope {
+        scope: ExchangeScope,
+        reference: &str,
+    ) -> Result<(String, String, Option<serde_json::Value>), AppError> {
+        Ok(match scope {
             ExchangeScope::AcademicYear => {
-                let year = self.resolve_year(&input.reference)?;
+                let year = self.resolve_year(reference)?;
                 (year.id.to_string(), year.label, None)
             }
             ExchangeScope::Course => {
-                let course = self.resolve_course(&input.reference)?;
+                let course = self.resolve_course(reference)?;
                 let year = self.repository.get_year(course.academic_year_id)?;
                 let context = serde_json::json!({
                     "academic_year": year.map(|year| serde_json::json!({"id": year.id, "label": year.label})),
@@ -404,7 +402,7 @@ impl NemoApp {
                 (course.id.to_string(), course.name, Some(context))
             }
             ExchangeScope::Session => {
-                let session = self.resolve_session(&input.reference)?;
+                let session = self.resolve_session(reference)?;
                 let course = self.repository.get_course(session.course_id)?;
                 let context = serde_json::json!({
                     "course": course.map(|course| serde_json::json!({"id": course.id, "name": course.name})),
@@ -416,14 +414,49 @@ impl NemoApp {
                 )
             }
             ExchangeScope::Document => {
-                let material = self.resolve_material(&input.reference)?;
+                let material = self.resolve_material(reference)?;
                 let course = self.repository.get_course(material.course_id)?;
                 let context = serde_json::json!({
                     "course": course.map(|course| serde_json::json!({"id": course.id, "name": course.name})),
                 });
                 (material.id.to_string(), material.original_name, Some(context))
             }
-        };
+        })
+    }
+
+    /// Vérifie la destination d'un export avant toute saisie de phrase secrète, y compris
+    /// le fichier déjà présent dans un dossier passé à `--output` : son nom dépend du libellé
+    /// de la portée, résolu ici.
+    pub fn check_export_destination(
+        &self,
+        scope: ExchangeScope,
+        reference: &str,
+        output: &Path,
+        overwrite: bool,
+    ) -> Result<(), AppError> {
+        super::check_export_output(output, overwrite)?;
+        let (_, label, _) = self.export_root(scope, reference)?;
+        let target = super::package_output_path(output, &label);
+        if target.exists() && !overwrite {
+            return Err(super::output_exists(&target));
+        }
+        Ok(())
+    }
+
+    /// Exporte une année, un cours, une séance ou un document dans un package `.nemo-pack`.
+    pub fn export_package(
+        &self,
+        input: &ExportPackageInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ExportPackageReport, AppError> {
+        super::check_export_output(&input.output, input.overwrite)?;
+        let _activity = nemo_shutdown::activity("export du package");
+        let shutdown = nemo_shutdown::token();
+        let (root_id, label, origin_context) = self.export_root(input.scope, &input.reference)?;
+        let target = super::package_output_path(&input.output, &label);
+        if target.exists() && !input.overwrite {
+            return Err(super::output_exists(&target));
+        }
         progress(ExecutionProgress::step_started(format!(
             "Sélection des données ({} « {label} »)",
             input.scope.label()
@@ -577,7 +610,7 @@ impl NemoApp {
                 },
                 &mut relay,
             )
-            .map_err(package_error)?;
+            .map_err(|error| super::package_write_error(error, &output))?;
         Ok(ExportPackageReport {
             path: summary.path.display().to_string(),
             package_id: summary.manifest.package_id.clone(),

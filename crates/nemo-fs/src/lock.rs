@@ -40,6 +40,27 @@ pub fn try_shared(path: &Path) -> io::Result<Option<LockGuard>> {
     }
 }
 
+/// Tente le verrou exclusif d'un fichier déjà ouvert : `Ok(true)` s'il est pris,
+/// `Ok(false)` quand un autre le tient. Toute autre erreur du système
+/// (verrous non pris en charge, erreur d'entrée-sortie) est renvoyée telle
+/// quelle, pour ne jamais la faire passer pour une opération concurrente.
+pub fn try_lock_file(file: &File) -> io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Même chose pour le verrou partagé.
+pub fn try_lock_file_shared(file: &File) -> io::Result<bool> {
+    match file.try_lock_shared() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
 /// Attend le verrou exclusif au plus `timeout` ; `Ok(None)` s'il reste tenu.
 pub fn exclusive_waiting(path: &Path, timeout: Duration) -> io::Result<Option<LockGuard>> {
     let deadline = Instant::now() + timeout;

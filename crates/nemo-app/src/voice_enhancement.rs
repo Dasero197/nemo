@@ -19,8 +19,8 @@ use nemo_deps::{
 };
 use nemo_media::voice_enhancement::{
     DeepFilterProgram, DeepFilterState, VoiceEnhancementInspection, inspect_deep_filter,
-    install_rnnoise_models, remove_rnnoise_models, rnnoise_models_present, user_resources_root,
-    verify_rnnoise_models,
+    install_rnnoise_models, override_guidance, remove_rnnoise_models, rnnoise_models_present,
+    user_resources_root, verify_rnnoise_models,
 };
 use nemo_media::{DeepFilterSmokeTest, FfmpegAudioEngine};
 use serde::Serialize;
@@ -52,9 +52,19 @@ pub fn voice_enhancement_of_resource(id: ResourceId) -> Option<VoiceEnhancementM
     RESOURCE_METHODS.iter().find(|(resource, _)| *resource == id).map(|(_, method)| *method)
 }
 
+/// Nom d'un débruiteur dans le contrat JSON : celui de la CLI et de
+/// `nemo config audio` (`deep-filter`), pas le nom interne des options.
+fn serialize_method<S: serde::Serializer>(
+    method: &VoiceEnhancementMethod,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(nemo_core::voice_enhancement_name(Some(*method)))
+}
+
 /// Ressources d'un débruiteur retirées du magasin.
 #[derive(Debug, Clone, Serialize)]
 pub struct VoiceEnhancementRemoval {
+    #[serde(serialize_with = "serialize_method")]
     pub method: VoiceEnhancementMethod,
     pub version: Option<String>,
     pub directory: PathBuf,
@@ -63,6 +73,7 @@ pub struct VoiceEnhancementRemoval {
 /// État des ressources d'un débruiteur vocal.
 #[derive(Debug, Clone, Serialize)]
 pub struct VoiceEnhancementStatus {
+    #[serde(serialize_with = "serialize_method")]
     pub method: VoiceEnhancementMethod,
     /// `installed`, `missing`, `damaged` ou `unusable`.
     pub state: VoiceEnhancementResourceState,
@@ -102,9 +113,12 @@ pub struct DeepFilterReport {
 
 /// Résultat d'une installation.
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "method", rename_all = "snake_case")]
+#[serde(tag = "method")]
 pub enum VoiceEnhancementInstallReport {
+    #[serde(rename = "rnnoise")]
     Rnnoise(RnnoiseModelsReport),
+    /// Étiqueté `deep-filter`, comme l'argument de la CLI.
+    #[serde(rename = "deep-filter")]
     DeepFilter(DeepFilterReport),
 }
 
@@ -131,6 +145,7 @@ fn voice_enhancement_status_with(
 /// Intégrité hors ligne des ressources qu'un débruiteur vocal a dans le magasin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VoiceEnhancementCheck {
+    #[serde(serialize_with = "serialize_method")]
     pub method: VoiceEnhancementMethod,
     /// Clé de la ressource dans le magasin (celle de son reçu, s'il existe).
     pub key: String,
@@ -185,7 +200,7 @@ fn check_with(
         ManagedVerification::Mismatch { reasons } => checks.push(deep_filter(None, reasons)),
         // Un dossier sans reçu est une installation de Nemo abîmée.
         ManagedVerification::NotManaged
-            if std::fs::symlink_metadata(resources_root.join(key.as_str())).is_ok() =>
+            if nemo_deps::ResourceStore::new(resources_root).is_managed(&key) =>
         {
             checks.push(deep_filter(
                 None,
@@ -233,8 +248,7 @@ pub fn voice_enhancement_installed_by_nemo(
     Ok(match method {
         VoiceEnhancementMethod::Rnnoise => rnnoise_models_present(&root),
         VoiceEnhancementMethod::DeepFilter => {
-            std::fs::symlink_metadata(root.join(resource_key(ResourceId::DeepFilter).as_str()))
-                .is_ok()
+            nemo_deps::ResourceStore::new(&root).is_managed(&resource_key(ResourceId::DeepFilter))
         }
     })
 }
@@ -270,6 +284,9 @@ enum DeepFilterAction {
     InstallPinned { repair: bool },
     /// Absent ou inutilisable : installation par le plan du catalogue.
     Plan,
+    /// La variable d'override désigne un exécutable inutilisable : seul
+    /// l'utilisateur peut la corriger, rien ne s'installe.
+    FixOverride,
 }
 
 fn deep_filter_action(state: &DeepFilterState, managed: bool) -> DeepFilterAction {
@@ -281,6 +298,7 @@ fn deep_filter_action(state: &DeepFilterState, managed: bool) -> DeepFilterActio
         DeepFilterState::Ready(_) => DeepFilterAction::SystemProvided,
         DeepFilterState::Damaged(_) => DeepFilterAction::InstallPinned { repair: true },
         DeepFilterState::Missing | DeepFilterState::Unusable(_) => DeepFilterAction::Plan,
+        DeepFilterState::Overridden { .. } => DeepFilterAction::FixOverride,
     }
 }
 
@@ -322,6 +340,12 @@ fn install_deep_filter(
             install_with_plan(&smoke, progress)?;
             false
         }
+        DeepFilterAction::FixOverride => {
+            let DeepFilterState::Overridden { variable, reason } = state else {
+                return Err(CoreError::Conflict("état de deep-filter incohérent".to_owned()).into());
+            };
+            return Err(CoreError::Conflict(override_guidance(&variable, &reason)).into());
+        }
     };
     match inspect_deep_filter(None, &root)? {
         DeepFilterState::Ready(program) => Ok(deep_filter_report(
@@ -333,7 +357,9 @@ fn install_deep_filter(
             "deep-filter installé mais introuvable ; vérifie NEMO_DEEP_FILTER_BIN".to_owned(),
         )
         .into()),
-        DeepFilterState::Unusable(reason) | DeepFilterState::Damaged(reason) => {
+        DeepFilterState::Unusable(reason)
+        | DeepFilterState::Damaged(reason)
+        | DeepFilterState::Overridden { reason, .. } => {
             Err(CoreError::Conflict(format!("deep-filter installé mais inutilisable : {reason}"))
                 .into())
         }
@@ -437,9 +463,13 @@ impl SmokeTestCheck {
                 *self.outcome.borrow_mut() = Some(outcome);
                 Ok(())
             }
+            Err(error) if nemo_shutdown::token().is_requested() => Err(format!(
+                "{error} ; installation annulée ; la version précédente, s'il y en avait une, \
+                 reste en place"
+            )),
             Err(error) => Err(format!(
                 "le test de fonctionnement de deep-filter a échoué : {error} ; l'installation a \
-                 été annulée et la version précédente reste en place. Vérifie le processeur \
+                 été annulée ; la version précédente, s'il y en avait une, reste en place. Vérifie le processeur \
                  (AVX ou NEON) ou indique un autre exécutable avec NEMO_DEEP_FILTER_BIN"
             )),
         }
@@ -505,6 +535,18 @@ impl InstallObserver for ProgressObserver<'_, '_> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn json_method_uses_the_cli_spelling() -> Result<(), serde_json::Error> {
+        let check = VoiceEnhancementCheck {
+            method: VoiceEnhancementMethod::DeepFilter,
+            key: "deep_filter".to_owned(),
+            version: None,
+            problems: Vec::new(),
+        };
+        assert_eq!(serde_json::to_value(&check)?["method"], "deep-filter");
+        Ok(())
+    }
+
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
@@ -594,6 +636,8 @@ mod tests {
             .ok_or("le test devait refuser deep-filter")?;
         assert!(reason.contains("illegal instruction"), "{reason}");
         assert!(reason.contains("annulée"), "{reason}");
+        // Sans version précédente (première installation), rien ne « reste en place ».
+        assert!(reason.contains("s'il y en avait une"), "{reason}");
         assert!(reason.contains("NEMO_DEEP_FILTER_BIN"), "{reason}");
         assert_eq!(smoke.summary().0, "not_run");
         Ok(())
@@ -684,16 +728,12 @@ mod tests {
     }
 
     #[test]
-    fn an_altered_rnnoise_directory_is_reported_without_any_receipt() -> TestResult {
+    fn a_rnnoise_directory_without_receipt_is_not_checked_as_installed() -> TestResult {
         let root = tempfile::tempdir()?;
         let directory = nemo_media::voice_enhancement::rnnoise_models_directory(root.path());
         std::fs::create_dir_all(&directory)?;
         std::fs::write(directory.join("bd.rnnn"), b"pas le bon modele")?;
-        let checks = check_in(root.path())?;
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].method, VoiceEnhancementMethod::Rnnoise);
-        assert_eq!(checks[0].key, RNNOISE_STORE_KEY);
-        assert!(!checks[0].problems.is_empty(), "{checks:?}");
+        assert!(check_in(root.path())?.is_empty());
         Ok(())
     }
 
@@ -769,9 +809,25 @@ mod tests {
     fn a_deep_filter_directory_without_receipt_is_reported() -> TestResult {
         let root = tempfile::tempdir()?;
         std::fs::create_dir_all(root.path().join("deep_filter/0.0.0"))?;
+        std::fs::write(root.path().join("deep_filter/current.json"), br#"{"version":"0.0.0"}"#)?;
         let checks = check_in(root.path())?;
         assert_eq!(checks.len(), 1);
         assert!(checks[0].problems.iter().any(|problem| problem.contains("reçu")), "{checks:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_deep_filter_is_neither_damaged_nor_installed() -> TestResult {
+        let root = tempfile::tempdir()?;
+        publish_deep_filter(root.path(), PINNED_ASSET, "0.5.6")?;
+        let store = nemo_deps::ResourceStore::new(root.path());
+        let key = resource_key(ResourceId::DeepFilter);
+        assert!(store.is_managed(&key));
+        assert!(store.remove(&key)?.is_some());
+        // Le dossier et son verrou restent, mais plus rien n'est installé.
+        assert!(root.path().join("deep_filter").exists());
+        assert!(check_in(root.path())?.is_empty());
+        assert!(!store.is_managed(&key));
         Ok(())
     }
 
@@ -813,7 +869,7 @@ mod tests {
         assert_eq!(rnnoise.state, VoiceEnhancementResourceState::Unusable);
         assert!(rnnoise.detail.contains("arnndn"), "{}", rnnoise.detail);
         let deep_filter = state(VoiceEnhancementMethod::DeepFilter).ok_or("DeepFilter absent")?;
-        assert_eq!(deep_filter.state, VoiceEnhancementResourceState::Damaged);
+        assert_eq!(deep_filter.state, VoiceEnhancementResourceState::Unusable);
         assert!(deep_filter.pinned);
         assert!(
             deep_filter.source.contains("DeepFilterNet 0.5.6"),
@@ -846,6 +902,16 @@ mod tests {
                 InstallPinned { repair: true }
             );
             assert_eq!(deep_filter_action(&DeepFilterState::Missing, managed), Plan);
+            assert_eq!(
+                deep_filter_action(
+                    &DeepFilterState::Overridden {
+                        variable: "NEMO_DEEP_FILTER_BIN".to_owned(),
+                        reason: "x".to_owned()
+                    },
+                    managed
+                ),
+                DeepFilterAction::FixOverride
+            );
         }
         for origin in
             [DeepFilterOrigin::System, DeepFilterOrigin::Override, DeepFilterOrigin::Explicit]

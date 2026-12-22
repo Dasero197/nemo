@@ -5,9 +5,7 @@ mod guided;
 
 #[cfg(test)]
 pub(crate) use guided::vault_section as guided_vault_section;
-pub(crate) use guided::{
-    SetupSession, final_downloads, offer_downloads, run_setup_section, setup_section_title,
-};
+pub(crate) use guided::{SetupSession, final_downloads, offer_downloads, run_setup_section};
 
 #[derive(Debug, Clone)]
 pub(crate) struct SetupProviderOptions {
@@ -47,6 +45,25 @@ pub(crate) fn run_setup(
 /// Diagnostic des dépendances système ; les tests en fournissent un sans effet de bord.
 pub(crate) type SystemChecks = fn() -> Vec<nemo_app::DoctorCheck>;
 
+/// Refus d'une section que le parcours historique ne traite pas. Dans un terminal,
+/// c'est `--provider` qui l'a imposé : le message le dit au lieu de renvoyer vers
+/// un terminal que la personne utilise déjà.
+fn unsupported_section_message(section: SetupSectionArg, in_terminal: bool) -> String {
+    let name = clap::ValueEnum::to_possible_value(&section)
+        .map_or_else(String::new, |value| value.get_name().to_owned());
+    if in_terminal {
+        format!(
+            "la section `{name}` ne se combine pas avec `--provider`, qui ne configure que le vault et l'IA ; lance `{}` sans `--provider`",
+            crate::cli::hints::setup_section(&name)
+        )
+    } else {
+        format!(
+            "la section `{name}` se configure dans un terminal ; sans terminal, utilise ses commandes : {}",
+            guided::section_commands_hint(section)
+        )
+    }
+}
+
 pub(crate) fn run_setup_with_config_directory(
     args: SetupArgs,
     no_interactive: bool,
@@ -65,19 +82,16 @@ pub(crate) fn run_setup_with_config_directory(
         .iter()
         .find(|section| !matches!(section, SetupSectionArg::Vault | SetupSectionArg::Ai))
     {
-        bail!(
-            "la section `{}` se configure dans un terminal ; sans terminal, utilise ses commandes : {}",
-            setup_section_title(*section),
-            guided::section_commands_hint(*section)
-        );
+        bail!("{}", unsupported_section_message(*section, can_ask(json, no_interactive)));
     }
+    let (wants_vault, wants_ai) = legacy_sections(&args)?;
     let interactive = !no_interactive && !json && io::stdin().is_terminal();
     let mut selected_path = default_path;
     let mut chosen = None;
     if let Some(timezone) = args.timezone.as_deref() {
         validate_setup_timezone(timezone)?;
     }
-    if interactive {
+    if interactive && wants_vault {
         let choice = choose_vault(
             &mut Terminal,
             "Emplacement du vault Nemo",
@@ -87,13 +101,18 @@ pub(crate) fn run_setup_with_config_directory(
         selected_path = Some(choice.path.clone());
         chosen = Some(choice);
     }
-    let vault_path = selected_path.context(
-        "impossible de déterminer le vault ; indique --vault PATH ou un emplacement interactif",
-    )?;
+    let vault_path = if wants_vault {
+        selected_path.context(
+            "impossible de déterminer le vault ; indique --vault PATH ou un emplacement interactif",
+        )?
+    } else {
+        PathBuf::new()
+    };
 
     let has_config = match &chosen {
         Some(choice) => choice.has_config,
-        None => vault_config_file_exists(&vault_path)?,
+        None if wants_vault => vault_config_file_exists(&vault_path)?,
+        None => false,
     };
     if interactive {
         crate::nemo_println!("Bienvenue dans la configuration de Nemo.");
@@ -106,7 +125,7 @@ pub(crate) fn run_setup_with_config_directory(
             "le fuseau d'un vault existant est conservé ; `setup --timezone` ne modifie que les nouveaux vaults"
         );
     }
-    let timezone = if has_config {
+    let timezone = if has_config || !wants_vault {
         None
     } else if let Some(timezone) = args.timezone.as_deref() {
         Some(timezone.trim().to_owned())
@@ -165,7 +184,7 @@ pub(crate) fn run_setup_with_config_directory(
             base_url: args.base_url.clone(),
             credential_env: args.api_key_env.clone(),
         })
-    } else if interactive && !args.skip_provider {
+    } else if interactive && wants_ai && !args.skip_provider {
         crate::nemo_println!("\nÉtape 2/3 — Fournisseur IA (facultatif)");
         crate::nemo_println!(
             "La gestion du vault, l'import, la recherche, la transcription locale et les quiz déterministes fonctionnent sans API IA. Un fournisseur est nécessaire pour générer des digests."
@@ -197,16 +216,21 @@ pub(crate) fn run_setup_with_config_directory(
             .context("prévalidation du fournisseur avant initialisation du vault")?;
     }
 
-    let app = ensure_setup_vault(
-        &vault_path,
-        timezone.as_deref().unwrap_or(nemo_app::default_timezone()),
-        allow_non_empty_directory,
-    )?;
-    let absolute_vault_path = vault_path
-        .canonicalize()
-        .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
-    defaults.set("vault.path", &absolute_vault_path.to_string_lossy())?;
-    save_defaults(&defaults_path, &defaults)?;
+    let app = if wants_vault {
+        let app = ensure_setup_vault(
+            &vault_path,
+            timezone.as_deref().unwrap_or(nemo_app::default_timezone()),
+            allow_non_empty_directory,
+        )?;
+        let absolute_vault_path = vault_path
+            .canonicalize()
+            .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
+        defaults.set("vault.path", &absolute_vault_path.to_string_lossy())?;
+        save_defaults(&defaults_path, &defaults)?;
+        Some(app)
+    } else {
+        None
+    };
 
     let mut configured_profile: Option<ProviderProfile> = None;
     let mut target_change = None;
@@ -242,9 +266,12 @@ pub(crate) fn run_setup_with_config_directory(
         configured_profile = Some(profile);
     }
 
-    let mut doctor = app.doctor_use_case(&DoctorInput { full: false }).data;
-    doctor.checks.extend(system_checks());
-    if doctor.has_errors() {
+    let doctor = app.as_ref().map(|app| {
+        let mut doctor = app.doctor_use_case(&DoctorInput { full: false }).data;
+        doctor.checks.extend(system_checks());
+        doctor
+    });
+    if doctor.as_ref().is_some_and(|doctor| doctor.has_errors()) {
         bail!(
             "la configuration du vault a été créée, mais `doctor` a détecté une erreur bloquante ; exécute `nemo doctor` pour le détail"
         );
@@ -259,9 +286,9 @@ pub(crate) fn run_setup_with_config_directory(
             true,
             &serde_json::json!({
                 "status": "configured",
-                "vault": app.vault().root().display().to_string(),
-                "timezone": app.config().timezone,
-                "database": app.vault().database_path().display().to_string(),
+                "vault": app.as_ref().map(|app| app.vault().root().display().to_string()),
+                "timezone": app.as_ref().map(|app| app.config().timezone.clone()),
+                "database": app.as_ref().map(|app| app.vault().database_path().display().to_string()),
                 "provider": configured_profile,
                 "target_change": target_change,
                 "dropped_target_settings": dropped_target_settings,
@@ -274,9 +301,11 @@ pub(crate) fn run_setup_with_config_directory(
         )?;
     } else {
         crate::nemo_println!("\nÉtape 3/3 — Vérification");
-        crate::nemo_println!("Vault : {}", app.vault().root().display());
-        crate::nemo_println!("Fuseau : {}", app.config().timezone);
-        crate::nemo_println!("Base SQLite : {}", app.vault().database_path().display());
+        if let Some(app) = app.as_ref() {
+            crate::nemo_println!("Vault : {}", app.vault().root().display());
+            crate::nemo_println!("Fuseau : {}", app.config().timezone);
+            crate::nemo_println!("Base SQLite : {}", app.vault().database_path().display());
+        }
         if let Some(profile) = configured_profile {
             crate::nemo_println!(
                 "Fournisseur : {} · {} · modèle {}",
@@ -311,6 +340,7 @@ pub(crate) fn run_setup_with_config_directory(
                     "Clé API : facultative pour ce type de profil ; si configurée, le trousseau système est prioritaire."
                 );
             }
+        } else if !wants_ai {
         } else if registry.providers.is_empty() {
             crate::nemo_println!(
                 "Fournisseur IA : non configuré (facultatif ; les fonctions locales restent disponibles)."
@@ -321,7 +351,7 @@ pub(crate) fn run_setup_with_config_directory(
                 registry.providers.len()
             );
         }
-        for check in &doctor.checks {
+        for check in doctor.iter().flat_map(|doctor| &doctor.checks) {
             let marker = match check.status {
                 nemo_app::CheckStatus::Ok => "OK",
                 nemo_app::CheckStatus::NotConfigured => "INFO",
@@ -331,9 +361,13 @@ pub(crate) fn run_setup_with_config_directory(
             };
             crate::nemo_println!("[{marker}] {}: {}", check.name, check.detail);
         }
-        crate::nemo_println!(
-            "\nConfiguration terminée. Lance `nemo doctor` pour relancer le diagnostic."
-        );
+        if doctor.is_some() {
+            crate::nemo_println!(
+                "\nConfiguration terminée. Lance `nemo doctor` pour relancer le diagnostic."
+            );
+        } else {
+            crate::nemo_println!("\nConfiguration terminée.");
+        }
         crate::nemo_println!(
             "Aide : `nemo --help` · fournisseurs : `nemo config providers list` · configuration : `nemo config show`"
         );
@@ -341,12 +375,34 @@ pub(crate) fn run_setup_with_config_directory(
     Ok(())
 }
 
+/// Sections que le parcours historique applique : `(vault, ia)`. Sans `--section`,
+/// les deux. Une section demandée explicitement doit avoir de quoi s'exécuter, sinon
+/// la commande le dit au lieu de faire autre chose en silence.
+fn legacy_sections(args: &SetupArgs) -> Result<(bool, bool)> {
+    if args.sections.is_empty() {
+        return Ok((true, true));
+    }
+    let wants_vault = args.sections.contains(&SetupSectionArg::Vault);
+    let wants_ai = args.sections.contains(&SetupSectionArg::Ai);
+    if args.provider.is_some() && !wants_ai {
+        bail!(
+            "`--provider` configure l'IA et ne se combine pas avec `--section vault` seul ; ajoute `--section ai` ou retire `--provider`"
+        );
+    }
+    if wants_ai && args.provider.is_none() && !(args.skip_provider && wants_vault) {
+        bail!(
+            "la section `ai` demande un fournisseur : lance `nemo setup --section ai --provider <type> --model <modèle>`, ou ajoute une connexion avec `nemo config providers connections add <id> --kind <type>`"
+        );
+    }
+    Ok((wants_vault, wants_ai))
+}
+
 pub(crate) fn validate_setup_timezone(value: &str) -> Result<()> {
-    value
-        .trim()
-        .parse::<chrono_tz::Tz>()
-        .map(|_| ())
-        .with_context(|| format!("fuseau horaire IANA inconnu : `{}`", value.trim()))
+    // Le texte de l'analyseur est en anglais : seul le message français est gardé.
+    if value.trim().parse::<chrono_tz::Tz>().is_err() {
+        bail!("fuseau horaire IANA inconnu : `{}`", value.trim());
+    }
+    Ok(())
 }
 
 pub(crate) fn prompt_timezone(ui: &mut dyn Prompter, default: &str) -> Result<String> {
@@ -705,6 +761,22 @@ pub(crate) enum MaskedKey {
     Confirmed(String),
     /// Elles diffèrent : rien n'est gardé.
     Mismatch,
+    /// Une saisie est vide (Entrée seule, ou Ctrl+D) : une clé vide n'existe pas.
+    Empty,
+}
+
+impl MaskedKey {
+    /// Ce que l'utilisateur lit quand la saisie n'a pas donné de clé ; `None` pour
+    /// une clé confirmée.
+    pub(crate) fn refusal(&self) -> Option<&'static str> {
+        match self {
+            Self::Confirmed(_) => None,
+            Self::Mismatch => {
+                Some("Les deux saisies ne sont pas identiques : aucune clé n'est gardée.")
+            }
+            Self::Empty => Some("La clé est vide : aucune clé n'est gardée."),
+        }
+    }
 }
 
 /// Saisit une clé API deux fois, sans écho. Deux saisies différentes ne sont pas
@@ -713,12 +785,17 @@ pub(crate) fn read_masked_credential(ui: &mut dyn Prompter) -> Result<MaskedKey>
     let credential = ui
         .masked("Clé API (saisie masquée) : ")
         .context("impossible de lire la clé API de façon masquée")?;
+    if credential.trim().is_empty() {
+        return Ok(MaskedKey::Empty);
+    }
     let confirmation = ui
         .masked("Confirme la clé API : ")
         .context("impossible de confirmer la clé API de façon masquée")?;
     // Une espace collée avec la clé ne doit pas faire échouer la confirmation ; le
     // stockage la retire aussi.
-    Ok(if credential.trim() == confirmation.trim() {
+    Ok(if confirmation.trim().is_empty() {
+        MaskedKey::Empty
+    } else if credential.trim() == confirmation.trim() {
         MaskedKey::Confirmed(credential)
     } else {
         MaskedKey::Mismatch
@@ -735,8 +812,8 @@ pub(crate) fn prompt_masked_credential(
     loop {
         match read_masked_credential(ui)? {
             MaskedKey::Confirmed(credential) => return Ok(Some(credential)),
-            MaskedKey::Mismatch => {
-                ui.notice("Les deux saisies ne sont pas identiques : aucune clé n'est gardée.")?;
+            refused => {
+                ui.notice(refused.refusal().unwrap_or_default())?;
                 let options = [
                     "Ressaisir la clé".to_owned(),
                     "Lire la clé dans une variable d'environnement".to_owned(),
@@ -784,4 +861,52 @@ pub(crate) fn prompt_and_store_provider_credential(
         )
     })?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod unsupported_section_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_refusal_names_provider_and_the_command_without_it() {
+        let message = unsupported_section_message(SetupSectionArg::Audio, true);
+        assert!(message.contains("--provider"), "{message}");
+        assert!(message.contains("nemo setup --section audio"), "{message}");
+        assert!(!message.contains("se configure dans un terminal"), "{message}");
+    }
+
+    #[test]
+    fn refusals_cite_the_clap_value_not_the_display_title() {
+        for in_terminal in [true, false] {
+            let message = unsupported_section_message(SetupSectionArg::Transcription, in_terminal);
+            assert!(message.contains("la section `transcription`"), "{message}");
+            assert!(!message.contains("La transcription"), "{message}");
+        }
+    }
+
+    #[test]
+    fn ai_without_provider_names_the_clap_value() {
+        let args = SetupArgs {
+            timezone: None,
+            provider: None,
+            model: None,
+            provider_id: None,
+            base_url: None,
+            api_key_env: None,
+            default_provider: false,
+            skip_provider: false,
+            sections: vec![SetupSectionArg::Ai],
+        };
+        let message = match legacy_sections(&args) {
+            Err(error) => error.to_string(),
+            Ok(sections) => panic!("refus attendu, obtenu {sections:?}"),
+        };
+        assert!(message.contains("la section `ai` demande"), "{message}");
+    }
+
+    #[test]
+    fn terminal_less_refusal_points_to_the_public_commands() {
+        let message = unsupported_section_message(SetupSectionArg::Audio, false);
+        assert!(message.contains("se configure dans un terminal"), "{message}");
+    }
 }

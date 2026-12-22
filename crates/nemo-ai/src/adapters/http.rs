@@ -182,6 +182,7 @@ pub(crate) fn http_provider_status_message(status: u16) -> String {
             "fournisseur temporairement indisponible ou surchargé ; réessaie plus tard".to_owned()
         }
         504 => "fournisseur dépassé par le délai de réponse".to_owned(),
+        529 => "fournisseur surchargé temporairement ; réessaie plus tard".to_owned(),
         _ => format!("erreur HTTP {status}"),
     }
 }
@@ -216,17 +217,28 @@ pub(crate) fn read_error_prefix(response: Response, limit: u64) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Une lecture de corps qui dépasse le délai est un délai dépassé, pas une
+/// connexion perdue : la correction n'est pas la même.
+pub(crate) fn map_body_read_error(error: std::io::Error) -> LlmError {
+    let timed_out = error.kind() == std::io::ErrorKind::TimedOut
+        || error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+            .is_some_and(reqwest::Error::is_timeout);
+    if timed_out {
+        LlmError::Timeout
+    } else {
+        LlmError::Transport("connexion interrompue en cours de réponse".to_owned())
+    }
+}
+
 pub(crate) fn read_limited(response: Response, limit: u64) -> Result<String, LlmError> {
     let mut bytes = Vec::new();
-    response
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| LlmError::Transport("lecture de la réponse fournisseur échouée".to_owned()))?;
+    response.take(limit.saturating_add(1)).read_to_end(&mut bytes).map_err(map_body_read_error)?;
     if bytes.len() as u64 > limit {
-        return Err(LlmError::InvalidResponse(format!(
+        return Err(LlmError::unreadable_response(format!(
             "réponse HTTP supérieure à la limite de {limit} octets"
         )));
     }
-    String::from_utf8(bytes)
-        .map_err(|_| LlmError::InvalidResponse("réponse HTTP non UTF-8".to_owned()))
+    String::from_utf8(bytes).map_err(|_| LlmError::unreadable_response("réponse HTTP non UTF-8"))
 }

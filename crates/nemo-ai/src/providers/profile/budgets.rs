@@ -2,6 +2,23 @@
 use super::*;
 
 impl ProviderProfile {
+    /// Conseil de la commande qui déclare les limites manquantes, selon le type : `refresh` ne
+    /// sert que là où le fournisseur publie ses limites, et Ollama déclare sa fenêtre à part.
+    fn declare_limits_advice(&self) -> String {
+        const DECLARE: &str = "`nemo config providers set-model-limits <profil> --max-context-tokens <n> --max-output-capacity-tokens <n>`";
+        if self.kind.publishes_refreshable_limits() {
+            format!(
+                "lis-le avec `nemo config providers refresh --profile <profil> --no-probe` ou déclare-le avec {DECLARE}"
+            )
+        } else if self.kind == ProviderKind::Ollama {
+            format!(
+                "déclare la fenêtre de contexte avec `nemo config providers set-context-limit <profil> --tokens <n>` et les autres limites avec {DECLARE}"
+            )
+        } else {
+            format!("déclare-le avec {DECLARE}")
+        }
+    }
+
     #[must_use]
     pub fn tokenizer_id(&self) -> String {
         let tokenizer = &self.model_contract.tokenizer;
@@ -29,14 +46,16 @@ impl ProviderProfile {
         self.model_contract.validate()?;
         let context = self.max_context_tokens.ok_or_else(|| {
             ProviderConfigError::Invalid(format!(
-                "le profil `{}` doit déclarer max_context_tokens pour utiliser le moteur IA",
-                self.id
+                "le profil `{id}` doit déclarer max_context_tokens pour utiliser le moteur IA ; {advice}",
+                id = self.id,
+                advice = self.declare_limits_advice()
             ))
         })?;
         let output = self.max_supported_output_tokens.ok_or_else(|| {
             ProviderConfigError::Invalid(format!(
-                "le profil `{}` doit déclarer max_supported_output_tokens pour utiliser le moteur IA",
-                self.id
+                "le profil `{id}` doit déclarer max_supported_output_tokens pour utiliser le moteur IA ; {advice}",
+                id = self.id,
+                advice = self.declare_limits_advice()
             ))
         })?;
         let ratios = &self.token_budget_ratios;

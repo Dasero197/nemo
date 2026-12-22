@@ -88,7 +88,7 @@ pub(crate) struct QuestionGenerateArgs {
     #[arg(long)]
     pub(crate) model: Option<String>,
     /// Nombre maximal de questions candidates ; défaut global Nemo.
-    #[arg(long)]
+    #[arg(long, value_parser = parse_max_questions)]
     pub(crate) max_questions: Option<usize>,
     /// Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives.
     #[arg(long = "no-fallback", visible_alias = "primary-only")]
@@ -149,5 +149,30 @@ impl QuestionInputFile {
             self.topic_ids,
             self.evidence,
         )?)
+    }
+}
+
+/// Plafond de `--max-questions`, refusé avant tout démarrage plutôt que par le moteur.
+fn parse_max_questions(value: &str) -> Result<usize, String> {
+    let maximum = nemo_config::MAX_QUESTION_GENERATION_COUNT;
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|count| (1..=maximum).contains(count))
+        .ok_or_else(|| format!("--max-questions doit être un entier compris entre 1 et {maximum}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_max_questions;
+
+    #[test]
+    fn max_questions_is_checked_when_parsing_the_arguments() {
+        assert_eq!(parse_max_questions("1"), Ok(1));
+        assert_eq!(parse_max_questions("500"), Ok(500));
+        for bad in ["0", "501", "9999", "-1", "x"] {
+            let message = parse_max_questions(bad).err().unwrap_or_default();
+            assert!(message.contains("entre 1 et 500"), "{message}");
+        }
     }
 }

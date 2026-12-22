@@ -10,6 +10,9 @@ use thiserror::Error;
 pub enum DefaultsError {
     #[error("configuration des valeurs par défaut invalide : {0}")]
     Invalid(String),
+    /// Message déjà complet d'un chargement échoué, repris tel quel.
+    #[error("{0}")]
+    Loaded(String),
     #[error("impossible de lire le fichier des valeurs par défaut {path}: {source}")]
     Read {
         path: PathBuf,

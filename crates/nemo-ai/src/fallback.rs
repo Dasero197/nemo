@@ -244,6 +244,7 @@ impl LlmProvider for FallbackProvider {
         );
         let _entered = span.enter();
         let mut failures = Vec::new();
+        let mut kinds: Vec<crate::ProfileFailure> = Vec::new();
         let mut missing_credential_profiles = Vec::new();
         for (index, route) in self.routes.iter().enumerate() {
             tracing::info!(
@@ -326,6 +327,10 @@ impl LlmProvider for FallbackProvider {
                         &error,
                     );
                     failures.push(format!("{} ({})", route.profile.id, error.safe_failure_code()));
+                    kinds.push(crate::ProfileFailure {
+                        profile_id: route.profile.id.clone(),
+                        kind: error.failure_kind().1,
+                    });
                     tracing::warn!(
                         profile_id = %route.profile.id,
                         failure_code = %error.safe_failure_code(),
@@ -360,6 +365,10 @@ impl LlmProvider for FallbackProvider {
                         &error,
                     );
                     failures.push(format!("{} ({})", route.profile.id, error.safe_failure_code()));
+                    kinds.push(crate::ProfileFailure {
+                        profile_id: route.profile.id.clone(),
+                        kind: error.failure_kind().1,
+                    });
                     tracing::warn!(
                         profile_id = %route.profile.id,
                         failure_code = %error.safe_failure_code(),
@@ -368,6 +377,7 @@ impl LlmProvider for FallbackProvider {
                     return Err(LlmError::ProviderFallbackExhausted {
                         summary: failures.join(" → "),
                         missing_credential_profiles,
+                        failures: kinds,
                     });
                 }
                 Err(error) => {
@@ -388,6 +398,7 @@ impl LlmProvider for FallbackProvider {
                 failures.join(" → ")
             },
             missing_credential_profiles,
+            failures: kinds,
         })
     }
 
@@ -906,8 +917,9 @@ mod tests {
                 "secondary-model",
             ))?,
         ])?;
-        let Err(LlmError::ProviderFallbackExhausted { summary, missing_credential_profiles }) =
-            provider.generate_structured(&request())
+        let Err(LlmError::ProviderFallbackExhausted {
+            summary, missing_credential_profiles, ..
+        }) = provider.generate_structured(&request())
         else {
             return Err("la chaîne sans identifiant doit être épuisée".into());
         };

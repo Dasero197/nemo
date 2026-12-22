@@ -22,30 +22,105 @@ pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bo
                     })
                 })
                 .collect::<Vec<_>>();
-            emit(
-                json,
-                &serde_json::json!({"default":preferences.default_transcribe_set,"sets":rows}),
-            )
+            let data =
+                serde_json::json!({"default":preferences.default_transcribe_set,"sets":rows});
+            let mut model = presentation_from_data("Transcribe Sets", &data)?;
+            let mut table = nemo_core::PresentationTable::new([
+                "Identifiant",
+                "Nom",
+                "Origine",
+                "Moteurs",
+                "Défaut",
+            ]);
+            for set in &sets {
+                let engines = [
+                    set.supports_faster_whisper.then_some("faster-whisper"),
+                    set.supports_whisper_cpp.then_some("whisper.cpp"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(", ");
+                table.add_row([
+                    set.id.clone(),
+                    set.name.clone(),
+                    if set.builtin { "fourni" } else { "personnel" }.to_owned(),
+                    engines,
+                    if set.id == preferences.default_transcribe_set { "oui" } else { "" }
+                        .to_owned(),
+                ]);
+            }
+            model.add_table(table);
+            emit_presentation(json, &model)
         }
         TranscribeSetCommand::Show { id } => {
-            let set =
-                store.load(&id).with_context(|| format!("chargement du Transcribe Set `{id}`"))?;
-            emit(json, &set)
+            let set = load_transcribe_set(&store, &id, || {
+                format!("chargement du Transcribe Set `{id}`")
+            })?;
+            let mut sentences = vec![format!("Transcribe Set `{}` : {}.", set.id, set.name)];
+            if !set.description.trim().is_empty() {
+                sentences.push(capitalized_sentence(set.description.trim()));
+            }
+            let engines = [
+                set.engines.faster_whisper.is_some().then_some("faster-whisper"),
+                set.engines.whisper_cpp.is_some().then_some("whisper.cpp"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            sentences.push(if engines.is_empty() {
+                "Aucun moteur n'a d'options dans ce set.".to_owned()
+            } else {
+                format!("Moteurs pris en charge : {}.", engines.join(", "))
+            });
+            sentences.push(format!(
+                "Choisis-le par défaut avec `{}` ; le document complet est dans `--json`.",
+                crate::cli::hints::asr_local_transcribe_set_default(&set.id)
+            ));
+            emit_presentation(
+                json,
+                &outcome_model(
+                    format!("Transcribe Set {}", set.id),
+                    nemo_core::PresentationBadge::success("OK"),
+                    sentences,
+                    &set,
+                )?,
+            )
         }
         TranscribeSetCommand::Clone { source, id } => {
             let set = store
                 .clone_set(&source, &id)
                 .with_context(|| format!("clonage du Transcribe Set `{source}` vers `{id}`"))?;
-            emit(json, &serde_json::json!({"status":"created","set":set}))
+            emit_saved(
+                json,
+                "Transcribe Set cloné",
+                vec![
+                    format!("Le set `{source}` est cloné en `{}`.", set.id),
+                    format!(
+                        "Contrôle-le avec `{}`.",
+                        crate::cli::hints::asr_transcribe_set_validate(&set.id)
+                    ),
+                ],
+                &serde_json::json!({"status":"created","set":set}),
+            )
         }
         TranscribeSetCommand::Validate { id, engine } => {
             let defaults = defaults_registry()?;
             let preferences = resolved_preferences(&defaults)?;
-            let set =
-                store.load(&id).with_context(|| format!("chargement du Transcribe Set `{id}`"))?;
+            let set = load_transcribe_set(&store, &id, || {
+                format!("chargement du Transcribe Set `{id}`")
+            })?;
             set.validate()?;
             let engines = match engine {
-                Some(engine) => vec![parse_asr_engine(&engine)?],
+                Some(engine) => {
+                    let engine = parse_asr_engine(&engine)?;
+                    if !engine.uses_local_model() {
+                        anyhow::bail!(
+                            "un Transcribe Set ne s'applique qu'aux moteurs locaux ; `--engine` accepte faster-whisper ou whisper.cpp, pas {engine}"
+                        );
+                    }
+                    vec![engine]
+                }
                 None => vec![preferences.default_engine],
             };
             let mut warnings = Vec::new();
@@ -56,24 +131,40 @@ pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bo
                 let _validated_options = set.engine_options(*engine)?;
                 warnings.extend(super::auxiliary::required_auxiliaries_warning(&set, *engine)?);
             }
-            emit(
+            let validated = engines.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+            let mut sentences =
+                vec![format!("Le Transcribe Set `{}` est valide pour {validated}.", set.id)];
+            if !warnings.is_empty() {
+                sentences.push(capitalized_sentence(&warnings.join(" ; ")));
+            }
+            emit_presentation(
                 json,
-                &serde_json::json!({
-                    "status":"valid",
-                    "id":set.id,
-                    "engines_validated":engines,
-                    "supports_faster_whisper":set.engines.faster_whisper.is_some(),
-                    "supports_whisper_cpp":set.engines.whisper_cpp.is_some(),
-                    "warning":(!warnings.is_empty()).then(|| warnings.join(" ; ")),
-                }),
+                &outcome_model(
+                    "Transcribe Set valide",
+                    if warnings.is_empty() {
+                        nemo_core::PresentationBadge::success("VALIDE")
+                    } else {
+                        nemo_core::PresentationBadge::warning("VALIDE, À COMPLÉTER")
+                    },
+                    sentences,
+                    &serde_json::json!({
+                        "status":"valid",
+                        "id":set.id,
+                        "engines_validated":engines,
+                        "supports_faster_whisper":set.engines.faster_whisper.is_some(),
+                        "supports_whisper_cpp":set.engines.whisper_cpp.is_some(),
+                        "warning":(!warnings.is_empty()).then(|| warnings.join(" ; ")),
+                    }),
+                )?,
             )
         }
         TranscribeSetCommand::SetDefault { id } => {
             let defaults_path = defaults_config_path()?;
             let mut defaults = load_defaults(&defaults_path)?;
             let preferences = resolved_preferences(&defaults)?;
-            let set =
-                store.load(&id).with_context(|| format!("chargement du Transcribe Set `{id}`"))?;
+            let set = load_transcribe_set(&store, &id, || {
+                format!("chargement du Transcribe Set `{id}`")
+            })?;
             set.validate_for_engine(preferences.default_engine).with_context(|| {
                 format!(
                     "le set `{id}` n'est pas compatible avec le moteur actif {}",
@@ -85,8 +176,17 @@ pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bo
             save_defaults(&defaults_path, &defaults)?;
             let warning =
                 super::auxiliary::required_auxiliaries_warning(&set, updated.default_engine)?;
-            emit(
+            let mut sentences = vec![format!(
+                "Transcribe Set par défaut : `{}` (moteur {}).",
+                updated.default_transcribe_set, updated.default_engine
+            )];
+            if let Some(warning) = &warning {
+                sentences.push(capitalized_sentence(warning));
+            }
+            emit_saved(
                 json,
+                "Transcribe Set par défaut enregistré",
+                sentences,
                 &serde_json::json!({
                     "status":"updated",
                     "default_transcribe_set":updated.default_transcribe_set,
@@ -99,13 +199,23 @@ pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bo
             store.export_file(&id, &output).with_context(|| {
                 format!("export du Transcribe Set `{id}` vers {}", output.display())
             })?;
-            emit(json, &serde_json::json!({"status":"exported","id":id,"path":output}))
+            emit_saved(
+                json,
+                "Transcribe Set exporté",
+                vec![format!("Le set `{id}` est exporté dans {}.", output.display())],
+                &serde_json::json!({"status":"exported","id":id,"path":output}),
+            )
         }
         TranscribeSetCommand::Import { input } => {
             let set = store
                 .import_file(&input)
                 .with_context(|| format!("import du Transcribe Set depuis {}", input.display()))?;
-            emit(json, &serde_json::json!({"status":"imported","set":set}))
+            emit_saved(
+                json,
+                "Transcribe Set importé",
+                vec![format!("Le set `{}` est importé depuis {}.", set.id, input.display())],
+                &serde_json::json!({"status":"imported","set":set}),
+            )
         }
     }
 }

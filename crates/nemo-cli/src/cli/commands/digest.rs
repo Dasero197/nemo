@@ -35,7 +35,7 @@ pub(crate) enum AiCommand {
     },
     /// Inspecte une opération : état, rapport et unités validées (checkpoints).
     Show {
-        /// Identifiant exact de l'opération (voir `nemo ai list`)
+        /// Identifiant complet ou référence courte de l'opération (voir `nemo ai list`)
         operation_id: String,
     },
     /// Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement.

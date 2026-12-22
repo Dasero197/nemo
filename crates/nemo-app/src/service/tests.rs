@@ -1189,6 +1189,22 @@ fn orphaned_partial_capture_is_listed_imported_and_keeps_original_run_interrupte
 }
 
 #[test]
+fn discard_removes_a_capture_whose_manifest_is_corrupt() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+    let capture_id = "11111111-2222-4333-8444-555555555555";
+    let directory = app.vault().resolve_relative(format!(".nemo/captures/{capture_id}"))?;
+    std::fs::create_dir_all(&directory)?;
+    std::fs::write(directory.join("capture.json"), b"{broken")?;
+    std::fs::write(directory.join("capture.partial.wav"), b"RIFF")?;
+
+    assert!(app.discard_audio_capture(capture_id)?);
+    assert!(!directory.exists());
+    Ok(())
+}
+
+#[test]
 fn orphaned_paused_capture_is_recoverable_without_reopening_its_run()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -1276,10 +1292,8 @@ fn processing_job_commands_share_the_persisted_lifecycle() -> Result<(), Box<dyn
     let date = NaiveDate::from_ymd_opt(2026, 11, 7)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = app.create_session(&course.id.short_ref(), Some(date), None)?;
-    let job = app.create_processing_job(
-        ProcessingTarget::Session(session.id),
-        ProcessingJobType::Extraction,
-    )?;
+    let job = app
+        .create_processing_job(ProcessingTarget::Session(session.id), ProcessingJobType::Digest)?;
     assert_eq!(app.list_processing_jobs(None, 10)?.len(), 1);
 
     app.start_processing_attempt(
@@ -1639,6 +1653,128 @@ fn failed_whisper_json_is_automatically_recovered_without_running_the_engine_aga
     let original_job_after = app.show_processing_job(&failed_job.id.short_ref())?;
     assert_eq!(original_job_after.job.state, nemo_domain::JobState::Failed);
     assert_eq!(original_job_after.runs[0].state, nemo_domain::ProcessingRunState::Failed);
+
+    // `jobs retry` ne remet pas une transcription en file sans rien relancer : il nomme la
+    // commande qui fait le travail, et le job reste récupérable.
+    let retry_error = app
+        .retry_processing_job(&failed_job.id.short_ref())
+        .err()
+        .ok_or_else(|| std::io::Error::other("jobs retry doit refuser une transcription"))?
+        .to_string();
+    assert!(retry_error.contains("nemo transcribe"), "{retry_error}");
+    assert_eq!(
+        app.show_processing_job(&failed_job.id.short_ref())?.job.state,
+        nemo_domain::JobState::Failed
+    );
+
+    // Un job « en cours » (processus tué) : retry et recover nomment `nemo jobs cancel` ; une fois
+    // annulé, le job est récupérable depuis son JSON brut.
+    let stuck = app.create_processing_job(
+        failed_details.job.target,
+        nemo_domain::ProcessingJobType::Transcription,
+    )?;
+    let stuck_run = app.start_processing_attempt(
+        &stuck.id.short_ref(),
+        nemo_domain::RunMetadata::new(
+            failed_run.engine.clone(),
+            failed_run.engine_version.clone(),
+            failed_run.model_id.clone(),
+            failed_run.options.clone(),
+            failed_run.prompt_version.clone(),
+            failed_run.input_manifest_path.clone(),
+            failed_run.schema_version.clone(),
+        )?,
+    )?;
+    let retry_running = app
+        .retry_processing_job(&stuck.id.short_ref())
+        .err()
+        .ok_or_else(|| std::io::Error::other("retry doit refuser un job en cours"))?
+        .to_string();
+    assert!(retry_running.contains("nemo jobs cancel"), "{retry_running}");
+    let recover_running = app
+        .recover_transcription_from_failed_job(&stuck.id.short_ref(), &mut |_| {})
+        .err()
+        .ok_or_else(|| std::io::Error::other("recover doit refuser un job en cours"))?
+        .to_string();
+    assert!(recover_running.contains("nemo jobs cancel"), "{recover_running}");
+    let cancelled = app.cancel_processing_job(&stuck.id.short_ref())?;
+    assert_eq!(cancelled.state, nemo_domain::JobState::Cancelled);
+    let stuck_raw = app.vault().resolve_relative(
+        material_directory
+            .join("derived/transcripts")
+            .join(format!("run-{}", stuck_run.id.short_ref()))
+            .join("whisper-output.json"),
+    )?;
+    if let Some(parent) = stuck_raw.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&stuck_raw, &raw_before)?;
+    let from_cancelled =
+        app.recover_transcription_from_failed_job(&stuck.id.short_ref(), &mut |_| {})?;
+    assert_eq!(from_cancelled.transcription.segments.len(), 1);
+
+    // Sans JSON brut, la récupération dit qu'il n'y a rien à récupérer et nomme la commande.
+    std::fs::remove_file(&raw_absolute)?;
+    let recover_error = app
+        .recover_transcription_from_failed_job(&failed_job.id.short_ref(), &mut |_| {})
+        .err()
+        .ok_or_else(|| std::io::Error::other("la récupération sans JSON brut doit échouer"))?
+        .to_string();
+    assert!(recover_error.contains("aucun JSON ASR brut"), "{recover_error}");
+    assert!(recover_error.contains("nemo transcribe"), "{recover_error}");
+    assert!(!recover_error.contains("os error"), "{recover_error}");
+
+    // Un job de type transcription sans run ASR (normalisation tuée) : message explicite.
+    let normalization = app.create_processing_job(
+        failed_details.job.target,
+        nemo_domain::ProcessingJobType::Transcription,
+    )?;
+    app.start_processing_attempt(
+        &normalization.id.short_ref(),
+        nemo_domain::RunMetadata::new(
+            "ffmpeg".to_owned(),
+            failed_run.engine_version.clone(),
+            None,
+            serde_json::json!({}),
+            failed_run.prompt_version.clone(),
+            failed_run.input_manifest_path.clone(),
+            failed_run.schema_version.clone(),
+        )?,
+    )?;
+    app.cancel_processing_job(&normalization.id.short_ref())?;
+    let normalization_error = app
+        .recover_transcription_from_failed_job(&normalization.id.short_ref(), &mut |_| {})
+        .err()
+        .ok_or_else(|| std::io::Error::other("une normalisation n'est pas récupérable"))?
+        .to_string();
+    assert!(normalization_error.contains("normalisation audio"), "{normalization_error}");
+    assert!(normalization_error.contains("nemo transcribe"), "{normalization_error}");
+    Ok(())
+}
+
+#[test]
+fn jobs_retry_only_requeues_digests_and_names_the_command_for_other_types()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_domain::{ProcessingJobType, ProcessingTarget};
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Relance", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    for (job_type, expected) in [
+        (ProcessingJobType::AudioCapture, "nemo ingest recover"),
+        (ProcessingJobType::Extraction, "nemo extract"),
+        (ProcessingJobType::Export, "nemo jobs cancel"),
+    ] {
+        let job = app.create_processing_job(ProcessingTarget::Session(session.id), job_type)?;
+        let error = app
+            .retry_processing_job(&job.id.short_ref())
+            .err()
+            .ok_or_else(|| std::io::Error::other("jobs retry doit refuser ce type"))?
+            .to_string();
+        assert!(error.contains(expected), "{job_type} : {error}");
+    }
     Ok(())
 }
 
@@ -1760,6 +1896,31 @@ fn identical_normalization_is_reused_and_existing_transcription_is_reported()
     assert_eq!(existing.run_reference, outcome.run.id.short_ref());
     assert_eq!(existing.engine, "whisper.cpp");
     assert!(!existing.approved, "aucune révision n'a encore été approuvée");
+    assert!(!existing.approved_in_any_run);
+
+    // Une révision approuvée sur ce run reste signalée après un recalcul non
+    // validé : les digests lisent encore l'approbation de l'ancien run.
+    let draft =
+        app.load_transcription_edit_draft(&existing.job_reference, &existing.run_reference)?;
+    app.save_transcription_revision(&draft, draft.segments.clone(), false)?;
+    let approved = app
+        .existing_transcription_for_material(&reference)?
+        .ok_or("la transcription approuvée doit être signalée")?;
+    assert!(approved.approved && approved.approved_in_any_run);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let recomputed = app.transcribe_audio_with_prepared_normalization(
+        &reference,
+        &model,
+        TranscriptionOptions::default(),
+        &reused.run.id.short_ref(),
+        &mut no_progress,
+    )?;
+    let latest = app
+        .existing_transcription_for_material(&reference)?
+        .ok_or("le recalcul doit être signalé")?;
+    assert_eq!(latest.run_reference, recomputed.run.id.short_ref());
+    assert!(!latest.approved, "le nouveau run n'est pas validé");
+    assert!(latest.approved_in_any_run, "l'ancien run reste approuvé");
 
     // Un WAV altéré n'est jamais réutilisé.
     std::fs::write(app.vault().resolve_relative(&first.output_path)?, b"altered")?;
@@ -2589,6 +2750,27 @@ fn asr_preflight_rejects_a_non_catalogue_model_override_before_creating_audio_jo
     };
     assert!(result.is_err());
     assert!(app.list_processing_jobs(None, 10)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_missing_asr_model_says_it_is_not_installed_without_a_doubled_prefix()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(FakeTranscriptionEngine),
+    )?;
+    let message = match app.resolve_asr_model_path(nemo_core::AsrModelId::Small) {
+        Err(error) => error.to_string(),
+        Ok(path) => return Err(format!("modèle inattendu : {}", path.display()).into()),
+    };
+    assert!(message.contains("le modèle `small` n'est pas installé"), "{message}");
+    assert!(message.contains("`nemo deps asr-models download small`"), "{message}");
+    assert!(!message.contains("conflit : conflit"), "{message}");
+    assert!(!message.contains("os error"), "{message}");
     Ok(())
 }
 
@@ -3838,8 +4020,15 @@ fn normalization_sweeps_old_legacy_scratch_and_keeps_fresh_leftovers()
     std::fs::write(old_directory.join("source.wav"), b"vieux")?;
     std::fs::write(&fresh_wav, b"frais")?;
     std::fs::write(&published, b"publie")?;
+    std::fs::write(earlier_run.join("normalization.json"), b"{}")?;
+    let undeclared_run = material_directory.join("derived/audio/run-0002");
+    std::fs::create_dir_all(&undeclared_run)?;
+    let undeclared = undeclared_run.join("normalized.wav");
+    std::fs::write(&undeclared, b"publie sans manifeste")?;
     let week = 7 * 24 * 3600;
-    for path in [&old_wav, &old_directory.join("source.wav"), &old_directory, &published] {
+    for path in
+        [&old_wav, &old_directory.join("source.wav"), &old_directory, &published, &undeclared]
+    {
         age_path(path, week)?;
     }
 
@@ -3847,7 +4036,8 @@ fn normalization_sweeps_old_legacy_scratch_and_keeps_fresh_leftovers()
 
     assert!(!old_wav.exists() && !old_directory.exists(), "les restes anciens sont retirés");
     assert!(fresh_wav.exists(), "un reste récent peut appartenir à une exécution en cours");
-    assert!(published.exists(), "un fichier publié n'est jamais touché");
+    assert!(published.exists(), "un fichier publié et déclaré n'est jamais touché");
+    assert!(!undeclared.exists(), "un WAV publié sans manifeste, abandonné, est retiré");
     Ok(())
 }
 

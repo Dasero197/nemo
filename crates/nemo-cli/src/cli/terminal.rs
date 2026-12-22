@@ -51,13 +51,21 @@ pub(crate) fn terminal_capabilities(
     }
 }
 
+/// `TERM` du processus ; absent, il est normal sous Windows, où la console
+/// gère les séquences.
+fn current_term() -> Option<String> {
+    let term = env::var("TERM").ok();
+    if cfg!(windows) && term.is_none() { Some("windows".to_owned()) } else { term }
+}
+
+/// Le terminal du processus ne comprend pas les séquences d'écran (voir [`is_dumb`]).
+pub(crate) fn detected_dumb() -> bool {
+    is_dumb(current_term().as_deref())
+}
+
 /// Lit `TERM`, `NO_COLOR` et les terminaux du processus.
 pub(crate) fn detect() -> TerminalCapabilities {
-    let mut term = env::var("TERM").ok();
-    if cfg!(windows) && term.is_none() {
-        // Sous Windows, `TERM` absent est normal : la console gère les séquences.
-        term = Some("windows".to_owned());
-    }
+    let term = current_term();
     let no_color = env::var("NO_COLOR").ok();
     terminal_capabilities(
         term.as_deref(),

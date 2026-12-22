@@ -16,5 +16,8 @@ signal-hook = { version = "0.3", default-features = false, features = ["iterator
 [target.'cfg(windows)'.dependencies]
 ctrlc = { version = "3.4", features = ["termination"] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

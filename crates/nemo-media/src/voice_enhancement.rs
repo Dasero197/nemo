@@ -70,6 +70,7 @@ fn rnnoise_notice(pins: &[PinnedModel]) -> String {
 }
 
 /// Modèle épinglé : taille et empreinte SHA-256 au commit épinglé.
+#[derive(Clone)]
 struct PinnedModel {
     model: RnnoiseModel,
     size: u64,
@@ -149,11 +150,7 @@ fn pinned_in(pins: &[PinnedModel], model: RnnoiseModel) -> CoreResult<&PinnedMod
 }
 
 fn deps_error(error: DepsError) -> CoreError {
-    CoreError::External {
-        component: "nemo-deps",
-        operation: "rnnoise_models",
-        message: error.to_string(),
-    }
+    CoreError::Conflict(error.to_string())
 }
 
 /// Vérifie qu'un chemin est un dossier réel, pas un lien symbolique.
@@ -181,7 +178,24 @@ fn verify_pinned(directory: &Path, pinned: &PinnedModel) -> Result<PathBuf, Stri
 /// et SHA-256 épinglés) et retourne son chemin. L'erreur cite la commande
 /// d'installation.
 pub fn verify_rnnoise_model(resources_root: &Path, model: RnnoiseModel) -> CoreResult<PathBuf> {
-    verify_model_in(resources_root, &PINNED_MODELS, model)
+    with_pins(|pins| verify_model_in(resources_root, pins, model))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Catalogue de remplacement du fil de test : les vrais modèles pèsent
+    /// 300 Ko chacun et leur empreinte ne se fabrique pas.
+    static TEST_PINS: std::cell::RefCell<Option<Vec<PinnedModel>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Exécute `work` avec le catalogue épinglé (celui du fil de test, s'il en a un).
+fn with_pins<T>(work: impl FnOnce(&[PinnedModel]) -> T) -> T {
+    #[cfg(test)]
+    if let Some(pins) = TEST_PINS.with(|pins| pins.borrow().clone()) {
+        return work(&pins);
+    }
+    work(&PINNED_MODELS)
 }
 
 fn verify_model_in(
@@ -214,10 +228,14 @@ fn verify_models_in(resources_root: &Path, pins: &[PinnedModel]) -> CoreResult<P
     Ok(rnnoise_models_directory(resources_root))
 }
 
-/// Vrai si le dossier des modèles existe, même incomplet ou altéré.
+/// Vrai si le magasin de ressources gère les modèles RNNoise (reçu d'installation
+/// présent), même incomplets ou altérés. Un dossier de version sans reçu, laissé par
+/// une installation interrompue, n'est pas une installation de Nemo : il se lit
+/// « absent » et une réinstallation le remplace.
 #[must_use]
 pub fn rnnoise_models_present(resources_root: &Path) -> bool {
-    fs::symlink_metadata(rnnoise_models_directory(resources_root)).is_ok()
+    ResourceKey::new(RNNOISE_STORE_KEY)
+        .is_ok_and(|key| ResourceStore::new(resources_root).is_managed(&key))
 }
 
 /// État des ressources d'un débruiteur vocal.
@@ -230,8 +248,10 @@ pub enum VoiceEnhancementResourceState {
     Missing,
     /// Ressources présentes mais altérées ou refusées à la vérification.
     Damaged,
-    /// Ressources intègres, mais l'outil qui doit les exécuter ne le peut pas
-    /// (FFmpeg sans le filtre `arnndn`) : les réinstaller ne change rien.
+    /// L'outil qui doit exécuter le débruiteur ne le peut pas, sans que Nemo ait
+    /// rien altéré : FFmpeg sans le filtre `arnndn` (réinstaller les modèles ne
+    /// change rien), ou `deep-filter` du système trop ancien ou désigné par
+    /// `NEMO_DEEP_FILTER_BIN` sans fonctionner.
     Unusable,
 }
 
@@ -259,7 +279,7 @@ pub fn inspect_rnnoise_models(
     resources_root: &Path,
     model: Option<RnnoiseModel>,
 ) -> VoiceEnhancementInspection {
-    inspect_models_in(resources_root, &PINNED_MODELS, model)
+    with_pins(|pins| inspect_models_in(resources_root, pins, model))
 }
 
 fn inspect_models_in(
@@ -295,7 +315,7 @@ pub fn inspect_deep_filter_resources(
     program: Option<&Path>,
     resources_root: &Path,
 ) -> VoiceEnhancementInspection {
-    use VoiceEnhancementResourceState::{Damaged, Installed, Missing};
+    use VoiceEnhancementResourceState::{Damaged, Installed, Missing, Unusable};
     let managed = resources_root.join(resource_key(ResourceId::DeepFilter).as_str());
     let pinned = deep_filter_pinned_source();
     let absent = |state, detail: String| VoiceEnhancementInspection {
@@ -342,8 +362,14 @@ pub fn inspect_deep_filter_resources(
         Ok(DeepFilterState::Missing) => {
             absent(Missing, format!("deep-filter non installé ; `{DEEP_FILTER_INSTALL_COMMAND}`"))
         }
+        // Un exécutable que Nemo n'a pas installé et qu'il ne peut pas utiliser
+        // (trop ancien, ne répond pas) n'est pas « altéré » : rien n'a été modifié.
         Ok(DeepFilterState::Unusable(reason)) => {
-            absent(Damaged, format!("{reason} ; `{DEEP_FILTER_INSTALL_COMMAND}`"))
+            absent(Unusable, format!("{reason} ; `{DEEP_FILTER_INSTALL_COMMAND}`"))
+        }
+        // L'override prime sur toute copie : l'installer ne le répare pas.
+        Ok(DeepFilterState::Overridden { variable, reason }) => {
+            absent(Unusable, deep_filter::override_guidance(&variable, &reason))
         }
         Ok(DeepFilterState::Damaged(reason)) => {
             absent(Damaged, format!("{reason} ; `{DEEP_FILTER_INSTALL_COMMAND}`"))
@@ -508,8 +534,42 @@ mod deep_filter;
 pub use deep_filter::{
     DEEP_FILTER_INSTALL_COMMAND, DEEP_FILTER_INSTALL_MANAGED_COMMAND, DEEP_FILTER_SAMPLE_RATE_HZ,
     DeepFilterOrigin, DeepFilterProgram, DeepFilterState, deep_filter_arguments,
-    inspect_deep_filter, lease_deep_filter, verify_deep_filter,
+    inspect_deep_filter, lease_deep_filter, override_guidance, verify_deep_filter,
 };
 
 #[cfg(test)]
 mod tests;
+
+/// Remplace le catalogue épinglé du fil courant par des modèles factices
+/// `<nom>.rnnn` écrits dans `resources_root`, dont le contenu est `<nom>`.
+#[cfg(test)]
+pub(crate) fn pin_fake_models(resources_root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = rnnoise_models_directory(resources_root);
+    fs::create_dir_all(&directory)?;
+    let mut pins = Vec::new();
+    for pinned in &PINNED_MODELS {
+        let body = pinned.model.as_str().as_bytes();
+        fs::write(directory.join(pinned.model.file_name()), body)?;
+        let mut hasher =
+            nemo_deps::integrity::Hasher::new(nemo_deps::integrity::DigestAlgorithm::Sha256, None)?;
+        hasher.update(body);
+        let sha256 = hasher.finish();
+        pins.push(PinnedModel {
+            model: pinned.model,
+            size: body.len() as u64,
+            sha256: Box::leak(sha256.into_boxed_str()),
+        });
+    }
+    mark_models_managed(resources_root)?;
+    TEST_PINS.with(|slot| *slot.borrow_mut() = Some(pins));
+    Ok(())
+}
+
+/// Écrit le pointeur de version du magasin : les modèles du dossier comptent
+/// alors comme installés par Nemo, comme après `nemo deps voice-enhancement install`.
+#[cfg(test)]
+pub(crate) fn mark_models_managed(resources_root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let pointer = resources_root.join(RNNOISE_STORE_KEY).join("current.json");
+    fs::write(pointer, format!("{{\"version\":\"{RNNOISE_MODELS_REVISION}\"}}"))?;
+    Ok(())
+}

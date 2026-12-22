@@ -401,7 +401,7 @@ fn ensure_no_active_jobs(course: &Course, jobs: &[ProcessingJob]) -> Result<(), 
         .collect::<Vec<_>>()
         .join(", ");
     Err(CoreError::Conflict(format!(
-        "le cours `{}` a des traitements actifs : {listed} ; archive avec `--jobs cancel` pour les annuler ou `--jobs interrupt` pour les interrompre (relançables après désarchivage)",
+        "le cours `{}` a des traitements actifs : {listed} ; archive avec `--jobs cancel` pour les annuler ou `--jobs interrupt` pour les interrompre (une transcription interrompue se refait après désarchivage avec `nemo transcribe <ressource> --recompute`)",
         course.name
     ))
     .into())

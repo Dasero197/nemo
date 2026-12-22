@@ -41,6 +41,19 @@ pub(super) fn execute_on_engine(
     run_id: &str,
     progress: &mut ProgressCallback<'_>,
 ) -> (EngineOutcome, Option<String>) {
+    execute_on_engine_noting_cancellation(call, run_id, progress, |_| {})
+}
+
+/// Comme [`execute_on_engine`], et appelle `on_cancelled` (avec l'identifiant
+/// d'opération observé) quand l'opération s'arrête sur une annulation, tant que
+/// l'activité d'arrêt est encore déclarée : après sa fin, un arrêt confirmé
+/// termine le processus sans laisser le temps d'enregistrer l'interruption.
+pub(super) fn execute_on_engine_noting_cancellation(
+    call: EngineCall<'_>,
+    run_id: &str,
+    progress: &mut ProgressCallback<'_>,
+    on_cancelled: impl FnOnce(Option<&str>),
+) -> (EngineOutcome, Option<String>) {
     let (sender, receiver) = mpsc::channel();
     let mut observed_operation_id = None;
     // Arrêt propre : l'opération est une activité annulable. Une demande d'arrêt
@@ -77,6 +90,10 @@ pub(super) fn execute_on_engine(
     let outcome = joined.unwrap_or_else(|_| {
         Err(AiError::Strategy("l'exécution IA s'est arrêtée brutalement".to_owned()))
     });
+    if matches!(outcome, Err(AiError::Cancelled)) {
+        let _protection = nemo_shutdown::protect("Enregistrement de l'interruption");
+        on_cancelled(observed_operation_id.as_deref());
+    }
     (outcome, observed_operation_id)
 }
 
@@ -101,6 +118,7 @@ fn fallback_reason(event: &AiEvent) -> String {
     let meaning = match code {
         "HTTP 503" => "HTTP 503, serveur du fournisseur surchargé",
         "HTTP 429" => "HTTP 429, limite du fournisseur atteinte",
+        "HTTP 529" => "HTTP 529, serveur du fournisseur surchargé",
         "HTTP 500" | "HTTP 502" | "HTTP 504" => "erreur serveur du fournisseur",
         "HTTP 408" | "timeout" => "délai de réponse dépassé",
         "transport" => "connexion au fournisseur impossible",

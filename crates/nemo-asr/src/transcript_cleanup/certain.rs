@@ -136,8 +136,8 @@ struct LoopRun {
 
 /// Boucles d'un segment, de gauche à droite et sans chevauchement : un mot
 /// seul répété au moins six fois (« SGBD, SGBD, … »), ou deux à cinq mots
-/// répétés au moins cinq fois. Un mot seul doit contenir une lettre : une
-/// suite de chiffres dictée (« 0 0 0 0 0 0 ») reste. Les mots se comparent
+/// répétés au moins cinq fois. Une boucle doit contenir une lettre : une
+/// suite de chiffres dictée (« 0 0 0 0 0 0 », « 1 0 1 0 1 0 1 0 1 0 ») reste. Les mots se comparent
 /// sans casse ni ponctuation de bord.
 fn loop_runs(characters: &[char]) -> Vec<LoopRun> {
     // Mots séparés par des espaces, avec leurs bornes en caractères.
@@ -167,11 +167,7 @@ fn loop_runs(characters: &[char]) -> Vec<LoopRun> {
             }
             let phrase = &words[start..start + phrase_len];
             if phrase.iter().any(|(_, _, word)| word.is_empty())
-                || (phrase_len == 1
-                    && !phrase
-                        .iter()
-                        .flat_map(|(_, _, word)| word.chars())
-                        .any(char::is_alphabetic))
+                || !phrase.iter().flat_map(|(_, _, word)| word.chars()).any(char::is_alphabetic)
             {
                 continue;
             }

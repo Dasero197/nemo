@@ -376,8 +376,7 @@ try {
 }
 
 fn cache_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "Nemo", "Nemo")
-        .map(|directories| directories.cache_dir().join("update-check.json"))
+    nemo_config::user_cache_directory().ok().map(|directory| directory.join("update-check.json"))
 }
 
 fn read_cache(path: &std::path::Path) -> Option<UpdateCache> {
@@ -485,6 +484,13 @@ mod tests {
         let prerelease = parse_version_tag("v1.2.3-rc.1")?;
         let stable = parse_version_tag("v1.2.3")?;
         assert!(prerelease < stable);
+        Ok(())
+    }
+
+    #[test]
+    fn update_cache_lives_in_the_nemo_cache_directory() -> Result<(), Box<dyn std::error::Error>> {
+        let expected = nemo_config::user_cache_directory()?.join("update-check.json");
+        assert_eq!(super::cache_path(), Some(expected));
         Ok(())
     }
 

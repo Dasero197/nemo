@@ -33,6 +33,7 @@ pub(crate) fn run_quiz_flow(
             unanswered_count
         );
     }
+    check_scripted_answers(&details, scripted_answers)?;
     let mut script_index = 0_usize;
     for (index, planned) in details.plan.ordered_questions.iter().enumerate() {
         if details.answers.iter().any(|answer| answer.question_id == planned.question_id) {
@@ -140,6 +141,35 @@ pub(crate) fn run_quiz_flow(
     Ok(())
 }
 
+/// Vérifie les réponses fournies par `--answer` contre les options prévues, avant d'en
+/// enregistrer une : une clé inconnue ne laisse pas une session à moitié répondue.
+fn check_scripted_answers(
+    details: &nemo_app::QuizSessionDetails,
+    scripted_answers: &[String],
+) -> Result<()> {
+    let unanswered = details.plan.ordered_questions.iter().enumerate().filter(|(_, planned)| {
+        !details.answers.iter().any(|answer| answer.question_id == planned.question_id)
+    });
+    for ((index, planned), raw) in unanswered.zip(scripted_answers) {
+        let keys = planned.payload.options.iter().map(|option| option.key.as_str());
+        let unknown = parse_quiz_answer(raw)
+            .into_iter()
+            .find(|given| !keys.clone().any(|key| key == given.as_str()));
+        if let Some(unknown) = unknown {
+            let reference = details.session.id.short_ref();
+            bail!(
+                "réponse `{unknown}` inconnue pour la question {} / {} ; clés acceptées : {} (`-` pour passer). La session {reference} est conservée : reprends-la avec `{}` ou abandonne-la avec `{}`.",
+                index + 1,
+                details.plan.question_count(),
+                keys.collect::<Vec<_>>().join(", "),
+                crate::cli::hints::quiz_resume(&reference),
+                crate::cli::hints::quiz_abandon(&reference),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_quiz_answer(value: &str) -> Vec<String> {
     let value = value.trim();
     if value.is_empty() || value.eq_ignore_ascii_case("pass") || value == "-" {
@@ -166,10 +196,10 @@ pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetai
         summary.add(
             "Résultat",
             format!(
-                "{}/{} · {:.2}% · durée {} ms",
+                "{}/{} · {} · durée {} ms",
                 grade.correct_count,
                 grade.total_count,
-                grade.percentage(),
+                format_percent(grade.percentage()),
                 grade.elapsed_total_ms
             ),
         );
@@ -239,10 +269,10 @@ pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession])
             || "pas encore terminée".to_owned(),
             |grade| {
                 format!(
-                    "{} / {} · {:.2}%",
+                    "{} / {} · {}",
                     grade.correct_count,
                     grade.total_count,
-                    grade.percentage()
+                    format_percent(grade.percentage())
                 )
             },
         );
@@ -275,8 +305,8 @@ pub(crate) fn emit_quiz_statistics(
         summary.add(
             "Réponses correctes",
             format!(
-                "{total_correct}/{total_attempts} · {:.2}%",
-                f64::from(total_correct) * 100.0 / f64::from(total_attempts)
+                "{total_correct}/{total_attempts} · {}",
+                format_percent(f64::from(total_correct) * 100.0 / f64::from(total_attempts))
             ),
         );
         model.add_key_values(summary);
@@ -296,10 +326,9 @@ pub(crate) fn emit_quiz_statistics(
                 .iter()
                 .find(|topic| topic.id == performance.topic_id)
                 .map_or_else(|| performance.topic_id.short_ref(), |topic| topic.name.clone());
-            let accuracy = performance.accuracy_basis_points().map_or_else(
-                || "—".to_owned(),
-                |value| format!("{:.2}%", f64::from(value) / 100.0),
-            );
+            let accuracy = performance
+                .accuracy_basis_points()
+                .map_or_else(|| "—".to_owned(), |value| format_percent(f64::from(value) / 100.0));
             table.add_row([
                 name,
                 format!("{}/{}", performance.correct_answers, performance.attempts),
@@ -318,10 +347,9 @@ pub(crate) fn emit_quiz_statistics(
         let mut table =
             presentation::PresentationTable::new(["Question", "Bonnes / tentatives", "Exactitude"]);
         for question in question_performances {
-            let accuracy = question.accuracy_basis_points().map_or_else(
-                || "—".to_owned(),
-                |value| format!("{:.2}%", f64::from(value) / 100.0),
-            );
+            let accuracy = question
+                .accuracy_basis_points()
+                .map_or_else(|| "—".to_owned(), |value| format_percent(f64::from(value) / 100.0));
             table.add_row([
                 format!(
                     "{} · v{}",
@@ -347,10 +375,10 @@ pub(crate) fn emit_quiz_statistics(
                     || "—".to_owned(),
                     |grade| {
                         format!(
-                            "{}/{} ({:.2}%)",
+                            "{}/{} ({})",
                             grade.correct_count,
                             grade.total_count,
-                            grade.percentage()
+                            format_percent(grade.percentage())
                         )
                     },
                 );

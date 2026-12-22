@@ -12,6 +12,7 @@ use crate::cli::{
         write_json_atomically, write_json_atomically_with_limit,
     },
 };
+use nemo_app::{PendingTranscriptionRemovals, TranscriptionRevisionOutcome};
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -200,7 +201,7 @@ pub(super) fn dispatch(
             let main_document_bytes = read_bounded_transcript_edit_file(&main_path)?;
             let mut main_document: serde_json::Value = serde_json::from_slice(&main_document_bytes)
                 .context("le document principal doit être un JSON valide")?;
-            verify_transcript_edit_document_source(&main_document, &draft)?;
+            verify_transcript_edit_document_source(&main_document, &draft, &main_path)?;
             let main_segments: Vec<nemo_app::TranscriptionSegmentEdit> = serde_json::from_value(
                 main_document
                     .get("segments")
@@ -320,10 +321,10 @@ fn complete_pending_transcript_reconciliation(
     let quarantine_document = journal
         .get("quarantine_document")
         .context("document de quarantaine absent du journal de réconciliation")?;
-    verify_transcript_edit_document_source(main_document, draft)?;
+    let main_path = transcript_workspace_document_path(app, draft)?;
+    verify_transcript_edit_document_source(main_document, draft, &main_path)?;
     verify_quarantine_journal_document(app, draft, quarantine_document)?;
 
-    let main_path = transcript_workspace_document_path(app, draft)?;
     let quarantine_path = main_path
         .parent()
         .context("répertoire du document de travail absent")?
@@ -384,7 +385,7 @@ fn ensure_transcript_quarantine_edit_document(
             Ok(path)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            write_new_export(&path, &canonical_bytes)?;
+            write_new_workspace_document(&path, &canonical_bytes)?;
             Ok(path)
         }
         Err(error) => Err(error).with_context(|| {
@@ -579,7 +580,7 @@ fn ensure_transcript_edit_document(
             let document = transcript_edit_document_value(draft);
             let bytes = serde_json::to_vec_pretty(&document)
                 .context("sérialisation du document de travail de transcription")?;
-            write_new_export(&path, &bytes)?;
+            write_new_workspace_document(&path, &bytes)?;
             Ok(path)
         }
         Err(error) => Err(error)
@@ -641,21 +642,7 @@ fn validate_transcript(
     // Des segments retirés automatiquement attendent une décision : la
     // révision les laisserait de côté. En terminal, demander ; sinon, --yes.
     let pending = app.pending_transcription_removals(&draft)?;
-    if pending.total > 0 {
-        let situation = format!(
-            "{} segment(s) retiré(s) automatiquement attendent ta décision ({}) et ne figureront pas dans la révision approuvée. Décide-les avec `{}` puis `{}`",
-            pending.total,
-            pending.summary(),
-            crate::cli::hints::transcript_quarantine_edit(reference),
-            crate::cli::hints::transcript_reconcile(reference),
-        );
-        batch::confirm(
-            cli,
-            &format!("{situation}. Valider maintenant sans eux ?"),
-            &format!("{situation}, ou valide sans eux avec --yes."),
-            "Validation annulée : la révision n'a pas été créée.",
-        )?;
-    }
+    confirm_pending_removals(cli, reference, &pending)?;
     let revision = app
         .save_transcription_revision_use_case(&SaveTranscriptionRevisionInput {
             draft,
@@ -664,16 +651,54 @@ fn validate_transcript(
         })?
         .data;
     if cli.json {
-        return emit(
-            true,
-            &serde_json::json!({
-                "status": "validated",
-                "revision": &revision,
-                "document": path.display().to_string(),
-                "pending_removals": &pending,
-            }),
-        );
+        return emit(true, &validation_json(&revision, path, &pending));
     }
+    emit_presentation(false, &validation_model(&revision, path, &pending))
+}
+
+/// Refuse (ou demande confirmation) quand des segments retirés attendent
+/// encore une décision : la révision approuvée les laisserait de côté.
+fn confirm_pending_removals(
+    cli: &DispatchOptions,
+    reference: &str,
+    pending: &PendingTranscriptionRemovals,
+) -> Result<()> {
+    if pending.total == 0 {
+        return Ok(());
+    }
+    let situation = format!(
+        "{} segment(s) retiré(s) automatiquement attendent ta décision ({}) et ne figureront pas dans la révision approuvée. Décide-les avec `{}` puis `{}`",
+        pending.total,
+        pending.summary(),
+        crate::cli::hints::transcript_quarantine_edit(reference),
+        crate::cli::hints::transcript_reconcile(reference),
+    );
+    batch::confirm(
+        cli,
+        &format!("{situation}. Valider maintenant sans eux ?"),
+        &format!("{situation}, ou valide sans eux avec --yes."),
+        "Validation annulée : la révision n'a pas été créée.",
+    )
+}
+
+fn validation_json(
+    revision: &TranscriptionRevisionOutcome,
+    path: &std::path::Path,
+    pending: &PendingTranscriptionRemovals,
+) -> serde_json::Value {
+    serde_json::json!({
+        "status": "validated",
+        "revision": revision,
+        "document": path.display().to_string(),
+        "pending_removals": pending,
+    })
+}
+
+fn validation_model(
+    revision: &TranscriptionRevisionOutcome,
+    path: &std::path::Path,
+    pending: &PendingTranscriptionRemovals,
+) -> PresentationModel {
     let mut model = PresentationModel::with_title("Transcription validée")
         .with_badge(PresentationBadge::success("Révision approuvée"));
     let mut details = KeyValueGroup::new();
@@ -691,12 +716,73 @@ fn validate_transcript(
     model.add_paragraph(
         "Le document de travail est conservé. La validation a créé une nouvelle révision immuable.",
     );
-    emit_presentation(false, &model)
+    model
 }
 
 #[cfg(test)]
 mod tests {
-    use super::verify_quarantine_entry_edit;
+    use super::{
+        DispatchOptions, PendingTranscriptionRemovals, TranscriptionRevisionOutcome,
+        confirm_pending_removals, validation_json, validation_model, verify_quarantine_entry_edit,
+    };
+
+    fn pending(total: usize) -> PendingTranscriptionRemovals {
+        let by_detector = if total == 0 {
+            std::collections::BTreeMap::new()
+        } else {
+            std::collections::BTreeMap::from([("unexpected_script".to_owned(), total)])
+        };
+        PendingTranscriptionRemovals { total, by_detector }
+    }
+
+    fn revision() -> TranscriptionRevisionOutcome {
+        TranscriptionRevisionOutcome {
+            revision_id: "rev-1".to_owned(),
+            parent_revision_id: None,
+            run_id: "run-1".to_owned(),
+            revision_path: "revisions/rev-1.json".to_owned(),
+            revision_sha256: "0".repeat(64),
+            revision_size_bytes: 10,
+            segment_count: 1,
+            review_state: "approved".to_owned(),
+        }
+    }
+
+    #[test]
+    fn validation_with_pending_removals_needs_yes_and_names_the_decision_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let cli = |yes| DispatchOptions { json: true, no_interactive: true, yes };
+        let error = confirm_pending_removals(&cli(false), "01a2c816", &pending(1))
+            .err()
+            .ok_or("refus attendu sans --yes")?
+            .to_string();
+        assert!(error.contains("1 segment(s) retiré(s) automatiquement"), "{error}");
+        assert!(error.contains("écriture inattendue : 1"), "{error}");
+        assert!(error.contains("`nemo transcript edit 01a2c816 --quarantine`"), "{error}");
+        assert!(error.contains("`nemo transcript reconcile 01a2c816`"), "{error}");
+        assert!(error.contains("--yes"), "{error}");
+        assert!(confirm_pending_removals(&cli(true), "01a2c816", &pending(1)).is_ok());
+        // Rien n'attend : aucune confirmation n'est demandée.
+        assert!(confirm_pending_removals(&cli(false), "01a2c816", &pending(0)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn the_validation_report_says_what_was_left_out() {
+        let path = std::path::Path::new("/vault/draft.json");
+        let json = validation_json(&revision(), path, &pending(2));
+        assert_eq!(json["status"], "validated");
+        assert_eq!(json["pending_removals"]["total"], 2, "{json}");
+        assert_eq!(json["pending_removals"]["by_detector"]["unexpected_script"], 2, "{json}");
+        let json = validation_json(&revision(), path, &pending(0));
+        assert_eq!(json["pending_removals"]["total"], 0, "{json}");
+
+        let rendered = |pending: &PendingTranscriptionRemovals| {
+            format!("{:?}", validation_model(&revision(), path, pending))
+        };
+        assert!(rendered(&pending(2)).contains("Laissés hors de la révision"));
+        assert!(!rendered(&pending(0)).contains("Laissés hors de la révision"));
+    }
 
     #[test]
     fn a_quarantine_edit_keeps_its_sources_and_the_decisions_of_its_version() {

@@ -28,7 +28,7 @@ pub(super) fn dispatch(
                             no_fallback: args.no_fallback,
                         },
                     )?;
-                    let outcome = run_with_cli_operation_events(
+                    let outcome = match run_with_cli_operation_events(
                         "questions.generate",
                         cli.json,
                         |progress| {
@@ -44,7 +44,19 @@ pub(super) fn dispatch(
                             )
                             .map(|result| result.data)
                         },
-                    )?;
+                    ) {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            emit_ai_failure_advice(
+                                cli.json,
+                                &error,
+                                FailureContext::Restart,
+                                &route.profile.id,
+                                &hints::questions_generate(&args.run).to_string(),
+                            )?;
+                            return Err(error);
+                        }
+                    };
                     emit_questions_generated_outcome(cli.json, &outcome)?;
                 }
                 QuestionsCommand::Compare { course, limit } => emit(

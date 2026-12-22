@@ -91,6 +91,18 @@ fn a_missing_model_names_the_install_command() -> TestResult {
 }
 
 #[test]
+fn a_version_directory_without_receipt_is_not_an_installation_by_nemo() -> TestResult {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir_all(rnnoise_models_directory(root.path()))?;
+    assert!(!rnnoise_models_present(root.path()));
+    assert_eq!(
+        inspect_models_in(root.path(), &PINNED_MODELS, None).state,
+        VoiceEnhancementResourceState::Missing
+    );
+    Ok(())
+}
+
+#[test]
 fn install_downloads_verifies_and_publishes_the_pinned_models() -> TestResult {
     let root = tempfile::tempdir()?;
     let (pins, files) = fake_models()?;
@@ -103,6 +115,7 @@ fn install_downloads_verifies_and_publishes_the_pinned_models() -> TestResult {
     };
     let _ = server.join();
     assert_eq!(report.status, "downloaded");
+    assert!(rnnoise_models_present(root.path()));
     assert_eq!(report.directory, rnnoise_models_directory(root.path()));
     assert_eq!(verify_models_in(root.path(), &pins)?, report.directory);
     let notice = std::fs::read_to_string(report.directory.join("NOTICE.txt"))?;
@@ -304,6 +317,26 @@ mod deep_filter {
     }
 
     #[test]
+    fn an_unusable_override_asks_to_fix_the_variable_not_to_install() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let mut env = linux();
+        env.vars.insert(
+            "NEMO_DEEP_FILTER_BIN".to_owned(),
+            OsString::from(root.path().join("absent/deep-filter")),
+        );
+        let state = inspect(&env, None, root.path());
+        let DeepFilterState::Overridden { variable, .. } = &state else {
+            return Err(format!("état d'override attendu : {state:?}").into());
+        };
+        assert_eq!(variable, "NEMO_DEEP_FILTER_BIN");
+        let message = ready_or_error(state).err().ok_or("un override inutilisable est refusé")?;
+        let message = message.to_string();
+        assert!(message.contains("corrige ou retire cette variable"), "{message}");
+        assert!(!message.contains(super::super::DEEP_FILTER_INSTALL_COMMAND), "{message}");
+        Ok(())
+    }
+
+    #[test]
     fn an_explicit_program_is_recorded_as_such() -> TestResult {
         let root = tempfile::tempdir()?;
         let program = root.path().join("deep-filter");
@@ -410,4 +443,15 @@ fn docs_dependencies_describes_the_rnnoise_pins() -> TestResult {
     assert!(doc.contains("## Modèles RNNoise"), "docs/dependencies.md : section RNNoise");
     assert!(doc.contains("### DeepFilterNet"), "docs/dependencies.md : section DeepFilterNet");
     Ok(())
+}
+
+#[test]
+fn store_errors_surface_as_their_message_without_internal_identifiers() {
+    let error = super::deps_error(nemo_deps::DepsError::new(
+        nemo_deps::ErrorKind::Conflict,
+        "une autre opération Nemo modifie déjà voice-enhancement",
+    ));
+    let text = error.to_string();
+    assert!(text.contains("une autre opération Nemo modifie déjà"), "{text}");
+    assert!(!text.contains("nemo-deps") && !text.contains("rnnoise_models"), "{text}");
 }

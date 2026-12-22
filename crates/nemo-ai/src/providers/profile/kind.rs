@@ -71,6 +71,15 @@ impl ProviderKind {
         Self::ALL.into_iter().filter(|kind| kind.supports_audio_transcription()).collect()
     }
 
+    /// Indique si `providers refresh` peut lire les limites du modèle chez ce type de
+    /// fournisseur : il doit les publier, et Ollama ou llama.cpp ne donnent qu'une fenêtre
+    /// maximale, jamais proposée comme limite.
+    #[must_use]
+    pub fn publishes_refreshable_limits(self) -> bool {
+        crate::DiscoverySupport::for_kind(self).states_limits != crate::Support::Never
+            && !matches!(self, Self::Ollama | Self::LlamaCpp)
+    }
+
     /// Indique si le protocole impose une clé API avant tout appel.
     #[must_use]
     pub const fn requires_api_credential(self) -> bool {

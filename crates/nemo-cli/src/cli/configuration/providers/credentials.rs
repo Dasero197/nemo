@@ -72,6 +72,9 @@ pub(crate) fn show_provider_credential_status(
                 "Source effective : variable d'environnement {}",
                 inspection.environment_variable.as_deref().unwrap_or("(non précisée)")
             ),
+            nemo_ai::CredentialSource::None if !profile.kind.requires_api_credential() => {
+                crate::nemo_println!("Source effective : aucune clé requise pour ce type")
+            }
             nemo_ai::CredentialSource::None => {
                 crate::nemo_println!("Source effective : aucun identifiant disponible")
             }
@@ -81,6 +84,7 @@ pub(crate) fn show_provider_credential_status(
         }
         if inspection.keyring_failure.is_some_and(nemo_ai::SecretStoreFailure::is_unreachable)
             && !inspection.is_available()
+            && profile.kind.requires_api_credential()
         {
             crate::nemo_println!("Conseil : {}", environment_key_advice(registry, profile));
         }
@@ -241,7 +245,11 @@ pub(crate) fn slot_label(slot: &str) -> String {
 }
 
 /// La variable déclarée, sinon le nom usuel du service, sinon un nom tiré de l'identifiant.
-fn suggested_variable(declared: Option<&str>, kind: ProviderKind, owner: &str) -> String {
+pub(crate) fn suggested_variable(
+    declared: Option<&str>,
+    kind: ProviderKind,
+    owner: &str,
+) -> String {
     declared
         .map(str::to_owned)
         .or_else(|| default_credential_env(kind).map(str::to_owned))
@@ -263,13 +271,11 @@ fn variable_advice(variable: &str, declare: Option<NemoCommand>) -> String {
 /// Retire l'identifiant d'un profil du trousseau.
 pub(crate) fn remove_provider_credential(
     store: &AiConfigStore,
-    registry: &ProviderRegistry,
     json: bool,
     id: String,
 ) -> Result<()> {
-    if let Some(profile) = registry.get(&id) {
-        refuse_for_connection_profile(profile, "retire")?;
-    }
+    // Rattaché, un profil ne lit pas son entrée propre : la retirer est sans
+    // effet sur la clé de la connexion, et c'est le seul moyen de la nettoyer.
     let removed = store.delete_profile_credential(&id)?;
     emit(
         json,
@@ -289,12 +295,14 @@ pub(crate) fn remove_all_provider_credentials(
     store: &AiConfigStore,
     interaction: KeyInteraction,
     dry_run: bool,
+    list_only: bool,
 ) -> Result<()> {
     let inventory = store.key_inventory()?;
     let targets: Vec<&nemo_ai::StoredKey> =
         inventory.keys.iter().filter(|key| key.state != nemo_ai::StoredKeyState::Absent).collect();
-    // Sans aucun service de secrets, Nemo n'a pu y ranger aucune clé : il n'y a
-    // rien à retirer. Un trousseau verrouillé, lui, en garde peut-être.
+    // Sans service de secrets joignable (SSH, `sudo`, cron, bus absent), Nemo ne
+    // voit pas les clés qu'une session de bureau a pu y ranger : un retrait
+    // réel échoue plutôt que de laisser croire qu'il n'y en a plus.
     let unavailable = !targets.is_empty()
         && targets.iter().all(|key| {
             matches!(
@@ -313,7 +321,14 @@ pub(crate) fn remove_all_provider_credentials(
         } else {
             "preview"
         };
-        return emit_key_removal(interaction.json, status, &inventory, &[], &[]);
+        emit_key_removal(interaction.json, status, &inventory, &[], &[], !list_only)?;
+        if unavailable && !dry_run {
+            bail!(
+                "aucun service de secrets ne répond : les {} clé(s) que les profils et les connexions nomment n'ont pas pu être vérifiées ni retirées. Relance depuis une session où le trousseau répond ; pour désinstaller en les laissant dans le trousseau, passe --keep-credentials au désinstalleur",
+                targets.len()
+            );
+        }
+        return Ok(());
     }
     if !interaction.yes {
         if !crate::cli::interactions::can_ask(interaction.json, interaction.no_interactive) {
@@ -322,10 +337,11 @@ pub(crate) fn remove_all_provider_credentials(
                 targets.len()
             );
         }
-        emit_key_removal(false, "preview", &inventory, &[], &[])?;
+        emit_key_removal(false, "preview", &inventory, &[], &[], true)?;
         let question = format!(
-            "Supprimer ces {} clés du trousseau ? Les profils qui les utilisent devront recevoir une nouvelle clé.",
-            targets.len()
+            "Retirer {} clé{} du trousseau ? Les profils concernés devront recevoir une nouvelle clé.",
+            targets.len(),
+            super::models::plural(targets.len())
         );
         if !crate::cli::interactions::prompt_yes_no(&question)? {
             bail!("aucune clé retirée");
@@ -339,7 +355,14 @@ pub(crate) fn remove_all_provider_credentials(
             Err(error) => failed.push((key.slot.clone(), error.to_string())),
         }
     }
-    emit_key_removal(interaction.json, "credentials_removed", &inventory, &removed, &failed)?;
+    emit_key_removal(
+        interaction.json,
+        "credentials_removed",
+        &inventory,
+        &removed,
+        &failed,
+        false,
+    )?;
     if !failed.is_empty() {
         let failures =
             failed.iter().map(|(slot, reason)| format!("`{slot}` ({reason})")).collect::<Vec<_>>();
@@ -354,6 +377,7 @@ fn emit_key_removal(
     inventory: &nemo_ai::KeyInventory,
     removed: &[String],
     failed: &[(String, String)],
+    with_next_step: bool,
 ) -> Result<()> {
     if json {
         let failed = failed
@@ -372,20 +396,33 @@ fn emit_key_removal(
             }),
         );
     }
+    emit_presentation(false, &key_removal_model(status, inventory, removed, failed, with_next_step))
+}
+
+/// Rendu texte de l'état des clés. `with_next_step` ajoute, à l'aperçu, la commande qui
+/// retire les clés : les désinstalleurs la suppriment, Nemo n'existant plus après eux.
+fn key_removal_model(
+    status: &str,
+    inventory: &nemo_ai::KeyInventory,
+    removed: &[String],
+    failed: &[(String, String)],
+    with_next_step: bool,
+) -> nemo_core::PresentationModel {
     let title = match status {
         "credentials_removed" => format!("{} clé(s) retirée(s) du trousseau", removed.len()),
         "nothing_to_remove" => "Aucune clé de Nemo dans le trousseau".to_owned(),
         "keyring_unavailable" => {
-            "Trousseau système indisponible : aucune clé n'a pu y être enregistrée".to_owned()
+            "Trousseau système injoignable : les clés éventuelles n'ont pas pu être vérifiées"
+                .to_owned()
         }
         _ => "Clés de Nemo dans le trousseau".to_owned(),
     };
     let mut model = nemo_core::PresentationModel::with_title(title);
     if status == "keyring_unavailable" {
         model.add_paragraph(
-            "Aucun service de secrets ne répond : rien n'est retiré. S'il ne répond que par moments, relance la commande quand il répond.",
+            "Aucun service de secrets ne répond : rien n'est retiré, et des clés enregistrées depuis une session de bureau peuvent subsister. Relance la commande depuis une session où le trousseau répond ; les désinstalleurs acceptent `--keep-credentials` pour continuer sans toucher aux clés.",
         );
-        return emit_presentation(false, &model);
+        return model;
     }
     if status != "credentials_removed" {
         let mut table = nemo_core::PresentationTable::new(["Entrée", "Sert à", "État"])
@@ -408,13 +445,13 @@ fn emit_key_removal(
             None => "Ce trousseau ne se parcourt pas : seules les clés connues de Nemo sont listées.".to_owned(),
         });
     }
-    if status == "preview" {
+    if status == "preview" && with_next_step {
         model.add_paragraph(format!(
             "`{}` les retire ; les entrées absentes ne sont pas touchées.",
             hints::remove_all_credentials()
         ));
     }
-    emit_presentation(false, &model)
+    model
 }
 
 fn key_use_label(key: &nemo_ai::StoredKey) -> String {
@@ -545,7 +582,6 @@ pub(crate) fn rebind_credential(
 fn refuse_for_connection_profile(profile: &ProviderProfile, action: &str) -> Result<()> {
     if let Some(connection) = profile.connection.as_deref() {
         let command = match action {
-            "retire" => hints::connection_remove_credential(connection),
             "lie" => hints::connection_rebind_credential(connection),
             _ => hints::connection_set_credential(connection),
         };
@@ -647,8 +683,8 @@ mod tests {
         nemo_ai::SecretStore::set(secrets.as_ref(), "connection:ancient", "old")?;
         let scripted = KeyInteraction { json: true, no_interactive: true, yes: false };
 
-        remove_all_provider_credentials(&store, scripted, true)?;
-        let error = remove_all_provider_credentials(&store, scripted, false)
+        remove_all_provider_credentials(&store, scripted, true, false)?;
+        let error = remove_all_provider_credentials(&store, scripted, false, false)
             .err()
             .context("--yes aurait dû être exigé")?;
         assert!(error.to_string().contains("relance avec --yes"), "{error}");
@@ -656,7 +692,7 @@ mod tests {
 
         secrets.fail_on_with("provider:b", nemo_ai::SecretStoreFailure::Locked);
         let confirmed = KeyInteraction { yes: true, ..scripted };
-        let error = remove_all_provider_credentials(&store, confirmed, false)
+        let error = remove_all_provider_credentials(&store, confirmed, false, false)
             .err()
             .context("l'échec sur `provider:b` doit faire échouer la commande")?;
         assert!(error.to_string().contains("`provider:b`"), "{error}");
@@ -665,9 +701,58 @@ mod tests {
         Ok(())
     }
 
-    /// Sans aucun service de secrets, il n'y a rien à retirer : ni échec, ni question.
+    /// La note de `connections attach` renvoie vers `remove-credential <profil>` :
+    /// rattaché, le profil retire sa clé propre sans toucher à celle de la connexion.
     #[test]
-    fn without_a_secret_service_there_is_nothing_to_remove() -> anyhow::Result<()> {
+    fn an_attached_profile_can_drop_its_own_unused_key() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = provider_config_store_in(directory.path());
+        let secrets = test_secret_store(directory.path());
+        let mut registry = ProviderRegistry::default();
+        update_provider_registry(&store, &mut registry, |registry| {
+            registry.upsert_connection(nemo_ai::ProviderConnection::new(
+                "g".to_owned(),
+                ProviderKind::OpenAi,
+            ))?;
+            registry.upsert(cloud_named("p1"))?;
+            registry.attach_connection("p1", "g")?;
+            Ok(())
+        })?;
+        nemo_ai::SecretStore::set(secrets.as_ref(), "provider:p1", "own")?;
+        nemo_ai::SecretStore::set(secrets.as_ref(), "connection:g", "shared")?;
+        remove_provider_credential(&store, true, "p1".to_owned())?;
+        assert_eq!(secrets.accounts(), ["connection:g"]);
+        Ok(())
+    }
+
+    /// L'aperçu des désinstalleurs liste les clés sans renvoyer vers une commande Nemo
+    /// qui n'existera plus ; l'aperçu d'un utilisateur la donne.
+    #[test]
+    fn key_preview_names_the_removal_command_only_when_asked() -> anyhow::Result<()> {
+        let inventory = nemo_ai::KeyInventory {
+            keys: vec![nemo_ai::StoredKey {
+                slot: "provider:a".to_owned(),
+                origin: nemo_ai::StoredKeyOrigin::InUse,
+                used_by: vec!["a".to_owned()],
+                state: nemo_ai::StoredKeyState::Present,
+            }],
+            searched: true,
+            search_error: None,
+        };
+        let with =
+            serde_json::to_string(&key_removal_model("preview", &inventory, &[], &[], true))?;
+        let without =
+            serde_json::to_string(&key_removal_model("preview", &inventory, &[], &[], false))?;
+        assert!(with.contains("remove-all-credentials --yes"), "{with}");
+        assert!(without.contains("provider:a"), "{without}");
+        assert!(!without.contains("remove-all-credentials"), "{without}");
+        Ok(())
+    }
+
+    /// Sans service de secrets, le retrait réel échoue (les clés d'une session de
+    /// bureau y restent peut-être) ; l'aperçu, lui, réussit.
+    #[test]
+    fn without_a_secret_service_removal_fails_but_preview_succeeds() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let store = provider_config_store_in(directory.path());
         let secrets = test_secret_store(directory.path());
@@ -678,7 +763,11 @@ mod tests {
         })?;
         secrets.fail_on("provider:a");
         let scripted = KeyInteraction { json: true, no_interactive: true, yes: false };
-        remove_all_provider_credentials(&store, scripted, false)?;
+        remove_all_provider_credentials(&store, scripted, true, false)?;
+        let Err(error) = remove_all_provider_credentials(&store, scripted, false, false) else {
+            anyhow::bail!("un retrait sans trousseau doit échouer");
+        };
+        assert!(error.to_string().contains("--keep-credentials"), "{error}");
         Ok(())
     }
 

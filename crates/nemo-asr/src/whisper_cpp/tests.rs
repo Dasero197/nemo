@@ -452,6 +452,19 @@ fn has_argument_pair(arguments: &[String], flag: &str, value: &str) -> bool {
 }
 
 #[test]
+fn standard_set_arguments_keep_the_decimals_written_in_the_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    let set = crate::transcribe_set::TranscribeSet::builtin_standard()?;
+    let options = set.engine_options(nemo_core::AsrEngineId::WhisperCpp)?;
+    let line = full_command_line(&options, None, false)?;
+    assert!(has_argument_pair(&line, "--no-speech-thold", "0.6"), "{line:?}");
+    assert!(has_argument_pair(&line, "--temperature-inc", "0.4"), "{line:?}");
+    let faster = set.engine_options(nemo_core::AsrEngineId::FasterWhisper)?;
+    assert!(faster.to_string().contains("[0.0,0.4,0.8]"), "{faster}");
+    Ok(())
+}
+
+#[test]
 fn optional_transcribe_set_options_become_whisper_cli_arguments()
 -> Result<(), Box<dyn std::error::Error>> {
     let options = serde_json::json!({

@@ -172,6 +172,21 @@ fn shared_locks_coexist_and_exclude_an_exclusive_holder() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn locking_an_open_file_tells_contention_from_a_taken_lock() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("open.lock");
+    let first =
+        fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+    let second = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+    assert!(lock::try_lock_file(&first)?);
+    assert!(!lock::try_lock_file(&second)?);
+    assert!(!lock::try_lock_file_shared(&second)?);
+    drop(first);
+    assert!(lock::try_lock_file(&second)?);
+    Ok(())
+}
+
 fn leftover_temporaries(directory: &std::path::Path) -> std::io::Result<usize> {
     Ok(fs::read_dir(directory)?
         .filter_map(Result::ok)

@@ -40,6 +40,7 @@ use schema::normalized_provider_schema;
 ///
 /// Le secret est uniquement conservé en mémoire. Cette structure n'implémente
 /// volontairement ni `Debug`, ni `Serialize`.
+#[derive(Clone)]
 pub struct ProviderAdapter {
     profile: ProviderProfile,
     credential: Option<String>,
@@ -104,7 +105,7 @@ impl ProviderAdapter {
     /// Interprète un corps de réponse réussie comme le fait l'appel normal.
     pub(crate) fn parse_structured_body(&self, raw: &str) -> Result<StructuredResponse, LlmError> {
         let value: Value = serde_json::from_str(raw)
-            .map_err(|_| LlmError::InvalidResponse("réponse HTTP non JSON".to_owned()))?;
+            .map_err(|_| LlmError::unreadable_response("réponse HTTP non JSON"))?;
         parse_response(&self.profile, raw.to_owned(), &value)
     }
 
@@ -163,7 +164,7 @@ impl ProviderAdapter {
         }
         let raw = read_limited(response, MAX_HTTP_RESPONSE_BYTES)?;
         let parsed: Value = serde_json::from_str(&raw)
-            .map_err(|_| LlmError::InvalidResponse("réponse HTTP non JSON".to_owned()))?;
+            .map_err(|_| LlmError::unreadable_response("réponse HTTP non JSON"))?;
         Ok((raw, parsed))
     }
 }
@@ -295,6 +296,45 @@ impl LlmProvider for ProviderAdapter {
             Err(_) => tracing::warn!(duration_ms, "échec d'une requête structurée fournisseur"),
         }
         result
+    }
+
+    /// L'appel HTTP bloquant tourne sur un thread dédié : une annulation (arrêt
+    /// demandé) rend la main sans attendre le délai du fournisseur, et l'appelant
+    /// peut enregistrer l'interruption avant la fin de l'arrêt. La requête
+    /// abandonnée s'éteint d'elle-même à son délai ou à la fin du processus.
+    fn generate_structured_observed(
+        &self,
+        request: &StructuredRequest,
+        observer: &dyn crate::AiCallObserver,
+    ) -> Result<StructuredResponse, LlmError> {
+        const CANCELLATION_POLL: Duration = Duration::from_millis(100);
+        if observer.is_cancelled() {
+            return Err(LlmError::Cancelled);
+        }
+        let adapter = self.clone();
+        let request = request.clone();
+        let span = tracing::Span::current();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = span.in_scope(|| adapter.generate_structured(&request));
+            // Le récepteur a pu partir sur une annulation : le résultat est perdu.
+            let _ = sender.send(result);
+        });
+        loop {
+            match receiver.recv_timeout(CANCELLATION_POLL) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if observer.is_cancelled() {
+                        return Err(LlmError::Cancelled);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(LlmError::Transport(
+                        "l'appel au fournisseur s'est arrêté brutalement".to_owned(),
+                    ));
+                }
+            }
+        }
     }
 }
 

@@ -16,6 +16,10 @@ fn main() -> ExitCode {
             if let Some(code) = cli::interruption_exit_code(&error) {
                 return code;
             }
+            // Sortie lue par un programme qui s'est arrêté (`| head`) : rien à dire.
+            if cli::is_broken_pipe(&error) {
+                return ExitCode::from(cli::BROKEN_PIPE_EXIT_CODE);
+            }
             // Une cause tierce (corps HTTP, en-tête) peut contenir un jeton.
             crate::nemo_eprintln!("erreur: {}", nemo_core::redact_secrets(&format!("{error:#}")));
             if let Some(hint) = cli::missing_credential_hint(&error) {

@@ -100,6 +100,10 @@ pub enum PackageError {
     Io(#[from] std::io::Error),
     #[error("JSON du package invalide : {0}")]
     Json(#[from] serde_json::Error),
+    /// Un fichier source à empaqueter n'a pas pu être ouvert : c'est le document
+    /// d'origine qui manque ou est illisible, pas le dossier de destination.
+    #[error("fichier à empaqueter illisible `{}` : {error}", path.display())]
+    Source { path: std::path::PathBuf, error: std::io::Error },
     #[error("package invalide : {0}")]
     Invalid(String),
     #[error(

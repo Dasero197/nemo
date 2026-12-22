@@ -75,15 +75,13 @@ fn export_passphrase(
             "--encrypt demande la phrase secrète en saisie masquée ; en mode non interactif, utilise --passphrase-stdin"
         );
     }
-    let passphrase = zeroize::Zeroizing::new(
-        rpassword::prompt_password("Phrase secrète du package (saisie masquée) : ")
-            .context("impossible de lire la phrase secrète de façon masquée")?,
-    );
+    let passphrase = zeroize::Zeroizing::new(crate::cli::interactions::prompt_masked(
+        "Phrase secrète du package (saisie masquée) : ",
+    )?);
     ensure_export_passphrase_length(&passphrase)?;
-    let confirmation = zeroize::Zeroizing::new(
-        rpassword::prompt_password("Confirme la phrase secrète : ")
-            .context("impossible de confirmer la phrase secrète de façon masquée")?,
-    );
+    let confirmation = zeroize::Zeroizing::new(crate::cli::interactions::prompt_masked(
+        "Confirme la phrase secrète : ",
+    )?);
     if *passphrase != *confirmation {
         bail!("les deux saisies ne correspondent pas ; aucun package n'a été écrit");
     }
@@ -102,9 +100,9 @@ fn package_options(
         if !interactive(cli) {
             bail!("ce package est chiffré ; fournis sa phrase secrète avec --passphrase-stdin");
         }
-        let passphrase =
-            rpassword::prompt_password("Phrase secrète du package (saisie masquée) : ")
-                .context("impossible de lire la phrase secrète de façon masquée")?;
+        let passphrase = crate::cli::interactions::prompt_masked(
+            "Phrase secrète du package (saisie masquée) : ",
+        )?;
         Some(nemo_app::SecretString::from(passphrase))
     } else {
         None
@@ -175,6 +173,14 @@ pub(super) fn dispatch(
             Ok(None)
         }
         Command::Export(args) => {
+            // Avant toute saisie de phrase secrète : inutile de la demander deux fois
+            // pour une destination refusée.
+            app.check_export_destination(
+                args.scope.scope(),
+                &args.reference,
+                &args.output,
+                args.force,
+            )?;
             let passphrase = export_passphrase(cli, &args)?;
             let input = nemo_app::ExportPackageInput {
                 scope: args.scope.scope(),

@@ -70,13 +70,26 @@ fn command_label() -> String {
     if words.is_empty() { "commande".to_owned() } else { words.join(" ") }
 }
 
+/// Une session humaine, avec un terminal qui comprend les séquences d'écran :
+/// sur un terminal `dumb`, ni suivi du focus (`ESC[?1004h`) ni notification OSC.
+fn session_allows_notifications(
+    interactive: bool,
+    no_notify: Option<&std::ffi::OsStr>,
+    dumb_terminal: bool,
+) -> bool {
+    interactive && !dumb_terminal && no_notify.is_none_or(|value| value.is_empty() || value == "0")
+}
+
 /// Installe les notifications pour une session humaine (`interactive` : terminal
 /// sur l'entrée et la sortie d'erreur, ni `--json` ni `--no-interactive`).
 pub(super) fn install(interactive: bool) {
     nemo_shutdown::on_exit(nemo_notify::focus::restore_terminal);
-    let interactive = interactive
-        && std::env::var_os("NEMO_NO_NOTIFY").is_none_or(|value| value.is_empty() || value == "0");
-    if !interactive {
+    let no_notify = std::env::var_os("NEMO_NO_NOTIFY");
+    if !session_allows_notifications(
+        interactive,
+        no_notify.as_deref(),
+        super::terminal::detected_dumb(),
+    ) {
         return;
     }
     // Les notifications sont un confort : des préférences illisibles ne bloquent
@@ -143,6 +156,16 @@ mod tests {
     fn configured_events_are_the_notice_kinds() {
         let kinds: Vec<&str> = NoticeKind::ALL.into_iter().map(NoticeKind::as_str).collect();
         assert_eq!(kinds, nemo_config::NOTIFICATION_EVENTS);
+    }
+
+    #[test]
+    fn dumb_terminals_and_opt_outs_disable_notifications() {
+        use std::ffi::OsStr;
+        assert!(session_allows_notifications(true, None, false));
+        assert!(session_allows_notifications(true, Some(OsStr::new("0")), false));
+        assert!(!session_allows_notifications(true, None, true));
+        assert!(!session_allows_notifications(false, None, false));
+        assert!(!session_allows_notifications(true, Some(OsStr::new("1")), false));
     }
 
     #[test]

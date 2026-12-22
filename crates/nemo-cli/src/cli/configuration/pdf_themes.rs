@@ -1,9 +1,7 @@
 use super::*;
 
 pub(crate) fn pdf_themes_directory() -> Result<PathBuf> {
-    let directories = directories::ProjectDirs::from("org", "Nemo", "Nemo")
-        .context("impossible de déterminer le répertoire de configuration utilisateur")?;
-    Ok(pdf_export::themes_directory(directories.config_dir()))
+    Ok(pdf_export::themes_directory(&user_config_directory()?))
 }
 
 /// `nemo config pdf theme`.
@@ -131,4 +129,16 @@ pub(crate) fn read_pdf_theme_file(path: &Path) -> Result<PdfTheme> {
         .with_context(|| format!("lecture UTF-8 du thème PDF {}", path.display()))?;
     PdfTheme::from_toml(&source)
         .with_context(|| format!("analyse et validation du thème PDF {}", path.display()))
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    #[test]
+    fn pdf_themes_live_under_the_nemo_config_directory() -> Result<()> {
+        let expected = pdf_export::themes_directory(&nemo_config::user_config_directory()?);
+        assert_eq!(pdf_themes_directory()?, expected);
+        Ok(())
+    }
 }

@@ -4,7 +4,7 @@ use thiserror::Error;
 /// Erreurs de configuration et de manipulation du vault.
 #[derive(Debug, Error)]
 pub enum VaultError {
-    #[error("système de fichiers (`{path}`) : {source}")]
+    #[error("système de fichiers (`{path}`)")]
     Io {
         path: PathBuf,
         #[source]

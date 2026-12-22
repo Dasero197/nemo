@@ -19,6 +19,18 @@ pub(crate) fn interruption_exit_code(error: &anyhow::Error) -> Option<std::proce
     })
 }
 
+/// Code rendu quand la sortie standard est fermée par le programme qui lit le tube
+/// (`nemo guide | head`) : celui d'un processus tué par SIGPIPE, sans message.
+pub(crate) const BROKEN_PIPE_EXIT_CODE: u8 = 141;
+
+/// L'écriture de la présentation a rencontré un tube fermé : ce n'est pas une erreur
+/// de Nemo. Un `BrokenPipe` venu d'ailleurs (réseau, processus fils) reste une erreur.
+pub(crate) fn is_broken_pipe(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some_and(super::output::is_output_closed)
+    })
+}
+
 /// Installe la gestion de l'arrêt pour la commande en cours. Un échec n'empêche pas
 /// la commande de s'exécuter : il est seulement journalisé.
 pub(super) fn install(json: bool, no_interactive: bool) {
@@ -30,6 +42,49 @@ pub(super) fn install(json: bool, no_interactive: bool) {
     };
     if let Err(error) = nemo_shutdown::install(policy, Arc::new(CliShutdownUi { json })) {
         tracing::warn!(%error, "gestion de l'arrêt propre indisponible");
+    }
+}
+
+/// Retient la sortie du processus après un arrêt confirmé, jusqu'à ce que la
+/// commande ait affiché ce qu'elle doit dire (comment reprendre un travail
+/// interrompu). Sans elle, le superviseur quitte dès que l'activité IA se
+/// termine, parfois avant que le fil principal écrive son conseil.
+///
+/// La protection n'existe que si l'arrêt est demandé : une exécution normale ne
+/// change pas la manière dont Ctrl+C est traité.
+pub(crate) struct ExitHold {
+    slot: Arc<std::sync::Mutex<Option<nemo_shutdown::Protection>>>,
+    _subscription: nemo_shutdown::Subscription,
+}
+
+impl ExitHold {
+    /// Arme la retenue sur le contrôleur global.
+    pub(crate) fn arm(label: &'static str) -> Self {
+        Self::arm_on(&nemo_shutdown::global(), label)
+    }
+
+    fn arm_on(controller: &Arc<nemo_shutdown::Controller>, label: &'static str) -> Self {
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let held = Arc::clone(&slot);
+        let owner = Arc::clone(controller);
+        let subscription = controller.token().on_request(move || {
+            let mut guard = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.is_none() {
+                *guard = Some(owner.protect(label));
+            }
+        });
+        Self { slot, _subscription: subscription }
+    }
+
+    /// Libère la retenue : le processus peut quitter.
+    pub(crate) fn release(&self) {
+        drop(self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+    }
+}
+
+impl Drop for ExitHold {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -57,6 +112,9 @@ impl ShutdownUi for CliShutdownUi {
         // Suspend la surveillance du focus (le terminal retrouve son mode normal)
         // et rappelle la question si elle reste sans réponse.
         let _waiting = nemo_notify::awaiting_input("Quitter Nemo ? Une opération est en cours.");
+        // La ligne de progression se tait tant que la question attend : sinon son
+        // prochain rafraîchissement efface la question. L'avis d'arrêt forcé reste écrit.
+        let _quiet = super::output::pause_transient_stderr();
         self.notice(
             PresentationEventClass::Warning,
             &format!("Interruption demandée pendant : {}.", describe(in_progress)),
@@ -107,5 +165,69 @@ impl ShutdownUi for CliShutdownUi {
             ),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod broken_pipe_tests {
+    use super::is_broken_pipe;
+    use std::io::{Error, ErrorKind};
+
+    struct ClosedWriter(ErrorKind);
+
+    impl std::io::Write for ClosedWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(Error::from(self.0))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn output_failure(kind: ErrorKind) -> anyhow::Error {
+        let result =
+            crate::cli::output::render_paragraph_to(&mut ClosedWriter(kind), "x", true, false);
+        let error = result.err().unwrap_or_else(|| Error::from(ErrorKind::Other));
+        anyhow::Error::new(error).context("écriture")
+    }
+
+    #[test]
+    fn a_closed_output_pipe_is_found_anywhere_in_the_chain() {
+        assert!(is_broken_pipe(&output_failure(ErrorKind::BrokenPipe)));
+        assert!(!is_broken_pipe(&output_failure(ErrorKind::NotFound)));
+    }
+
+    #[test]
+    fn a_broken_pipe_from_the_network_or_a_child_is_still_an_error() {
+        let network = anyhow::Error::new(Error::from(ErrorKind::BrokenPipe)).context("requête");
+        assert!(!is_broken_pipe(&network));
+    }
+}
+
+#[cfg(test)]
+mod exit_hold_tests {
+    use super::ExitHold;
+
+    #[test]
+    fn a_confirmed_stop_waits_for_the_advice_before_the_process_may_exit() {
+        let controller = nemo_shutdown::Controller::new();
+        let hold = ExitHold::arm_on(&controller, "Annonce de la reprise");
+        // Pas d'arrêt demandé : rien n'est retenu.
+        assert!(controller.in_progress().is_empty());
+        controller.request();
+        assert_eq!(controller.in_progress().protections, vec!["Annonce de la reprise".to_owned()]);
+        // Le conseil est affiché : le processus peut quitter.
+        hold.release();
+        assert!(controller.in_progress().is_empty());
+    }
+
+    #[test]
+    fn a_hold_armed_after_the_request_is_taken_at_once_and_dropped_with_the_guard() {
+        let controller = nemo_shutdown::Controller::new();
+        controller.request();
+        let hold = ExitHold::arm_on(&controller, "Annonce de la reprise");
+        assert_eq!(controller.in_progress().protections.len(), 1);
+        drop(hold);
+        assert!(controller.in_progress().is_empty());
     }
 }

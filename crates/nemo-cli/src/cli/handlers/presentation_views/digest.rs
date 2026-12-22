@@ -294,6 +294,9 @@ fn digest_run_outcome_presentation_model(
             match outcome.disposition {
                 nemo_app::DigestRunDisposition::Generated => "nouvelle génération",
                 nemo_app::DigestRunDisposition::Resumed => "reprise : étapes validées non rejouées",
+                nemo_app::DigestRunDisposition::ResumedReplayed => {
+                    "reprise : aucune étape validée réutilisable, tout rejoué"
+                }
                 nemo_app::DigestRunDisposition::ReusedExisting => {
                     "run existant réutilisé, aucun appel IA"
                 }
@@ -303,6 +306,11 @@ fn digest_run_outcome_presentation_model(
         kv.add("Runs abandonnés", outcome.abandoned_run_references.join(", "));
     }
     model.add_key_values(kv);
+    if outcome.disposition == nemo_app::DigestRunDisposition::ResumedReplayed {
+        model.add_paragraph(
+            "Les étapes validées du premier lancement n'étaient plus réutilisables : les limites du profil (`nemo config providers set-model-limits`), son modèle ou ses entrées ont changé, donc le découpage aussi. Tout a été rejoué et facturé de nouveau.",
+        );
+    }
     model.add_paragraph(review_actions(&outcome.run_reference));
     Ok(model)
 }

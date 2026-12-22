@@ -292,8 +292,10 @@ impl AudioNormalizationOptions {
             {
                 return Err(crate::CoreError::Conflict(format!(
                     "le débruitage DeepFilterNet3 ne traite qu'une piste mono, et la normalisation \
-                     en demande {} (`audio.normalization.channels` des réglages installés) : \
-                     remets-la à 1 ou choisis le débruitage RNNoise",
+                     en demande {} (`audio.normalization.channels` de `defaults.json`, que \
+                     `nemo config` ne règle pas) : remets-la à 1 dans ce fichier, ou choisis \
+                     RNNoise avec `--voice-enhancement rnnoise` ou \
+                     `nemo config audio voice-enhancement set rnnoise`",
                     self.channels
                 )));
             }
@@ -632,6 +634,8 @@ mod tests {
             .map(|error| error.to_string())
             .unwrap_or_default();
         assert!(error.contains("mono") && error.contains("en demande 2"), "{error}");
+        assert!(error.contains("--voice-enhancement rnnoise"), "{error}");
+        assert!(error.contains("nemo config audio voice-enhancement set rnnoise"), "{error}");
         assert!(stereo(VoiceEnhancement::Rnnoise(RnnoiseSettings::default())).validate().is_ok());
     }
 

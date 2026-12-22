@@ -169,9 +169,6 @@ impl OnboardingStore {
         }
         nemo_fs::write_atomic(&self.path, text.as_bytes(), nemo_fs::Mode::Private)
             .with_context(|| format!("écriture de l'état de l'accueil {}", self.path.display()))?;
-        // Les versions précédentes écrivaient par un temporaire à nom fixe, laissé
-        // en place quand l'écriture échouait.
-        let _leftover = fs::remove_file(self.path.with_extension("toml.tmp"));
         Ok(())
     }
 }
@@ -191,7 +188,7 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn the_state_round_trips_privately_and_drops_the_old_fixed_temporary() -> TestResult {
+    fn the_state_round_trips_privately() -> TestResult {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("nemo").join(ONBOARDING_STATE_FILE);
         let store = OnboardingStore::at(path.clone());
@@ -199,8 +196,6 @@ mod tests {
 
         let mut state = OnboardingState::default();
         state.complete_step(OnboardingStep::Ai);
-        std::fs::create_dir_all(directory.path().join("nemo"))?;
-        std::fs::write(path.with_extension("toml.tmp"), "moitié")?;
         store.save(&state)?;
 
         let LoadOutcome::Valid(loaded) = store.load() else {
@@ -208,7 +203,6 @@ mod tests {
         };
         assert_eq!(loaded, state);
         assert_eq!(loaded.status, OnboardingStatus::InProgress);
-        assert!(!path.with_extension("toml.tmp").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

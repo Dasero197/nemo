@@ -36,6 +36,10 @@ pub struct UpdateReport {
     pub credentials: CredentialCleanup,
     /// Copie prise avant un retrait de profil ou de connexion.
     pub backup: Option<RegistryBackup>,
+    /// Les liaisons de clés n'ont pas pu être écrites après la publication du
+    /// registre : la modification a bien eu lieu, des clés marquées « à retirer »
+    /// peuvent rester signalées jusqu'à la prochaine écriture réussie.
+    pub bindings_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

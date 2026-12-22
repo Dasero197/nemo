@@ -25,7 +25,7 @@ pub(super) fn run() -> Result<ExitCode> {
     if let Err(error) = nemo_config::initialize() {
         let mut model = nemo_core::PresentationModel::with_title("Configuration invalide");
         model.add_paragraph(format!(
-            "Les valeurs par défaut de Nemo ne peuvent pas être chargées : {error}. Réinstalle Nemo ou corrige le fichier indiqué."
+            "Les valeurs par défaut de Nemo ne peuvent pas être chargées : {error}. Réinstalle Nemo ; si le message cite un fichier, corrige-le ou supprime-le."
         ));
         super::output::emit_model_to_stderr(false, &model)?;
         return Ok(ExitCode::from(1));
@@ -209,8 +209,22 @@ pub(super) fn run() -> Result<ExitCode> {
             let path = vault_path.clone().context(
                 "impossible de déterminer le répertoire utilisateur ; passe --vault PATH",
             )?;
-            let app = NemoApp::initialize(&path, args.timezone.as_deref())
-                .with_context(|| format!("initialisation de {}", path.display()))?;
+            let app = NemoApp::initialize(&path, args.timezone.as_deref()).map_err(|error| {
+                let adopt = error.is_vault_already_initialized().then(|| {
+                    let absolute =
+                        path.canonicalize().unwrap_or_else(|_| path.clone()).display().to_string();
+                    format!(
+                        " ; pour l'utiliser, exécute `{}` ou `{}`",
+                        crate::cli::hints::setup_vault(&absolute),
+                        crate::cli::hints::config_defaults_set_vault_path(&absolute)
+                    )
+                });
+                anyhow::Error::new(error).context(format!(
+                    "initialisation de {}{}",
+                    path.display(),
+                    adopt.unwrap_or_default()
+                ))
+            })?;
             let absolute_path = path
                 .canonicalize()
                 .with_context(|| format!("résolution du chemin du vault {}", path.display()))?;
@@ -414,15 +428,15 @@ fn finish_context(
     }
 }
 
+/// Migration lancée au démarrage : reçoit le dossier de configuration et rend
+/// les notes à afficher.
+type RetiredSettingsMigration = fn(&Path) -> Result<Vec<String>>;
+
 /// Reprend une fois, avant toute commande, les réglages retirés : anciens profils
 /// par fonctionnalité devenus défauts par capacité, ancien profil audio devenu
 /// `audio.profile`. Un échec n'empêche pas la commande de s'exécuter ; un
 /// `defaults.toml` illisible est signalé une seule fois, par la commande qui en a
 /// besoin ou par `doctor`.
-/// Migration lancée au démarrage : reçoit le dossier de configuration et rend
-/// les notes à afficher.
-type RetiredSettingsMigration = fn(&Path) -> Result<Vec<String>>;
-
 fn run_retired_settings_migrations() {
     let directory = match nemo_config::user_config_directory() {
         Ok(directory) => directory,

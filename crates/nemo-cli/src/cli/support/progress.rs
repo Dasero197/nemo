@@ -201,8 +201,7 @@ impl OperationProgressReporter {
             let worker = thread::Builder::new()
                 .name(format!("nemo-progress-{operation_name}"))
                 .spawn(move || {
-                    let mut current =
-                        ExecutionProgress::activity(format!("Démarrage de {operation_name}"));
+                    let mut current = ExecutionProgress::activity(start_message(operation_name));
                     let mut current_class = super::output::PresentationEventClass::Progress;
                     let mut last_progress_percent = None;
                     let mut tick = 0_usize;
@@ -347,6 +346,44 @@ fn render_digest_spinner(event: &ExecutionProgress, tick: &mut usize) {
     );
 }
 
+/// Ce que fait une opération, en français, pour la ligne de démarrage. L'identifiant
+/// technique (`search.rebuild`) ne s'affiche jamais.
+fn operation_label(operation_name: &str) -> &'static str {
+    match operation_name {
+        "audio.capture.start" => "démarrage de la capture audio",
+        "audio.capture.stop" => "arrêt de la capture audio",
+        "audio.capture.pause" => "pause de la capture audio",
+        "audio.capture.resume" => "reprise de la capture audio",
+        "audio.capture.recover" => "récupération de la capture audio",
+        "audio.inspect" => "analyse du fichier audio",
+        "audio.normalize" => "normalisation de l'audio",
+        "audio.transcribe" => "transcription",
+        "audio.transcribe.preflight" => "contrôle avant la transcription",
+        "backup.create" => "création de la sauvegarde",
+        "backup.restore" => "restauration de la sauvegarde",
+        "backup.verify" => "vérification de la sauvegarde",
+        "compact.run" => "compaction des extraits",
+        "digest.prepare" => "préparation du digest",
+        "export" => "export du package",
+        "export.documents" => "export des documents",
+        "import.plan" => "analyse du package à importer",
+        "import.verify" => "vérification du package",
+        "import.apply" => "import du package",
+        "ingest.add" => "ajout de la ressource",
+        "pdf.extract" => "extraction du PDF",
+        "questions.generate" => "génération des questions",
+        "review.confirm" => "relecture",
+        "search.rebuild" => "reconstruction de l'index de recherche",
+        "topics.suggest" => "suggestion des thèmes",
+        "transcript.recover" => "récupération de la transcription",
+        _ => "opération",
+    }
+}
+
+fn start_message(operation_name: &str) -> String {
+    format!("Démarrage : {}", operation_label(operation_name))
+}
+
 /// Adapte les événements applicatifs au renderer central et préserve les erreurs de domaine.
 pub(crate) fn run_with_cli_operation_events<T, F>(
     operation_name: &'static str,
@@ -359,13 +396,18 @@ where
     let mut reporter = OperationProgressReporter::new(operation_name, json)?;
     let result = {
         let mut on_event = |event: OperationEvent| {
+            // Hors `--json`, l'appelant affiche l'erreur de domaine : la répéter ici avec
+            // un code interne l'annoncerait deux fois.
+            if !json && matches!(event.kind, OperationEventKind::Failed { .. }) {
+                return;
+            }
             let operation_id = event.operation_id;
             let ai_operation_id = event.ai_operation_id;
             let run_id = event.run_id;
             use super::output::PresentationEventClass as EventClass;
             let (mut progress, class) = match event.kind {
                 OperationEventKind::Started => (
-                    ExecutionProgress::activity(format!("Démarrage de {operation_name}")),
+                    ExecutionProgress::activity(start_message(operation_name)),
                     EventClass::TaskStarted,
                 ),
                 OperationEventKind::StepStarted { step } => {
@@ -422,6 +464,28 @@ where
     Ok(result?)
 }
 
+/// Exécute un contrôle court dont seules les étapes sont montrées : ni ligne de
+/// démarrage portant l'identifiant technique de l'opération, ni message
+/// générique d'échec, car l'erreur de domaine est affichée par l'appelant.
+pub(crate) fn run_with_cli_progress_only<T, F>(
+    operation_name: &'static str,
+    json: bool,
+    execute: F,
+) -> Result<T>
+where
+    F: FnOnce(&mut nemo_core::ProgressCallback<'_>) -> Result<T, nemo_app::AppError>,
+{
+    let mut reporter = OperationProgressReporter::new(operation_name, json)?;
+    let result = {
+        let mut on_progress = |progress: ExecutionProgress| {
+            reporter.report_with_class(progress, super::output::PresentationEventClass::Progress);
+        };
+        execute(&mut on_progress)
+    };
+    reporter.finish()?;
+    Ok(result?)
+}
+
 /// Exécute une opération qui peut demander une action explicite à l'interface terminal.
 /// Les demandes sont validées dans la couche applicative ; le terminal ne renvoie que des actions
 /// typées et le flux d'événements reste identique à celui des autres opérations.
@@ -444,7 +508,11 @@ where
     let result = {
         let mut on_event = |event: OperationEvent| {
             // L'action_callback affiche la demande et recueille la réponse ; ne pas doubler le prompt.
-            if matches!(&event.kind, OperationEventKind::InteractionRequested(_)) {
+            // L'erreur de domaine est affichée par l'appelant : pas de seconde annonce.
+            if matches!(
+                &event.kind,
+                OperationEventKind::InteractionRequested(_) | OperationEventKind::Failed { .. }
+            ) {
                 return;
             }
             let operation_id = event.operation_id;
@@ -453,7 +521,7 @@ where
             use super::output::PresentationEventClass as EventClass;
             let (mut progress, class) = match event.kind {
                 OperationEventKind::Started => (
-                    ExecutionProgress::activity(format!("Démarrage de {operation_name}")),
+                    ExecutionProgress::activity(start_message(operation_name)),
                     EventClass::TaskStarted,
                 ),
                 OperationEventKind::StepStarted { step } => {
@@ -767,8 +835,57 @@ pub(crate) fn finish_progress_line(stderr_is_terminal: bool, json: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{elapsed_label, retain_visible_progress_percent};
+    use super::{elapsed_label, retain_visible_progress_percent, start_message};
     use std::time::Duration;
+
+    /// Les identifiants passés à `run_with_cli_*_events` dans les sources.
+    fn operation_names_in(
+        directory: &std::path::Path,
+        found: &mut Vec<String>,
+    ) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(directory)?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                operation_names_in(&path, found)?;
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = std::fs::read_to_string(&path)?;
+                for call in ["run_with_cli_operation_events(", "run_with_cli_interaction_events("] {
+                    for (at, _) in text.match_indices(call) {
+                        let rest = text[at + call.len()..].trim_start();
+                        let name = rest.strip_prefix('"').and_then(|rest| rest.split('"').next());
+                        if let Some(name) = name
+                            && !name.is_empty()
+                            && name.chars().all(|c| c.is_ascii_lowercase() || c == '.')
+                        {
+                            found.push(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_started_line_shows_a_technical_operation_identifier() -> std::io::Result<()> {
+        let mut names = Vec::new();
+        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        operation_names_in(&sources, &mut names)?;
+        assert!(names.len() > 20, "{names:?}");
+        for name in names {
+            let message = start_message(&name);
+            assert!(
+                !message.contains('.') && !message.ends_with("opération"),
+                "{name} : {message}"
+            );
+        }
+        assert_eq!(
+            start_message("search.rebuild"),
+            "Démarrage : reconstruction de l'index de recherche"
+        );
+        assert!(!start_message("inconnue.operation").contains('.'));
+        Ok(())
+    }
 
     #[test]
     fn progress_timer_shows_step_then_total_duration() {

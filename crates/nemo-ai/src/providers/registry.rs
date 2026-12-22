@@ -89,8 +89,8 @@ impl ProviderRegistry {
     /// rafraîchissement (`discovered`).
     ///
     /// Le fichier porte la version minimale qui décrit son contenu
-    /// ([`Self::required_schema_version`]) : sans connexion ni valeur rafraîchie
-    /// il reste en v4 et un Nemo plus ancien continue de le lire ; sinon il passe
+    /// ([`Self::required_schema_version`]) : sans connexion, valeur rafraîchie ni
+    /// fenêtre Ollama confirmée (`large_context_confirmed`) il reste en v4 et un Nemo plus ancien continue de le lire ; sinon il passe
     /// en v5, que ce Nemo plus ancien refuse au lieu d'ignorer en silence la clé
     /// partagée de ses profils.
     pub const CURRENT_SCHEMA_VERSION: u32 = 5;
@@ -389,7 +389,7 @@ impl ProviderRegistry {
     /// Supprime une connexion qu'aucun profil n'utilise plus.
     pub fn remove_connection(&mut self, id: &str) -> Result<(), ProviderConfigError> {
         let Some(index) = self.connections.iter().position(|connection| connection.id == id) else {
-            return Err(ProviderConfigError::NotFound(id.to_owned()));
+            return Err(ProviderConfigError::ConnectionNotFound(id.to_owned()));
         };
         let attached: Vec<&str> =
             self.profiles_using(id).iter().map(|profile| profile.id.as_str()).collect();
@@ -413,7 +413,7 @@ impl ProviderRegistry {
         let connection = self
             .connection(connection_id)
             .cloned()
-            .ok_or_else(|| ProviderConfigError::NotFound(connection_id.to_owned()))?;
+            .ok_or_else(|| ProviderConfigError::ConnectionNotFound(connection_id.to_owned()))?;
         let mut next = self.clone();
         let profile = next
             .providers
@@ -527,9 +527,7 @@ impl ProviderRegistry {
             [profile] => {
                 Ok(ResolvedProvider { profile, source: DefaultSource::UniqueCompatibleProfile })
             }
-            [] => Err(ProviderConfigError::NotFound(format!(
-                "aucun profil compatible avec `{capability}`"
-            ))),
+            [] => Err(ProviderConfigError::NoCompatibleProfile(capability)),
             _ => Err(ProviderConfigError::Invalid(format!(
                 "plusieurs profils supportent `{capability}` ; choisis le défaut de cette capacité avec `nemo config providers defaults set {capability} <profil>` ou passe un profil explicitement"
             ))),

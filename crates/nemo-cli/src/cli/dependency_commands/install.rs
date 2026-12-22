@@ -83,8 +83,10 @@ pub(super) fn install_dependencies(
             bail!("confirmation requise : relance avec --yes après avoir vérifié le plan");
         }
         if !super::interactions::prompt_yes_no("Continuer l'installation ?")? {
-            crate::nemo_println!("Installation annulée.");
-            return Ok(());
+            return emit_presentation(
+                json,
+                &declined("Installation des dépendances", "Installation annulée.")?,
+            );
         }
     }
 

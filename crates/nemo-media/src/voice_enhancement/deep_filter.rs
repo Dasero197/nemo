@@ -148,6 +148,15 @@ pub enum DeepFilterState {
     Missing,
     /// Présent mais inutilisable (version trop ancienne, ne répond pas).
     Unusable(String),
+    /// La variable d'override (`NEMO_DEEP_FILTER_BIN`) désigne un exécutable
+    /// inutilisable. Installer une copie ne change rien tant qu'elle prime :
+    /// il faut la corriger ou la retirer.
+    Overridden {
+        /// Nom de la variable d'environnement.
+        variable: String,
+        /// Pourquoi l'exécutable est refusé.
+        reason: String,
+    },
     /// Copie installée par Nemo qui n'est plus celle épinglée (octets
     /// remplacés, version ou reçu incohérent) : `install` la remplace.
     Damaged(String),
@@ -209,6 +218,9 @@ pub(crate) fn inspect_deep_filter_with(
                     "la copie installée par Nemo est inutilisable : {reason}"
                 )));
             }
+            ResourceState::Unhealthy { origin: Origin::Override { variable }, reason, .. } => {
+                return Ok(DeepFilterState::Overridden { variable, reason });
+            }
             ResourceState::Unhealthy { reason, .. } => {
                 return Ok(DeepFilterState::Unusable(reason));
             }
@@ -237,6 +249,13 @@ pub fn verify_deep_filter(
     ready_or_error(inspect_deep_filter(program, resources_root)?)
 }
 
+/// Ce que fait l'utilisateur quand l'override désigne un exécutable refusé.
+pub fn override_guidance(variable: &str, reason: &str) -> String {
+    format!(
+        "{variable} désigne un binaire inutilisable ({reason}) ; corrige ou retire cette variable"
+    )
+}
+
 pub(crate) fn ready_or_error(state: DeepFilterState) -> CoreResult<DeepFilterProgram> {
     match state {
         DeepFilterState::Ready(program) => Ok(program),
@@ -247,6 +266,10 @@ pub(crate) fn ready_or_error(state: DeepFilterState) -> CoreResult<DeepFilterPro
         DeepFilterState::Unusable(reason) => Err(CoreError::Conflict(format!(
             "deep-filter (DeepFilterNet) est inutilisable : {reason} ; réinstalle-le avec \
              `{DEEP_FILTER_INSTALL_COMMAND}`"
+        ))),
+        DeepFilterState::Overridden { variable, reason } => Err(CoreError::Conflict(format!(
+            "deep-filter (DeepFilterNet) est inutilisable : {}",
+            override_guidance(&variable, &reason)
         ))),
         DeepFilterState::Damaged(reason) => Err(CoreError::Conflict(format!(
             "deep-filter (DeepFilterNet) est altéré : {reason} ; réinstalle-le avec \

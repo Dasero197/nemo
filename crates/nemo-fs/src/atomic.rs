@@ -69,20 +69,32 @@ fn write_and_publish(
 
 /// Sous Windows, un antivirus, l'indexeur ou un second écrivain qui remplace le
 /// même fichier le tiennent ouvert un instant : le remplacement est alors refusé
-/// (accès refusé). Quelques nouvelles tentatives brèves suffisent.
+/// (accès refusé, violation de partage ou de verrou). Quelques nouvelles
+/// tentatives brèves suffisent.
 #[cfg(windows)]
 fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
     const ATTEMPTS: u32 = 50;
     let mut attempt = 1;
     loop {
         match fs::rename(from, to) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && attempt < ATTEMPTS => {
+            Err(error) if is_transient_replace_error(&error) && attempt < ATTEMPTS => {
                 attempt += 1;
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             result => return result,
         }
     }
+}
+
+/// Refus passager d'un remplacement : accès refusé (`PermissionDenied`), ou
+/// violation de partage (code 32) et de verrou (code 33), que `std` range hors de
+/// `PermissionDenied`. Seul Windows les produit ; le test reste portable.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_transient_replace_error(error: &io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    error.kind() == io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
 }
 
 #[cfg(not(windows))]
@@ -134,4 +146,18 @@ fn sync_directory(directory: &Path) {
     }
     #[cfg(not(unix))]
     let _ = directory;
+}
+
+#[cfg(test)]
+mod replace_retry_tests {
+    use super::*;
+
+    #[test]
+    fn sharing_and_lock_violations_are_retried_like_access_denied() {
+        assert!(is_transient_replace_error(&io::Error::from(io::ErrorKind::PermissionDenied)));
+        assert!(is_transient_replace_error(&io::Error::from_raw_os_error(32)));
+        assert!(is_transient_replace_error(&io::Error::from_raw_os_error(33)));
+        assert!(!is_transient_replace_error(&io::Error::from(io::ErrorKind::NotFound)));
+        assert!(!is_transient_replace_error(&io::Error::from_raw_os_error(2)));
+    }
 }

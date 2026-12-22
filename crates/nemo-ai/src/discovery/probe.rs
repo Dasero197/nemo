@@ -477,6 +477,9 @@ fn unreachable_outcome(error: &crate::LlmError) -> ProbeOutcome {
         crate::LlmError::Timeout => {
             ProbeOutcome::Unavailable { http_status: None, detail: "délai dépassé".to_owned() }
         }
+        crate::LlmError::Transport(message) => {
+            ProbeOutcome::Unavailable { http_status: None, detail: message.clone() }
+        }
         other => ProbeOutcome::Unavailable { http_status: None, detail: other.to_string() },
     }
 }

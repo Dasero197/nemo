@@ -42,13 +42,34 @@ impl ScratchGroup {
     /// # Errors
     /// L'erreur du système si le dossier ou le verrou ne peuvent être créés.
     pub fn create(root: &Path) -> io::Result<Self> {
+        Self::create_with(root, &mut |_| {})
+    }
+
+    /// `create`, avec `after_lock` appelé juste après la prise du verrou : un
+    /// test y retire le dossier, comme un balayage concurrent qui aurait gagné
+    /// la course.
+    fn create_with(root: &Path, after_lock: &mut dyn FnMut(&Path)) -> io::Result<Self> {
         fs::create_dir_all(root)?;
         let mut last_error = None;
         for _ in 0..CREATE_ATTEMPTS {
             let path = root.join(Uuid::now_v7().to_string());
             fs::create_dir(&path)?;
             match lock::try_exclusive(&path.join(LOCK_FILE)) {
-                Ok(Some(guard)) => return Ok(Self { path, _lock: guard }),
+                Ok(Some(guard)) => {
+                    after_lock(&path);
+                    // Un balayage qui a retiré le dossier entre l'ouverture du
+                    // fichier et sa prise de verrou laisse un verrou valide sur
+                    // un fichier supprimé : le groupe n'existe plus.
+                    if fs::symlink_metadata(path.join(LOCK_FILE))
+                        .is_ok_and(|metadata| metadata.is_file())
+                    {
+                        return Ok(Self { path, _lock: guard });
+                    }
+                    last_error = Some(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "le dossier de travail a été retiré par un balayage concurrent",
+                    ));
+                }
                 // Un balayage a pris le verrou ou retiré le dossier : on recommence.
                 Ok(None) => {
                     last_error = Some(io::Error::other(
@@ -278,6 +299,23 @@ mod tests {
         assert_eq!(report, SweepReport { removed: 1, bytes: 5, kept: 1 });
         assert!(!dead.exists());
         assert!(alive.path().join("output.partial.wav").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_removed_by_a_concurrent_sweep_is_created_again() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let mut removed = Vec::new();
+        let group = ScratchGroup::create_with(root.path(), &mut |path| {
+            if removed.is_empty() {
+                removed.push(path.to_path_buf());
+                let _ = fs::remove_dir_all(path);
+            }
+        })?;
+
+        assert_eq!(removed.len(), 1, "le premier essai a été sabordé");
+        assert_ne!(group.path(), removed[0]);
+        assert!(group.path().join(LOCK_FILE).is_file(), "le groupe retourné existe");
         Ok(())
     }
 

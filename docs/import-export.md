@@ -6,7 +6,7 @@ d'un vault Nemo à un autre. Le contenu voyage dans un **package** : un seul fic
 machine.
 
 Ce mécanisme ne remplace pas la sauvegarde. `nemo backup` et `nemo restore` copient le vault
-entier pour le restaurer à l'identique. Le package, lui, transporte une partie choisie du
+entier, brouillons de transcription non validés compris, pour le restaurer à l'identique. Le package, lui, transporte une partie choisie du
 vault et l'intègre à un autre vault qui a déjà son propre contenu, sans jamais rien y
 modifier ni y écraser.
 

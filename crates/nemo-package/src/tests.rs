@@ -138,10 +138,10 @@ fn an_existing_output_is_kept_unless_overwrite_is_requested() -> TestResult {
     let mut builder = PackageBuilder::new(header());
     builder.add_record(PackageRecord::new("course", "c1", serde_json::json!({})))?;
     let mut progress = no_progress();
-    assert!(matches!(
-        builder.write(&path, WriteOptions::default(), &mut progress),
-        Err(PackageError::Invalid(_))
-    ));
+    let refused = builder.write(&path, WriteOptions::default(), &mut progress);
+    assert!(
+        matches!(&refused, Err(PackageError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
+    );
     assert_eq!(fs::read(&path)?, before);
     Ok(())
 }
@@ -168,6 +168,29 @@ fn dangling_references_and_missing_roots_are_refused_before_writing() -> TestRes
     assert!(rootless.write(&output, WriteOptions::default(), &mut progress).is_err());
     assert!(!output.exists());
     assert_eq!(fs::read_dir(directory.path())?.count(), 0, "aucun fichier temporaire laissé");
+    Ok(())
+}
+
+#[test]
+fn a_source_removed_before_writing_names_the_source_not_the_output() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("notes.txt");
+    fs::write(&source, b"contenu")?;
+    let mut builder = PackageBuilder::new(header());
+    let mut course = PackageRecord::new("course", "c1", serde_json::json!({}));
+    course.files.push(builder.add_file(&source, "original", None)?);
+    builder.add_record(course)?;
+    fs::remove_file(&source)?;
+    let output = directory.path().join("x.nemo-pack");
+    let result = builder.write(&output, WriteOptions::default(), &mut no_progress());
+    match result {
+        Err(PackageError::Source { path, error }) => {
+            assert_eq!(path, source);
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        }
+        other => return Err(format!("erreur de source attendue : {other:?}").into()),
+    }
+    assert!(!output.exists());
     Ok(())
 }
 

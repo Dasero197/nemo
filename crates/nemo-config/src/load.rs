@@ -28,7 +28,7 @@ impl DefaultsFile {
     /// [`DefaultsFile::retired_audio_profile`].
     pub fn parse(source: &str) -> Result<Self, DefaultsError> {
         let mut value: serde_json::Value = serde_json::from_str(source)
-            .map_err(|error| DefaultsError::Invalid(error.to_string()))?;
+            .map_err(|error| DefaultsError::Invalid(describe_json_error(&error)))?;
         strip_retired_provider_defaults(&mut value);
         let retired_audio_profile = strip_retired_audio_defaults(&mut value);
         rename_legacy_keys(&mut value)?;
@@ -59,7 +59,7 @@ pub fn initialize() -> Result<&'static DefaultsFile, DefaultsError> {
     let result = DEFAULTS.get_or_init(load_defaults);
     match result {
         Ok(defaults) => Ok(defaults),
-        Err(message) => Err(DefaultsError::Invalid(message.clone())),
+        Err(message) => Err(DefaultsError::Loaded(message.clone())),
     }
 }
 
@@ -91,11 +91,27 @@ pub fn load_from_path(path: &Path) -> Result<DefaultsFile, DefaultsError> {
                 std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData
             ) =>
         {
-            return Err(DefaultsError::Invalid(error.to_string()));
+            return Err(DefaultsError::Invalid(format!("fichier {} : {error}", path.display())));
         }
         Err(source) => return Err(DefaultsError::Read { path: path.to_path_buf(), source }),
     };
-    DefaultsFile::parse(&raw)
+    DefaultsFile::parse(&raw).map_err(|error| match error {
+        DefaultsError::Invalid(detail) => {
+            DefaultsError::Invalid(format!("fichier {} : {detail}", path.display()))
+        }
+        other => other,
+    })
+}
+
+/// Décrit une erreur d'analyse JSON en français, avec sa position.
+fn describe_json_error(error: &serde_json::Error) -> String {
+    let reason = match error.classify() {
+        serde_json::error::Category::Eof => "le fichier se termine trop tôt",
+        serde_json::error::Category::Syntax => "JSON mal formé",
+        serde_json::error::Category::Data => "valeur inattendue",
+        serde_json::error::Category::Io => "lecture impossible",
+    };
+    format!("{reason} (ligne {}, colonne {})", error.line(), error.column())
 }
 
 fn load_defaults() -> Result<DefaultsFile, String> {

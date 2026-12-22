@@ -9,7 +9,8 @@
   PowerShell et cmd), que Nemo peut aussi lancer. Proposé à la première commande
   lancée dans un terminal (Oui, Plus tard, Ne plus demander ; « Plus tard » repousse de
   24 h, réglable par `onboarding.postpone_hours`), jamais avec `--json`,
-  `--no-interactive`, `--yes`, `CI` ou `NEMO_NO_ONBOARDING=1`. Une installation configurée
+  `--no-interactive`, `--yes`, `CI` ou `NEMO_NO_ONBOARDING=1` (les désinstalleurs
+  lancent le binaire avec cette variable). Une installation configurée
   avant cette version le voit aussi, une fois, comme une nouvelle : seul compte
   le fait que l'accueil ait déjà été lancé, et chaque étape propose de garder les
   réglages existants. Interrompu, remis à plus tard ou refusé par « Ne plus
@@ -30,7 +31,8 @@
   Nemo te propose ensuite de lancer la commande que tu avais tapée (« Ta commande ») :
   elle est relancée telle quelle, avec les mêmes arguments, et son code de sortie est
   rendu ; « Pas maintenant » ou Échap quitte avec le code 75 pour qu'une chaîne
-  de commandes avec `&&` s'arrête. Une étape en échec ne coupe plus cette question.
+  de commandes avec `&&` s'arrête. Une étape en échec est signalée en une ligne, puis la question
+  « Ta commande » est posée.
   Ctrl+C pendant les téléchargements lancés par l'accueil ou par `nemo setup`
   (« Lancer maintenant ») appartient à la commande lancée : la chaîne s'arrête sans
   diagnostic, « Téléchargements interrompus » s'affiche, le code de sortie vaut 130
@@ -50,20 +52,34 @@
   mémoire de la machine, jusqu'au maximum du modèle, une ligne vide ramenant au
   choix ; pour un serveur local, une sortie maximale égale à sa fenêtre, qui peut
   rester inconnue si le serveur ne la publie pas), transcription, débruiteur, OCR et supports PDF, puis une
-  première année et un premier cours. `--section` limite le parcours à une partie.
+  première année et un premier cours. `--section` limite le parcours à une partie ;
+  Échap arrête le parcours en nommant la section à reprendre, sans erreur, et
+  les sections déjà réglées restent enregistrées ; les téléchargements déjà
+  choisis restent à lancer : leur commande est affichée, et Échap à la dernière
+  question termine sans erreur. Hors terminal, `--section vault`
+  ne touche pas aux fournisseurs et `--section ai --provider …` ne crée pas de
+  vault.
   Chaque partie affiche les commandes publiques équivalentes, dans l'ordre où les
   rejouer (celles de l'IA refont la même configuration depuis zéro ; `models`,
   qui ne change rien, vient en dernier) ; rien n'est
-  téléchargé avant la fin. Une saisie refusée (chemin du vault, adresse du
+  téléchargé avant la fin ; la section IA n'écrit connexion, profil et défaut
+  qu'à la fin, en une fois, sur le registre relu, et n'écrit rien si la connexion
+  ou le profil ont changé entre-temps. Une nouvelle adresse qui emmène des
+  profils est confirmée d'abord, et la saisie de la clé n'est plus proposée
+  quand le trousseau est hors d'atteinte. Une saisie refusée (chemin du vault, adresse du
   serveur IA, clé, nom du modèle, année, cours) est expliquée puis redemandée, sans rien
   enregistrer d'invalide. Les questions d'emplacement développent `~` et
   refusent `~nom` et les variables (`$VAR`, `%VAR%`) plutôt que de créer un
   dossier nommé `~` (un tel dossier se tape `./~`). Un serveur du réseau local en HTTP se confirme ; un
   serveur public en HTTP est refusé, avec la commande
   `providers connections add --allow-insecure-http` pour le forcer. Deux saisies
-  de la clé qui diffèrent, ou un trousseau qui la refuse, proposent de la lire
-  dans une variable d'environnement. Hors terminal ou avec `--provider`, le
-  parcours historique est inchangé.
+  de la clé qui diffèrent, une saisie vide, ou un trousseau qui la refuse,
+  proposent de la lire dans une variable d'environnement (un trousseau hors
+  d'atteinte la demande toujours, même quand aucune variable n'est définie) ;
+  un service qui demande une clé n'est ni interrogé ni testé sans elle, et la
+  section finit en avertissement tant que la clé manque. Une clé refusée par le
+  service se ressaisit au lieu de réessayer à l'identique. Hors terminal ou
+  avec `--provider`, le parcours historique est inchangé.
 - `nemo deps tools install <outil>…` installe les outils nommés (par exemple
   `tesseract typst`), à côté de `--needed` et `--all`.
 - `nemo doctor` diagnostique les fournisseurs IA sans rien leur envoyer : profil
@@ -86,7 +102,15 @@
   suggérés, jamais ajoutés ; un profil dont le modèle a disparu n'est retiré
   qu'après confirmation ou avec `--remove-missing`, et la question distingue un
   modèle introuvable au test d'un modèle seulement absent de la liste. Une liste
-  incomplète (trop de pages) ne déclare aucun modèle disparu.
+  incomplète ou vide ne déclare aucun modèle disparu ; `--remove-missing` ne
+  retire sans question que les disparitions confirmées, par la liste ou par le
+  test d'une capacité que le profil déclare. Chaque profil au modèle disparu a sa
+  question, qui dit ce qui confirme la disparition. Un profil changé ou retiré
+  pendant les tests ou les questions est laissé tel quel et signalé (`skipped`
+  en JSON), et les changements s'écrivent sur le registre relu. Quand aucun
+  profil n'a pu être interrogé (serveur injoignable, clé absente, trousseau
+  inaccessible), le bilan n'affiche pas « à jour » : le statut JSON est
+  `incomplete` et la commande échoue (code 2).
 - `nemo config providers models` liste les modèles visibles avec une clé et ce
   que le fournisseur en publie : fenêtre, sortie maximale, capacités (oui, non,
   ou ? quand il ne dit rien), gratuité, arrêt annoncé ; une fenêtre maximale est
@@ -96,17 +120,70 @@
   modèle par une requête minimale (génération JSON, embeddings, transcription),
   annonce son coût avant tout envoi et affiche les quotas que le fournisseur
   publie. Les deux commandes visent une connexion, un profil ou un type, et
-  n'enregistrent rien.
+  n'enregistrent rien. Une liste de modèles qui n'est peut-être pas complète
+  (cycle de pages, suite annoncée sans curseur, `has_more`) est marquée
+  incomplète avec sa raison (`truncation` en JSON) et une réponse mal formée est
+  une erreur. Les identifiants reçus sont validés comme ceux d'un profil (les
+  autres sont écartés et comptés : `ignored`), les noms nettoyés et coupés à 128
+  caractères, une liste limitée à 10 000 modèles. Pour Ollama, tous les noms de
+  `/api/tags` sont gardés ; seuls les détails sont lus dans un délai total
+  (`ai.discovery.local_details_budget_seconds`, 60 s), et les modèles sans
+  détails restent listés et comptés (`details_skipped`). Un 404 ne vise le
+  modèle que si rien d'autre ne peut manquer (modèle dans l'adresse, route
+  toujours présente, refus qui le nomme) ; sinon il est rapporté comme route ou
+  modèle introuvable. Un 429 sur la liste reprend le délai conseillé
+  (`Retry-After`, `retryDelay` de Gemini) et, pour un service distant, la page où
+  lire le quota ; un corps de réponse qui s'arrête au-delà du délai est un délai
+  dépassé, pas un serveur injoignable. Une redirection refusée cite la cible sans
+  requête ni identifiants. `--api-key-env` est vérifié comme pour un profil
+  (128 caractères au plus) et une valeur invalide n'est jamais recopiée dans
+  l'erreur.
 - Connexions fournisseurs partagées (`nemo config providers connections`) : une
   connexion porte le type, l'adresse et la clé d'un compte ; les profils qui s'y
   rattachent (`providers add --connection`, `connections attach`) lisent sa clé,
   enregistrée une seule fois dans le trousseau. Changer l'adresse d'une connexion
   met à jour tous ses profils ; changer son type ou son adresse retire sa clé du
   trousseau, qui appartenait à l'ancien service. `connections set-credential
-  --from-profile` reprend une clé déjà enregistrée sans la ressaisir, seulement
-  depuis un profil qui vise la même adresse. Les profils sans connexion ne
-  changent pas, et le registre reste en v4 tant qu'aucune connexion n'existe :
-  un Nemo antérieur continue de le lire.
+  --from-profile` reprend sans la ressaisir la clé qu'envoie vraiment un profil
+  (celle de sa connexion s'il y est rattaché), seulement depuis un profil qui
+  vise la même adresse. Les profils sans connexion ne
+  changent pas. `connections add` sur une connexion existante garde toute
+  option omise (adresse, variable de clé, autorisation HTTP ; `--no-api-key-env`
+  et `--https-only` les retirent) ; quand l'adresse change et que des profils la
+  suivent, Nemo les nomme et demande confirmation (`--yes` hors terminal). Un
+  changement de type, d'adresse ou de modèle d'un profil, par `providers add`,
+  `nemo setup --provider`, une connexion ou `connections attach`, remet à zéro
+  les seules valeurs de l'ancienne cible et les nomme ; une limite ou un quota
+  saisi à la main n'est jamais remplacé. Rattacher un profil à une connexion
+  annonce aussi ce qu'il perd : sa variable de clé (`--api-key-env`) n'est plus
+  lue si la connexion ne la nomme pas, et son autorisation HTTP non chiffré ne
+  le suit pas (`dropped_transport` en JSON), avec la commande `connections add`
+  qui les redonne à la connexion. `connections detach` prépare la clé
+  avant de détacher : une clé propre ne reste que si elle a été saisie pour
+  l'adresse gardée, sinon celle de la connexion la remplace ; deux clés valables
+  et différentes se départagent par une question, ou `--key own|connection`
+  hors terminal. Une clé n'est jamais lue
+  pour une autre adresse que celle de sa saisie : `rebind-credential` la garde
+  pour la nouvelle adresse, après confirmation, quand elle y vaut aussi.
+  Retirer une connexion signale la clé restée dans le trousseau (avertissement
+  et `next_step` en JSON) et la commande qui la retire ;
+  `connections remove-credential` accepte une connexion déjà supprimée. Nemo
+  note l'adresse de chaque clé (`ai/credential-bindings.toml`, privé) et ne lit
+  jamais une clé saisie pour une autre : toute modification des fournisseurs
+  retire les clés devenues sans objet et l'annonce, ou signale celles que le
+  trousseau garde. `providers remove --with-credential` retire
+  d'emblée la clé du profil ; `nemo doctor` liste, sans ouvrir le trousseau, les
+  clés restées sans propriétaire et celles qui attendent d'être retirées.
+  Toute modification qui retire un profil ou une connexion copie d'abord
+  `ai/providers.toml` dans `ai/backups/` (0600) et donne le chemin de la copie ;
+  sans copie, rien n'est retiré. `ai.registry.backups_kept` (5 par défaut) fixe
+  le nombre de copies gardées.
+- Désinstallation : `--keep-credentials` (`-KeepCredentials` sous Windows) laisse
+  les clés dans le trousseau et le dit à la fin. Les clés à retirer sont listées
+  avant de continuer, aussi en `--dry-run`, sans renvoyer vers une commande Nemo
+  qui n'existera plus une fois Nemo désinstallé. Les désinstalleurs retirent
+  aussi l'état de l'accueil (`onboarding.toml`, son verrou, ses copies
+  `onboarding.toml.illisible-*`).
 - Transcribe Sets : options facultatives `best_of`, `vad_parameters` (seuil,
   durées minimales de parole et de silence, marge, durée maximale),
   `repetition_penalty`, `no_repeat_ngram_size` et
@@ -114,6 +191,15 @@
   `vad_parameters`, `best_of`, `entropy_threshold`, `log_prob_threshold` et
   `suppress_non_speech_tokens` pour whisper.cpp. Absentes, le moteur garde sa
   valeur par défaut : un set existant transmet les mêmes options qu'avant.
+- Prompt du cours : avec whisper.cpp et un set sans contexte textuel (dont
+  `standard`), `whisper-cli` 1.9.6 l'ignore (`--max-context 0`) ; Nemo ne le
+  passe pas et le dit. Chaque run consigne `prompt_delivery`,
+  `submitted_prompt` et, pour whisper.cpp, `engine_arguments` ; la récupération
+  et la détection des échos lisent ces valeurs au lieu de les redéduire. Le
+  résultat d'une transcription affiche « Prompt du cours ». Avec faster-whisper,
+  le prompt ne sert qu'aux 30 premières secondes : le lancement de la
+  transcription et `nemo config asr course-profile set` le disent, et l'aide de
+  `--prompt` le précise.
 - Modèle Silero VAD de whisper.cpp (`ggml-org/whisper-vad`,
   `ggml-silero-v6.2.0.bin`, révision et SHA-256 épinglés) : installé par
   `nemo deps asr-models download <modèle> --engine whisper.cpp`, vérifié
@@ -170,15 +256,20 @@
   mais il est présenté comme non épinglé et cette origine est consignée avec
   son empreinte ; `install deep-filter` répond alors `system_provided` (code 0)
   au lieu de `already_installed`, et `--managed` installe la copie épinglée de
-  Nemo. Les normalisations faites avec un `deep-filter` qui n'est pas la copie
-  de Nemo ne sont pas réutilisées par une exécution qui utilise la copie
+  Nemo. Un exécutable trop ancien ou qui ne répond pas est « inutilisable »
+  (`unusable` en JSON), pas « altéré » : `install deep-filter` le remplace par
+  la copie de Nemo, et l'installation guidée la met en file, sauf quand
+  `NEMO_DEEP_FILTER_BIN` le désigne, car il faut alors corriger ou retirer la
+  variable. Les normalisations faites avec un `deep-filter` qui n'est pas la
+  copie de Nemo ne sont pas réutilisées par une exécution qui utilise la copie
   épinglée, et inversement. L'installation de `deep-filter` se termine par un
   test de fonctionnement : une seconde de silence à 48 kHz traverse l'exécutable
   publié et la sortie est relue avec FFprobe. En cas d'échec (modèle intégré
   illisible, instruction processeur absente), l'installation est annulée, la
   version précédente reste en place et l'erreur cite la fin du stderr de
-  `deep-filter`. Sans FFmpeg utilisable, le test est ignoré et signalé par
-  `smoke_test` dans la sortie JSON.
+  `deep-filter`. Ctrl+C pendant ce test annule aussi l'installation, sans
+  publier un binaire non testé. Sans FFmpeg utilisable, le test est ignoré et
+  signalé par `smoke_test` dans la sortie JSON.
   DeepFilterNet3 ne traite qu'une piste mono : une normalisation multicanal
   est refusée avant de commencer. Un `deep-filter` qui termine sans écrire son
   fichier est signalé comme tel, avec la fin de son stderr. Pendant une
@@ -228,8 +319,9 @@
   par son reçu et son épingle. Un modèle ASR jamais vérifié donne un
   avertissement qui nomme `nemo deps asr-models verify <modèle>` (en ligne) ;
   le code de sortie n'est non nul que si une ressource est altérée. Avec
-  `--json`, `resources` reste la liste des reçus et `domains` donne le détail
-  par domaine. Pour les débruiteurs, `install` installe ou ramène à la version
+  `--json`, `resources` reste la liste des reçus, `domains` donne le détail
+  par domaine et `summary` compte les ressources intactes, à avertissement et
+  altérées. Pour les débruiteurs, `install` installe ou ramène à la version
   épinglée et `list` donne l'état vérifié : pas de `verify` ni d'`upgrade`
   séparés.
   `nemo setup`, `nemo init` et `nemo upgrade` (le binaire Nemo) restent au
@@ -248,12 +340,15 @@
   vient de `nemo config audio` (livré : `speech`, comme avant). Les champs
   `cli.audio_enhancement` et `audio.normalization.enhancement` sont retirés du
   `defaults.json` livré et de son schéma ; un fichier installé qui les contient
-  encore reste lisible. Un profil qu'ils personnalisaient est repris une fois
-  dans `audio.profile` (`defaults.toml`), avec une note ; si les deux divergent,
-  celui de la transcription l'emporte. Un `audio.profile` déjà choisi n'est
-  jamais remplacé.
-- `nemo deps list --json` ajoute `asr_models` et `voice_enhancement` à côté de
-  `target` et `resources`, inchangés.
+  encore reste lisible. Un profil qu'ils personnalisaient dans un fichier que
+  `NEMO_DEFAULTS_PATH` désigne (donc que l'installateur ne remplace pas) est
+  repris une fois dans `audio.profile` (`defaults.toml`), avec une note ; si les
+  deux divergent, celui de la transcription l'emporte. Un `audio.profile` déjà
+  choisi n'est jamais remplacé. Les installateurs remplaçant le `defaults.json`
+  installé, un profil édité à la main dans ce fichier est perdu à la mise à jour.
+- `nemo deps list --json` ajoute `asr_models`, `asr_auxiliary_artifacts` (les
+  artefacts partagés comme le modèle VAD, avec leur état) et
+  `voice_enhancement` à côté de `target` et `resources`, inchangés.
 - `nemo deps asr-models list` affiche un tableau (modèle, statut, format) au
   lieu de la liste brute des champs ; `data` ne change pas, `title` et
   `sections` suivent désormais l'affichage.
@@ -335,9 +430,49 @@
 - Un outil, un modèle ou un moteur ASR, un type de fournisseur ou une capacité
   inconnus sont refusés dès la lecture des arguments, avant tout chargement,
   avec le même message qu'avant, sous le titre « Arguments invalides ».
+- `nemo transcribe` prévient, avant une retranscription, que les digests gardent
+  la révision approuvée (de n'importe quel run) tant que le nouveau run n'est
+  pas validé par `nemo transcript validate`. L'aide de `nemo transcript
+  show|edit|validate|reconcile` dit qu'elles visent le run le plus récent, ce
+  qu'elles ont toujours fait (elle annonçait la dernière version approuvée).
 
 ### Compatibilité et migration
 
+- Transcribe Sets : `schema_version` reste à 1, mais les nouvelles options
+  (`vad_parameters`, `best_of`, `repetition_penalty`, `no_repeat_ngram_size`,
+  `hallucination_silence_threshold`, `entropy_threshold`, `log_prob_threshold`,
+  `suppress_non_speech_tokens`) sont inconnues d'une Nemo antérieure, qui
+  refuse le fichier et ne peut plus lister les sets. Cela concerne tout set qui
+  les utilise, dont les `legacy-threads-N` mis à niveau ; l'ancienne version de
+  chacun est sauvegardée à côté (`.pre-standard-update.bak`) et se restaure en
+  cas de retour en arrière.
+- Avec whisper.cpp, le set `standard` active désormais le VAD : tant que le
+  modèle Silero VAD n'est pas installé, `nemo transcribe` s'arrête en le
+  disant. Après la mise à jour, lance `nemo deps asr-models download
+  silero-vad`.
+- La version de la normalisation audio change : une transcription distante
+  interrompue avec la 0.5.2 ne reprend pas au premier morceau manquant, car
+  l'audio est normalisé de nouveau et ses morceaux déjà envoyés ne sont plus
+  reconnus. Relance-la depuis le début, ou termine-la avant la mise à jour.
+- Un Transcribe Set créé par la 0.5.2 sous un nom réservé par Windows (`con`,
+  `prn`, `aux`, `nul`, `com1` à `com9`, `lpt1` à `lpt9`) reste lisible et
+  clonable ; seuls les nouveaux sets refusent ces noms. Pour le renommer :
+  `nemo config asr local transcribe-set clone aux aux-fr`, puis supprime à la
+  main l'ancien fichier `aux.toml` du dossier `transcribe-sets`.
+- Le registre des fournisseurs (`ai/providers.toml`) reste en v4 tant qu'il ne
+  contient ni connexion, ni valeur écrite par `providers refresh`
+  (`discovered`), ni fenêtre Ollama confirmée au-delà de 32 768
+  (`large_context_confirmed`). Dès qu'il en contient une, il passe en v5 et un
+  Nemo antérieur le refuse.
+- `defaults.toml` reçoit de nouvelles clés (`audio.*`, `onboarding.postpone_hours`)
+  qu'une Nemo 0.5.2 refuse comme « clé de default inconnue », ce qui bloque
+  presque toutes ses commandes. Les clés écrites sont celles des réglages
+  modifiés (`audio.profile` par `set-profile` et par la migration de
+  `cli.audio_enhancement`). Avant de revenir en arrière, retire celles que
+  `nemo config defaults show` montre : `nemo config defaults reset <clé>` pour
+  `audio.profile`, `audio.voice_enhancement`, `audio.rnnoise.*`,
+  `audio.deep_filter.*` et `onboarding.postpone_hours`. Un
+  `nemo config defaults reset` complet garde une copie datée de l'ancien fichier.
 - La quarantaine d'une transcription passe en version 2 : `decision` vaut
   `reintegrate`, `discard` ou `null`, qui signifie désormais « en attente de
   décision ». `nemo transcript reconcile` laisse une entrée en attente en
@@ -359,6 +494,12 @@
   prochaine normalisation lorsqu'ils ont plus de trois fois le délai de
   normalisation plus une heure (7 h avec la valeur par défaut) ; ils étaient
   jusqu'ici copiés dans les sauvegardes.
+- Sous macOS et Windows, si `XDG_CONFIG_HOME`, `XDG_DATA_HOME` ou `XDG_CACHE_HOME`
+  est définie, les logs, les thèmes PDF et le cache de vérification de mise à
+  jour passent maintenant par `<XDG_CONFIG_HOME>/nemo`, `<XDG_DATA_HOME>/nemo` et
+  `<XDG_CACHE_HOME>/nemo`, comme le reste de Nemo. Les thèmes PDF déjà créés
+  restent dans l'ancien dossier de configuration : déplace-les vers
+  `<XDG_CONFIG_HOME>/nemo/pdf/themes`.
 
 ### Corrigé
 
@@ -394,22 +535,21 @@
 - Un `defaults.toml` illisible était signalé comme une erreur de « migration
   ASR » et bloquait presque toutes les commandes sans dire comment le réparer.
   Le message tient sur une ligne, nomme le fichier et la réparation ;
-  `nemo guide`, `nemo discover`, `nemo upgrade` et
+  `nemo discover`, `nemo upgrade` et
   `nemo config defaults list|reset` restent utilisables, et le reset complet
   garde une copie horodatée de l'ancien fichier. La CLI et l'application lisent
   le fichier avec le même chargeur.
 - `nemo doctor` s'arrêtait à la première source illisible (préférences, moteur
-  ASR, ressources des débruiteurs) sans rendre de rapport. Chaque source en échec
+  ASR) sans rendre de rapport. Chaque source en échec
   devient un contrôle en erreur et les autres contrôles continuent ; avec un
   `defaults.toml` illisible, ils portent sur les valeurs livrées, ce que le
   rapport précise, et l'erreur n'est affichée qu'une fois.
-- Quand FFmpeg, deep-filter, whisper-cli, le worker faster-whisper, un outil
+- Quand FFmpeg, whisper-cli, le worker faster-whisper, un outil
   d'extraction PDF (Poppler, Tesseract) ou Typst échouait après une longue
   sortie, le message ne gardait que le début (bannière, progression) et perdait
   la vraie erreur, écrite en dernier. Il garde désormais le début et la fin de stderr et compte
   ce qui est omis ; l'échec enregistré dans le job aussi. Le code de sortie
-  s'affiche en clair (« a terminé avec le code 1 », et non `Some(1)`). Un
-  deep-filter bavard sur stdout ne fait plus échouer le débruitage. Une police
+  s'affiche en clair (« a terminé avec le code 1 », et non `Some(1)`). Une police
   inconnue signalée par Typst après ses 32 premiers Kio de diagnostics passait
   inaperçue (substitution silencieuse) : toute la sortie est désormais examinée.
 - Ctrl+C à une question au clavier (touches F1–F12) quittait avec le code 2 et
@@ -421,22 +561,17 @@
   edit` ou `nemo history -- …` (Git et son pager) arrêtait Nemo aussitôt, qui
   laissait le programme lancé seul dans le terminal. Ctrl+C appartient désormais
   à ce programme : Nemo attend sa fin et quitte avec le code 130.
-- `nemo doctor` conseillait `nemo config providers models <profil>` pour lire la
-  fenêtre maximale d'un modèle Ollama, ce que la CLI refuse : la commande
-  attend `--profile <profil>`.
 - La démo des thèmes PDF (`nemo config pdf theme demo`) montrait une commande
   `nemo digest run` que la CLI refuse.
 - Les commandes affichées à copier citaient mal, ou pas du tout, leurs valeurs.
-  C'était le cas du récapitulatif de `nemo setup` et de l'accueil, de la commande
-  finale des téléchargements, et des aides de `doctor`, de `search`, du PDF et des
-  commandes déplacées. Un nom de modèle publié par un service, un chemin avec
+  C'était le cas du récapitulatif de `nemo setup` et des aides de `doctor`, de
+  `search`, du PDF et des commandes déplacées. Un nom de modèle à caractères spéciaux, un chemin avec
   apostrophe ou une liste à virgules sous PowerShell donnaient une commande
   cassée, voire dangereuse à coller. Une seule règle de citation par shell
   (POSIX, PowerShell, cmd) les écrit désormais toutes. Une valeur impossible à
   citer sans risque (caractère de contrôle, `"` sous PowerShell, `%` sous cmd)
   est remplacée par un nom entre chevrons. Sous Windows, les aides suivent les
-  règles de PowerShell. Le récapitulatif d'une connexion qui autorise HTTP
-  affiche `--allow-insecure-http`.
+  règles de PowerShell.
 - Les autres commandes proposées avec une valeur la recopiaient sans la citer :
   clé à enregistrer, quotas et limites d'un profil, modèle ASR à télécharger ou
   vérifier, plan d'import, revue d'un digest, page suivante de `nemo search`,
@@ -444,11 +579,7 @@
   --vault /home/moi/Mes cours`. Elles viennent toutes d'un seul catalogue, qui
   cite chaque valeur, écrit `--option=valeur` quand elle commence par `-`, et
   dont chaque commande est vérifiée par le parseur. Plusieurs étaient fausses ou
-  incomplètes : pour un compte sans connexion, `nemo config providers models` et
-  `refresh` proposaient `test` et `add --kind …` sans l'adresse, l'autorisation
-  HTTP ni la variable de la clé ; changer l'adresse d'un profil rattaché
-  proposait `connections add <id>` sans `--kind` ; changer le type d'un profil
-  proposait `add <id> --kind …` sans `--model` ; les actions de revue tenaient
+  incomplètes : changer le type d'un profil proposait `add <id> --kind …` sans `--model` ; les actions de revue tenaient
   sur une ligne (`approve <item-id> | reject …`) que le shell ne pouvait pas
   lancer, et sont désormais des commandes complètes.
 - La référence CLI citait des formes que Nemo refuse
@@ -467,186 +598,71 @@
   service de secrets) : Nemo affichait la cause brute en anglais, parfois
   réduite à « No default store has been set ». `doctor` et `credential-status`
   donnent maintenant la vraie cause en français et la variable d'environnement
-  qui remplace le trousseau, avec la commande qui la déclare ; le JSON la classe
-  dans `keyring_failure`. `set-credential` le signale avant de demander la clé,
+  qui remplace le trousseau, avec la commande qui la déclare ; `set-credential` le signale avant de demander la clé,
   qui était sinon saisie pour rien.
 - Avec un trousseau injoignable, une commande IA échouait d'emblée, même quand
   la chaîne du profil comptait un repli sans clé (Ollama, llama.cpp). Seul le
   profil dont la clé est illisible est maintenant écarté, et l'aide affichée
-  après l'échec nomme la variable d'environnement à définir. `models`, `test` et
-  `refresh` donnent la même aide au lieu de la seule cause.
+  après l'échec nomme la variable d'environnement à définir.
 - `doctor`, la liste des profils, l'état d'une clé et toute commande qui ne fait
   que lire les fournisseurs réécrivaient `ai/providers.toml` quand il venait
   d'un ancien schéma ou de l'ancien emplacement, en perdant ses commentaires.
   La lecture n'écrit plus rien : la migration est enregistrée à la première
   modification.
 - Deux commandes qui modifiaient les fournisseurs en même temps (par exemple
-  `providers add` dans deux terminaux, ou `refresh` pendant `set-model-limits`)
+  `providers add` dans deux terminaux, ou `providers add` pendant `set-model-limits`)
   repartaient chacune du registre lu à leur lancement : la dernière effaçait
   le changement de l'autre. Chaque modification relit maintenant le registre à
   jour sous un verrou ; une commande qui attend plus de 10 secondes le dit et
   s'arrête sans rien écrire.
 - Une clé enregistrée pouvait partir vers une autre adresse que celle pour
-  laquelle elle avait été saisie : quand le trousseau refusait de la retirer au
-  changement d'adresse, quand un profil supprimé était recréé vers un autre
-  service, quand un profil détaché reprenait une ancienne clé propre, ou quand
-  l'adresse changeait hors de Nemo. Nemo note maintenant l'adresse de chaque clé
-  (`ai/credential-bindings.toml`, privé) et ne lit jamais une clé saisie pour une
-  autre ; toute modification des fournisseurs retire les clés devenues sans
-  objet et l'annonce, ou signale celles que le trousseau garde.
-  `rebind-credential` (et `connections rebind-credential`) garde une clé pour la
-  nouvelle adresse, après confirmation, quand elle y vaut aussi.
+  laquelle elle avait été saisie, quand le trousseau refusait de la retirer au
+  changement d'adresse d'un profil. Le changement d'adresse signale maintenant
+  la clé que le trousseau garde.
 - `providers add` sur un profil existant perdait sa tarification et son mode de
-  sortie structurée, même sans changer de modèle, ainsi que les valeurs notées
-  par `providers refresh`. Il garde maintenant tout ce qu'aucune option ne
-  change. Un changement de type, d'adresse ou de modèle, y compris par une
-  connexion qui change d'adresse ou par `connections attach`, remet à zéro les
-  seules valeurs de l'ancienne cible et les nomme ; les quotas saisis à la main
-  restent. Une limite ou un quota saisi à la main n'est plus jamais remplacé
-  par un rafraîchissement, même s'il égale la valeur publiée.
+  sortie structurée, même sans changer de modèle. Il garde maintenant tout ce
+  qu'aucune option ne change.
 - `providers add` gardait la variable de clé (`--api-key-env`) et
   l'autorisation HTTP d'un profil même quand la commande changeait son type ou
   son adresse : une variable nommée pour un service suivait vers un autre, et
   l'autorisation HTTP ne pouvait plus être retirée. Omises, elles restent
   maintenant tant que type et adresse ne changent pas ; sinon Nemo les retire
-  et le signale. `--https-only` et `--no-api-key-env` les retirent
-  explicitement.
+  et le signale.
 - `nemo setup --provider` sur un profil existant gardait capacités et limites
   d'un ancien modèle et remplaçait la variable de clé du profil par celle du
-  type (`GEMINI_API_KEY`…) ; sur un profil rattaché à une connexion, il
-  échouait alors, même pour changer de modèle, sur « diverge de sa connexion ».
-  Il suit maintenant les règles de `providers add` : valeurs de l'ancienne
-  cible remises à zéro et nommées, variable gardée tant que l'adresse ne change
-  pas, clé de l'ancienne adresse retirée du trousseau ; un profil rattaché
-  change de modèle et renvoie vers sa connexion pour changer d'adresse.
-- `connections add` sur une connexion existante remettait à zéro tout ce que
-  la commande ne nommait pas (adresse, variable de clé, autorisation HTTP),
-  contrairement à la documentation. Une option omise garde maintenant sa
-  valeur, avec la même règle que `providers add` pour la variable et
-  l'autorisation HTTP (`--no-api-key-env`, `--https-only` pour les retirer).
-  Quand la connexion change d'adresse et que des profils la suivent, Nemo les
-  nomme et demande confirmation (`--yes` hors terminal) ; la commande proposée
-  pour réadresser une connexion ne recopie plus l'ancienne variable.
-- `connections detach` gardait une clé propre antérieure au rattachement, même
-  saisie pour une autre adresse ou d'adresse inconnue, qui partait alors vers
-  l'adresse de la connexion ; il écrivait aussi le registre avant de traiter
-  la clé, et gardait sans rien dire la clé propre quand celle de la connexion
-  différait. La clé est maintenant préparée avant le détachement : une clé
-  propre ne reste que si elle a été saisie pour l'adresse gardée, sinon celle
-  de la connexion la remplace ; deux clés valables et différentes se
-  départagent par une question, ou `--key own|connection` hors terminal.
-  `connections set-credential --from-profile` recopie la clé qu'envoie
-  vraiment le profil (celle de sa connexion s'il est rattaché).
-- La clé d'un profil ou d'une connexion supprimé restait dans le trousseau sans
-  que rien ne le dise, et celle d'une connexion supprimée ne pouvait plus être
-  retirée. Toute commande qui retire un profil ou une connexion signale
-  maintenant la clé restée et la commande qui la retire ; `providers remove
-  --with-credential` la retire d'emblée ; `connections remove-credential`
-  accepte une connexion déjà supprimée ; `nemo doctor` liste, sans ouvrir le
-  trousseau, les clés restées sans propriétaire et celles qui attendent d'être
-  retirées.
+  type (`GEMINI_API_KEY`…). Il suit maintenant les règles de `providers add` :
+  valeurs de l'ancienne cible remises à zéro et nommées, variable gardée tant
+  que l'adresse ne change pas, clé de l'ancienne adresse retirée du trousseau.
+- La clé d'un profil supprimé restait dans le trousseau sans que rien ne le
+  dise. `providers remove` signale maintenant la clé restée et la commande qui
+  la retire.
 - `remove-all-credentials` supprimait sans aperçu ni confirmation, ne voyait
   que les profils du registre et taisait la cause d'un échec. Il liste
-  maintenant toutes les clés de Nemo avec leur état (y compris celles restées
-  sans propriétaire et, sous Linux et macOS, celles d'anciennes versions
-  trouvées dans le trousseau), demande confirmation (`--yes` hors terminal),
-  accepte `--dry-run`, continue après un échec et nomme chaque clé non
-  retirée avec sa cause. Sans aucun service de secrets, il réussit sans rien
-  retirer. Les scripts de désinstallation passent `--yes --no-interactive`.
+  maintenant toutes les clés de Nemo avec leur état (y compris, sous Linux et
+  macOS, celles d'anciennes versions trouvées dans le trousseau), demande
+  confirmation (`--yes` hors terminal), accepte `--dry-run`, continue après un
+  échec et nomme chaque clé non retirée avec sa cause. Sans service de secrets
+  joignable, l'aperçu le dit et réussit, mais le retrait échoue : les
+  désinstalleurs s'arrêtent avant de supprimer les registres.
+  Les scripts de désinstallation passent `--yes --no-interactive`.
 - Les désinstalleurs ne retiraient les clés du trousseau que si l'ancien
   registre `providers.toml` existait : sur toute installation récente
   (registre sous `ai/`), les clés restaient dans le trousseau et plus rien ne
   pouvait les retirer une fois Nemo supprimé. Ils les retirent maintenant dès
-  qu'un registre ou les liaisons des clés existent, les listent avant de
-  continuer, les montrent aussi en `--dry-run`, et s'arrêtent sans rien
-  supprimer si le retrait échoue. `--keep-credentials` (`-KeepCredentials`
-  sous Windows) les laisse dans le trousseau et le dit à la fin. Le binaire
-  appelé ne lit plus l'entrée standard, qui est le script sous `curl … | bash`.
+  qu'un registre existe, et s'arrêtent sans rien supprimer si le retrait
+  échoue. Le binaire appelé ne lit plus l'entrée standard, qui est le script
+  sous `curl … | bash`, et n'interroge plus GitHub (`NEMO_NO_UPDATE_CHECK=1`).
 - Les désinstalleurs laissaient le dossier `ai` des données de Nemo (suivi
   d'usage, état des exécutions) sur toutes les plateformes et, sous macOS où
-  configuration et données partagent un dossier, le registre `ai/`, les jeux
-  de transcription, l'état de l'accueil (avec son verrou, ses copies
-  `onboarding.toml.illisible-*` et ses restes), le verrou de migration ASR et
-  les sauvegardes `defaults.toml.*.bak`. Ils les retirent maintenant, sans jamais
+  configuration et données partagent un dossier, le registre `ai/`, le verrou
+  de migration ASR, les sauvegardes `defaults.toml.*.bak` et le dossier
+  `transcribe-sets` (jeux de transcription). Ils les retirent maintenant, sans jamais
   toucher au dossier `ai` d'un dossier de données qui est lui-même un vault.
   Le test du désinstalleur Unix vérifie les dispositions Linux et macOS sur
   tout hôte.
-- Une liste de modèles pouvait passer pour complète alors qu'elle ne l'était
-  pas : un cycle de pages (A, B, A) s'arrêtait comme une fin de liste,
-  Anthropic annonçant une suite sans curseur coupait la liste en silence, un
-  `has_more` d'un service compatible OpenAI était ignoré, et une réponse sans
-  sa liste (ou avec un champ du mauvais type) comptait pour une page vide. La
-  liste est maintenant marquée incomplète avec sa raison (`truncation` dans le
-  JSON de `providers models` et de `refresh`), une réponse mal formée est une
-  erreur, et `refresh` ne déclare jamais disparu un modèle d'une liste
-  incomplète ou vide.
-- Les listes de modèles reprenaient telles quelles les données du service :
-  identifiants de toute longueur ou avec des caractères qu'un profil refuse,
-  noms affichés avec séquences de terminal ou inversion du sens d'écriture,
-  listes de textes et nombre d'entrées sans limite. Les identifiants sont
-  maintenant validés comme ceux d'un profil (les autres entrées sont écartées
-  et comptées : `ignored`), les noms nettoyés et coupés à 128 caractères, les
-  listes de textes bornées et une liste limitée à 10 000 modèles. Un nom de
-  variable de clé (`--api-key-env`) est limité à 128 caractères.
-- La liste des modèles Ollama pouvait durer des heures (jusqu'à 500 requêtes
-  de détails de 30 s chacune, l'une après l'autre), et les noms au-delà du
-  500ᵉ disparaissaient. Tous les noms de `/api/tags` sont maintenant gardés ;
-  seuls les détails sont lus dans un délai total
-  (`ai.discovery.local_details_budget_seconds`, 60 s), chaque requête bornée
-  par le temps qui reste. Les modèles sans détails restent listés et comptés
-  (`details_skipped`), sans que la liste soit marquée incomplète.
-- Un test de modèle lisait tout 404 comme « modèle introuvable avec cette
-  clé », même quand le service ne sert pas la route (`/embeddings` d'un
-  service compatible), et `refresh` en concluait la disparition d'un modèle,
-  y compris par le test d'une capacité que le profil ne déclare pas. Un 404
-  ne vise maintenant le modèle que si rien d'autre ne peut manquer (modèle
-  dans l'adresse, route toujours présente, refus qui le nomme) ; sinon il est
-  rapporté comme route ou modèle introuvable et ne confirme rien. Seuls les
-  tests des capacités déclarées confirment une disparition.
-- Une redirection refusée disait toujours « corrige l'URL de base du
-  profil », même pour une connexion ou un type passé en option. Le message
-  est neutre, cite la cible sans requête ni identifiants, et la CLI nomme la
-  commande qui corrige l'adresse là où elle est tenue.
-- `providers models` et `providers test --kind … --api-key-env <valeur>`
-  recopiaient la valeur reçue dans l'erreur quand la variable manquait :
-  une clé collée à la place du nom de la variable s'affichait en clair. Le nom
-  est maintenant vérifié comme pour un profil, et un nom invalide n'est jamais
-  recopié.
-- `providers refresh` écrivait ses changements sur le registre relu, mais sans
-  vérifier que chaque profil était encore celui qu'il avait lu : un profil
-  modifié pendant les tests ou les questions pouvait être retiré, ou recevoir une
-  valeur calculée pour son ancien modèle. Un profil changé ou retiré entre-temps
-  est maintenant laissé tel quel et signalé (`skipped` en JSON).
-- `providers refresh` posait une seule question pour tous les profils au modèle
-  disparu, et `--remove-missing` les retirait tous, même quand seule leur absence
-  de la liste le suggérait, y compris avec `--no-probe`. Chaque profil a
-  maintenant sa question, qui dit ce qui confirme la disparition et ce que le
-  profil quitterait ; `--remove-missing` ne retire sans question que les
-  disparitions confirmées, par la liste (modèle retiré) ou par un test.
-- Retirer un profil ou une connexion ne laissait aucune trace de l'ancien
-  registre. Toute modification qui en retire un copie d'abord
-  `ai/providers.toml` dans `ai/backups/` (0600) et donne le chemin de la copie ;
-  sans copie, rien n'est retiré. `ai.registry.backups_kept` (5 par défaut) fixe le
-  nombre de copies gardées.
-- La section IA de `nemo setup` écrivait la connexion et la clé avant la liste,
-  le test et les questions, puis un profil calculé sur le registre lu au début :
-  un abandon laissait une connexion à moitié configurée, et un changement fait
-  entre-temps par une autre commande pouvait être écrasé. Elle écrit maintenant
-  connexion, profil et défaut en une fois à la fin, sur le registre relu, et
-  n'écrit rien si la connexion ou le profil ont changé entre-temps. Une nouvelle
-  adresse qui emmène des profils est confirmée d'abord, et la saisie de la clé
-  n'est plus proposée quand le trousseau est hors d'atteinte.
 - L'aide de `nemo config providers add --timeout-seconds` annonçait 1 à 600
   secondes, alors qu'un profil en accepte jusqu'à 1 800. Elle donne la vraie
   borne, et une valeur hors bornes est refusée dès la lecture des arguments.
-- Le prompt du cours n'est plus annoncé comme appliqué quand le modèle ne le
-  reçoit pas. Avec whisper.cpp et un set sans contexte textuel (dont
-  `standard`), `whisper-cli` 1.9.6 l'ignore : Nemo ne le passe plus, le dit au
-  lancement de la transcription et dans `nemo config asr course-profile set`,
-  et l'aide de `--prompt` le précise. Chaque run consigne `prompt_delivery`,
-  `submitted_prompt` et, pour whisper.cpp, `engine_arguments` ; la
-  récupération et la détection des échos lisent ces valeurs au lieu de les
-  redéduire. Le résultat d'une transcription affiche « Prompt du cours ».
 - Un segment réintégré depuis la quarantaine gardait l'espace de tête du JSON
   brut. Le texte proposé en correction est maintenant celui de l'objet brut
   sans ses espaces de bord, comme le texte de chaque segment transcrit.
@@ -667,8 +683,8 @@
 - `nemo setup --provider … --base-url http://…` vers un serveur distant répondait
   « ajoute --allow-insecure-http », une option que `setup` n'a pas. Le refus ne
   nomme plus d'option lui-même : chaque commande dit ce qu'elle accepte
-  (`--allow-insecure-http` pour `providers add` et `connections add` ; pour
-  `setup`, la connexion à créer d'abord, ou `nemo setup --section ai`).
+  (`--allow-insecure-http` pour `providers add` ; pour
+  `setup`, la connexion à créer d'abord avec `providers connections add`).
 - `nemo doctor` renvoyait tout outil optionnel absent (Typst, Tesseract…) vers
   `nemo deps tools install --all`, qui installe tous les optionnels. Le
   diagnostic nomme maintenant l'outil : `nemo deps tools install tesseract`.
@@ -677,10 +693,313 @@
   invalide, ou sur deux saisies de clé différentes. Le modèle et l'adresse sont
   vérifiés quand ils sont saisis (HTTP vers un serveur distant est refusé avec la
   marche à suivre) et deux clés différentes proposent de ressaisir ou de lire la
-  clé dans une variable d'environnement, comme `nemo setup --section ai`. Même
-  choix pour toutes les saisies de clé masquées : `nemo config providers
-  set-credential`, `nemo config providers connections set-credential` et la clé
-  demandée par `nemo config providers models`.
+  clé dans une variable d'environnement. Même choix pour `nemo config providers set-credential`.
+- `nemo config defaults set digest.max_output_tokens` renvoyait vers
+  `set-digest-ratios`, une commande retirée. Le refus cite maintenant
+  `nemo config providers set-budget-ratios`.
+- `nemo config asr local transcribe-set validate --engine remote` répondait
+  « valide » alors que l'option ne couvre que faster-whisper et whisper.cpp :
+  elle est refusée. `show`, `clone` et `set-default` sur un set inconnu
+  affichaient deux fois l'erreur système sans dire que le set n'existe pas ;
+  ils le disent et nomment `nemo config asr local transcribe-set list`.
+- `nemo config asr engine set` annonçait que le moteur serait utilisé « à la
+  prochaine ouverture d'une instance NemoApp », terme interne ; il est utilisé
+  dès la prochaine transcription.
+- `nemo transcribe` sans modèle installé répondait « conflit : conflit : … »
+  avec l'erreur système en anglais et le chemin du cache. Il dit maintenant que
+  le modèle n'est pas installé et cite `nemo deps asr-models download <modèle>`.
+- Les identifiants de Transcribe Set réservés par Windows (`con`, `aux`, `nul`,
+  `com1`…) étaient acceptés, puis donnaient un fichier impossible à créer sous
+  Windows. Ils sont refusés à la création, à l'import et au clonage.
+- Sans profil qui déclare la capacité demandée, les commandes IA répondaient
+  « fournisseur `aucun profil compatible avec `text_generation`` introuvable »
+  sans dire quoi faire. Le message nomme la capacité et `nemo config providers
+  add … --capability <capacité>`, et `nemo config asr engine set remote` nomme
+  le profil de transcription à déclarer et `nemo config asr remote set-provider`.
+- Un profil sans fenêtre de contexte ou sans sortie maximale déclarée affichait
+  « doit déclarer max_context_tokens » sans commande. Le message cite
+  `nemo config providers set-model-limits` et, pour les types dont le
+  fournisseur publie ses limites (Gemini, Anthropic, compatibles OpenAI),
+  `nemo config providers refresh --profile <id> --no-probe` ; pour Ollama il
+  cite `set-context-limit` pour la fenêtre. `providers add` donne la même étape
+  selon le type quand les limites manquent.
+- Un SIGTERM, Ctrl+C ou la fermeture du terminal pendant la saisie masquée d'une
+  clé d'API ou de la phrase secrète d'un paquet d'export laissait le terminal
+  sans écho : son mode est rendu avant que Nemo quitte.
+- Deux opérations `nemo deps` qui créaient en même temps les dossiers d'une même
+  ressource neuve (par exemple deux modèles de `nemo deps asr-models download`)
+  pouvaient échouer l'une avec une erreur d'entrée-sortie « File exists » : un
+  dossier créé entre-temps par l'autre est désormais accepté, et seul un verrou
+  tenu sur la même clé refuse l'opération.
+- `nemo config defaults reset <clé>` refusait une clé inconnue du fichier, alors
+  que le message de chargement la désignait comme remède : la clé présente dans
+  `defaults.toml` est retirée même si Nemo ne la prend plus en charge.
+- Refuser une confirmation de `nemo deps` ne se terminait pas partout de la même
+  façon : `asr-models remove` sortait en erreur (code 2), l'installation et la
+  mise à jour imprimaient un simple texte hors du modèle de présentation. Les
+  refus se terminent tous avec le code 0 et `{"status":"cancelled"}` en JSON.
+- `nemo backup` ne copiait pas les brouillons de transcription non validés
+  (`.nemo/transcript-workspaces`) : les corrections écrites après
+  `nemo transcript path`, puis `nemo transcript reconcile`, n'existaient que là,
+  et `nemo restore` rendait le transcript brut. Ils sont désormais dans la
+  sauvegarde, comptés dans l'estimation d'espace et vérifiés par
+  `nemo backup verify` ; le reste de `.nemo` (sauvegardes, fichiers de travail)
+  n'y entre toujours pas.
+- Une erreur d'entrée-sortie du vault répétait deux fois le texte du système, en
+  anglais ; elle n'est plus doublée. `nemo ingest add` sur un fichier absent
+  répond « le fichier à importer est introuvable ». `nemo init` sur un vault
+  existant nomme `nemo setup --vault <chemin>` et
+  `nemo config defaults set vault.path <chemin>` pour l'utiliser.
+- `nemo deps verify` s'arrêtait à la première ressource dont le pointeur de
+  version ou le reçu était illisible, sans rien afficher d'autre. Cette
+  ressource est maintenant signalée comme altérée, avec la commande de
+  réparation, et les autres sont contrôlées.
+- Quand le JSON brut d'une transcription contenait un octet UTF-8 coupé ou un
+  échappement de substitut isolé, les entrées de quarantaine n'avaient aucun
+  texte source : un segment retiré ne pouvait pas être réintégré par
+  `nemo transcript reconcile`. Le texte est relu après la même réparation
+  Unicode que l'analyse.
+- Les réglages décimaux d'un Transcribe Set étaient enregistrés avec un bruit
+  de conversion (`--no-speech-thold 0.6000000238418579`) ; ils le sont avec
+  les décimales écrites dans le set.
+- `nemo deps asr-models verify` sur un modèle jamais téléchargé échouait sur une
+  erreur d'entrée-sortie brute ; il dit maintenant que le modèle n'est pas
+  installé et nomme la commande de téléchargement.
+- Une interruption pendant `nemo deps tools remove`, pendant le nettoyage des
+  anciennes versions qui suit une installation ou une mise à jour, ou pendant un
+  retour arrière pouvait laisser un dossier de version sans reçu, que Nemo ne
+  reconnaissait plus comme installé par lui et ne retirait plus. Le dossier est
+  maintenant renommé avant d'être supprimé, et les restes sont balayés.
+- `nemo deps tools remove` supprimait le fichier de verrou d'une ressource tant
+  qu'il était tenu : une installation lancée au même instant pouvait verrouiller
+  l'ancien fichier pendant qu'une autre en créait un nouveau, et les deux
+  croyaient posséder la ressource. Le fichier de verrou n'est plus jamais
+  supprimé ; un dossier de ressource retirée garde ce seul fichier.
+- `nemo jobs retry` sur une transcription, une extraction ou une capture la
+  remettait en file sans rien relancer, et le job ne pouvait plus être
+  récupéré ni le cours archivé ; seuls les digests sont remis en file, les
+  autres types refusent et nomment la commande qui fait le travail
+  (`nemo transcribe <ressource> --recompute` ou `nemo transcript recover <job>`,
+  `nemo extract <ressource>`, `nemo ingest recover`). `nemo transcript recover` dit qu'il n'y a
+  rien à récupérer quand le JSON brut manque (au lieu d'une erreur
+  d'entrée-sortie), accepte un job annulé, et pour un job resté « en cours »
+  après un arrêt brutal nomme `nemo jobs cancel`. Le message d'archivage d'un
+  cours ne promet plus que les transcriptions interrompues se relancent par
+  `jobs retry`. L'erreur « document de travail obsolète » de `nemo transcript`
+  nomme le fichier à supprimer avant de relancer `nemo transcript path`. Sur
+  un job de normalisation audio tué (il n'a aucun run de transcription),
+  `nemo transcript recover` répondait seulement qu'un run ASR était
+  introuvable ; il dit maintenant que ce job est une normalisation, qu'il n'y
+  a rien à récupérer, et nomme `nemo transcribe <ressource>`, comme les
+  messages de `nemo jobs retry`.
+- `nemo ingest discard` supprime maintenant une capture dont le manifeste est
+  illisible (elle restait bloquée et signalée à chaque `nemo ingest recover`),
+  et refuse de supprimer l'enregistrement d'un processus Nemo encore actif.
+  `nemo ingest recover` nomme `nemo ingest recover --import <capture>` et
+  `nemo ingest discard <capture>` au lieu de s'arrêter à la liste.
+- `nemo config providers remove <profil>` retire aussi le profil des chaînes
+  de secours des autres profils au lieu d'échouer avec une erreur de
+  validation, et nomme les profils modifiés. `providers remove` et `providers
+  set-capabilities` préviennent, en nommant `nemo config asr remote
+  set-provider` et `nemo config asr engine set`, quand ce retrait ou ce
+  changement de capacité laisse le moteur distant sans profil de
+  transcription. `nemo config providers
+  set-request-accounting` affiche une phrase de résultat au lieu du registre
+  entier.
+- `nemo config providers set-context-limit` laissait la capacité de sortie et
+  l'entrée maximale déclarées au-dessus de la nouvelle fenêtre : le budget
+  d'un digest devenait nul. Elles sont ramenées à la fenêtre quand elles la
+  dépassent, et la commande le dit.
+- Dans un terminal sans touches (mode ligne), la relance d'une question oui/non
+  vouvoyait (« Répondez par oui ou non »). Elle tutoie maintenant, comme le
+  reste de l'interface.
+- Quand le système ne permet pas de poser un verrou de fichier (partage réseau
+  sans verrous, erreur d'entrée-sortie), l'installation d'une ressource, un
+  import, une édition de transcription, un run digest et une transcription
+  distante annonçaient qu'une autre opération Nemo était en cours, et la vraie
+  erreur était perdue. Seul un verrou réellement tenu ailleurs est présenté
+  comme tel ; toute autre erreur garde sa cause.
+- `nemo config providers add`, `set-context-limit`, `set-model-limits`,
+  `set-tokenizer`, `set-budget-ratios`, `set-runtime`, `set-retry` et
+  `set-fallbacks` affichaient tout le registre des fournisseurs dans un
+  tableau Champ/Valeur aux clés internes. Elles affichent maintenant des
+  phrases sur le réglage enregistré ; le document complet reste dans `--json`.
+- Les commandes `nemo config asr` (`set-language`, `engine set`,
+  `local set-model|set-engine|set-timeout|set-whisper-cpp-program`,
+  `remote set-provider`, `transcribe-set list|show|clone|validate|set-default|export|
+  import`), `nemo config defaults set|reset` et `nemo config providers
+  remove|set-capabilities|defaults set|clear` affichaient un tableau
+  Champ/Valeur aux clés internes en anglais. Elles affichent maintenant des
+  phrases sur ce qui a été enregistré ; `transcribe-set list` affiche un
+  tableau (identifiant, nom, origine, moteurs, défaut). Le document complet
+  reste dans `--json`.
+- Les logs, les thèmes PDF et le cache de vérification de mise à jour ignoraient
+  `XDG_CONFIG_HOME`, `XDG_DATA_HOME` et `XDG_CACHE_HOME` sous macOS et Windows,
+  alors que le reste de Nemo les honore et que les désinstalleurs les suivent. Ils
+  passent par les mêmes dossiers que le reste (voir « Compatibilité et migration »).
+- Un chemin saisi avec un caractère de contrôle, par exemple Échap tapé par
+  réflexe à la question du vault, était accepté : Nemo créait un vault dans un
+  dossier nommé d'après ce caractère, puis s'arrêtait sur une erreur obscure. Il
+  est refusé et la question est reposée.
+- Ctrl+D à une saisie masquée (clé API, phrase secrète d'un package) affichait un
+  message anglais du système, doublé d'une seconde phrase. Il affiche maintenant
+  « saisie interrompue : la question n'a pas reçu de réponse », comme les autres
+  questions.
+- Une commande dont la sortie est lue par un
+  programme qui s'arrête avant la fin (`| head`) affichait `erreur: Broken pipe (os error
+  32)` et rendait le code 2. Elle se termine sans message avec le code 141.
+- Les opérations longues (`search.rebuild`, `backup.verify`, `pdf.extract`…)
+  annonçaient « Démarrage de <identifiant technique> » et, en cas d'échec, une
+  ligne générique avec un code interne avant l'erreur réelle. Elles annoncent
+  maintenant ce qu'elles font en français, et l'erreur n'est affichée qu'une fois ;
+  le flux `--json` garde les codes.
+- Une question au clavier qui ne recevait plus d'entrée (fin de fichier, entrée
+  fermée) renvoyait vers `nemo setup`, même pendant un quiz ou une relecture. Le
+  message dit seulement que la question n'a pas reçu de réponse ; seuls les
+  parcours qui ont une commande de reprise la donnent.
+- Un fuseau horaire IANA refusé à `nemo setup` laissait passer le texte anglais de
+  l'analyseur dans le message. Seule la phrase française reste.
+- Un arrêt brutal de Nemo (kill -9, coupure de courant) juste après la
+  publication de `normalized.wav` laissait un WAV complet sans manifeste, que rien
+  ne retirait. Le balayage des restes audio, que `nemo doctor` compte aussi,
+  retire maintenant un `normalized.wav` sans `normalization.json` quand il est
+  abandonné depuis plus de trois fois le délai de normalisation, plus une heure.
+- Un export refusé disait toujours « un fichier existant ne sera pas écrasé »,
+  même pour un dossier absent ou un droit manquant, suivi d'une erreur système
+  en anglais. Le message distingue maintenant le fichier déjà présent (avec
+  `--output` pour un autre nom), le dossier absent et les autres causes.
+- `nemo export` vers un fichier existant répondait « package invalide » après
+  la double saisie de la phrase secrète, et vers un dossier absent « package
+  introuvable : fichier absent ». La destination est maintenant contrôlée avant
+  toute saisie, et le message nomme le fichier ou le dossier, `--force` ou
+  `--output`. Une phrase secrète de package incorrecte n'est plus présentée
+  comme un conflit : le message dit de relancer la commande.
+- Un document du vault absent ou illisible pendant l'écriture du package
+  d'`nemo export` était annoncé comme « package introuvable : fichier
+  absent », comme si la destination était en cause. Le message nomme le
+  fichier source, dit de le restaurer depuis une sauvegarde ou de le retirer,
+  puis de relancer l'export.
+- Le bilan de `nemo transcript recover` écrivait la couverture temporelle avec
+  un point décimal (`12.5 %`) ; il utilise la virgule du français (`12,5 %`).
+- L'erreur affichée quand Typst ne peut pas être lancé disait seulement
+  d'installer le compilateur, au vouvoiement ; elle cite
+  `nemo deps tools install typst`.
+- Un nom de variable de clé invalide (`nemo config providers add --api-key-env`)
+  était refusé avec un message qui citait le champ interne `credential_env`, que
+  personne ne saisit ; il nomme maintenant l'option `--api-key-env`. Un profil
+  inconnu était annoncé « fournisseur `x` introuvable » ; les commandes disent
+  « profil fournisseur `x` introuvable ».
+- Quand la fenêtre déclarée d'un modèle ne suffisait pas aux consignes fixes
+  d'un digest ou d'une compaction, `nemo digest estimate` et `nemo digest run`
+  échouaient sur « stratégie IA invalide : le découpage métier ne réduit pas
+  strictement la taille du contenu ». Le message dit maintenant que la fenêtre
+  est trop petite, donne le minimum nécessaire et cite `nemo config providers
+  set-model-limits` et `--provider`.
+- L'échec d'une génération IA (`nemo digest run` et `resume`, `nemo compact
+  run`, `nemo questions generate`, `nemo topics suggest`) accusait toujours le
+  compte Gemini sur un 429, et ne disait rien d'un profil en attente de quota
+  (relancer ne pouvait pas réussir), d'un délai dépassé, d'une requête trop
+  grande pour la fenêtre, d'une réponse tronquée, d'une clé refusée (401/403),
+  d'un modèle introuvable (404), d'une réponse bloquée ou illisible, ni d'une
+  connexion coupée. Le conseil vient du type de l'erreur : il nomme le profil,
+  le temps d'attente restant, `nemo ai cooldowns clear` (pause du profil
+  seulement ; une limite locale de débit ou de concurrence renvoie vers
+  `set-runtime`), `set-model-limits`,
+  `set-credential` (celui de la connexion du profil s'il en a une), `nemo
+  config providers test` ou `models`, puis la commande qui relance. Il ne cite
+  que les réglages que la commande honore : `digest.timeout_seconds` et
+  `--detail-level` pour un digest, `--timeout-seconds` du profil pour une
+  compaction, des questions ou des topics, dont les lots déjà validés sont repris.
+- Après un arrêt confirmé (Ctrl+C) pendant la génération d'un digest, y compris
+  pendant l'extraction des questions des sources ou l'enrichissement, le job
+  restait « running » et bloquait `nemo course archive`, alors que la commande
+  annonçait une génération reprenable. Le job et son run passent à
+  « interrompu », et le manifeste garde l'opération IA et ses étapes validées
+  pour `nemo digest runs list`. L'appel au fournisseur n'attend plus sa réponse
+  pour s'arrêter : un fournisseur qui ne répond pas ne fait plus dépasser les
+  dix secondes de grâce. La commande nomme `nemo digest resume <run>` au lieu
+  d'afficher une défaillance du fournisseur, et le processus attend que ce
+  conseil soit écrit avant de quitter. Après l'arrêt ou l'échec d'une reprise,
+  le conseil nomme le run de la nouvelle tentative, le seul que la reprise
+  suivante retrouve.
+- Un arrêt confirmé pendant `nemo questions generate` laissait l'opération IA
+  « running » (visible dans `nemo ai list`), sans manifeste, quand le
+  fournisseur ne répondait pas. L'opération passe à « interrompu » et le
+  manifeste de la génération est écrit avec l'état `interrupted`.
+- Une réponse HTTP 529 (« overloaded_error » d'Anthropic) n'était ni
+  réessayée ni éligible au profil de repli, et s'affichait « HTTP 529 — erreur
+  HTTP 529 ». Elle est traitée comme un HTTP 503 : nouvelles tentatives, repli,
+  pause du profil et message « fournisseur surchargé temporairement ».
+- `nemo ai show` refusait la référence courte que `nemo ai list` affiche
+  (« identifiant d'opération IA invalide ») et n'acceptait que l'identifiant
+  complet. Il accepte la référence courte ou un préfixe d'au moins quatre
+  caractères, et liste les opérations en cause quand la référence est ambiguë.
+- `nemo questions generate --max-questions 0` (ou au-delà de 500) démarrait la
+  génération puis échouait avec « requête LLM invalide : max_questions… ». La
+  valeur est refusée dès la lecture des arguments, avec un message qui nomme
+  l'option.
+- Un second Ctrl+C pendant la question « Quitter Nemo ? » ne forçait pas
+  l'arrêt : le processus restait bloqué, la question gardant le verrou de la
+  sortie d'erreur que l'avis d'arrêt forcé attend. L'arrêt forcé aboutit, comme
+  pendant l'attente de fin.
+- `nemo quiz`, `nemo quiz show`, `nemo quiz sessions` et `nemo stats` écrivaient
+  les pourcentages avec un point (« 100.00% »). Ils s'écrivent avec la virgule
+  et une espace insécable avant le signe (« 100,00 % »).
+- `nemo quiz --answer` avec une clé inconnue échouait avec l'identifiant de la
+  question et laissait une session vide sans le dire. Les réponses sont
+  vérifiées avant d'en enregistrer une ; le message donne le numéro de la
+  question, les clés acceptées et les commandes `nemo quiz resume` et
+  `nemo quiz abandon`.
+- `nemo digest resume` et `nemo digest run --resume` se terminaient par
+  « Contexte non mis à jour : conflit : la limite des jobs doit être comprise
+  entre 1 et 100 » : la séance du run n'était jamais sélectionnée après la
+  reprise d'un run échoué ou interrompu. Elle l'est maintenant.
+- Sur une fenêtre de 32 000 jetons, `nemo digest plan` et `nemo digest run`
+  échouaient avec « stratégie IA invalide » : le budget d'une unité était plafonné
+  sous les consignes fixes du Digest. Le plafond est désormais la fenêtre
+  d'entrée sûre du modèle. Quand la fenêtre est trop petite pour laisser de
+  la place au contenu (consignes fixes qui la remplissent, ou unité de
+  quelques octets seulement), les commandes échouent avant de planifier des
+  milliers d'unités, même quand toutes les sources sont courtes : le message
+  donne la taille des consignes et, quand un regroupement d'essai en trouve
+  une, une fenêtre vérifiée pour ce contenu (pas forcément la plus petite),
+  et nomme `nemo config providers set-model-limits` et l'option `--provider`. Le seuil
+  est une place d'au moins le quart du budget d'entrée Map (128 jetons au
+  minimum) : une fenêtre qui le passe peut encore produire beaucoup d'unités,
+  et `nemo digest run` ne demande pas de confirmation ; `nemo digest plan` et
+  `nemo digest estimate` donnent le nombre d'unités avant de lancer.
+- `nemo digest runs show <run>` sur un run échoué, interrompu ou arrêté de
+  force (second Ctrl+C) répondait par une erreur de persistance qui nommait un
+  chemin absolu. Il affiche maintenant l'état du job, l'opération IA et les
+  étapes validées ; pour un run arrêté avant l'écriture de son manifeste, il le
+  dit et propose `nemo digest resume <run>`. Pour un run déjà
+  repris ou abandonné, il répond que ce run n'est plus à relire (avec son état)
+  et renvoie à `nemo digest runs list`, au lieu d'afficher l'erreur système.
+- Après une réponse Reduce toujours tronquée, qui fait baisser le fan-in du
+  niveau, une reprise renvoyait toute l'échelle de requêtes tronquées avant de
+  replanifier de nouveau, et les payait une seconde fois. Le fan-in retenu est
+  enregistré avec les checkpoints de l'opération et la reprise repart de lui.
+- Sur un cours de texte long, la génération des questions sources pouvait
+  échouer après le Digest (« stratégie IA invalide : … identifiants non vides,
+  uniques et nouveaux ») : deux extraits aux plages qui se chevauchent se
+  découpaient en une même moitié, dont l'identifiant était refusé comme doublon.
+  Une moitié identique à une moitié déjà planifiée est maintenant reconnue
+  comme déjà couverte.
+- `nemo compact run --recompute` interrompu ou échoué ne pouvait pas être
+  repris : chaque lancement avec `--recompute` créait une nouvelle opération et
+  perdait les appels déjà payés, alors que la relance sans `--recompute` ne
+  trouvait plus rien à compacter. `--recompute` reprend maintenant l'opération
+  incomplète de mêmes entrées, et ne recalcule dans une nouvelle opération
+  qu'une fois la précédente terminée. Après un Ctrl+C confirmé, la commande
+  nomme la reprise, comme `nemo digest run`, avec `--provider`, `--model`,
+  `--exclude`, les options OCR et `--recompute` de l'exécution interrompue :
+  sans eux, la relance visait une autre opération.
+- `nemo digest resume` après un changement des limites du profil
+  (`nemo config providers set-model-limits`) replanifiait tout et renvoyait
+  chaque requête sans le dire, alors que la fiche annonçait « étapes validées
+  non rejouées ». Quand aucune étape validée n'est réutilisable, le titre et la
+  fiche disent que les étapes ont été rejouées et pourquoi (disposition
+  `resumed_replayed` en JSON).
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

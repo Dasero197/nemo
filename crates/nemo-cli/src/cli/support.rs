@@ -2,10 +2,12 @@
 //! des opérations longues et détection des terminaux.
 use super::*;
 
+mod ai_failure;
 mod ai_route;
 mod emit;
 mod progress;
 
+pub(crate) use ai_failure::*;
 pub(crate) use ai_route::*;
 pub(crate) use emit::*;
 pub(crate) use progress::*;

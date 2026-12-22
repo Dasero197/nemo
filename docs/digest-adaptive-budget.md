@@ -42,7 +42,7 @@ voir [Revue humaine interactive](./review-iterations.md),
 | `digest plan` | Pour savoir si le run sera One-Shot ou Map-Reduce, combien d'unités Map seront envoyées et avec quels budgets (`--explain` détaille chaque unité). | non |
 | `digest estimate` | Pour estimer les jetons d'entrée et de sortie avant de lancer un run payant. | non |
 | `digest run` | Pour générer, réutiliser ou reprendre le digest de la séance. | oui, sauf réutilisation |
-| `digest resume` | Pour reprendre un run échoué ou interrompu avec ses entrées, son profil et son modèle d'origine. | oui, pour les étapes non validées |
+| `digest resume` | Pour reprendre un run échoué ou interrompu avec ses entrées, son profil et son modèle d'origine ; si les limites du profil ont changé depuis, aucune étape validée n'est réutilisable et tout est rejoué (annoncé « étapes rejouées »). | oui, pour les étapes non validées |
 | `digest runs list` / `show` / `select` | Lister les runs reprenables ou à vérifier, diagnostiquer un run (étapes, budgets, usage enregistré, opération nemo-ai ; `--budget` pour le seul rapport de budget), sélectionner le run de travail d'une séance. | non |
 
 `plan`, `estimate` et `run` acceptent les mêmes options de profil

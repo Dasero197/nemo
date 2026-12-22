@@ -46,8 +46,8 @@ pub(super) struct ContextUsage {
 }
 
 /// Nombre maximal de jobs examinés pour retrouver le propriétaire d'un run
-/// incomplet (sans artefact Digest).
-const MAX_CONTEXT_RUN_SCAN_JOBS: usize = 500;
+/// incomplet (sans artefact Digest). Le dépôt refuse toute limite au-delà de 100.
+const MAX_CONTEXT_RUN_SCAN_JOBS: usize = 100;
 
 impl NemoApp {
     /// Installe l'observateur prévenu à chaque emploi du contexte (une fois par

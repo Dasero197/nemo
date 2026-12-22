@@ -5,7 +5,7 @@
 //! ces mêmes commandes, l'une après l'autre.
 use super::*;
 
-use crate::cli::shell::{ShellKind, render_chain_then_doctor, render_nemo};
+use crate::cli::shell::{ShellKind, doctor_arguments, render_chain_then_doctor, render_nemo};
 use nemo_app::external_resources::{DependencySelection, ResourceContext, dependency_plan};
 
 /// Téléchargements à lancer : les outils requis que Nemo sait installer, puis les
@@ -81,7 +81,27 @@ fn describe(arguments: &[String]) -> String {
 }
 
 /// Affiche la commande finale et propose de la lancer ; retourne `true` si elle a été lancée.
-pub(crate) fn offer_downloads(downloads: &[Vec<String>]) -> Result<bool> {
+///
+/// Le `nemo doctor` final vise `vault` (celui de la session) : un `--vault` donné à
+/// `nemo setup` n'est enregistré que si la section Vault a tourné, et l'enfant ne
+/// l'hérite pas de la ligne de commande.
+pub(crate) fn offer_downloads(downloads: &[Vec<String>], vault: Option<&Path>) -> Result<bool> {
+    show_downloads(downloads, vault)?;
+    let choices = ["Lancer maintenant".to_owned(), "Afficher la commande seulement".to_owned()];
+    if prompt_function_key_choice("Téléchargements", &choices)? == 1 {
+        let mut later = PresentationModel::new();
+        later.add_paragraph(
+            "Lance la commande ci-dessus quand tu veux : elle finit par `nemo doctor`, qui dit ce qui est prêt et ce qui manque encore.",
+        );
+        emit_presentation(false, &later)?;
+        return Ok(false);
+    }
+    run_downloads(downloads, vault)?;
+    Ok(true)
+}
+
+/// Affiche les téléchargements et la commande à copier, sans rien proposer de lancer.
+pub(crate) fn show_downloads(downloads: &[Vec<String>], vault: Option<&Path>) -> Result<()> {
     crate::nemo_println!();
     let mut model =
         PresentationModel::with_title("Téléchargements").with_badge(PresentationBadge::info(
@@ -106,33 +126,25 @@ pub(crate) fn offer_downloads(downloads: &[Vec<String>]) -> Result<bool> {
     }
     for shell in ShellKind::for_copy() {
         model.add_heading(format!("À copier dans {}", shell.label()));
-        model.add_paragraph(render_chain_then_doctor(downloads, *shell));
+        model.add_paragraph(render_chain_then_doctor(downloads, vault, *shell));
     }
-    emit_presentation(false, &model)?;
-
-    let choices = ["Lancer maintenant".to_owned(), "Afficher la commande seulement".to_owned()];
-    if prompt_function_key_choice("Téléchargements", &choices)? == 1 {
-        let mut later = PresentationModel::new();
-        later.add_paragraph(
-            "Lance la commande ci-dessus quand tu veux : elle finit par `nemo doctor`, qui dit ce qui est prêt et ce qui manque encore.",
-        );
-        emit_presentation(false, &later)?;
-        return Ok(false);
-    }
-    run_downloads(downloads)?;
-    Ok(true)
+    emit_presentation(false, &model)
 }
 
 /// Lance chaque téléchargement au premier plan, s'arrête au premier échec, puis
 /// lance `nemo doctor`. Ctrl+C appartient à la commande en cours : interrompue,
 /// elle arrête la chaîne sans diagnostic, et l'étape reste à refaire.
-fn run_downloads(downloads: &[Vec<String>]) -> Result<()> {
+fn run_downloads(downloads: &[Vec<String>], vault: Option<&Path>) -> Result<()> {
     let program = std::env::current_exe().context("chemin de l'exécutable nemo introuvable")?;
-    run_downloads_with(&program, downloads)
+    run_downloads_with(&program, downloads, vault)
 }
 
 /// [`run_downloads`] avec l'exécutable `nemo` donné (un faux dans les tests).
-fn run_downloads_with(program: &Path, downloads: &[Vec<String>]) -> Result<()> {
+fn run_downloads_with(
+    program: &Path,
+    downloads: &[Vec<String>],
+    vault: Option<&Path>,
+) -> Result<()> {
     use nemo_shutdown::process::ChildOutcome;
     let run = |arguments: &[String]| -> Result<ChildOutcome> {
         let line = render_nemo(arguments, ShellKind::for_hints());
@@ -169,7 +181,7 @@ fn run_downloads_with(program: &Path, downloads: &[Vec<String>]) -> Result<()> {
     }
     // Le diagnostic signale lui-même ses erreurs : son code de sortie ne fait pas
     // échouer la configuration.
-    if run(&["doctor".to_owned()])? == ChildOutcome::Interrupted {
+    if run(&doctor_arguments(vault))? == ChildOutcome::Interrupted {
         return interrupted();
     }
     Ok(())
@@ -232,7 +244,8 @@ mod tests {
         let log = dir.path().join("calls.log");
         let nemo = fake_nemo(dir.path(), &log)?;
         let downloads = [command(&["deps", "a"]), command(&["stop"]), command(&["deps", "b"])];
-        let error = run_downloads_with(&nemo, &downloads).err().ok_or("interruption attendue")?;
+        let error =
+            run_downloads_with(&nemo, &downloads, None).err().ok_or("interruption attendue")?;
         assert!(error.is::<nemo_shutdown::Interrupted>(), "{error:#}");
         assert_eq!(std::fs::read_to_string(&log)?, "deps a\nstop\n");
         Ok(())
@@ -245,8 +258,18 @@ mod tests {
         let log = dir.path().join("calls.log");
         let nemo = fake_nemo(dir.path(), &log)?;
         let downloads = [command(&["fail"]), command(&["deps", "b"])];
-        run_downloads_with(&nemo, &downloads)?;
+        run_downloads_with(&nemo, &downloads, None)?;
         assert_eq!(std::fs::read_to_string(&log)?, "fail\ndoctor\n");
+        Ok(())
+    }
+
+    #[test]
+    fn the_final_doctor_receives_the_session_vault() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let log = dir.path().join("calls.log");
+        let nemo = fake_nemo(dir.path(), &log)?;
+        run_downloads_with(&nemo, &[command(&["deps", "a"])], Some(Path::new("/data/v")))?;
+        assert_eq!(std::fs::read_to_string(&log)?, "deps a\n--vault /data/v doctor\n");
         Ok(())
     }
 }

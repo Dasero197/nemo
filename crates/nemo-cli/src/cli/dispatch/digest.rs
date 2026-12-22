@@ -32,6 +32,22 @@ fn resolve_digest_user_instructions(
     Ok(value)
 }
 
+/// Référence du run à reprendre pour une session : chaque reprise crée un
+/// nouveau run, donc la référence du run repris n'est plus listée.
+fn newest_resumable_run_reference(app: &NemoApp, session_id: &str) -> Option<String> {
+    let runs = app
+        .list_resumable_digest_runs_use_case(&ListResumableDigestRunsInput { limit: 100 })
+        .ok()?;
+    newest_run_reference_for_session(runs.data, session_id)
+}
+
+fn newest_run_reference_for_session(
+    runs: Vec<nemo_app::DigestResumableRunSummary>,
+    session_id: &str,
+) -> Option<String> {
+    runs.into_iter().find(|run| run.session_id == session_id).map(|run| run.run_reference)
+}
+
 /// Run Digest reprenable désigné par l'utilisateur.
 fn digest_resume_candidate(
     app: &NemoApp,
@@ -166,6 +182,9 @@ const fn digest_run_outcome_title(disposition: nemo_app::DigestRunDisposition) -
         }
         nemo_app::DigestRunDisposition::Resumed => {
             "Digest repris et validé — revue humaine requise"
+        }
+        nemo_app::DigestRunDisposition::ResumedReplayed => {
+            "Digest repris, étapes rejouées, et validé — revue humaine requise"
         }
         nemo_app::DigestRunDisposition::ReusedExisting => {
             "Digest existant réutilisé : entrées inchangées, aucun appel IA — revue humaine requise"
@@ -359,6 +378,7 @@ pub(super) fn dispatch(
                     "Digest — {} · profil {} · modèle {}",
                     session.title, profile.id, profile.model
                 )));
+                let exit_hold = super::shutdown::ExitHold::arm("Annonce de la reprise du digest");
                 let generation = nemo_app::run_with_operation_events(
                     "digest.run",
                     None,
@@ -372,29 +392,23 @@ pub(super) fn dispatch(
                 let outcome = match generation {
                     Ok(outcome) => outcome,
                     Err(error) => {
-                        let detail = format!("{error:#}");
-                        if !cli.json
-                            && (detail.contains("503")
-                                || detail.contains("502")
-                                || detail.contains("504"))
-                        {
-                            super::output::emit_notice_to_stderr(
-                                false,
-                                super::output::PresentationEventClass::Warning,
-                                "Le fournisseur est temporairement indisponible. La préparation et le dernier paquet sont conservés. Attends quelques instants, puis relance `nemo digest run`.",
-                                "Fournisseur indisponible",
-                                nemo_core::BadgeTone::Warning,
-                            )?;
-                        } else if !cli.json && detail.contains("429") {
-                            super::output::emit_notice_to_stderr(
-                                false,
-                                super::output::PresentationEventClass::Warning,
-                                "Le quota ou le débit du fournisseur est atteint. Vérifie le compte Gemini puis relance `nemo digest run`.",
-                                "Quota fournisseur",
-                                nemo_core::BadgeTone::Warning,
-                            )?;
+                        let error: anyhow::Error = error.into();
+                        if is_ai_cancelled(&error) {
+                            let resume = newest_resumable_run_reference(app, &session_reference)
+                                .map(|reference| hints::digest_resume(&reference).to_string());
+                            let advice = emit_cancelled_digest_advice(cli.json, resume.as_deref());
+                            exit_hold.release();
+                            advice?;
+                            return Err(error);
                         }
-                        return Err(error.into());
+                        emit_ai_failure_advice(
+                            cli.json,
+                            &error,
+                            FailureContext::DigestRun,
+                            &profile.id,
+                            "nemo digest run",
+                        )?;
+                        return Err(error);
                     }
                 };
                 emit_digest_run_outcome(
@@ -548,6 +562,7 @@ pub(super) fn dispatch(
                     "Reprise de {} avec {} / {}",
                     candidate.run_reference, profile.id, profile.model
                 )));
+                let exit_hold = super::shutdown::ExitHold::arm("Annonce de la reprise du digest");
                 let resumed = nemo_app::run_with_operation_events(
                     "digest.resume",
                     Some(candidate.run_reference.clone()),
@@ -565,7 +580,31 @@ pub(super) fn dispatch(
                     },
                 );
                 progress.finish()?;
-                let outcome = resumed?;
+                let outcome = match resumed {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        let error: anyhow::Error = error.into();
+                        if is_ai_cancelled(&error) {
+                            let resume = newest_resumable_run_reference(app, &candidate.session_id)
+                                .map(|reference| hints::digest_resume(&reference).to_string());
+                            let advice = emit_cancelled_digest_advice(cli.json, resume.as_deref());
+                            exit_hold.release();
+                            advice?;
+                            return Err(error);
+                        }
+                        let resume = newest_resumable_run_reference(app, &candidate.session_id)
+                            .map(|reference| hints::digest_resume(&reference).to_string())
+                            .unwrap_or_else(|| "nemo digest resume <run>".to_owned());
+                        emit_ai_failure_advice(
+                            cli.json,
+                            &error,
+                            FailureContext::DigestResume,
+                            &profile.id,
+                            &resume,
+                        )?;
+                        return Err(error);
+                    }
+                };
                 emit_digest_run_outcome(
                     cli.json,
                     "Digest repris et validé — revue humaine requise",
@@ -663,6 +702,39 @@ pub(super) fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn summary(reference: &str, session: &str) -> nemo_app::DigestResumableRunSummary {
+        nemo_app::DigestResumableRunSummary {
+            job_reference: format!("job-{reference}"),
+            run_id: reference.to_owned(),
+            run_reference: reference.to_owned(),
+            session_id: session.to_owned(),
+            job_state: "interrupted".to_owned(),
+            run_state: "interrupted".to_owned(),
+            ai_operation_id: None,
+            ai_operation_state: "interrupted".to_owned(),
+            ai_executions: 1,
+            validated_steps: 0,
+            provider_profile_id: "p".to_owned(),
+            model: "m".to_owned(),
+            packet_id: "packet".to_owned(),
+            attempt_count: 1,
+            legacy_pipeline: false,
+            digest_input_fingerprint: None,
+            can_resume: true,
+            unavailable_reason: None,
+            failure_code: None,
+            failure_message: None,
+        }
+    }
+
+    #[test]
+    fn the_resume_advice_names_the_listed_attempt_of_the_session_not_the_resumed_one() {
+        // Après la reprise de `old`, seule la nouvelle tentative `new` est listée.
+        let listed = vec![summary("other", "S2"), summary("new", "S1")];
+        assert_eq!(newest_run_reference_for_session(listed.clone(), "S1").as_deref(), Some("new"));
+        assert_eq!(newest_run_reference_for_session(listed, "S3"), None);
+    }
 
     #[test]
     fn instruction_file_read_is_bounded_and_utf8_checked() -> Result<()> {

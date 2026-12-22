@@ -176,7 +176,20 @@ impl NemoApp {
         &self,
         run_reference: &str,
     ) -> Result<serde_json::Value, AppError> {
-        let location = self.resolve_digest_run_location(run_reference)?;
+        let location = match self.resolve_digest_run_location(run_reference) {
+            Ok(location) => location,
+            // Un run échoué, interrompu ou tué avant son manifeste n'est pas un run
+            // validé : son diagnostic vient du job et de l'opération IA.
+            Err(error)
+                if !matches!(error, AppError::Core(CoreError::AmbiguousReference { .. })) =>
+            {
+                return match self.unfinished_digest_run_diagnostics(run_reference)? {
+                    Some(diagnostics) => Ok(diagnostics),
+                    None => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
         let run_absolute = self.vault.resolve_relative(&location.run_directory)?;
         let manifest_bytes = read_regular_file_limited(
             &run_absolute.join("manifest.json"),
@@ -191,20 +204,7 @@ impl NemoApp {
         let (ai_run, steps) = match ai_operation_id.as_deref() {
             Some(operation_id) => {
                 let record = nemo_ai::AiRunStore::open(&self.vault).get(operation_id)?;
-                let steps = nemo_ai::AiCheckpointStore::open(&self.vault)
-                    .list(operation_id)?
-                    .into_iter()
-                    .map(|checkpoint| {
-                        serde_json::json!({
-                            "stage": checkpoint.stage,
-                            "provider_profile_id": checkpoint.provider_profile_id,
-                            "model": checkpoint.model,
-                            "prompt_version": checkpoint.prompt_version,
-                            "usage": checkpoint.usage,
-                            "created_at": checkpoint.created_at,
-                        })
-                    })
-                    .collect::<Vec<_>>();
+                let steps = self.validated_step_records(operation_id)?;
                 (record, steps)
             }
             None => (None, Vec::new()),
@@ -221,6 +221,101 @@ impl NemoApp {
             "ai_run": ai_run,
             "validated_steps": steps,
         }))
+    }
+
+    /// Étapes validées d'une opération IA (profil, modèle et usage de chacune).
+    fn validated_step_records(
+        &self,
+        operation_id: &str,
+    ) -> Result<Vec<serde_json::Value>, AppError> {
+        Ok(nemo_ai::AiCheckpointStore::open(&self.vault)
+            .list(operation_id)?
+            .into_iter()
+            .map(|checkpoint| {
+                serde_json::json!({
+                    "stage": checkpoint.stage,
+                    "provider_profile_id": checkpoint.provider_profile_id,
+                    "model": checkpoint.model,
+                    "prompt_version": checkpoint.prompt_version,
+                    "usage": checkpoint.usage,
+                    "created_at": checkpoint.created_at,
+                })
+            })
+            .collect())
+    }
+
+    /// Diagnostic d'un run non abouti (échoué, interrompu, tué avant son
+    /// manifeste), s'il existe ; `None` si aucune tentative ne porte cette référence.
+    fn unfinished_digest_run_diagnostics(
+        &self,
+        run_reference: &str,
+    ) -> Result<Option<serde_json::Value>, AppError> {
+        let query = run_reference.trim();
+        let mut matches = self
+            .scan_unfinished_digest_runs(None)?
+            .into_iter()
+            .filter(|run| id_matches(&run.run_id, query))
+            .collect::<Vec<_>>();
+        let run = match matches.len() {
+            0 => return Ok(None),
+            1 => matches.remove(0),
+            _ => {
+                return Err(CoreError::AmbiguousReference {
+                    reference: query.to_owned(),
+                    matches: matches.iter().map(|run| run.run_reference.clone()).collect(),
+                }
+                .into());
+            }
+        };
+        let run_absolute = self.vault.resolve_relative(
+            PathBuf::from(".nemo/digests/runs")
+                .join(&run.session_id)
+                .join(format!("run-{}", run.run_id)),
+        )?;
+        let manifest = read_regular_file_limited(
+            &run_absolute.join("manifest.json"),
+            MAX_DIGEST_REVIEW_ARTIFACT_BYTES,
+        )
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        let ai_run = match run.ai_operation_id.as_deref() {
+            Some(operation_id) => nemo_ai::AiRunStore::open(&self.vault).get(operation_id)?,
+            None => None,
+        };
+        let note = if manifest.is_some() {
+            "run non abouti"
+        } else {
+            "run arrêté de force avant l'écriture de son manifeste"
+        };
+        let advice = if run.can_resume {
+            let run_ref = &run.run_reference;
+            format!("reprends avec `nemo digest resume {run_ref}`")
+        } else {
+            run.unavailable_reason
+                .clone()
+                .unwrap_or_else(|| "ce run ne peut pas être repris".to_owned())
+        };
+        let validated_steps = match run.ai_operation_id.as_deref() {
+            Some(operation_id) => self.validated_step_records(operation_id)?,
+            None => Vec::new(),
+        };
+        Ok(Some(serde_json::json!({
+            "run_reference": run.run_reference,
+            "provider_profile_id": run.provider_profile_id,
+            "model": run.model,
+            "status": manifest.as_ref().map_or_else(
+                || run.run_state.clone(),
+                |manifest| manifest["status"].as_str().unwrap_or(&run.run_state).to_owned(),
+            ),
+            "job_state": run.job_state,
+            "run_state": run.run_state,
+            "generation_mode": manifest.as_ref().map(|manifest| manifest["generation_mode"].clone()),
+            "ai_operation_id": run.ai_operation_id,
+            "ai_run": ai_run,
+            "validated_steps": validated_steps,
+            "can_resume": run.can_resume,
+            "diagnostic": format!("{note} ; {advice}"),
+        })))
     }
 
     /// Cas d'usage typé de reprise de Digest avec progression.

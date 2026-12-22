@@ -1141,6 +1141,10 @@ fn setup_timezone_validation_accepts_iana_and_rejects_unknown_values() {
     assert!(super::validate_setup_timezone("UTC").is_ok());
     assert!(super::validate_setup_timezone("Mars/Olympus").is_err());
     assert!(super::validate_setup_timezone(" ").is_err());
+    assert!(matches!(
+        super::validate_setup_timezone("Foo/Bar"),
+        Err(error) if format!("{error:#}") == "fuseau horaire IANA inconnu : `Foo/Bar`"
+    ));
 }
 
 #[test]
@@ -1211,6 +1215,25 @@ fn a_masked_key_mismatch_offers_to_retype_or_use_an_environment_variable()
     Ok(())
 }
 
+/// `prompt_masked_credential` sert la saisie du profil (setup, `providers models`)
+/// et celle de `connections set-credential` : une clé vide y est refusée.
+#[test]
+fn an_empty_masked_key_is_refused_by_the_legacy_prompt() -> Result<(), Box<dyn std::error::Error>> {
+    // Entrée seule : refus, puis ressaisie (1) d'une vraie clé.
+    let mut script = crate::cli::prompter::Script::new("\n1\nsecret\nsecret\n");
+    let key = super::prompt_masked_credential(&mut script, || "AIDE".to_owned())?;
+    assert_eq!(key.as_deref(), Some("secret"));
+    assert!(script.shown().contains("La clé est vide : aucune clé n'est gardée."));
+
+    // Deux saisies vides (ou Ctrl+D) ne valent pas une confirmation ; variable (2).
+    let mut script = crate::cli::prompter::Script::new("secret\n  \n2\n");
+    let key = super::prompt_masked_credential(&mut script, || "AIDE-VARIABLE".to_owned())?;
+    assert_eq!(key, None);
+    assert!(script.shown().contains("La clé est vide"));
+    assert!(script.shown().contains("AIDE-VARIABLE"));
+    Ok(())
+}
+
 #[test]
 fn setup_interactive_prompts_validate_timezone_and_retry_yes_no()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1218,11 +1241,12 @@ fn setup_interactive_prompts_validate_timezone_and_retry_yes_no()
     let timezone = super::prompt_timezone(&mut script, "UTC")?;
     assert_eq!(timezone, "Africa/Porto-Novo");
     assert!(script.shown().contains("fuseau horaire IANA inconnu"));
+    assert!(!script.shown().contains("failed to parse"), "{}", script.shown());
 
     let mut yes_no_input = std::io::Cursor::new("peut-être\noui\n".as_bytes());
     let mut yes_no_output = Vec::new();
     assert!(super::prompt_yes_no_from(&mut yes_no_input, &mut yes_no_output, "Continuer ?")?);
-    assert!(String::from_utf8(yes_no_output)?.contains("Répondez par oui ou non"));
+    assert!(String::from_utf8(yes_no_output)?.contains("Réponds par oui ou non"));
     Ok(())
 }
 
@@ -1985,13 +2009,38 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         }
     ));
 
+    // `--list-only` est réservé aux désinstalleurs et n'a de sens qu'avec `--dry-run`.
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "remove-all-credentials",
+            "--list-only"
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "remove-all-credentials",
+            "--dry-run",
+            "--list-only"
+        ])
+        .is_ok()
+    );
     let remove_all_credentials =
         Cli::try_parse_from(["nemo", "config", "providers", "remove-all-credentials"])?;
     assert!(matches!(
         remove_all_credentials.command,
         super::Command::Config {
             command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::RemoveAllCredentials { dry_run: false }
+                command: super::ProviderConfigCommand::RemoveAllCredentials {
+                    dry_run: false,
+                    list_only: false
+                }
             }
         }
     ));
@@ -3463,10 +3512,35 @@ fn transcript_export_refuses_to_overwrite_an_existing_file()
     let path = directory.join("transcript.txt");
     super::write_new_export(&path, b"premier export")?;
     let second = super::write_new_export(&path, b"ne doit pas remplacer le premier");
-    assert!(second.is_err());
+    let message = format!("{:#}", second.err().ok_or("second export refusé attendu")?);
+    assert!(message.contains("existe déjà") && message.contains("--output"), "{message}");
     assert_eq!(std::fs::read(&path)?, b"premier export");
+    let missing = directory.join("absent").join("t.txt");
+    let message = format!("{:#}", super::write_new_export(&missing, b"x").err().ok_or("erreur")?);
+    assert!(message.contains("n'existe pas") && message.contains("absent"), "{message}");
+    assert!(!message.contains("os error"), "{message}");
     std::fs::remove_dir_all(directory)?;
     Ok(())
+}
+
+#[test]
+fn export_open_error_names_the_fix_for_a_refused_write() {
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let message =
+        format!("{:#}", super::export_open_error(Path::new("/lecture/seule/t.txt"), &denied, true));
+    assert!(message.contains("pas le droit") && message.contains("/lecture/seule"), "{message}");
+    assert!(message.contains("--output") && !message.contains("os error"), "{message}");
+    let workspace = format!(
+        "{:#}",
+        super::export_open_error(Path::new("/coffre/travail/t.json"), &denied, false)
+    );
+    assert!(workspace.contains("nemo doctor") && !workspace.contains("--output"), "{workspace}");
+    let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let workspace = format!(
+        "{:#}",
+        super::export_open_error(Path::new("/coffre/travail/t.json"), &missing, false)
+    );
+    assert!(workspace.contains("nemo doctor") && !workspace.contains("--output"), "{workspace}");
 }
 
 #[test]
@@ -3926,9 +4000,14 @@ fn a_customised_retired_audio_profile_is_kept_once_in_audio_profile()
     assert!(super::migrate_retired_audio_profile_from(config_directory, &minimal)?.is_empty());
     assert_eq!(profile(&defaults_path)?.as_deref(), Some("lecture-room"));
 
+    // Après un `defaults reset`, l'ancienne clé n'est pas reprise une seconde fois.
+    std::fs::remove_file(&defaults_path)?;
+    assert!(super::migrate_retired_audio_profile_from(config_directory, &broadcast)?.is_empty());
+    assert_eq!(profile(&defaults_path)?, None);
+
     // Deux anciennes valeurs divergentes : la transcription l'emporte, la note
     // nomme l'autre.
-    std::fs::remove_file(&defaults_path)?;
+    std::fs::remove_file(config_directory.join("audio-profile-migrated"))?;
     let conflict = nemo_config::RetiredAudioProfile {
         transcription: Some("passthrough".to_owned()),
         normalize: Some("lecture_room".to_owned()),
@@ -3937,6 +4016,35 @@ fn a_customised_retired_audio_profile_is_kept_once_in_audio_profile()
     assert_eq!(profile(&defaults_path)?.as_deref(), Some("minimal"));
     assert!(notes[0].contains("audio.normalization.enhancement"), "{notes:?}");
     assert!(notes[0].contains("`cli.audio_enhancement` valait `lecture_room`"), "{notes:?}");
+    Ok(())
+}
+
+#[test]
+fn a_profile_chosen_before_the_retired_audio_profile_migration_is_never_replaced()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = config_tempdir()?;
+    let config_directory = directory.path();
+    let defaults_path = config_directory.join("defaults.toml");
+    let marker = config_directory.join("audio-profile-migrated");
+
+    // Choix fait avec `nemo config audio set-profile` avant toute reprise : aucun
+    // marqueur n'existe encore, c'est la présence de la clé qui doit écarter la reprise.
+    let mut defaults = DefaultsRegistry::default();
+    defaults.set("audio.profile", "minimal")?;
+    super::save_defaults(&defaults_path, &defaults)?;
+    assert!(!marker.exists());
+
+    let broadcast = nemo_config::RetiredAudioProfile {
+        transcription: None,
+        normalize: Some("broadcast".to_owned()),
+    };
+    let notes = super::migrate_retired_audio_profile_from(config_directory, &broadcast)?;
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(
+        super::load_defaults(&defaults_path)?.values.get("audio.profile").map(String::as_str),
+        Some("minimal")
+    );
+    assert!(marker.exists());
     Ok(())
 }
 

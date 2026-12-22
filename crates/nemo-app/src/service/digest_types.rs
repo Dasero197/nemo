@@ -108,6 +108,11 @@ pub enum DigestRunDisposition {
     Generated,
     /// Run incomplet repris : seules ses étapes non validées ont été rejouées.
     Resumed,
+    /// Run incomplet repris, mais dont aucune étape validée n'a pu être
+    /// réutilisée (limites du profil changées depuis le premier lancement :
+    /// le découpage, donc les identifiants d'unités, a changé) : tout a été
+    /// rejoué.
+    ResumedReplayed,
     /// Run terminé aux mêmes entrées renvoyé tel quel, sans nouveau run ni appel IA.
     ReusedExisting,
 }

@@ -97,8 +97,9 @@ pub(crate) enum CourseCommand {
         #[arg(value_name = "COURSE", required = true, num_args = 1..)]
         references: Vec<String>,
         /// Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt
-        /// ceux en cours (relançables après désarchivage). Sans option, l'archivage
-        /// est refusé tant qu'un traitement est actif.
+        /// ceux en cours (un digest se relance, une transcription se refait avec
+        /// `--recompute`). Sans option, l'archivage est refusé tant qu'un traitement
+        /// est actif.
         #[arg(long = "jobs", value_name = "ACTION", value_enum)]
         jobs: Option<ArchiveJobsArg>,
     },

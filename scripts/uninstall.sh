@@ -130,6 +130,7 @@ if [[ "$SHARED_CONFIG_DATA" == true ]]; then
     "$CONFIG_DIR/providers.toml"
     "$CONFIG_DIR/defaults.toml"
     "$CONFIG_DIR/.asr-config-migration.lock"
+    "$CONFIG_DIR/audio-profile-migrated"
   )
   # Parcours de bienvenue : onboarding.toml, son verrou onboarding.lock, les
   # copies onboarding.toml.illisible-* et les restes d'écriture atomique
@@ -171,7 +172,7 @@ nemo_binary_usable() {
 # jamais l'entrée standard : sous `curl … | bash`, c'est le script lui-même.
 KEYS_LISTED=false
 show_stored_keys() {
-  if "$NEMO_BINARY" --no-interactive config providers remove-all-credentials --dry-run </dev/null; then
+  if NEMO_NO_UPDATE_CHECK=1 NEMO_NO_ONBOARDING=1 "$NEMO_BINARY" --no-interactive config providers remove-all-credentials --dry-run --list-only </dev/null; then
     KEYS_LISTED=true
   else
     printf 'ATTENTION: les clés du trousseau n\x27ont pas pu être listées.\n' >&2
@@ -345,7 +346,7 @@ strip_fish_path_block() {
 # Retire les clés avant leurs registres. Échec fermé : supprimer les registres
 # puis le binaire laisserait dans le trousseau des clés que plus rien ne nomme.
 if [[ "$HAS_KEY_RECORDS" == true && "$KEEP_CREDENTIALS" != true ]]; then
-  "$NEMO_BINARY" --yes --no-interactive config providers remove-all-credentials </dev/null \
+  NEMO_NO_UPDATE_CHECK=1 NEMO_NO_ONBOARDING=1 "$NEMO_BINARY" --yes --no-interactive config providers remove-all-credentials </dev/null \
     || fail "des clés n'ont pas pu être retirées du trousseau ; aucune donnée Nemo n'a été supprimée. Relance quand le trousseau répond (déverrouillé), ou passe --keep-credentials pour les y laisser"
 fi
 

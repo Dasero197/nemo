@@ -577,6 +577,7 @@ fn each_protocol_keeps_raw_response_and_usage_when_output_is_truncated()
 #[test]
 fn http_status_messages_are_actionable_without_error_bodies() {
     assert!(http_provider_status_message(503).contains("temporairement indisponible"));
+    assert!(http_provider_status_message(529).contains("surchargé temporairement"));
     assert!(http_provider_status_message(429).contains("quota"));
     assert!(http_provider_status_message(404).contains("modèle"));
     assert!(http_provider_status_message(401).contains("authentification"));
@@ -666,7 +667,7 @@ fn adapter_rejects_a_success_status_with_a_non_json_body() -> Result<(), Box<dyn
     let result = adapter.generate_structured(&request("test-model"));
     let _captured = finish_server(receiver, handle)?;
     assert!(
-        matches!(result, Err(LlmError::InvalidResponse(message)) if message == "réponse HTTP non JSON")
+        matches!(result, Err(LlmError::InvalidResponse(message)) if message.ends_with("réponse HTTP non JSON"))
     );
     Ok(())
 }
@@ -752,4 +753,124 @@ fn client_errors_keep_only_short_alphabetic_identifiers() {
     assert_eq!(super::http::provider_error_identifiers(401, openai), None);
     assert_eq!(super::http::provider_error_identifiers(500, openai), None);
     assert_eq!(super::http::provider_error_identifiers(400, "plain text"), None);
+}
+
+/// Un corps qui s'arrête au milieu et ne reprend pas dépasse le délai : c'est un
+/// délai dépassé, pas une connexion perdue.
+#[test]
+fn a_stalled_response_body_is_a_timeout_and_a_closed_one_a_transport_failure()
+-> Result<(), Box<dyn Error>> {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let server = std::thread::spawn(move || {
+        let mut handlers = Vec::new();
+        for (index, stream) in listener.incoming().take(2).enumerate() {
+            let Ok(mut stream) = stream else { return };
+            handlers.push(std::thread::spawn(move || {
+                let mut buffer = [0_u8; 1024];
+                let _ = std::io::Read::read(&mut stream, &mut buffer);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n12345",
+                );
+                let _ = stream.flush();
+                if index == 0 {
+                    std::thread::sleep(Duration::from_millis(1_500));
+                }
+            }));
+        }
+        for handler in handlers {
+            let _ = handler.join();
+        }
+    });
+    let client =
+        reqwest::blocking::Client::builder().timeout(Duration::from_millis(400)).build()?;
+    let stalled = client.get(format!("http://{address}/")).send()?;
+    assert!(matches!(super::http::read_limited(stalled, 4_096), Err(LlmError::Timeout)));
+    let closed = client.get(format!("http://{address}/")).send()?;
+    match super::http::read_limited(closed, 4_096) {
+        Err(LlmError::Transport(message)) => {
+            assert_eq!(message, "connexion interrompue en cours de réponse");
+        }
+        other => panic!("échec de transport attendu : {other:?}"),
+    }
+    let _ = server.join();
+    Ok(())
+}
+
+#[test]
+fn a_block_with_partial_text_is_reported_as_a_block() -> Result<(), Box<dyn Error>> {
+    let cases = [
+        (
+            ProviderKind::Gemini,
+            r#"{"candidates":[{"finishReason":"SAFETY","content":{"parts":[{"text":"{\"questions\": [{\"pro"}]}}]}"#,
+            "SAFETY",
+        ),
+        (
+            ProviderKind::Anthropic,
+            r#"{"stop_reason":"refusal","content":[{"type":"text","text":"{\"items\": [{\"ti"}]}"#,
+            "refusal",
+        ),
+        (
+            ProviderKind::OpenAi,
+            r#"{"choices":[{"finish_reason":"content_filter","message":{"content":"{\"a\": \"b"}}]}"#,
+            "refusal",
+        ),
+    ];
+    for (kind, body, reason) in cases {
+        let value: serde_json::Value = serde_json::from_str(body)?;
+        let profile = profile(kind, "http://127.0.0.1".to_owned(), true);
+        let message = match response::parse_response(&profile, body.to_owned(), &value) {
+            Err(error) => error.to_string(),
+            Ok(_) => return Err("a blocked reply must be an error".into()),
+        };
+        assert!(
+            message.contains("réponse bloquée par le fournisseur") && message.contains(reason),
+            "{message}"
+        );
+    }
+    Ok(())
+}
+
+struct CancelAfterRequest(std::sync::atomic::AtomicBool);
+
+impl crate::AiCallObserver for CancelAfterRequest {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn a_cancellation_does_not_wait_for_a_provider_that_never_answers() -> Result<(), Box<dyn Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    let (accepted, accepted_signal) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let _ = accepted.send(());
+            // Garde la connexion ouverte sans répondre jusqu'à la fin du test.
+            let _ = released.recv();
+            drop(stream);
+        }
+    });
+    let adapter = ProviderAdapter::from_profile(
+        profile(ProviderKind::OpenAiCompatible, base_url, false),
+        &StaticResolver,
+    )?;
+    let observer =
+        std::sync::Arc::new(CancelAfterRequest(std::sync::atomic::AtomicBool::new(false)));
+    let canceller = std::sync::Arc::clone(&observer);
+    let cancel = thread::spawn(move || {
+        let _ = accepted_signal.recv_timeout(Duration::from_secs(10));
+        canceller.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let started = std::time::Instant::now();
+    let result = adapter.generate_structured_observed(&request("test-model"), observer.as_ref());
+    assert!(matches!(result, Err(LlmError::Cancelled)), "{result:?}");
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    let _ = release.send(());
+    let _ = cancel.join();
+    let _ = server.join();
+    Ok(())
 }

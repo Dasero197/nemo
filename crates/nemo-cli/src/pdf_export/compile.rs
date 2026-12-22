@@ -311,7 +311,7 @@ fn compile_typst(
                     thread::sleep(EXEC_BUSY_RETRY_DELAY);
                 }
                 Err(error) => return Err(error)
-                    .context("impossible de lancer Typst ; installez le compilateur Typst et vérifiez qu'il est dans PATH"),
+                    .context("impossible de lancer Typst ; installe-le avec `nemo deps tools install typst` ou vérifie le chemin du compilateur"),
             }
         }
     };

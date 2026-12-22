@@ -55,11 +55,14 @@ impl NemoApp {
             .truncate(false)
             .open(&path)
             .map_err(|error| CoreError::Persistence(format!("verrou d'import : {error}")))?;
-        file.try_lock_exclusive().map_err(|_| {
-            CoreError::Conflict(
+        let acquired = nemo_fs::lock::try_lock_file(&file)
+            .map_err(|error| CoreError::Persistence(format!("verrou d'import : {error}")))?;
+        if !acquired {
+            return Err(CoreError::Conflict(
                 "un autre import est en cours dans ce vault ; réessaie après sa fin".to_owned(),
             )
-        })?;
+            .into());
+        }
         Ok(file)
     }
 

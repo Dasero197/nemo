@@ -44,6 +44,13 @@ pub struct AiCheckpoint {
     pub usage: Option<crate::TokenUsage>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReduceFanIn {
+    semantic_version: String,
+    max_children: u64,
+}
+
 /// Checkpoints immuables : un changement d'entrée produit une autre adresse,
 /// il n'écrase jamais silencieusement un résultat déjà validé.
 pub struct AiCheckpointStore {
@@ -151,6 +158,75 @@ impl AiCheckpointStore {
                 .cmp(&(right.stage.as_str(), right.checkpoint_key.as_str()))
         });
         Ok(checkpoints)
+    }
+
+    /// Fan-in Reduce retenu pour un niveau après une troncature persistante.
+    ///
+    /// Le fichier vit à la racine du dossier de l'opération : `list` ne lit que
+    /// les sous-dossiers d'étape, il n'est donc compté ni comme étape validée
+    /// ni comme usage, et `purge` l'emporte avec les checkpoints.
+    pub fn load_reduce_fan_in(
+        &self,
+        operation_id: &str,
+        stage: &str,
+        semantic_version: &str,
+    ) -> Result<Option<usize>, AiStorageError> {
+        let path = self.reduce_fan_in_path(operation_id, stage)?;
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(persist_error("lecture du fan-in Reduce", error)),
+        };
+        // Un fichier illisible ou d'une autre version sémantique est ignoré : le
+        // moteur retrouve le fan-in en rejouant la troncature.
+        let Ok(record) = serde_json::from_slice::<ReduceFanIn>(&bytes) else {
+            return Ok(None);
+        };
+        Ok((record.semantic_version == semantic_version)
+            .then(|| usize::try_from(record.max_children).ok())
+            .flatten())
+    }
+
+    /// Retient le fan-in d'un niveau Reduce pour que la reprise ne rejoue pas
+    /// l'échelle de troncatures qui l'a fait baisser.
+    pub fn save_reduce_fan_in(
+        &self,
+        operation_id: &str,
+        stage: &str,
+        semantic_version: &str,
+        max_children: usize,
+    ) -> Result<(), AiStorageError> {
+        let path = self.reduce_fan_in_path(operation_id, stage)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| AiStorageError::Conflict("chemin de fan-in invalide".to_owned()))?;
+        ensure_real_directory(parent)?;
+        fs::create_dir_all(parent)
+            .map_err(|error| persist_error("création du dossier de checkpoint", error))?;
+        let record = ReduceFanIn {
+            semantic_version: semantic_version.to_owned(),
+            max_children: u64::try_from(max_children).unwrap_or(u64::MAX),
+        };
+        let bytes = serde_json::to_vec_pretty(&record).map_err(|error| {
+            AiStorageError::Persistence(format!("sérialisation du fan-in Reduce : {error}"))
+        })?;
+        nemo_fs::write_atomic(&path, &bytes, nemo_fs::Mode::Private)
+            .map_err(|error| persist_error("publication du fan-in Reduce", error))
+    }
+
+    fn reduce_fan_in_path(
+        &self,
+        operation_id: &str,
+        stage: &str,
+    ) -> Result<PathBuf, AiStorageError> {
+        validate_operation_id(operation_id)?;
+        validate_stage(stage)?;
+        Ok(self
+            .vault_root
+            .join("ai")
+            .join("checkpoints")
+            .join(operation_id)
+            .join(format!("{stage}.fan-in.json")))
     }
 
     /// Supprime tous les checkpoints d'une opération (recalcul ou nettoyage

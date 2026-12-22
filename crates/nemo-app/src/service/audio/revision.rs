@@ -4,11 +4,12 @@ use super::preflight::is_supported_asr_engine;
 use super::*;
 
 impl NemoApp {
-    /// Résout la transcription ASR la plus récente d'une ressource audio.
-    pub fn resolve_transcription_for_material(
+    /// Runs de transcription réussis d'une ressource audio, du plus récent au
+    /// plus ancien, tous jobs confondus.
+    fn successful_transcription_runs(
         &self,
         material_reference: &str,
-    ) -> Result<(String, String), AppError> {
+    ) -> Result<Vec<(ProcessingJob, ProcessingRun)>, AppError> {
         let material = self.resolve_audio_material(material_reference)?;
         let jobs = self.repository.list_processing_jobs_for_target(
             ProcessingTarget::Material(material.id),
@@ -29,10 +30,21 @@ impl NemoApp {
             }
         }
         candidates.sort_by_key(|left| std::cmp::Reverse(left.1.created_at));
-        let (job, run) = candidates.into_iter().next().ok_or_else(|| CoreError::NotFound {
-            entity: "transcription",
-            reference: material_reference.to_owned(),
-        })?;
+        Ok(candidates)
+    }
+
+    /// Résout la transcription ASR la plus récente d'une ressource audio.
+    pub fn resolve_transcription_for_material(
+        &self,
+        material_reference: &str,
+    ) -> Result<(String, String), AppError> {
+        let (job, run) =
+            self.successful_transcription_runs(material_reference)?.into_iter().next().ok_or_else(
+                || CoreError::NotFound {
+                    entity: "transcription",
+                    reference: material_reference.to_owned(),
+                },
+            )?;
         Ok((job.id.short_ref(), run.id.short_ref()))
     }
 
@@ -43,31 +55,31 @@ impl NemoApp {
         &self,
         material_reference: &str,
     ) -> Result<Option<ExistingTranscription>, AppError> {
-        let (job_reference, run_reference) =
-            match self.resolve_transcription_for_material(material_reference) {
-                Ok(found) => found,
-                Err(AppError::Core(CoreError::NotFound { entity: "transcription", .. })) => {
-                    return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
-        let details = self.show_processing_job(&job_reference)?;
-        let Some(run) = details.runs.into_iter().find(|run| run.id.short_ref() == run_reference)
-        else {
+        let candidates = self.successful_transcription_runs(material_reference)?;
+        let Some((job, run)) = candidates.first() else {
             return Ok(None);
         };
+        let job_reference = job.id.short_ref();
+        let run_reference = run.id.short_ref();
         // Un artefact illisible n'empêche pas l'avertissement : il compte comme
         // non approuvé.
-        let approved = self
-            .load_transcription_edit_draft(&job_reference, &run_reference)
-            .is_ok_and(|draft| draft.parent_revision_id.is_some());
+        let is_approved = |job: &ProcessingJob, run: &ProcessingRun| {
+            self.load_transcription_edit_draft(&job.id.short_ref(), &run.id.short_ref())
+                .is_ok_and(|draft| draft.parent_revision_id.is_some())
+        };
+        let approved = is_approved(job, run);
+        // Les digests lisent la révision approuvée de n'importe quel run, pas
+        // seulement du plus récent : un run plus ancien approuvé compte aussi.
+        let approved_in_any_run =
+            approved || candidates.iter().skip(1).any(|(job, run)| is_approved(job, run));
         Ok(Some(ExistingTranscription {
             job_reference,
             run_reference,
-            engine: run.engine,
-            model: run.model_id,
+            engine: run.engine.clone(),
+            model: run.model_id.clone(),
             created_at: run.created_at,
             approved,
+            approved_in_any_run,
         }))
     }
 

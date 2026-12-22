@@ -12,7 +12,7 @@ pub(super) use ai::validation_message;
 mod downloads;
 mod features;
 
-pub(crate) use downloads::{final_downloads, offer_downloads};
+pub(crate) use downloads::{final_downloads, offer_downloads, show_downloads};
 
 use nemo_core::presentation::{PresentationPanel, PresentationSection};
 
@@ -128,9 +128,84 @@ pub(super) fn run_guided_setup(
 
     for (index, section) in sections.iter().enumerate() {
         let badge = format!("Section {}/{}", index + 1, sections.len());
-        run_setup_section(*section, &badge, &mut session)?;
+        match run_setup_section(*section, &badge, &mut session) {
+            Ok(()) => {}
+            // Échap laisse la question sans réponse : les sections déjà réglées restent
+            // enregistrées, et la section interrompue se reprend seule.
+            Err(error) if crate::cli::interactions::is_cancelled(&error) => {
+                crate::nemo_println!(
+                    "{}",
+                    cancelled_message(*section, index, !session.downloads.is_empty())
+                );
+                // Les choix déjà faits ne se perdent pas : leur commande est montrée.
+                if !session.downloads.is_empty() {
+                    let downloads = downloads::final_downloads(&session.downloads)?;
+                    show_downloads(&downloads, session.vault_path.as_deref())?;
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(with_section_context(*section, error)),
+        }
     }
-    finish_guided_setup(&session, system_checks)
+    finish_after_escape(finish_guided_setup(&session, system_checks))
+}
+
+/// Échap sur la dernière question (« Téléchargements ») : les réglages sont déjà
+/// enregistrés et la commande est affichée, ce n'est pas un échec.
+fn finish_after_escape(result: Result<()>) -> Result<()> {
+    match result {
+        Err(error) if crate::cli::interactions::is_cancelled(&error) => {
+            crate::nemo_println!(
+                "Configuration enregistrée. La commande ci-dessus lance les téléchargements quand tu veux ; `nemo doctor` vérifie ensuite l'installation."
+            );
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// Nomme la section et la commande qui la reprend sur une erreur qui n'est pas Échap
+/// (fin de saisie en mode ligne, disque, réseau) : sans cela, l'erreur seule ne dit
+/// pas où le setup s'est arrêté. Ctrl+C et un tube fermé passent tels quels : le
+/// binaire les reconnaît dans la chaîne d'erreurs (code 130, sortie silencieuse).
+fn with_section_context(section: SetupSectionArg, error: anyhow::Error) -> anyhow::Error {
+    if crate::cli::shutdown::interruption_exit_code(&error).is_some()
+        || crate::cli::shutdown::is_broken_pipe(&error)
+    {
+        return error;
+    }
+    let name = clap::ValueEnum::to_possible_value(&section)
+        .map_or_else(String::new, |value| value.get_name().to_owned());
+    let cause = format!("{error:#}");
+    anyhow::anyhow!(
+        "Section « {} » interrompue : {}. `{}` la reprend.",
+        setup_section_title(section),
+        cause.trim_end_matches('.'),
+        crate::cli::hints::setup_section(&name)
+    )
+}
+
+/// Ce que dit le setup guidé quand Échap interrompt la section `section`, la
+/// `index`-ième du parcours. `downloads_queued` : des téléchargements déjà choisis
+/// restent à lancer.
+fn cancelled_message(section: SetupSectionArg, index: usize, downloads_queued: bool) -> String {
+    let name = clap::ValueEnum::to_possible_value(&section)
+        .map_or_else(String::new, |value| value.get_name().to_owned());
+    let done = if index == 0 {
+        "Aucune section n'a été réglée.".to_owned()
+    } else {
+        "Les sections précédentes sont enregistrées.".to_owned()
+    };
+    let queued = if downloads_queued {
+        " Les téléchargements déjà choisis ne sont pas lancés : la commande ci-dessous les lance."
+    } else {
+        ""
+    };
+    format!(
+        "Configuration interrompue dans la section « {} ». {done} `{}` la reprend.{queued}",
+        setup_section_title(section),
+        crate::cli::hints::setup_section(&name)
+    )
 }
 
 /// Sections demandées, dans l'ordre du parcours ; toutes sans `--section`.
@@ -172,9 +247,30 @@ fn emit_section_done(
     commands: &[String],
     notes: &[String],
 ) -> Result<()> {
-    let mut model =
-        PresentationModel::with_title(format!("{} : c'est réglé", setup_section_title(section)))
-            .with_badge(PresentationBadge::success("OK"));
+    emit_section_outcome(section, true, rows, commands, notes)
+}
+
+/// [`emit_section_done`], avec `complete` à `false` quand il reste une chose à faire
+/// avant que la fonction marche : la page le dit par un avertissement, pas par OK.
+fn emit_section_outcome(
+    section: SetupSectionArg,
+    complete: bool,
+    rows: &[(&str, String)],
+    commands: &[String],
+    notes: &[String],
+) -> Result<()> {
+    let (title, badge) = if complete {
+        (
+            format!("{} : c'est réglé", setup_section_title(section)),
+            PresentationBadge::success("OK"),
+        )
+    } else {
+        (
+            format!("{} : à terminer", setup_section_title(section)),
+            PresentationBadge::warning("Attention"),
+        )
+    };
+    let mut model = PresentationModel::with_title(title).with_badge(badge);
     if !rows.is_empty() {
         let mut group = KeyValueGroup::new();
         for (key, value) in rows {
@@ -288,11 +384,70 @@ fn finish_guided_setup(session: &SetupSession, system_checks: SystemChecks) -> R
             emit_doctor_report(false, &report)?;
         }
     } else {
-        offer_downloads(&downloads)?;
+        offer_downloads(&downloads, session.vault_path.as_deref())?;
     }
     let mut help = PresentationModel::new();
     help.add_paragraph(
         "Dans le doute : `nemo guide` pour relire le guide, `nemo doctor` pour voir ce qui manque, `nemo <commande> --help` pour une commande.",
     );
     emit_presentation(false, &help)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        SetupSectionArg, cancelled_message, finish_after_escape, setup_section_title,
+        with_section_context,
+    };
+    use crate::cli::interactions::SelectionCancelled;
+
+    #[test]
+    fn escape_message_names_the_interrupted_section_and_how_to_resume() {
+        let first = cancelled_message(SetupSectionArg::Vault, 0, false);
+        assert!(first.contains("nemo setup --section vault"), "{first}");
+        assert!(first.contains("Aucune section n'a été réglée"), "{first}");
+        let later = cancelled_message(SetupSectionArg::Audio, 2, true);
+        assert!(later.contains("nemo setup --section audio"), "{later}");
+        assert!(later.contains("précédentes sont enregistrées"), "{later}");
+        assert!(later.contains("téléchargements déjà choisis"), "{later}");
+        assert!(!first.contains("téléchargements"), "{first}");
+    }
+
+    #[test]
+    fn escape_at_the_final_downloads_question_is_a_clean_end() {
+        assert!(finish_after_escape(Err(SelectionCancelled.into())).is_ok());
+        let failure = finish_after_escape(Err(anyhow::anyhow!("disque plein")));
+        assert!(failure.is_err_and(|error| error.to_string() == "disque plein"));
+        assert!(finish_after_escape(Ok(())).is_ok());
+    }
+
+    #[test]
+    fn ctrl_c_and_closed_pipe_keep_their_exit_behaviour() {
+        let interrupted =
+            with_section_context(SetupSectionArg::Documents, nemo_shutdown::Interrupted.into());
+        assert!(crate::cli::shutdown::interruption_exit_code(&interrupted).is_some());
+        let closed = with_section_context(
+            SetupSectionArg::Documents,
+            anyhow::Error::new(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                crate::cli::output::OutputClosed,
+            )),
+        );
+        assert!(crate::cli::shutdown::is_broken_pipe(&closed));
+    }
+
+    #[test]
+    fn end_of_input_error_names_the_section_and_how_to_resume() {
+        let error = with_section_context(
+            SetupSectionArg::Documents,
+            anyhow::anyhow!("saisie interrompue : la question n'a pas reçu de réponse"),
+        );
+        let title = setup_section_title(SetupSectionArg::Documents);
+        assert_eq!(
+            format!("{error:#}"),
+            format!(
+                "Section « {title} » interrompue : saisie interrompue : la question n'a pas reçu de réponse. `nemo setup --section documents` la reprend."
+            )
+        );
+    }
 }

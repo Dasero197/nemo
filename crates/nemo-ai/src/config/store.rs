@@ -134,7 +134,9 @@ impl AiConfigStore {
     /// liée à sa cible et celles dont la modification déplace le propriétaire
     /// sont marquées ; après l'écriture, elles sont retirées. Une clé que le
     /// trousseau garde reste marquée, n'est plus lue, et la prochaine
-    /// modification réessaie. Le compte rendu dit ce qu'il est advenu des clés
+    /// modification réessaie. Si l'écriture finale des liaisons échoue alors que
+    /// le registre est publié, la modification reste acquise et l'erreur est
+    /// rendue dans le compte rendu. Le compte rendu dit ce qu'il est advenu des clés
     /// marquées par cette modification.
     ///
     /// `change` ne doit ni attendre l'utilisateur ni appeler le réseau : il tient
@@ -166,7 +168,14 @@ impl AiConfigStore {
         if bindings != read {
             bindings.save(&bindings_path)?;
         }
-        self.save(&config)?;
+        if let Err(error) = self.save(&config) {
+            // Les liaisons marquées ne doivent pas survivre à un registre qui
+            // n'a pas changé : on rétablit au mieux ce qui a été lu.
+            if bindings != read {
+                let _ = read.save(&bindings_path);
+            }
+            return Err(error.into());
+        }
 
         let prepared = bindings.clone();
         let mut cleanup = bindings.delete_pending(&*self.secrets, &live, &marked);
@@ -174,10 +183,14 @@ impl AiConfigStore {
             &*self.secrets,
             &super::bindings::vacated_slots(&before.providers, &config.providers),
         );
-        if bindings != prepared {
-            bindings.save(&bindings_path)?;
-        }
-        Ok((value, UpdateReport { credentials: cleanup, backup }))
+        // Le registre est publié : une erreur ici ne défait rien, elle est rendue
+        // dans le compte rendu au lieu de faire passer la modification pour un échec.
+        let bindings_error = if bindings == prepared {
+            None
+        } else {
+            bindings.save(&bindings_path).err().map(|error| error.to_string())
+        };
+        Ok((value, UpdateReport { credentials: cleanup, backup, bindings_error }))
     }
 
     /// Verrou du registre, dans le dossier du fichier : `.providers.lock`.

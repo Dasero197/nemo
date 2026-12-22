@@ -177,8 +177,10 @@ pub(super) fn dispatch(
                             no_fallback: false,
                         },
                     )?;
-                    let outcome =
-                        run_with_cli_operation_events("topics.suggest", cli.json, |progress| {
+                    let outcome = match run_with_cli_operation_events(
+                        "topics.suggest",
+                        cli.json,
+                        |progress| {
                             app.suggest_topics_for_session_use_case(
                                 &SuggestTopicsForSessionInput {
                                     session_reference: session_reference.clone(),
@@ -188,7 +190,20 @@ pub(super) fn dispatch(
                                 progress,
                             )
                             .map(|result| result.data)
-                        })?;
+                        },
+                    ) {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            emit_ai_failure_advice(
+                                cli.json,
+                                &error,
+                                FailureContext::Restart,
+                                &route.profile.id,
+                                &hints::topics_suggest(&session_reference).to_string(),
+                            )?;
+                            return Err(error);
+                        }
+                    };
                     emit_topic_suggestions_outcome(cli.json, &outcome)?;
                 }
                 TopicsCommand::Suggestions { course, state } => {

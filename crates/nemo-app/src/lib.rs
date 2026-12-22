@@ -61,8 +61,8 @@ pub use service::{
     SourceCompactionOutcome, SourceCompactionStatus, TodaySummary, TopicSuggestionRunOutcome,
     TranscriptionAutomaticRepair, TranscriptionEditDraft, TranscriptionOutcome,
     TranscriptionQuarantineReconciliationOutcome, TranscriptionRecoveryReport,
-    TranscriptionRevisionOutcome, TranscriptionSegmentEdit, default_timezone, documents_by_folder,
-    human_bytes,
+    TranscriptionRevisionOutcome, TranscriptionSegmentEdit, check_export_output, default_timezone,
+    documents_by_folder, human_bytes,
 };
 pub use use_cases::{
     // Quiz — mutations

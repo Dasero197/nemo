@@ -45,6 +45,20 @@ fn default_connection_id(kind: ProviderKind) -> &'static str {
     }
 }
 
+/// L'identifiant de connexion du type, ou le premier libre (`openai-2`…) quand
+/// une connexion d'un autre type porte déjà ce nom : elle n'est jamais remplacée.
+fn free_connection_id(registry: &ProviderRegistry, kind: ProviderKind) -> String {
+    let base = default_connection_id(kind);
+    let usable = |id: &str| registry.connection(id).is_none_or(|existing| existing.kind == kind);
+    if usable(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|index| format!("{base}-{index}"))
+        .find(|id| usable(id))
+        .unwrap_or_else(|| base.to_owned())
+}
+
 pub(super) fn ai_section(session: &mut SetupSession, badge: &str) -> Result<()> {
     let store = provider_config_store_in(&session.config_directory);
     let mut registry = load_provider_registry(&store)?;
@@ -151,7 +165,8 @@ fn configure_provider(
     // qui sera enregistré, puis une seule transaction l'écrit sur le registre relu.
 
     // 1. La connexion : une adresse et une clé, partagées par les profils du compte.
-    let connection_id = default_connection_id(kind);
+    let connection_id = free_connection_id(registry, kind);
+    let connection_id = connection_id.as_str();
     let current = registry.connection(connection_id).filter(|existing| existing.kind == kind);
     let mut request = ConnectionRequest {
         id: connection_id.to_owned(),
@@ -200,23 +215,48 @@ fn configure_provider(
         || (kind == ProviderKind::OpenAiCompatible
             && (inspection.is_available()
                 || ui.yes_no("Ce service demande-t-il une clé d'API ?")?));
-    let entered_key = if needs_key {
-        choose_credential(ui, &mut request, &draft.connection, &inspection, &support)?
+    let mut entered_key = if needs_key {
+        choose_credential(ui, &mut request, &draft.connection, &inspection, &support, &mut notes)?
     } else {
         None
     };
-    let plan = plan_connection(registry, &request);
-    let mut connection = plan.connection.clone();
-    // Le registre tel qu'il sera après l'enregistrement de la connexion : ses
-    // profils suivent sa nouvelle adresse.
-    let mut planned = registry.clone();
-    planned.upsert_connection(connection.clone()).map_err(anyhow::Error::from)?;
-
-    // 2. Les modèles que le compte voit, puis le choix et le test.
+    // 2. Les modèles que le compte voit. Une clé saisie que le service refuse se
+    // ressaisit ici, avant tout le reste.
+    let (plan, mut connection, planned, listing) = loop {
+        let plan = plan_connection(registry, &request);
+        let connection = plan.connection.clone();
+        // Le registre tel qu'il sera après l'enregistrement de la connexion : ses
+        // profils suivent sa nouvelle adresse.
+        let mut planned = registry.clone();
+        planned.upsert_connection(connection.clone()).map_err(anyhow::Error::from)?;
+        if key_missing(&resolver, &connection, needs_key, entered_key.as_deref()) {
+            let mut note = PresentationModel::new();
+            note.add_paragraph(
+                "Sans clé, Nemo ne lit pas la liste des modèles et ne teste pas le modèle : saisis son nom, la clé se règle après.",
+            );
+            emit_presentation(false, &note)?;
+            break (plan, connection, planned, None);
+        }
+        match list_models(ui, &resolver, &connection, entered_key.as_deref(), kind)? {
+            ModelsStep::Listed(listing) => break (plan, connection, planned, listing),
+            ModelsStep::RetypeKey => {
+                let suggested =
+                    suggested_variable(connection.credential_env.as_deref(), kind, &connection.id);
+                entered_key = enter_key(ui, &mut request, Some(&suggested))?;
+            }
+        }
+    };
     let key = entered_key.as_deref();
-    let listing = list_models(ui, &resolver, &connection, key, kind)?;
-    let (model, probes) =
-        choose_and_test_model(ui, &resolver, &connection, key, listing.as_ref(), &support)?;
+    let testable = !key_missing(&resolver, &connection, needs_key, key);
+    let (model, probes) = choose_and_test_model(
+        ui,
+        &resolver,
+        &connection,
+        key,
+        listing.as_ref(),
+        &support,
+        testable,
+    )?;
 
     // 3. Le profil, rempli de ce que la liste publie, valeurs notées comme découvertes.
     let seen = planned
@@ -305,11 +345,16 @@ fn configure_provider(
         ),
         ("Par défaut", if make_default { "oui" } else { "non" }.to_owned()),
     ];
-    if kind.requires_api_credential() {
-        rows.push(("Clé", credential_summary(&resolver, &connection)));
+    // Un service dont l'utilisateur a dit qu'il demande une clé ne passe pas pour
+    // réglé tant que la clé manque.
+    let mut key_present = true;
+    if needs_key {
+        let summary = credential_summary(&resolver, &connection);
+        key_present = summary != KEY_ABSENT;
+        rows.push(("Clé", summary));
     }
     session.note("IA", format!("{} · {}", profile.id, profile.model));
-    emit_section_done(SetupSectionArg::Ai, &rows, &commands, &notes)
+    emit_section_outcome(SetupSectionArg::Ai, key_present, &rows, &commands, &notes)
 }
 
 /// Texte d'une erreur de validation, sans l'en-tête « configuration fournisseur
@@ -447,6 +492,13 @@ fn save_ai_setup(
     })
 }
 
+/// Met la première lettre en capitale : un conseil écrit pour suivre « : » ou
+/// « ; » commence en minuscule.
+fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 /// Où lire la clé : celle déjà enregistrée, une variable d'environnement, ou une
 /// saisie masquée rangée dans le trousseau à la fin du setup. Retourne la clé
 /// saisie, jamais affichée. Un trousseau hors d'atteinte n'est pas proposé : la
@@ -457,12 +509,14 @@ fn choose_credential(
     connection: &ProviderConnection,
     inspection: &nemo_ai::ProviderCredentialInspection,
     support: &DiscoverySupport,
+    notes: &mut Vec<String>,
 ) -> Result<Option<String>> {
-    let kind = connection.kind;
-    let variable = connection
-        .credential_env
-        .clone()
-        .or_else(|| default_credential_env(kind).map(str::to_owned));
+    // La variable que la connexion lirait, ou celle que le conseil suggère : un
+    // service compatible n'a pas de nom usuel, mais sa variable se propose quand
+    // elle porte une valeur.
+    let variable =
+        suggested_variable(connection.credential_env.as_deref(), connection.kind, &connection.id);
+    let variable = Some(variable);
     let stored = inspection.keyring == CredentialKeyringStatus::Present;
     let unreachable =
         inspection.keyring_failure.is_some_and(nemo_ai::SecretStoreFailure::is_unreachable);
@@ -471,10 +525,12 @@ fn choose_credential(
     let mut hint = PresentationModel::new();
     if unreachable {
         hint.add_paragraph(format!(
-            "Le trousseau du système est hors d'atteinte ({}) : la clé ne peut pas y être rangée. {}",
-            inspection.keyring_error.as_deref().unwrap_or("aucun service de secrets"),
-            connection_environment_key_advice(connection)
+            "Le trousseau du système est hors d'atteinte : la clé ne peut pas y être rangée. {}",
+            capitalize_first(&connection_environment_key_advice(connection))
         ));
+        if let Some(cause) = inspection.keyring_error.as_deref() {
+            tracing::debug!(cause, "trousseau hors d'atteinte pendant le setup guidé");
+        }
     }
     if !stored && let Some(page) = support.api_keys_page.as_deref() {
         hint.add_paragraph(format!("Ta clé se crée et se retrouve sur {page}."));
@@ -483,7 +539,14 @@ fn choose_credential(
         emit_presentation(false, &hint)?;
     }
     let action = match choices.as_slice() {
-        [] => return Ok(None),
+        // Ni trousseau ni variable qui porte une valeur : sans nom de variable, la
+        // connexion resterait sans clé.
+        [] => {
+            let name = ask_environment_variable(ui, variable.as_deref())?;
+            notes.push(environment_variable_note(&name));
+            request.transport.api_key_env = Some(name);
+            return Ok(None);
+        }
         [(_, only)] => only.clone(),
         _ => {
             let labels: Vec<String> = choices.iter().map(|(label, _)| label.clone()).collect();
@@ -552,8 +615,8 @@ fn enter_key(
     loop {
         match read_masked_credential(ui)? {
             MaskedKey::Confirmed(key) => return Ok(Some(key)),
-            MaskedKey::Mismatch => {
-                ui.notice("Les deux saisies ne sont pas identiques : aucune clé n'est gardée.")?;
+            refused => {
+                ui.notice(refused.refusal().unwrap_or_default())?;
                 let options = [
                     "Ressaisir la clé".to_owned(),
                     "Lire la clé dans une variable d'environnement".to_owned(),
@@ -787,9 +850,12 @@ fn credential_summary(
             _ => "trousseau du système (valeur jamais affichée)".to_owned(),
         }
     } else {
-        "absente".to_owned()
+        KEY_ABSENT.to_owned()
     }
 }
+
+/// Ce que dit la ligne « Clé » quand aucune clé ne se lit.
+const KEY_ABSENT: &str = "absente";
 
 /// `connections add` qui recrée la connexion telle qu'enregistrée, autorisation
 /// de HTTP comprise.
@@ -807,15 +873,24 @@ fn connection_command(connection: &ProviderConnection) -> String {
     .to_string()
 }
 
-/// Liste les modèles de la connexion ; en cas d'échec, propose de réessayer ou
-/// de saisir le modèle à la main (`None`).
+/// Issue de la lecture de la liste des modèles.
+enum ModelsStep {
+    /// La liste, ou `None` : le modèle se saisit à la main.
+    Listed(Option<ModelListing>),
+    /// La clé saisie est refusée : l'utilisateur veut la ressaisir.
+    RetypeKey,
+}
+
+/// Liste les modèles de la connexion ; en cas d'échec, propose de réessayer, de
+/// ressaisir la clé saisie, ou de saisir le modèle à la main. Une clé absente ou
+/// refusée ne change pas en réessayant : « Réessayer » n'est alors pas proposé.
 fn list_models(
     ui: &mut dyn Prompter,
     resolver: &nemo_ai::StoredCredentialResolver,
     connection: &ProviderConnection,
     key: Option<&str>,
     kind: ProviderKind,
-) -> Result<Option<ModelListing>> {
+) -> Result<ModelsStep> {
     let mut notice = PresentationModel::new();
     notice.add_paragraph(
         "Nemo lit la liste des modèles que ton compte voit : gratuit, rien n'est généré.",
@@ -834,9 +909,10 @@ fn list_models(
                     ));
                     emit_presentation(false, &note)?;
                 }
-                return Ok(Some(listing));
+                return Ok(ModelsStep::Listed(Some(listing)));
             }
             Err(error) => {
+                let credential_problem = is_credential_problem(&error);
                 let error = discovery_error(error, KeyOwner::Connection(connection));
                 let mut failure = PresentationModel::with_title("Liste des modèles indisponible")
                     .with_badge(PresentationBadge::warning("Attention"));
@@ -847,14 +923,61 @@ fn list_models(
                     );
                 }
                 emit_presentation(false, &failure)?;
-                let choices =
-                    ["Réessayer".to_owned(), "Saisir le nom du modèle à la main".to_owned()];
-                if ui.choice("Que faire ?", &choices)? == 1 {
-                    return Ok(None);
+                let options = recovery_options(credential_problem, key.is_some());
+                let labels: Vec<String> = options.iter().map(|(label, _)| label.clone()).collect();
+                match options[ui.choice("Que faire ?", &labels)?].1 {
+                    Recovery::Retry => {}
+                    Recovery::RetypeKey => return Ok(ModelsStep::RetypeKey),
+                    Recovery::Manual => return Ok(ModelsStep::Listed(None)),
                 }
             }
         }
     }
+}
+
+/// Ce que l'utilisateur peut faire quand la liste des modèles n'a pas pu être lue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recovery {
+    Retry,
+    RetypeKey,
+    Manual,
+}
+
+/// Les suites proposées. Relire ne change pas une clé absente ou refusée : seul
+/// ressaisir la clé (si elle a été saisie ici) ou saisir le modèle à la main aide.
+fn recovery_options(credential_problem: bool, key_typed: bool) -> Vec<(String, Recovery)> {
+    let mut options = Vec::new();
+    if !credential_problem {
+        options.push(("Réessayer".to_owned(), Recovery::Retry));
+    }
+    if credential_problem && key_typed {
+        options.push(("Ressaisir la clé".to_owned(), Recovery::RetypeKey));
+    }
+    options.push(("Saisir le nom du modèle à la main".to_owned(), Recovery::Manual));
+    options
+}
+
+/// Un service qui demande une clé n'en a aucune à lui envoyer : Nemo ne lit alors
+/// ni la liste des modèles ni ne teste le modèle sans clé.
+fn key_missing(
+    resolver: &nemo_ai::StoredCredentialResolver,
+    connection: &ProviderConnection,
+    needs_key: bool,
+    typed: Option<&str>,
+) -> bool {
+    needs_key && typed.is_none() && !resolver.inspect_connection(connection).is_available()
+}
+
+/// L'échec vient de la clé (absente, refusée, illisible) : la relire ne la change pas.
+fn is_credential_problem(error: &DiscoveryError) -> bool {
+    matches!(
+        error,
+        DiscoveryError::MissingCredential(_)
+            | DiscoveryError::MissingVariable(_)
+            | DiscoveryError::CredentialStore(_)
+            | DiscoveryError::CredentialBoundElsewhere { .. }
+            | DiscoveryError::Unauthorized(_)
+    )
 }
 
 /// Complète la fenêtre et la sortie maximale que la liste n'a pas données ; rend
@@ -909,7 +1032,7 @@ fn complete_model_limits(
             }
             if missing_output {
                 profile.max_supported_output_tokens =
-                    ask_tokens(ui, "Sortie maximale, en tokens", None)?;
+                    ask_output_tokens(ui, profile.max_context_tokens)?;
             }
         }
     }
@@ -1004,15 +1127,35 @@ fn prompt_served_window(ui: &mut dyn Prompter, maximum: Option<u32>) -> Result<O
 /// Nombre de tokens saisi, de 1 à `maximum` si elle est donnée ; une ligne vide
 /// rend `None` et chaque appelant dit ce qu'elle signifie dans son libellé.
 fn ask_tokens(ui: &mut dyn Prompter, prompt: &str, maximum: Option<u32>) -> Result<Option<u32>> {
+    ask_tokens_within(ui, prompt, maximum, |max| {
+        format!("ce modèle n'accepte pas plus de {max} tokens ; entre un nombre de 1 à {max}")
+    })
+}
+
+/// Sortie maximale : elle ne peut pas dépasser la fenêtre de contexte, sinon le
+/// budget de la requête serait nul et le profil serait refusé.
+fn ask_output_tokens(ui: &mut dyn Prompter, window: Option<u32>) -> Result<Option<u32>> {
+    ask_tokens_within(ui, "Sortie maximale, en tokens", window, |max| {
+        format!(
+            "la sortie maximale ne peut pas dépasser la fenêtre de contexte ({}) ; entre un nombre de 1 à {max}",
+            format_provider_tokens(Some(u64::from(max)), "?")
+        )
+    })
+}
+
+fn ask_tokens_within(
+    ui: &mut dyn Prompter,
+    prompt: &str,
+    maximum: Option<u32>,
+    too_large: impl Fn(u32) -> String,
+) -> Result<Option<u32>> {
     ask(ui, Question::optional(prompt), |line| {
         let digits: String = line.chars().filter(|character| !character.is_whitespace()).collect();
         if digits.is_empty() {
             return Ok(None);
         }
         match (digits.parse::<u32>(), maximum) {
-            (Ok(tokens), Some(max)) if tokens > max => Err(Refusal::invalid(format!(
-                "ce modèle n'accepte pas plus de {max} tokens ; entre un nombre de 1 à {max}"
-            ))),
+            (Ok(tokens), Some(max)) if tokens > max => Err(Refusal::invalid(too_large(max))),
             (Ok(tokens), _) if tokens > 0 => Ok(Some(tokens)),
             (_, Some(max)) => Err(Refusal::invalid(format!(
                 "un nombre entier de tokens est attendu, de 1 à {max}"
@@ -1083,6 +1226,7 @@ fn choose_and_test_model(
     key: Option<&str>,
     listing: Option<&ModelListing>,
     support: &DiscoverySupport,
+    testable: bool,
 ) -> Result<(String, Vec<ProbeReport>)> {
     let kind = connection.kind;
     let candidates = listing.map(ranked_candidates).unwrap_or_default();
@@ -1123,6 +1267,10 @@ fn choose_and_test_model(
                 None => ask_model(ui, kind)?,
             }
         };
+        // Sans clé, le test ne partirait pas : il n'est pas proposé.
+        if !testable {
+            return Ok((model, Vec::new()));
+        }
         // Un serveur local charge le modèle en mémoire au premier appel : le test
         // est sans coût, mais l'attente s'annonce avant de commencer.
         let test = if support.probe_cost == ProbeCost::LocalCompute {
@@ -1176,6 +1324,13 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    #[test]
+    fn capitalize_first_starts_a_sentence_after_a_full_stop() {
+        assert_eq!(capitalize_first("garde plutôt la clé"), "Garde plutôt la clé");
+        assert_eq!(capitalize_first("énorme"), "Énorme");
+        assert_eq!(capitalize_first(""), "");
+    }
+
     /// Ce que le setup décide pour un serveur Ollama à `address`, sur `registry`.
     fn ollama_intent(registry: &ProviderRegistry, address: &str, model: &str) -> SetupIntent {
         ollama_intent_over(registry, address, model, false)
@@ -1221,6 +1376,23 @@ mod tests {
 
     fn store_in(directory: &Path) -> AiConfigStore {
         provider_config_store_in(directory)
+    }
+
+    #[test]
+    fn a_connection_of_another_kind_under_the_default_id_is_never_taken_over() -> Result<()> {
+        let mut registry = ProviderRegistry::default();
+        assert_eq!(free_connection_id(&registry, ProviderKind::OpenAi), "openai");
+        let mut other =
+            ProviderConnection::new("openai".to_owned(), ProviderKind::OpenAiCompatible);
+        other.base_url = Some("https://openrouter.ai/api/v1".to_owned());
+        registry.upsert_connection(other)?;
+        assert_eq!(free_connection_id(&registry, ProviderKind::OpenAi), "openai-2");
+        registry.upsert_connection(ProviderConnection::new(
+            "openai-2".to_owned(),
+            ProviderKind::OpenAi,
+        ))?;
+        assert_eq!(free_connection_id(&registry, ProviderKind::OpenAi), "openai-2");
+        Ok(())
     }
 
     #[test]
@@ -1552,11 +1724,95 @@ mod tests {
         };
         let support = DiscoverySupport::for_kind(ProviderKind::Gemini);
         let mut script = Script::new("1\n");
-        let typed = choose_credential(&mut script, &mut request, &connection, &env, &support)?;
+        let typed = choose_credential(
+            &mut script,
+            &mut request,
+            &connection,
+            &env,
+            &support,
+            &mut Vec::new(),
+        )?;
         assert_eq!(typed, None);
         assert_eq!(request.transport.api_key_env.as_deref(), Some("GEMINI_API_KEY"));
         assert!(script.shown().contains("Garder la clé de la variable"), "{}", script.shown());
         assert!(!script.shown().contains("déjà enregistrée"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreachable_keyring_without_a_value_still_asks_for_a_variable() -> Result<()> {
+        // Aucun nom usuel pour un service compatible : la variable suggérée est
+        // celle du conseil, et la connexion la déclare.
+        let mut inspected =
+            inspection(CredentialSource::None, CredentialKeyringStatus::Unavailable, None);
+        inspected.keyring_failure = Some(nemo_ai::SecretStoreFailure::Unavailable);
+        let connection =
+            ProviderConnection::new("zz-nemo-test".to_owned(), ProviderKind::OpenAiCompatible);
+        let mut request = ConnectionRequest {
+            id: "zz-nemo-test".to_owned(),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            transport: TransportOptions::default(),
+        };
+        let support = DiscoverySupport::for_kind(ProviderKind::OpenAiCompatible);
+        let mut notes = Vec::new();
+        let mut script = Script::new("\n");
+        let typed = choose_credential(
+            &mut script,
+            &mut request,
+            &connection,
+            &inspected,
+            &support,
+            &mut notes,
+        )?;
+        assert_eq!(typed, None);
+        assert_eq!(request.transport.api_key_env.as_deref(), Some("NEMO_ZZ_NEMO_TEST_API_KEY"));
+        assert_eq!(notes, [environment_variable_note("NEMO_ZZ_NEMO_TEST_API_KEY")]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_problem_offers_to_retype_the_key_not_to_retry() {
+        let labels = |options: Vec<(String, Recovery)>| {
+            options.into_iter().map(|(label, _)| label).collect::<Vec<_>>()
+        };
+        assert!(is_credential_problem(&DiscoveryError::Unauthorized(401)));
+        assert!(is_credential_problem(&DiscoveryError::MissingVariable("X".to_owned())));
+        assert!(!is_credential_problem(&DiscoveryError::Transport("x".to_owned())));
+        assert_eq!(
+            labels(recovery_options(true, true)),
+            ["Ressaisir la clé", "Saisir le nom du modèle à la main"]
+        );
+        assert_eq!(labels(recovery_options(true, false)), ["Saisir le nom du modèle à la main"]);
+        assert_eq!(
+            labels(recovery_options(false, true)),
+            ["Réessayer", "Saisir le nom du modèle à la main"]
+        );
+    }
+
+    #[test]
+    fn a_service_that_needs_a_key_is_never_read_without_one() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resolver = store_in(directory.path()).credential_resolver();
+        let mut connection = unreachable_connection(ProviderKind::OpenAiCompatible, "zz-nemo-test");
+        connection.credential_env = Some("NEMO_ZZ_NEMO_TEST_UNSET_KEY".to_owned());
+        assert!(key_missing(&resolver, &connection, true, None));
+        assert!(!key_missing(&resolver, &connection, true, Some("sk-typed")));
+        // Un service qui n'en demande pas se lit sans clé.
+        assert!(!key_missing(&resolver, &connection, false, None));
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreachable_service_still_offers_to_retry_the_model_list() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resolver = store_in(directory.path()).credential_resolver();
+        let connection = unreachable_connection(ProviderKind::OpenAiCompatible, "zz-nemo-test");
+        let mut script = Script::new("2\n");
+        let step =
+            list_models(&mut script, &resolver, &connection, None, ProviderKind::OpenAiCompatible)?;
+        assert!(matches!(step, ModelsStep::Listed(None)));
+        assert!(script.shown().contains("Réessayer"), "{}", script.shown());
         Ok(())
     }
 
@@ -1588,6 +1844,24 @@ mod tests {
         assert!(shown.contains("MA_CLE"), "{shown}");
         assert!(shown.contains("en majuscules, chiffres et _"), "{shown}");
         assert!(shown.contains("corrige ou Ctrl+C pour arrêter"), "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_key_is_refused_and_asked_again() -> Result<()> {
+        // Entrée seule (ou Ctrl+D) n'est pas une clé : la saisie reprend.
+        let mut request = gemini_request();
+        let mut script = Script::new("\n1\nsecret\nsecret\n");
+        let typed = enter_key(&mut script, &mut request, Some("GEMINI_API_KEY"))?;
+        assert_eq!(typed.as_deref(), Some("secret"));
+        assert!(script.shown().contains("La clé est vide"), "{}", script.shown());
+
+        // Deux saisies vides ne valent pas une confirmation.
+        let mut request = gemini_request();
+        let mut script = Script::new("  \n2\nMA_CLE\n");
+        let typed = enter_key(&mut script, &mut request, None)?;
+        assert_eq!(typed, None);
+        assert_eq!(request.transport.api_key_env.as_deref(), Some("MA_CLE"));
         Ok(())
     }
 
@@ -1851,6 +2125,28 @@ mod tests {
     }
 
     #[test]
+    fn without_a_key_the_model_is_taken_by_name_and_never_tested() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resolver = store_in(directory.path()).credential_resolver();
+        let connection = unreachable_connection(ProviderKind::OpenAiCompatible, "zz-nemo-test");
+        let support = DiscoverySupport::for_kind(ProviderKind::OpenAiCompatible);
+        let mut script = Script::new("gpt-x\n");
+        let (model, probes) = choose_and_test_model(
+            &mut script,
+            &resolver,
+            &connection,
+            None,
+            None,
+            &support,
+            false,
+        )?;
+        assert_eq!(model, "gpt-x");
+        assert!(probes.is_empty());
+        assert!(!script.shown().contains("Tester"), "{}", script.shown());
+        Ok(())
+    }
+
+    #[test]
     fn a_local_server_test_is_announced_before_it_starts() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let resolver = store_in(directory.path()).credential_resolver();
@@ -1859,7 +2155,7 @@ mod tests {
         // Le modèle se saisit, le test part sans question, échoue, et l'on garde.
         let mut script = Script::new("qwen3:8b\n2\n");
         let (model, probes) =
-            choose_and_test_model(&mut script, &resolver, &connection, None, None, &support)?;
+            choose_and_test_model(&mut script, &resolver, &connection, None, None, &support, true)?;
         assert_eq!(model, "qwen3:8b");
         assert_eq!(probes.len(), 1);
         let shown = script.shown();
@@ -1884,7 +2180,7 @@ mod tests {
         assert_ne!(support.probe_cost, ProbeCost::LocalCompute);
         let mut script = Script::new("gpt-5.1\nn\n");
         let (model, probes) =
-            choose_and_test_model(&mut script, &resolver, &connection, None, None, &support)?;
+            choose_and_test_model(&mut script, &resolver, &connection, None, None, &support, true)?;
         assert_eq!((model.as_str(), probes.len()), ("gpt-5.1", 0));
         assert!(script.shown().contains("Tester gpt-5.1 maintenant ?"), "{}", script.shown());
         Ok(())
@@ -1933,6 +2229,27 @@ mod tests {
         complete_model_limits(&mut script, &mut profile, None)?;
         assert_eq!(profile.max_context_tokens, Some(16_384));
         assert_eq!(profile.max_supported_output_tokens, Some(16_384));
+        Ok(())
+    }
+
+    #[test]
+    fn a_maximum_output_above_the_window_is_refused_and_asked_again() -> Result<()> {
+        let mut profile = ProviderProfile::new(
+            "service".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "gpt-x".to_owned(),
+        );
+        let mut script = Script::new("4096\n99999\n4097\n4000\n");
+        complete_model_limits(&mut script, &mut profile, None)?;
+        assert_eq!(profile.max_context_tokens, Some(4_096));
+        assert_eq!(profile.max_supported_output_tokens, Some(4_000));
+        let shown = script.shown();
+        assert!(
+            shown
+                .contains("la sortie maximale ne peut pas dépasser la fenêtre de contexte (4 096)"),
+            "{shown}"
+        );
+        assert_eq!(shown.matches("ne peut pas dépasser").count(), 2, "{shown}");
         Ok(())
     }
 }

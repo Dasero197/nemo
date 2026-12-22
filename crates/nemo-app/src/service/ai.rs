@@ -52,7 +52,9 @@ impl NemoApp {
     }
 
     /// Opération du moteur et résumé de ses checkpoints.
-    pub fn show_ai_run(&self, operation_id: &str) -> Result<AiRunInspection, AppError> {
+    pub fn show_ai_run(&self, reference: &str) -> Result<AiRunInspection, AppError> {
+        let operation_id = self.resolve_ai_run_reference(reference)?;
+        let operation_id = operation_id.as_str();
         let record =
             nemo_ai::AiRunStore::open(&self.vault).get(operation_id)?.ok_or_else(|| {
                 CoreError::NotFound { entity: "opération IA", reference: operation_id.to_owned() }
@@ -72,6 +74,18 @@ impl NemoApp {
             })
             .collect();
         Ok(AiRunInspection { record, checkpoints })
+    }
+
+    /// Identifiant complet d'une opération désignée par sa référence courte
+    /// (celle de `nemo ai list`) ou par un préfixe d'au moins quatre caractères.
+    fn resolve_ai_run_reference(&self, reference: &str) -> Result<String, AppError> {
+        let reference = reference.trim();
+        if uuid::Uuid::parse_str(reference).is_ok_and(|id| id.to_string() == reference) {
+            return Ok(reference.to_owned());
+        }
+        let records = nemo_ai::AiRunStore::open(&self.vault).list()?;
+        let ids: Vec<&str> = records.iter().map(|record| record.operation_id.as_str()).collect();
+        Ok(match_ai_run_reference(&ids, reference)?)
     }
 
     /// Cas d'usage typé d'inspection d'une opération du moteur.
@@ -120,5 +134,71 @@ impl NemoApp {
             }
         }
         Ok(None)
+    }
+}
+
+/// Cherche `reference` parmi des identifiants d'opération : préfixe de
+/// l'identifiant complet ou de sa référence courte.
+fn match_ai_run_reference(ids: &[&str], reference: &str) -> Result<String, CoreError> {
+    let wanted = reference.to_ascii_lowercase();
+    if wanted.len() < 4
+        || wanted.len() > 36
+        || !wanted.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    {
+        return Err(CoreError::Conflict(
+            "référence d'opération IA invalide : donne l'identifiant complet ou la référence \
+             courte affichée par `nemo ai list` (au moins quatre caractères hexadécimaux)"
+                .to_owned(),
+        ));
+    }
+    let matches: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            id.starts_with(&wanted)
+                || nemo_domain::short_ref_from_str(id)
+                    .is_some_and(|short| short.starts_with(&wanted))
+        })
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok((*only).to_owned()),
+        [] => Err(CoreError::NotFound { entity: "opération IA", reference: reference.to_owned() }),
+        several => Err(CoreError::AmbiguousReference {
+            reference: reference.to_owned(),
+            matches: several
+                .iter()
+                .map(|id| nemo_domain::short_ref_from_str(id).unwrap_or_else(|| (*id).to_owned()))
+                .collect(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::match_ai_run_reference;
+
+    const FIRST: &str = "01a298c1-6d14-7632-a276-d53e4205cc11";
+    const SECOND: &str = "01a298c1-7000-7632-b276-aaaaaaaaaaaa";
+
+    #[test]
+    fn a_short_reference_or_a_prefix_finds_the_full_identifier() {
+        let ids = [FIRST, SECOND];
+        let short = nemo_domain::short_ref_from_str(FIRST).unwrap_or_default();
+        assert_eq!(match_ai_run_reference(&ids, &short).ok().as_deref(), Some(FIRST));
+        assert_eq!(match_ai_run_reference(&ids, "01a298c1-6d").ok().as_deref(), Some(FIRST));
+        assert_eq!(
+            match_ai_run_reference(&ids, &short.to_ascii_uppercase()).ok().as_deref(),
+            Some(FIRST)
+        );
+    }
+
+    #[test]
+    fn an_ambiguous_or_unknown_reference_is_reported_instead_of_guessed() {
+        let ids = [FIRST, SECOND];
+        let ambiguous = match_ai_run_reference(&ids, "01a2").err().map(|e| e.to_string());
+        assert!(ambiguous.is_some_and(|text| text.contains("ambiguë")));
+        assert!(match_ai_run_reference(&ids, "ffff").is_err());
+        let invalid = match_ai_run_reference(&ids, "zz").err().map(|e| e.to_string());
+        assert!(invalid.is_some_and(|text| text.contains("nemo ai list")));
     }
 }

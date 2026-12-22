@@ -7,10 +7,10 @@ use super::models::{
 use super::*;
 
 use nemo_ai::{
-    DiscoverySupport, DiscoveryTarget, FieldUpdate, ModelListing, ModelStatus, ModelSuggestion,
-    ProbeCost, ProbeReport, ProfileRefresh, ProviderDiscovery, RefreshApplyError, RefreshField,
-    RetiredProfile, SuggestionReason, ValueSource, apply_refresh, plan_profile_refresh,
-    suggest_models,
+    DiscoveryError, DiscoverySupport, DiscoveryTarget, FieldUpdate, ModelListing, ModelStatus,
+    ModelSuggestion, ProbeCost, ProbeReport, ProfileRefresh, ProviderDiscovery, RefreshApplyError,
+    RefreshField, RetiredProfile, SuggestionReason, ValueSource, apply_refresh,
+    plan_profile_refresh, suggest_models,
 };
 
 use crate::cli::hints::{self, KindTarget, ModelLimit, ProfileSource, ProviderTarget, Quota};
@@ -22,6 +22,9 @@ struct Account {
     profiles: Vec<ProviderProfile>,
     listing: Option<ModelListing>,
     listing_error: Option<String>,
+    /// La liste a échoué parce que le compte est hors d'atteinte (transport, clé
+    /// refusée, redirection) : des tests y échoueraient de la même façon.
+    listing_blocked: bool,
     probes: Vec<ProbeReport>,
 }
 
@@ -42,7 +45,7 @@ struct AccountReport {
     /// Un test a été redirigé : où corriger l'adresse.
     #[serde(skip)]
     redirect_note: Option<String>,
-    /// La clé ne voit aucun modèle : rien n'est conclu disparu non plus.
+    /// Le fournisseur ne liste aucun modèle : rien n'est conclu disparu non plus.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     listing_empty: bool,
     profiles: Vec<ProfileRefresh>,
@@ -73,10 +76,18 @@ pub(crate) fn refresh_providers(
     yes: bool,
     options: RefreshOptions,
 ) -> Result<()> {
+    let remote_was_served = crate::cli::configuration::remote_is_served();
     let selected = select_profiles(registry, &options)?;
     if selected.is_empty() {
         bail!("aucun profil à rafraîchir ; ajoute-en avec `nemo config providers add`");
     }
+    let retry = crate::cli::hints::provider_refresh_selection(
+        options.connection.as_deref(),
+        options.kind.as_deref(),
+        &options.profiles,
+        options.no_probe,
+    )
+    .to_string();
     let mut unreachable: Vec<(String, String)> = Vec::new();
     let mut accounts: Vec<Account> = Vec::new();
     let resolver = store.credential_resolver();
@@ -99,6 +110,7 @@ pub(crate) fn refresh_providers(
                 profiles: vec![profile],
                 listing: None,
                 listing_error: None,
+                listing_blocked: false,
                 probes: Vec::new(),
             }),
         }
@@ -114,25 +126,33 @@ pub(crate) fn refresh_providers(
             .profiles
             .first()
             .map_or(KeyOwner::Given, |profile| KeyOwner::Profile(registry, profile));
-        let listed =
-            ProviderDiscovery::new(account.target.clone()).map_err(anyhow::Error::from).and_then(
-                |discovery| discovery.list_models().map_err(|error| discovery_error(error, owner)),
-            );
+        let listed = ProviderDiscovery::new(account.target.clone())
+            .map_err(|error| (false, anyhow::Error::from(error)))
+            .and_then(|discovery| {
+                discovery
+                    .list_models()
+                    .map_err(|error| (listing_blocks_probes(&error), discovery_error(error, owner)))
+            });
         match listed {
             Ok(listing) => account.listing = Some(listing),
-            Err(error) => account.listing_error = Some(error.to_string()),
+            Err((blocked, error)) => {
+                account.listing_blocked = blocked;
+                account.listing_error = Some(error.to_string());
+            }
         }
     }
 
     let mut notes: Vec<String> = Vec::new();
-    let probes_run =
+    let accepted =
         !options.no_probe && confirm_probes(&accounts, json, no_interactive, yes, &mut notes)?;
+    let probes_run = probes_were_sent(accepted, &accounts);
     if probes_run {
         run_probes(&mut accounts, json)?;
     }
 
     let reports: Vec<AccountReport> =
         accounts.iter().map(|account| account_report(registry, account)).collect();
+    let outcome_kind = RefreshReach::of(&reports, &unreachable);
     let updates: usize = reports
         .iter()
         .flat_map(|report| &report.profiles)
@@ -145,7 +165,10 @@ pub(crate) fn refresh_providers(
         .map(|refresh| RemovalCandidate::new(registry, refresh))
         .collect();
     if !json {
-        emit_presentation(false, &refresh_presentation(&reports, &unreachable, probes_run))?;
+        emit_presentation(
+            false,
+            &refresh_presentation(&reports, &unreachable, probes_run, outcome_kind),
+        )?;
     }
 
     let apply_updates = updates > 0
@@ -206,10 +229,10 @@ pub(crate) fn refresh_providers(
     let RefreshOutcome { applied, retired, failures, skipped } = outcome;
 
     if json {
-        return emit(
+        emit(
             true,
             &serde_json::json!({
-                "status": "ok",
+                "status": outcome_kind.status(),
                 "probes_run": probes_run,
                 "accounts": reports,
                 "unreachable": unreachable.iter().map(|(profile, error)| serde_json::json!({"profile": profile, "error": error})).collect::<Vec<_>>(),
@@ -219,9 +242,58 @@ pub(crate) fn refresh_providers(
                 "skipped": skipped,
                 "notes": notes,
             }),
+        )?;
+    } else {
+        emit_presentation(
+            false,
+            &outcome_presentation(&applied, &retired, &failures, &skipped, &notes),
+        )?;
+    }
+    if !retired.is_empty()
+        && let Some(note) = crate::cli::configuration::remote_unresolved_note(remote_was_served)
+    {
+        crate::nemo_eprintln!("{note}");
+    }
+    if outcome_kind == RefreshReach::Nothing {
+        let reasons = if json {
+            "raisons dans les champs `unreachable` et `listing_error` du JSON"
+        } else {
+            "raisons ci-dessus"
+        };
+        bail!(
+            "aucun profil n'a pu être interrogé ({reasons}) ; corrige la cause puis relance `{retry}`"
         );
     }
-    emit_presentation(false, &outcome_presentation(&applied, &retired, &failures, &skipped, &notes))
+    Ok(())
+}
+
+/// Ce que le rafraîchissement a pu lire chez les fournisseurs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshReach {
+    /// Tous les profils ont été interrogés et leur liste lue.
+    Complete,
+    /// Une partie des profils n'a pas pu être lue.
+    Partial,
+    /// Aucune liste n'a pu être lue.
+    Nothing,
+}
+
+impl RefreshReach {
+    fn of(reports: &[AccountReport], unreachable: &[(String, String)]) -> Self {
+        let read = reports.iter().filter(|report| report.listing_error.is_none()).count();
+        match (read, read < reports.len() || !unreachable.is_empty()) {
+            (0, _) => Self::Nothing,
+            (_, true) => Self::Partial,
+            (_, false) => Self::Complete,
+        }
+    }
+
+    const fn status(self) -> &'static str {
+        match self {
+            Self::Complete => "ok",
+            Self::Partial | Self::Nothing => "incomplete",
+        }
+    }
 }
 
 /// Profil dont le modèle a disparu, et ce qui le prouve.
@@ -393,6 +465,18 @@ fn skipped_gone(id: &str) -> SkippedProfile {
     }
 }
 
+/// Une erreur de transport, de clé ou de redirection vaut pour tout le compte : un
+/// test coûterait une requête (ou un délai) pour le même échec.
+fn listing_blocks_probes(error: &DiscoveryError) -> bool {
+    matches!(
+        error,
+        DiscoveryError::Transport(_)
+            | DiscoveryError::Timeout
+            | DiscoveryError::Unauthorized(_)
+            | DiscoveryError::Redirect { .. }
+    )
+}
+
 fn select_profiles(
     registry: &ProviderRegistry,
     options: &RefreshOptions,
@@ -413,9 +497,14 @@ fn select_profiles(
             .collect());
     }
     if !options.profiles.is_empty() {
-        return options
-            .profiles
-            .iter()
+        let mut ids: Vec<&String> = Vec::new();
+        for id in &options.profiles {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        return ids
+            .into_iter()
             .map(|id| {
                 registry
                     .get(id)
@@ -439,6 +528,9 @@ fn account_label(profiles: &[ProviderProfile], kind: ProviderKind) -> String {
 /// Tests prévus pour un compte : un par modèle et par capacité (decision partage
 /// le test de text_generation).
 fn planned_probes(account: &Account) -> Vec<(String, AiCapability)> {
+    if account.listing_blocked {
+        return Vec::new();
+    }
     let support = DiscoverySupport::for_kind(account.target.kind());
     let mut planned: Vec<(String, AiCapability)> = Vec::new();
     for profile in &account.profiles {
@@ -455,6 +547,12 @@ fn planned_probes(account: &Account) -> Vec<(String, AiCapability)> {
         }
     }
     planned
+}
+
+/// Vrai seulement si au moins un test part : des tests acceptés mais tous bloqués
+/// (listes refusées, aucun profil résolu) n'envoient rien.
+fn probes_were_sent(accepted: bool, accounts: &[Account]) -> bool {
+    accepted && accounts.iter().any(|account| !planned_probes(account).is_empty())
 }
 
 fn confirm_probes(
@@ -602,18 +700,44 @@ fn apply_profile_updates(
     Ok(())
 }
 
+/// Liste vide : aucun modèle n'est conclu disparu, et la piste dépend du type
+/// (un serveur local n'a ni clé ni droits).
+fn empty_listing_note(kind: ProviderKind) -> String {
+    let hint = super::models::empty_listing_hint(kind);
+    let rights = if matches!(kind, ProviderKind::Ollama | ProviderKind::LlamaCpp) {
+        ""
+    } else {
+        " Vérifie les droits de la clé."
+    };
+    format!("{hint} Aucun modèle n'est déclaré disparu.{rights}")
+}
+
 fn refresh_presentation(
     reports: &[AccountReport],
     unreachable: &[(String, String)],
     probes_run: bool,
+    reach: RefreshReach,
 ) -> PresentationModel {
     let updates: usize = reports
         .iter()
         .flat_map(|report| &report.profiles)
         .map(|profile| profile.updates.len())
         .sum();
-    let badge = if updates == 0 {
-        PresentationBadge::success("à jour")
+    let badge = if reach == RefreshReach::Nothing {
+        PresentationBadge::error("aucun profil interrogé")
+    } else if reach == RefreshReach::Partial {
+        PresentationBadge::warning("lecture incomplète")
+    } else if updates == 0 {
+        let profiles = || reports.iter().flat_map(|report| &report.profiles);
+        if profiles().any(|profile| profile.missing) {
+            PresentationBadge::warning("modèle disparu")
+        } else if profiles().any(has_failed_probe) {
+            PresentationBadge::warning("tests en échec")
+        } else if profiles().any(|profile| row_status(profile) == "Attention") {
+            PresentationBadge::warning("modèle à surveiller")
+        } else {
+            PresentationBadge::success("à jour")
+        }
     } else {
         PresentationBadge::info(format!(
             "{updates} mise{} à jour proposée{}",
@@ -636,9 +760,7 @@ fn refresh_presentation(
                 "Liste incomplète ({reason}) : aucun modèle n'est déclaré disparu."
             ));
         } else if report.listing_empty {
-            presentation.add_paragraph(
-                "La clé ne voit aucun modèle : aucun modèle n'est déclaré disparu. Vérifie les droits de la clé.",
-            );
+            presentation.add_paragraph(empty_listing_note(report.kind));
         }
         presentation.add_table(profiles_table(report));
         if let Some(note) = &report.redirect_note {
@@ -659,20 +781,27 @@ fn refresh_presentation(
     presentation
 }
 
+fn has_failed_probe(profile: &ProfileRefresh) -> bool {
+    profile.probes.iter().any(|probe| outcome_status(&probe.outcome) == "Échec")
+}
+
+/// Statut d'une ligne du tableau, repris par le badge du rapport.
+fn row_status(profile: &ProfileRefresh) -> &'static str {
+    match profile.status {
+        _ if profile.missing => "Échec",
+        ModelStatus::Missing | ModelStatus::Retired => "Attention",
+        _ if has_failed_probe(profile) => "Échec",
+        ModelStatus::Deprecated => "Attention",
+        ModelStatus::Listed => "OK",
+        ModelStatus::Unknown => "—",
+    }
+}
+
 fn profiles_table(report: &AccountReport) -> PresentationTable {
     let mut table = PresentationTable::new(["Profil", "Modèle", "Statut", "Liste", "Tests"])
         .with_status_columns([2]);
     for profile in &report.profiles {
-        let failed_probe =
-            profile.probes.iter().any(|probe| outcome_status(&probe.outcome) == "Échec");
-        let status = match profile.status {
-            _ if profile.missing => "Échec",
-            ModelStatus::Missing | ModelStatus::Retired => "Attention",
-            _ if failed_probe => "Échec",
-            ModelStatus::Deprecated => "Attention",
-            ModelStatus::Listed => "OK",
-            ModelStatus::Unknown => "—",
-        };
+        let status = row_status(profile);
         let listing = match profile.status {
             ModelStatus::Listed => "listé",
             ModelStatus::Deprecated => "arrêt annoncé",
@@ -855,12 +984,16 @@ fn outcome_presentation(
             detail.push(format!("retiré des secours de {}", profile.pruned_fallbacks.join(", ")));
         }
         group.add(
-            format!("Profil retiré : {}", profile.id),
-            if detail.is_empty() { "—".to_owned() } else { detail.join(" ; ") },
+            "Profil retiré",
+            if detail.is_empty() {
+                profile.id.clone()
+            } else {
+                format!("{} ({})", profile.id, detail.join(" ; "))
+            },
         );
     }
     for (profile, error) in failures {
-        group.add(format!("Échec : {profile}"), error.clone());
+        group.add("Échec", format!("{profile} : {error}"));
     }
     if !group.pairs.is_empty() {
         presentation.add_key_values(group);
@@ -929,6 +1062,114 @@ fn reason_label(reason: &SuggestionReason) -> String {
 mod tests {
     use super::*;
 
+    fn account_for(profile: ProviderProfile, blocked: bool) -> Result<Account> {
+        let target = DiscoveryTarget::with_credential(
+            ProviderKind::OpenAiCompatible,
+            Some("http://127.0.0.1:9/v1".to_owned()),
+            false,
+            Some("sk-test".to_owned()),
+        )?;
+        Ok(Account {
+            label: "test".to_owned(),
+            target,
+            profiles: vec![profile],
+            listing: None,
+            listing_error: blocked.then(|| "injoignable".to_owned()),
+            listing_blocked: blocked,
+            probes: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn an_account_whose_listing_is_out_of_reach_gets_no_probe() -> Result<()> {
+        let profile =
+            ProviderProfile::new("p".to_owned(), ProviderKind::OpenAiCompatible, "m1".to_owned());
+        assert!(!planned_probes(&account_for(profile.clone(), false)?).is_empty());
+        assert!(planned_probes(&account_for(profile, true)?).is_empty());
+        assert!(listing_blocks_probes(&DiscoveryError::Transport("x".to_owned())));
+        assert!(listing_blocks_probes(&DiscoveryError::Timeout));
+        assert!(listing_blocks_probes(&DiscoveryError::Unauthorized(401)));
+        assert!(listing_blocks_probes(&DiscoveryError::Unauthorized(400)));
+        assert!(!listing_blocks_probes(&DiscoveryError::Http {
+            status: 404,
+            message: String::new()
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn accepted_probes_that_are_all_blocked_are_not_reported_as_run() -> Result<()> {
+        let profile =
+            ProviderProfile::new("p".to_owned(), ProviderKind::OpenAiCompatible, "m1".to_owned());
+        let open = account_for(profile.clone(), false)?;
+        let blocked = account_for(profile.clone(), true)?;
+        assert!(probes_were_sent(true, &[account_for(profile, true)?, open]));
+        assert!(!probes_were_sent(true, &[blocked]));
+        assert!(!probes_were_sent(true, &[]));
+        assert!(!probes_were_sent(
+            false,
+            &[account_for(
+                ProviderProfile::new(
+                    "q".to_owned(),
+                    ProviderKind::OpenAiCompatible,
+                    "m1".to_owned()
+                ),
+                false
+            )?]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn the_outcome_block_keeps_one_colon_per_line() {
+        let retired = RetiredProfile {
+            id: "gp2".to_owned(),
+            cleared_defaults: Vec::new(),
+            pruned_fallbacks: Vec::new(),
+        };
+        let failures = vec![("gp3".to_owned(), "refusé".to_owned())];
+        let model = outcome_presentation(&[], &[retired], &failures, &[], &[]);
+        let pairs: Vec<(String, String)> = model
+            .sections
+            .iter()
+            .filter_map(|section| match section {
+                nemo_core::presentation::PresentationSection::KeyValues(group) => Some(group),
+                _ => None,
+            })
+            .flat_map(|group| group.pairs.iter().map(|p| (p.key.clone(), p.value.clone())))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("Profil retiré".to_owned(), "gp2".to_owned()),
+                ("Échec".to_owned(), "gp3 : refusé".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_repeated_profile_is_selected_once() -> Result<()> {
+        let mut registry = ProviderRegistry::default();
+        for id in ["p1", "p2"] {
+            registry.providers.push(ProviderProfile::new(
+                id.to_owned(),
+                ProviderKind::Ollama,
+                "m".to_owned(),
+            ));
+        }
+        let options = RefreshOptions {
+            connection: None,
+            kind: None,
+            profiles: ["p2", "p1", "p2"].map(str::to_owned).to_vec(),
+            no_probe: true,
+            remove_missing: false,
+        };
+        let selected = select_profiles(&registry, &options)?;
+        let ids: Vec<&str> = selected.iter().map(|profile| profile.id.as_str()).collect();
+        assert_eq!(ids, ["p2", "p1"]);
+        Ok(())
+    }
+
     fn candidate(profile: &str, evidence: Option<RemovalEvidence>) -> RemovalCandidate {
         RemovalCandidate {
             profile: profile.to_owned(),
@@ -944,6 +1185,17 @@ mod tests {
             candidate("gone", Some(RemovalEvidence::Probe)),
             candidate("hidden", None),
         ]
+    }
+
+    #[test]
+    fn an_empty_local_listing_never_blames_a_key() {
+        let ollama = empty_listing_note(ProviderKind::Ollama);
+        assert!(ollama.contains("ollama pull"), "{ollama}");
+        assert!(!ollama.contains("clé"), "{ollama}");
+        assert!(!empty_listing_note(ProviderKind::LlamaCpp).contains("clé"));
+        let cloud = empty_listing_note(ProviderKind::Gemini);
+        assert!(cloud.contains("pour cette clé"), "{cloud}");
+        assert!(cloud.ends_with("Vérifie les droits de la clé."), "{cloud}");
     }
 
     #[test]
@@ -1040,5 +1292,56 @@ mod tests {
         );
         assert!(registry.get("old").is_some(), "la question ne retire rien");
         Ok(())
+    }
+
+    #[test]
+    fn the_badge_is_not_green_when_a_model_is_gone_or_its_test_failed() {
+        let row = |missing: bool| ProfileRefresh {
+            profile: "p".to_owned(),
+            model: "m".to_owned(),
+            status: if missing { ModelStatus::Missing } else { ModelStatus::Listed },
+            probes: Vec::new(),
+            updates: Vec::new(),
+            manual: Vec::new(),
+            missing,
+            missing_confirmed: missing,
+        };
+        let report = |profile: ProfileRefresh| AccountReport {
+            label: "a".to_owned(),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            listing_error: None,
+            listing_truncated: false,
+            listing_truncation: None,
+            redirect_note: None,
+            listing_empty: false,
+            profiles: vec![profile],
+            suggestions: Vec::new(),
+            connection: None,
+            allow_insecure_http: false,
+            api_key_env: None,
+        };
+        let badge = |profile| {
+            refresh_presentation(&[report(profile)], &[], true, RefreshReach::Complete)
+                .badge
+                .map(|badge| badge.label)
+        };
+        assert_eq!(badge(row(false)).as_deref(), Some("à jour"));
+        assert_eq!(badge(row(true)).as_deref(), Some("modèle disparu"));
+
+        let mut failed = row(false);
+        failed.probes.push(ProbeReport {
+            model: "m".to_owned(),
+            capability: AiCapability::TextGeneration,
+            outcome: nemo_ai::ProbeOutcome::NotFound,
+            rate_limits: Default::default(),
+            elapsed_ms: 0,
+        });
+        assert_eq!(badge(failed).as_deref(), Some("tests en échec"));
+        for status in [ModelStatus::Retired, ModelStatus::Deprecated] {
+            let mut watched = row(false);
+            watched.status = status;
+            assert_eq!(badge(watched).as_deref(), Some("modèle à surveiller"));
+        }
     }
 }

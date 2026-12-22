@@ -45,6 +45,54 @@ pub(crate) fn presentation_from_data<T: Serialize + ?Sized>(
     Ok(nemo_core::PresentationModel::with_title(title).with_data(presentation_data_value(value)?))
 }
 
+/// Résultat d'une commande de configuration : un titre, un badge et une phrase
+/// par fait à retenir, sans table de champs internes. Les données complètes
+/// restent dans le document `--json`.
+pub(crate) fn outcome_model<T: Serialize + ?Sized>(
+    title: impl Into<String>,
+    badge: nemo_core::PresentationBadge,
+    sentences: impl IntoIterator<Item = String>,
+    data: &T,
+) -> Result<nemo_core::PresentationModel> {
+    let mut model = presentation_from_data(title, data)?.with_badge(badge);
+    for sentence in sentences {
+        model.add_paragraph(sentence);
+    }
+    Ok(model)
+}
+
+/// Résultat d'un réglage enregistré : un titre, le badge « ENREGISTRÉ » et une
+/// phrase par fait, le document complet restant dans `--json`.
+pub(crate) fn emit_saved<T: Serialize + ?Sized>(
+    json: bool,
+    title: &str,
+    sentences: Vec<String>,
+    data: &T,
+) -> Result<()> {
+    emit_presentation(
+        json,
+        &outcome_model(
+            title,
+            nemo_core::PresentationBadge::success("ENREGISTRÉ"),
+            sentences,
+            data,
+        )?,
+    )
+}
+
+/// Une remarque en minuscules devient une phrase : majuscule initiale et point final.
+pub(crate) fn capitalized_sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut sentence: String = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => return String::new(),
+    };
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    sentence
+}
+
 /// Émet un modèle via le point de sortie commun, indépendamment du domaine métier.
 pub(crate) fn emit_presentation(json: bool, model: &nemo_core::PresentationModel) -> Result<()> {
     super::output::emit_model(json, model)

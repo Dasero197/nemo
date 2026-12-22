@@ -27,6 +27,16 @@ pub enum UserDefaultsFileError {
         /// Cause, sur une ligne.
         detail: String,
     },
+    /// Lien symbolique ou fichier non régulier : `nemo config defaults reset`
+    /// refuse aussi ce fichier, le remplacer est la seule réparation.
+    #[error(
+        "le fichier de préférences {} doit être un fichier régulier, pas un lien symbolique ni un autre type de fichier. Remplace-le par un fichier régulier (par exemple une copie du fichier visé), puis relance la commande.",
+        path.display()
+    )]
+    NotRegular {
+        /// Fichier en cause.
+        path: PathBuf,
+    },
     /// Écrit par une version plus récente de Nemo.
     #[error(
         "le fichier de préférences {} vient d'une version plus récente de Nemo (format {version}, cette version lit le format {expected}). Mets Nemo à jour, ou repars des valeurs livrées avec `nemo config defaults reset` (une copie de l'ancien fichier est conservée).",
@@ -55,8 +65,16 @@ pub enum UserDefaultsFileError {
 
 /// Contenu brut du fichier ; `None` s'il n'existe pas.
 fn read_text(path: &Path) -> Result<Option<String>, UserDefaultsFileError> {
-    nemo_fs::read_bounded_to_string(path, MAX_USER_DEFAULTS_BYTES)
-        .map_err(|error| unreadable(path, error.to_string()))
+    nemo_fs::read_bounded_to_string(path, MAX_USER_DEFAULTS_BYTES).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidInput {
+            return UserDefaultsFileError::NotRegular { path: path.to_path_buf() };
+        }
+        // `nemo_fs` nomme déjà le fichier : le détail n'a pas à le répéter.
+        let text = error.to_string();
+        let shown = path.display().to_string();
+        let detail = text.strip_prefix(&shown).map_or(text.as_str(), str::trim_start);
+        unreadable(path, detail.to_owned())
+    })
 }
 
 fn unreadable(path: &Path, detail: String) -> UserDefaultsFileError {
@@ -137,6 +155,37 @@ mod tests {
         let path = directory.path().join("defaults.toml");
         check_user_defaults_syntax(&path)?;
         assert_eq!(load_user_defaults(&path)?, DefaultsRegistry::default());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_is_not_sent_to_a_reset_that_refuses_it() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let target = directory.path().join("dotfiles.toml");
+        std::fs::write(&target, "schema_version = 2\n")?;
+        let path = directory.path().join("defaults.toml");
+        std::os::unix::fs::symlink(&target, &path)?;
+        for error in [
+            load_user_defaults(&path).err().ok_or("erreur attendue")?,
+            check_user_defaults_syntax(&path).err().ok_or("erreur attendue")?,
+        ] {
+            assert!(matches!(error, UserDefaultsFileError::NotRegular { .. }), "{error}");
+            let message = error.to_string();
+            assert!(!message.contains("defaults reset"), "{message}");
+            assert!(message.contains("lien symbolique"), "{message}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_unreadable_detail_does_not_repeat_the_path() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("defaults.toml");
+        std::fs::write(&path, vec![b' '; usize::try_from(MAX_USER_DEFAULTS_BYTES)? + 1])?;
+        let message = load_user_defaults(&path).err().ok_or("erreur attendue")?.to_string();
+        assert!(message.contains("dépasse la limite"), "{message}");
+        assert_eq!(message.matches(&path.display().to_string()).count(), 1, "{message}");
         Ok(())
     }
 

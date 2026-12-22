@@ -127,6 +127,17 @@ fn parse_json_hex_unit(input: &[u8], start: usize) -> Option<u16> {
     Some(value)
 }
 
+/// Renvoie les octets d'un JSON Whisper dont les séquences Unicode invalides
+/// (octets UTF-8 coupés, échappements de substitut isolés) sont remplacées par
+/// U+FFFD, comme le fait [`parse_whisper_json`] avant son analyse.
+///
+/// Sert à relire le texte d'origine d'une sortie brute que `serde_json` refuse
+/// telle quelle.
+#[must_use]
+pub fn sanitize_whisper_json_bytes(bytes: &[u8]) -> Vec<u8> {
+    sanitize_whisper_json(bytes).0
+}
+
 /// Parse le JSON officiel `--output-json` ; les offsets numériques upstream
 /// sont déjà en millisecondes.
 ///

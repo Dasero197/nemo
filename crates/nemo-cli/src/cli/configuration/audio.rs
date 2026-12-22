@@ -149,17 +149,23 @@ fn voice_enhancement_group(
     statuses: &[VoiceEnhancementStatus],
 ) -> nemo_core::presentation::KeyValueGroup {
     let resources = |method| match resources_state(statuses, method) {
-        Some(VoiceEnhancementResourceState::Installed) => "ressources installées",
+        Some(VoiceEnhancementResourceState::Installed) => "ressources installées".to_owned(),
         Some(VoiceEnhancementResourceState::Missing) => {
             if preferences.voice_enhancement == Some(method) {
-                "ressources absentes : `nemo deps voice-enhancement install`"
+                format!(
+                    "ressources absentes : `{}`",
+                    crate::cli::hints::voice_enhancement_install(
+                        voice_enhancement_name(Some(method)),
+                        false
+                    )
+                )
             } else {
-                "ressources absentes"
+                "ressources absentes".to_owned()
             }
         }
-        Some(VoiceEnhancementResourceState::Damaged) | None => "ressources altérées",
+        Some(VoiceEnhancementResourceState::Damaged) | None => "ressources altérées".to_owned(),
         Some(VoiceEnhancementResourceState::Unusable) => {
-            "ressources inutilisables (voir `nemo doctor`)"
+            "ressources inutilisables (voir `nemo doctor`)".to_owned()
         }
     };
     let mut group = nemo_core::presentation::KeyValueGroup::with_title("Débruitage vocal");
@@ -249,9 +255,91 @@ fn store_audio_values(values: &[(&str, String)]) -> Result<()> {
 }
 
 fn emit_audio_update(values: &[(&str, String)], warning: Option<String>, json: bool) -> Result<()> {
+    emit_presentation(json, &audio_update_model(values, warning)?)
+}
+
+/// Libellé français d'une clé de préférence audio.
+fn audio_key_label(key: &str) -> &str {
+    match key {
+        AUDIO_PROFILE_KEY => "Profil de normalisation",
+        AUDIO_VOICE_ENHANCEMENT_KEY => "Débruitage vocal",
+        AUDIO_RNNOISE_MODEL_KEY => "Modèle RNNoise",
+        AUDIO_RNNOISE_MIX_PERCENT_KEY => "Part du signal débruité RNNoise (%)",
+        AUDIO_DEEP_FILTER_ATTENUATION_KEY => "Atténuation maximale DeepFilterNet3 (dB)",
+        AUDIO_DEEP_FILTER_POST_FILTER_KEY => "Post-filtre DeepFilterNet3",
+        other => other,
+    }
+}
+
+fn audio_update_model(
+    values: &[(&str, String)],
+    warning: Option<String>,
+) -> Result<nemo_core::PresentationModel> {
     let updated = values
         .iter()
         .map(|(key, value)| ((*key).to_owned(), serde_json::Value::String(value.clone())))
         .collect::<serde_json::Map<_, _>>();
-    emit(json, &serde_json::json!({"status": "updated", "values": updated, "warning": warning}))
+    let data = serde_json::json!({"status": "updated", "values": updated, "warning": warning});
+    let badge = if warning.is_some() {
+        nemo_core::PresentationBadge::warning("ENREGISTRÉ")
+    } else {
+        nemo_core::PresentationBadge::success("ENREGISTRÉ")
+    };
+    let sentences = values
+        .iter()
+        .map(|(key, value)| format!("{} : {value}", audio_key_label(key)))
+        .chain(warning.map(|warning| format!("Attention : {warning}")));
+    outcome_model("Préférences audio", badge, sentences, &data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn missing_default_denoiser_resources_advise_a_command_that_parses() -> Result<()> {
+        let mut preferences = AudioPreferences::from_layers(
+            &nemo_config::defaults().user_defaults,
+            &Default::default(),
+        )?;
+        preferences.voice_enhancement = Some(VoiceEnhancementMethod::DeepFilter);
+        let statuses = [VoiceEnhancementStatus {
+            method: VoiceEnhancementMethod::DeepFilter,
+            state: VoiceEnhancementResourceState::Missing,
+            source: String::new(),
+            directory: std::path::PathBuf::new(),
+            detail: String::new(),
+            pinned: false,
+        }];
+        let group = voice_enhancement_group(&preferences, &statuses);
+        let line = group
+            .pairs
+            .iter()
+            .find(|pair| pair.key == "DeepFilterNet3")
+            .map(|pair| pair.value.clone())
+            .unwrap_or_default();
+        let command =
+            line.split('`').nth(1).unwrap_or_else(|| panic!("commande attendue dans : {line}"));
+        assert_eq!(command, "nemo deps voice-enhancement install deep-filter");
+        assert!(crate::cli::Cli::try_parse_from(command.split_whitespace()).is_ok(), "{command}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_audio_update_reads_as_french_sentences() -> Result<()> {
+        let model = audio_update_model(
+            &[(AUDIO_PROFILE_KEY, "speech".to_owned())],
+            Some("ressources absentes".to_owned()),
+        )?;
+        let text = format!("{:?}", model.sections);
+        assert!(text.contains("Profil de normalisation : speech"), "{text}");
+        assert!(text.contains("Attention : ressources absentes"), "{text}");
+        for leaked in ["values.audio", "updated"] {
+            assert!(!text.contains(leaked), "{leaked} dans : {text}");
+        }
+        let data = model.data().map(ToString::to_string).unwrap_or_default();
+        assert!(data.contains("\"status\":\"updated\""), "{data}");
+        Ok(())
+    }
 }

@@ -81,6 +81,7 @@ new_home() {
     printf '%s\n' 'illisible' > "$CONFIG_DIR/onboarding.toml.illisible-20261220T000000Z"
     printf '%s\n' 'reste' > "$CONFIG_DIR/.onboarding.toml.123.abc.partial"
     : > "$CONFIG_DIR/.asr-config-migration.lock"
+    : > "$CONFIG_DIR/audio-profile-migrated"
     printf '%s\n' 'timezone = "UTC"' > "$CONFIG_DIR/defaults.toml.pre-asr-v2.bak"
     printf '%s\n' 'timezone = "UTC"' > "$CONFIG_DIR/defaults.toml.20261220T000000Z.bak"
   fi
@@ -119,9 +120,17 @@ if IFS= read -r _; then
   printf 'le binaire a lu l entrée standard du désinstalleur\n' >&2
   exit 65
 fi
+# Le désinstalleur ne doit ni interroger GitHub ni lancer l'accueil.
+if [[ "${NEMO_NO_UPDATE_CHECK:-}" != 1 || "${NEMO_NO_ONBOARDING:-}" != 1 ]]; then
+  printf 'le binaire est lancé sans NEMO_NO_UPDATE_CHECK=1 NEMO_NO_ONBOARDING=1\n' >&2
+  exit 66
+fi
 case "$*" in
-  "--no-interactive config providers remove-all-credentials --dry-run")
+  "--no-interactive config providers remove-all-credentials --dry-run --list-only")
     printf 'Clés de Nemo dans le trousseau : provider:stub\n' ;;
+  "--no-interactive config providers remove-all-credentials --dry-run")
+    # Sans --list-only, l'aperçu renvoie vers une commande Nemo : les désinstalleurs doivent l'éviter.
+    printf 'Clés de Nemo dans le trousseau : provider:stub\n`nemo config providers remove-all-credentials --yes` les retirent.\n' ;;
   "--yes --no-interactive config providers remove-all-credentials")
     exit "${NEMO_STUB_PURGE_EXIT:-0}" ;;
   *) exit 64 ;;
@@ -197,6 +206,7 @@ assert_uninstalled() {
       "$CONFIG_DIR/onboarding.toml.illisible-20261220T000000Z" \
       "$CONFIG_DIR/.onboarding.toml.123.abc.partial" \
       "$CONFIG_DIR/.asr-config-migration.lock" \
+      "$CONFIG_DIR/audio-profile-migrated" \
       "$CONFIG_DIR/defaults.toml.pre-asr-v2.bak" \
       "$CONFIG_DIR/defaults.toml.20261220T000000Z.bak" \
       "$CONFIG_DIR/transcribe-sets" \
@@ -217,6 +227,8 @@ run_scenarios() {
   [[ "$output" == *'RETIRER les clés fournisseurs Nemo du trousseau système'* ]] \
     || fail "--dry-run n'annonce pas le retrait des clés"
   [[ "$output" == *'provider:stub'* ]] || fail "--dry-run ne liste pas les clés du trousseau"
+  [[ "$output" != *'remove-all-credentials --yes'* ]] \
+    || fail "--dry-run renvoie vers une commande Nemo qui n'existera plus après la désinstallation"
   if purge_was_called; then fail "--dry-run a retiré des clés"; fi
   [[ -f "$INSTALL_BIN/nemo" ]] || fail "--dry-run a supprimé le binaire"
   assert_untouched "--dry-run"
@@ -224,6 +236,8 @@ run_scenarios() {
   output="$(run_uninstaller --yes)"
   purge_was_called || fail "le registre ai/ n'a pas déclenché le retrait des clés"
   [[ "$output" == *'provider:stub'* ]] || fail "les clés retirées n'ont pas été listées avant"
+  [[ "$output" != *'remove-all-credentials --yes'* ]] \
+    || fail "la liste des clés renvoie vers une commande Nemo qui n'existera plus"
   assert_uninstalled "installation actuelle"
   [[ ! -e "$HOME_TEST/.config/fish/conf.d" ]] || fail "le dossier Fish Nemo vide subsiste"
   grep -Fq '# user profile content' "$HOME_TEST/.profile" || fail "contenu utilisateur de .profile perdu"

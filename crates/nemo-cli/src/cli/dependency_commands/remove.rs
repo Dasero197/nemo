@@ -15,7 +15,7 @@ pub(super) fn remove_dependencies(
     let all = ids.is_empty();
     let targets = if all { managed_resources(&context) } else { ids.to_vec() };
     if let [id] = targets.as_slice()
-        && std::fs::symlink_metadata(store.root().join(resource_key(*id).as_str())).is_err()
+        && !store.is_managed(&resource_key(*id))
     {
         bail!(
             "{} n'est pas installé par Nemo ; Nemo ne désinstalle jamais les paquets du système",

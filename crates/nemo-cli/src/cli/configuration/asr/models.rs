@@ -160,11 +160,18 @@ pub(crate) fn run_asr_model_command(
             for artifact in
                 nemo_asr::AUXILIARY_ARTIFACTS.iter().filter(|artifact| artifact.engine == engine)
             {
-                auxiliaries.push(super::auxiliary::install_with_progress(
-                    artifact,
-                    &cache_root,
-                    json,
-                )?);
+                auxiliaries.push(
+                    super::auxiliary::install_with_progress(artifact, &cache_root, json).map_err(
+                        |error| {
+                            companion_failure(
+                                &model.to_string(),
+                                artifact.id,
+                                engine.as_str(),
+                                &error,
+                            )
+                        },
+                    )?,
+                );
             }
             let vad_model = auxiliaries.first();
             emit(
@@ -193,9 +200,20 @@ pub(crate) fn run_asr_model_command(
             };
             let defaults = defaults_registry()?;
             let preferences = resolved_preferences(&defaults)?;
+            let explicit_engine = engine.clone();
             let engine = selected_engine(engine.as_deref(), &defaults)?;
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
+            if !model_artifact_exists(&cache_root, &artifact_path(descriptor, &cache_root))? {
+                anyhow::bail!(
+                    "le modèle {engine} / {model} n'est pas installé ; télécharge-le avec `{}`",
+                    crate::cli::hints::asr_model_download(
+                        &model.to_string(),
+                        explicit_engine.as_deref(),
+                        false
+                    )
+                );
+            }
             let report = nemo_asr::verify_model(descriptor, &cache_root).with_context(|| {
                 format!("vérification d'intégrité du modèle {engine} / {model}")
             })?;
@@ -256,7 +274,14 @@ pub(crate) fn run_asr_model_command(
                 engine == preferences.default_engine && model == preferences.default_model;
             // Le dernier modèle d'un moteur emmène les artefacts qu'il partageait.
             let companions = super::auxiliary::companions_of_last_model(engine, model, &cache_root);
-            confirm_model_removal(&path, is_default, &companions, json, no_interactive, yes)?;
+            if !confirm_model_removal(&path, is_default, &companions, json, no_interactive, yes)? {
+                return emit_presentation(
+                    json,
+                    &crate::cli::dependency_commands::removal_cancelled(
+                        "Suppression du modèle ASR",
+                    )?,
+                );
+            }
             // Les verrous exclusifs échouent immédiatement si une transcription
             // utilise encore ce modèle ou un artefact emmené.
             let _model_lock = AsrModelLock::try_lock_exclusive(&cache_root, engine, model)?;
@@ -317,7 +342,13 @@ pub(crate) fn asr_models_overview() -> Result<Vec<serde_json::Value>> {
 
 /// `nemo config asr local set-model` : modèle logique par défaut.
 pub(super) fn set_default_model(model: &str, json: bool) -> Result<()> {
-    emit(json, &apply_default_model(model)?)
+    let state = apply_default_model(model)?;
+    let mut sentences =
+        vec![format!("Modèle par défaut : {}.", state["default_model"].as_str().unwrap_or("?"))];
+    if let Some(warning) = state["warning"].as_str() {
+        sentences.push(capitalized_sentence(warning));
+    }
+    emit_saved(json, "Modèle par défaut enregistré", sentences, &state)
 }
 
 /// `nemo config asr local set-model` sans affichage ; retourne l'état résultant.
@@ -399,11 +430,30 @@ pub(super) fn confirm_model_removal(
     json: bool,
     no_interactive: bool,
     yes: bool,
-) -> Result<()> {
+) -> Result<bool> {
+    confirm_model_removal_with(
+        path,
+        is_default,
+        companions,
+        yes,
+        can_ask(json, no_interactive),
+        prompt_yes_no,
+    )
+}
+
+/// Cœur de la confirmation, avec l'interactivité et la question injectées.
+pub(super) fn confirm_model_removal_with(
+    path: &Path,
+    is_default: bool,
+    companions: &[nemo_asr::AuxiliaryArtifact],
+    yes: bool,
+    interactive: bool,
+    ask: impl FnOnce(&str) -> Result<bool>,
+) -> Result<bool> {
     if yes {
-        return Ok(());
+        return Ok(true);
     }
-    if !can_ask(json, no_interactive) {
+    if !interactive {
         bail!(
             "suppression du modèle confirmée uniquement avec un terminal interactif ou --yes ; vérifie le chemin puis relance avec --yes : {}",
             path.display()
@@ -420,11 +470,7 @@ pub(super) fn confirm_model_removal(
         default_warning,
         super::auxiliary::companions_sentence(companions)
     );
-    if prompt_yes_no(&question)? {
-        Ok(())
-    } else {
-        bail!("suppression annulée ; aucun fichier n'a été modifié")
-    }
+    ask(&question)
 }
 
 pub(super) fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> Result<bool> {
@@ -504,4 +550,41 @@ pub(super) fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> 
         parent = directory.parent();
     }
     Ok(true)
+}
+
+/// Erreur d'un fichier annexe qui n'a pas pu s'installer alors que le modèle,
+/// lui, l'est : dit l'état réel et la commande qui termine le travail.
+fn companion_failure(
+    model: &str,
+    companion: &str,
+    engine: &str,
+    error: &anyhow::Error,
+) -> anyhow::Error {
+    anyhow::anyhow!(
+        "le modèle {model} est installé et vérifié, mais {companion} n'a pas pu l'être ({error:#}) ; \
+         relance `{}`",
+        crate::cli::hints::asr_model_download(companion, Some(engine), false)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cli::{Cli, hints};
+    use clap::Parser;
+
+    #[test]
+    fn a_failed_companion_says_the_model_is_installed_and_names_the_fix() {
+        let cause = anyhow::anyhow!("réseau coupé");
+        let message =
+            super::companion_failure("small", "silero-vad", "whisper.cpp", &cause).to_string();
+        assert!(message.contains("small est installé et vérifié"), "{message}");
+        assert!(message.contains("réseau coupé"), "{message}");
+        let command = message.split('`').nth(1).unwrap_or_default();
+        assert_eq!(
+            command,
+            hints::asr_model_download("silero-vad", Some("whisper.cpp"), false).to_string()
+        );
+        let arguments = command.split_whitespace().collect::<Vec<_>>();
+        assert!(Cli::try_parse_from(arguments).is_ok(), "{command}");
+    }
 }

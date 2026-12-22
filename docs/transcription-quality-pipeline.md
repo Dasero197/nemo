@@ -403,9 +403,11 @@ timestamps ou textes localement incohérents restent signalés dans les diagnost
 Le protocole JSONL du worker faster-whisper valide également les événements de
 progression. Si un événement `segment_processed` annonce une position audio
 supérieure à la durée déclarée au-delà de la tolérance du protocole, le validateur
-`nemo-asr` signale une erreur de protocole et le superviseur peut arrêter le
-worker. Cette erreur concerne les métadonnées de progression ; elle ne prouve pas
-que les segments déjà produits sont eux-mêmes incorrects. Après l'échec, la couche
+`nemo-asr` émet un avertissement non bloquant : cette mesure et son pourcentage
+sont ignorés et la transcription continue. Seules une erreur de séquence, de
+corrélation, de structure ou d'événement terminal arrête le worker. Cet
+avertissement concerne les métadonnées de progression ; il ne prouve pas que les
+segments déjà produits sont incorrects. Après un échec du worker, la couche
 applicative inspecte le fichier de résultat attendu : elle récupère ce qui est
 réellement présent et structurellement exploitable. Si le worker n'a pas encore
 écrit de fichier, aucun segment ne peut être reconstitué et une nouvelle
@@ -420,5 +422,7 @@ nemo transcript recover JOB_REF
 nemo transcript edit RESOURCE
 ```
 
-`jobs retry` reste une nouvelle exécution du traitement ; `transcript recover`
-réutilise uniquement les artefacts déjà écrits.
+`jobs retry` ne relance pas une transcription (il le dit et nomme `nemo transcribe
+<ressource> --recompute`) ; `transcript recover` réutilise uniquement les
+artefacts déjà écrits, et accepte un job échoué, interrompu ou annulé. Un job
+resté « en cours » après un arrêt brutal s'annule d'abord (`nemo jobs cancel`).

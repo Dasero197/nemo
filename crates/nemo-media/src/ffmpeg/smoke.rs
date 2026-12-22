@@ -16,7 +16,8 @@ pub enum DeepFilterSmokeTest {
     /// Le silence est ressorti, lisible, à 48 kHz.
     Passed,
     /// Le test n'a pas pu avoir lieu (FFmpeg ou FFprobe inutilisable) : ce n'est
-    /// pas la faute de `deep-filter`, la raison est donnée.
+    /// pas la faute de `deep-filter`, la raison est donnée. Un arrêt demandé
+    /// n'en fait pas partie : il annule le test par une erreur.
     Skipped(String),
 }
 
@@ -57,13 +58,21 @@ impl FfmpegAudioEngine {
             .arg(format!("anullsrc=r={DEEP_FILTER_SAMPLE_RATE_HZ}:cl=mono"))
             .args(["-t", "1", "-c:a", "pcm_s16le"])
             .arg(&silence);
-        let skipped = |error: CoreError| DeepFilterSmokeTest::Skipped(error.to_string());
+        // Un arrêt demandé n'est pas un test « ignoré » : l'erreur remonte pour
+        // que l'installation soit annulée au lieu de publier un binaire non testé.
+        let skipped = |error: CoreError| {
+            if nemo_shutdown::token().is_requested() {
+                Err(error)
+            } else {
+                Ok(DeepFilterSmokeTest::Skipped(error.to_string()))
+            }
+        };
         if let Err(error) = run_command(command, self.probe_timeout, "ffmpeg", "deep_filter_smoke")
         {
-            return Ok(skipped(error));
+            return skipped(error);
         }
         if let Err(error) = self.inspect_with_probe(&silence) {
-            return Ok(skipped(error));
+            return skipped(error);
         }
 
         let denoised_directory = directory.join("denoised");

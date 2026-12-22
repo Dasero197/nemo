@@ -38,7 +38,7 @@ ALLOWED = {
     "crates/nemo-deps/src/transfer/download.rs": (1, "téléchargement écrit en flux puis vérifié avant publication ; le contenu ne tient pas en mémoire"),
     "crates/nemo-vault/src/vault/files.rs": (2, "copie en flux d'un fichier importé avec son empreinte, et publication sans écrasement"),
     # Dossiers et fichiers déjà vérifiés.
-    "crates/nemo-deps/src/store.rs": (5, MOVE_DIR),
+    "crates/nemo-deps/src/store.rs": (6, MOVE_DIR),
     "crates/nemo-ai/src/operations/store.rs": (1, MOVE_DIR),
     "crates/nemo-asr/src/resources.rs": (1, "migration du dossier des ressources ASR vers son emplacement actuel"),
     "crates/nemo-asr/src/migration.rs": (1, "restaure le fichier qu'une version précédente a laissé de côté pendant une migration interrompue (Windows)"),
@@ -50,6 +50,7 @@ ALLOWED = {
     "crates/nemo-media/src/ffmpeg.rs": (1, FIXTURE),
     "crates/nemo-asr/src/whisper_cpp/tests.rs": (1, FIXTURE),
     "crates/nemo-cli/src/pdf_export/tests.rs": (1, FIXTURE),
+    "crates/nemo-cli/tests/e2e.rs": (1, FIXTURE),
 }
 
 found: dict[str, list[int]] = {}

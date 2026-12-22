@@ -355,10 +355,15 @@ pub(super) fn build_transcription_quarantine_artifact(
         return None;
     }
 
-    let parsed_source = serde_json::from_slice::<serde_json::Value>(raw_bytes).ok().or_else(|| {
-        let (recovered, _) = recover_truncated_whisper_json_prefix(raw_bytes)?;
-        serde_json::from_slice::<serde_json::Value>(&recovered).ok()
-    });
+    // Le texte d'origine est relu après la même réparation Unicode que
+    // l'analyse : sans elle, un JSON à octet UTF-8 coupé ou à substitut isolé
+    // ne donnerait aucun texte source aux entrées de quarantaine.
+    let repaired_bytes = nemo_asr::sanitize_whisper_json_bytes(raw_bytes);
+    let parsed_source =
+        serde_json::from_slice::<serde_json::Value>(&repaired_bytes).ok().or_else(|| {
+            let (recovered, _) = recover_truncated_whisper_json_prefix(&repaired_bytes)?;
+            serde_json::from_slice::<serde_json::Value>(&recovered).ok()
+        });
     let source_segments = parsed_source
         .as_ref()
         .and_then(|document| document.get("transcription"))
@@ -1064,6 +1069,45 @@ mod asr_output_recovery_tests {
         assert_eq!(quarantine["entries"][0]["correction"]["start_ms"], 10);
         assert_eq!(quarantine["entries"][0]["correction"]["end_ms"], 0);
         assert_eq!(quarantine["entries"][0]["correction"]["text"], "Bonjour");
+        Ok(())
+    }
+
+    #[test]
+    fn quarantine_reads_source_text_of_raw_json_needing_unicode_repair()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::build_transcription_quarantine_artifact;
+        use nemo_core::{TranscriptionDiagnostic, TranscriptionOutput};
+
+        let mut raw = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":10,"to":0},"text":"a"#.to_vec();
+        raw.extend_from_slice(&[0xe4, 0xb8]);
+        raw.extend_from_slice(br#"b \ud800 fin"}]}"#);
+        let transcription = TranscriptionOutput {
+            detected_language: Some("fr".to_owned()),
+            segments: Vec::new(),
+            diagnostics: vec![TranscriptionDiagnostic {
+                code: "invalid_segment_duration".to_owned(),
+                source_segment_index: 1,
+                start_ms: Some(10),
+                end_ms: Some(0),
+                message: "durée invalide".to_owned(),
+                ..TranscriptionDiagnostic::default()
+            }],
+        };
+
+        let quarantine = build_transcription_quarantine_artifact(
+            &raw,
+            &transcription,
+            "runs/raw.json",
+            "sha256",
+            2_000,
+        )
+        .ok_or_else(|| std::io::Error::other("quarantine artifact should exist"))?;
+
+        let text = quarantine["entries"][0]["correction"]["text"]
+            .as_str()
+            .ok_or_else(|| std::io::Error::other("correction text should be filled"))?;
+        assert!(text.starts_with('a') && text.ends_with("fin"), "{text}");
+        assert!(quarantine["entries"][0]["original"].is_object());
         Ok(())
     }
 

@@ -43,9 +43,10 @@ prérequis conditionnels ne sont proposés que lorsqu'ils sont nécessaires, que
 les dépendances optionnelles restent non bloquantes, que la relance après
 installation est idempotente et qu'une source manuelle n'est pas exécutée comme
 une installation automatique. Vérifier séparément le modèle ASR par défaut
-avec `nemo deps asr-models show` et `nemo deps asr-models verify` : le rapport
-peut confirmer la structure locale, mais doit clairement indiquer que l'intégrité
-cryptographique n'est pas garantie tant qu'un manifeste qualifié n'est pas publié.
+avec `nemo deps asr-models show` et `nemo deps asr-models verify` : `verify`
+doit comparer la taille et l'empreinte SHA-256 (fichiers LFS) ou SHA-1 Git de chaque
+artefact à la révision Hugging Face épinglée, exiger le réseau, et signaler
+`recorded` pour un modèle qui n'était pas encore enregistré.
 Les anciens chemins personnalisés doivent rester inactifs après migration.
 
 ## Acceptation ASR sur les cibles officielles

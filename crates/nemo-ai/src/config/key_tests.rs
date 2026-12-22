@@ -264,6 +264,57 @@ fn returning_to_the_old_address_before_removal_keeps_the_key() -> Result<(), Box
     Ok(())
 }
 
+/// Liaisons marquées « à retirer » mais registre inchangé (écriture du registre
+/// échouée ou interrompue) : la clé reste envoyée, `doctor` n'annonce rien.
+#[test]
+fn a_mark_the_registry_never_followed_is_not_reported_as_pending() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, .. } = &fixture()?;
+    set_profile(store, openai(OLD))?;
+    store.store_profile_credential("openai-main", "sk-old")?;
+    let path = store.bindings_path();
+    let ledger = fs::read_to_string(&path)?;
+    assert!(ledger.contains(SLOT), "{ledger}");
+    let marked = ledger.replacen(
+        &format!("base_url = \"{OLD}\""),
+        &format!("base_url = \"{OLD}\"\npending_delete = true"),
+        1,
+    );
+    assert_ne!(marked, ledger, "{ledger}");
+    fs::write(&path, marked)?;
+
+    let report = store.ledger_report()?;
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert!(report.orphans.is_empty(), "{report:?}");
+    Ok(())
+}
+
+/// Écriture du registre refusée après la préparation des liaisons : le fichier
+/// de liaisons est rétabli, aucune marque « à retirer » ne reste.
+#[test]
+fn a_failed_registry_write_restores_the_bindings_unmarked() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, secrets, .. } = &fixture()?;
+    set_profile(store, openai(OLD))?;
+    store.store_profile_credential("openai-main", "sk-old")?;
+    let before = fs::read_to_string(store.bindings_path())?;
+
+    let registry = store.path.clone();
+    let result = store.update(|config| {
+        // Le registre devient un dossier après la lecture : `save` le refuse.
+        fs::remove_file(&registry)
+            .map_err(|error| ProviderConfigError::Invalid(error.to_string()))?;
+        fs::create_dir(&registry)
+            .map_err(|error| ProviderConfigError::Invalid(error.to_string()))?;
+        config.providers.upsert(openai(NEW))
+    });
+    assert!(result.is_err());
+
+    let after = fs::read_to_string(store.bindings_path())?;
+    assert!(!after.contains("pending_delete"), "{after}");
+    assert_eq!(after, before);
+    assert_eq!(secrets.secret(SLOT).as_deref(), Some("sk-old"));
+    Ok(())
+}
+
 /// Une clé enregistrée avant les liaisons reste lue, se lie à la première
 /// modification, puis suit la règle commune.
 #[test]
@@ -724,5 +775,50 @@ fn the_key_inventory_reaches_every_nemo_entry_and_only_those() -> Result<(), Box
         Err(ProviderConfigError::Invalid(_))
     ));
     assert_eq!(secrets.secret("other-app").as_deref(), Some("foreign"));
+    Ok(())
+}
+
+/// Magasin qui, au premier retrait, remplace le fichier des liaisons par un
+/// dossier : l'écriture finale des liaisons échoue alors que le registre est publié.
+struct BlockingStore {
+    inner: Arc<MemorySecretStore>,
+    bindings: std::path::PathBuf,
+}
+
+impl SecretStore for BlockingStore {
+    fn get(&self, account: &str) -> Result<Option<String>, crate::SecretStoreError> {
+        self.inner.get(account)
+    }
+    fn set(&self, account: &str, secret: &str) -> Result<(), crate::SecretStoreError> {
+        self.inner.set(account, secret)
+    }
+    fn delete(&self, account: &str) -> Result<bool, crate::SecretStoreError> {
+        let _ = fs::remove_file(&self.bindings);
+        let _ = fs::create_dir(&self.bindings);
+        self.inner.delete(account)
+    }
+}
+
+#[test]
+fn a_bindings_write_failing_after_the_registry_is_published_is_a_warning()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempdir()?;
+    let inner = Arc::new(MemorySecretStore::default());
+    let path = directory.path().join("ai").join("providers.toml");
+    let plain = AiConfigStore::new(path.clone())
+        .with_secret_store(Arc::clone(&inner) as Arc<dyn SecretStore>);
+    set_profile(&plain, openai(OLD))?;
+    plain.store_profile_credential("openai-main", "sk-old")?;
+    let store = AiConfigStore::new(path).with_secret_store(Arc::new(BlockingStore {
+        inner: Arc::clone(&inner),
+        bindings: plain.bindings_path(),
+    }) as Arc<dyn SecretStore>);
+
+    let ((), report) = store.update(|config| config.providers.upsert(openai(NEW)))?;
+    assert!(report.bindings_error.is_some(), "{report:?}");
+    assert_eq!(
+        store.load()?.providers.get("openai-main").map(|p| p.effective_base_url()),
+        Some(NEW)
+    );
     Ok(())
 }

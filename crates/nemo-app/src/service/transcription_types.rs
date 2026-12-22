@@ -141,6 +141,9 @@ pub struct ExistingTranscription {
     /// Une révision de cette transcription a été approuvée ; sinon elle attend
     /// sa validation.
     pub approved: bool,
+    /// Une révision a été approuvée sur l'un des runs de la ressource, pas
+    /// forcément le plus récent : les digests lisent celle-là.
+    pub approved_in_any_run: bool,
 }
 
 /// Brouillon chargé depuis le run brut ou sa dernière révision approuvée.

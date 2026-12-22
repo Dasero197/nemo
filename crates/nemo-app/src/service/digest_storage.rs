@@ -70,8 +70,13 @@ pub(super) fn acquire_digest_run_lock(
         )
         .into());
     }
-    FileExt::try_lock_exclusive(&file).map_err(|_| {
-        CoreError::Conflict("ce run digest est déjà utilisé par un autre processus".to_owned())
-    })?;
+    let acquired = nemo_fs::lock::try_lock_file(&file)
+        .map_err(|error| CoreError::Persistence(format!("verrou du run digest : {error}")))?;
+    if !acquired {
+        return Err(CoreError::Conflict(
+            "ce run digest est déjà utilisé par un autre processus".to_owned(),
+        )
+        .into());
+    }
     Ok(file)
 }

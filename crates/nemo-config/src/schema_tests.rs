@@ -283,6 +283,26 @@ fn the_validator_rejects_missing_unknown_and_out_of_range_values() -> TestResult
 }
 
 #[test]
+fn the_schema_states_the_url_schemes_the_loader_requires() -> TestResult {
+    let shipped = parse(EMBEDDED_DEFAULTS)?;
+    for (pointer, value) in [
+        ("/ai/provider_pages/openai/api_keys", "http://example.test/keys"),
+        ("/ai/base_urls/ollama", "ftp://example.test"),
+    ] {
+        let mut changed = shipped.clone();
+        *changed.pointer_mut(pointer).ok_or(pointer)? = Value::from(value);
+        assert!(
+            errors_for(&changed)?.iter().any(|error| error.contains("ne suit pas")),
+            "{pointer} : le schéma doit refuser {value}"
+        );
+    }
+    let mut http = shipped;
+    *http.pointer_mut("/ai/base_urls/ollama").ok_or("ollama")? = Value::from("http://h:1");
+    assert!(errors_for(&http)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn the_validator_refuses_an_unchecked_keyword() -> TestResult {
     let mut schema = parse(SCHEMA)?;
     schema.as_object_mut().ok_or("racine")?.insert("oneOf".to_owned(), Value::Array(Vec::new()));

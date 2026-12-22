@@ -98,14 +98,14 @@ pub(crate) struct TranscriptReconcileArgs {
 pub(crate) enum TranscriptCommand {
     /// Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence.
     Recover(TranscriptRecoverArgs),
-    /// Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe).
+    /// Affiche ou exporte la révision approuvée du run le plus récent (ou son brut s'il n'en a pas).
     Show(TranscriptShowArgs),
-    /// Prépare ou ouvre un document de travail ; enregistrer/fermer ne valide jamais.
+    /// Prépare ou ouvre le document de travail du run le plus récent ; enregistrer/fermer ne valide jamais.
     Edit(TranscriptEditArgs),
     /// Affiche le chemin absolu d'un document de travail, sans ouvrir d'éditeur.
     Path(TranscriptPathArgs),
-    /// Valide explicitement le brouillon et crée une nouvelle révision approuvée.
+    /// Valide explicitement le brouillon du run le plus récent et crée une nouvelle révision approuvée.
     Validate(TranscriptValidateArgs),
-    /// Réévalue la quarantaine et ajoute les blocs valides au brouillon principal sans l'approuver.
+    /// Réévalue la quarantaine du run le plus récent et ajoute les blocs valides au brouillon principal sans l'approuver.
     Reconcile(TranscriptReconcileArgs),
 }

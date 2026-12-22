@@ -186,6 +186,32 @@ pub(crate) fn dropped_transport_lines(
     lines
 }
 
+/// Ce que `profile_id` perd de son transport propre en prenant celui de la
+/// connexion `connection_id` : sa variable de clé et son autorisation HTTP.
+pub(crate) fn attach_dropped_lines(
+    profile_id: &str,
+    connection_id: &str,
+    before: &Transport,
+    after: &Transport,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(variable) = before
+        .credential_env
+        .as_ref()
+        .filter(|variable| after.credential_env.as_ref() != Some(variable))
+    {
+        lines.push(format!(
+            "Le profil `{profile_id}` suit maintenant la connexion `{connection_id}` : sa variable `{variable}` n'est plus lue, la connexion ne la nomme pas ; ajoute `--api-key-env {variable}` à la connexion avec `nemo config providers connections add`."
+        ));
+    }
+    if before.allow_insecure_http && !after.allow_insecure_http {
+        lines.push(format!(
+            "Le profil `{profile_id}` suit maintenant la connexion `{connection_id}` : l'autorisation HTTP non chiffré du profil ne la suit pas, la connexion ne l'accorde pas ; ajoute `--allow-insecure-http` à la connexion avec `nemo config providers connections add`."
+        ));
+    }
+    lines
+}
+
 /// [`update_provider_registry`] qui rend le sort des clés sans l'annoncer. La
 /// copie prise avant un retrait est annoncée ici, pour toutes les commandes.
 pub(crate) fn update_provider_registry_reporting<T>(
@@ -200,6 +226,12 @@ pub(crate) fn update_provider_registry_reporting<T>(
     *snapshot = saved;
     for line in backup_lines(report.backup.as_ref()) {
         crate::nemo_eprintln!("{line}");
+    }
+    if let Some(error) = &report.bindings_error {
+        crate::nemo_eprintln!(
+            "La modification est enregistrée, mais le registre des clés n'a pas pu être mis à jour : {error}. `{}` dit quelles clés restent à retirer.",
+            crate::cli::hints::doctor()
+        );
     }
     Ok((value, report.credentials))
 }
@@ -320,6 +352,19 @@ mod tests {
         let (resolved, dropped) = options.resolve(Some((&before, &trusted())), &after);
         assert_eq!(resolved, Transport::default());
         assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn attaching_announces_the_variable_and_http_trust_the_profile_loses() {
+        let own = trusted();
+        let bare = Transport::default();
+        let lines = attach_dropped_lines("g", "google", &own, &bare);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("sa variable `"), "{lines:?}");
+        assert!(lines[1].contains("--allow-insecure-http"), "{lines:?}");
+        // Rien n'est perdu quand la connexion porte la même variable et la même confiance.
+        assert!(attach_dropped_lines("g", "google", &own, &own).is_empty());
+        assert!(attach_dropped_lines("g", "google", &bare, &own).is_empty());
     }
 
     #[test]

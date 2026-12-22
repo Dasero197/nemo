@@ -133,26 +133,37 @@ fn run_tools(command: DepsToolsCommand, json: bool, no_interactive: bool, yes: b
     }
 }
 
-/// Outil du catalogue ; une ressource de débruiteur renvoie à son domaine.
+/// Outil du catalogue ; un débruiteur vocal (par son nom ou par sa ressource)
+/// renvoie à son domaine.
 pub(crate) fn parse_tool(value: &str) -> Result<ResourceId> {
-    let id = parse_resource(value)?;
-    if let Some(method) = nemo_app::voice_enhancement::voice_enhancement_of_resource(id) {
-        let name = voice_enhancement_name(Some(method));
-        bail!(
-            "{} appartient aux débruiteurs vocaux : utilise `{}` ou `{}`",
-            id.display_name(),
-            crate::cli::hints::voice_enhancement_install(name, false),
-            crate::cli::hints::voice_enhancement_remove(name, false)
-        );
-    }
-    Ok(id)
+    let named = nemo_app::voice_enhancement::VOICE_ENHANCEMENT_METHODS
+        .into_iter()
+        .find(|method| voice_enhancement_name(Some(*method)) == value);
+    let method = match named {
+        Some(method) => method,
+        None => {
+            let id = parse_resource(value)?;
+            match nemo_app::voice_enhancement::voice_enhancement_of_resource(id) {
+                Some(method) => method,
+                None => return Ok(id),
+            }
+        }
+    };
+    let name = voice_enhancement_name(Some(method));
+    bail!(
+        "{value} appartient aux débruiteurs vocaux : utilise `{}` ou `{}`",
+        crate::cli::hints::voice_enhancement_install(name, false),
+        crate::cli::hints::voice_enhancement_remove(name, false)
+    )
 }
 
 fn parse_resource(value: &str) -> Result<ResourceId> {
     ResourceId::parse(value).with_context(|| {
         let known = nemo_deps::RESOURCE_CATALOG
             .iter()
-            .map(|spec| spec.id.as_str())
+            .map(|spec| spec.id)
+            .filter(|id| nemo_app::voice_enhancement::voice_enhancement_of_resource(*id).is_none())
+            .map(ResourceId::as_str)
             .collect::<Vec<_>>()
             .join(", ");
         format!("ressource inconnue : {value} (attendu : {known})")
@@ -166,18 +177,21 @@ fn managed_resources(context: &ResourceContext) -> Vec<ResourceId> {
         .iter()
         .map(|spec| spec.id)
         .filter(|id| nemo_app::voice_enhancement::voice_enhancement_of_resource(*id).is_none())
-        .filter(|id| {
-            std::fs::symlink_metadata(context.store().root().join(resource_key(*id).as_str()))
-                .is_ok()
-        })
+        .filter(|id| context.store().is_managed(&resource_key(*id)))
         .collect()
 }
 
 /// Résultat d'une suppression que l'utilisateur a refusée : une phrase pour
 /// l'humain, `{"status": "cancelled"}` pour les scripts.
-fn removal_cancelled(title: &str) -> Result<nemo_core::PresentationModel> {
+pub(crate) fn removal_cancelled(title: &str) -> Result<nemo_core::PresentationModel> {
+    declined(title, "Suppression annulée.")
+}
+
+/// Refus de l'utilisateur à une confirmation : code 0, statut `cancelled`, rien n'a
+/// été modifié. Toute l'arborescence `nemo deps` répond ainsi.
+pub(crate) fn declined(title: &str, message: &str) -> Result<nemo_core::PresentationModel> {
     let mut model = presentation_from_data(title, &serde_json::json!({ "status": "cancelled" }))?;
-    model.add_paragraph("Suppression annulée.");
+    model.add_paragraph(message);
     Ok(model)
 }
 
@@ -192,6 +206,29 @@ fn confirm(question: &str, refusal: &str, json: bool, no_interactive: bool) -> R
 #[cfg(test)]
 mod cancelled_removal_tests {
     use super::*;
+
+    #[test]
+    fn voice_enhancers_point_to_their_domain_and_stay_out_of_the_tool_list() {
+        for value in ["deep-filter", "rnnoise", "deep_filter"] {
+            let message =
+                format!("{:#}", parse_tool(value).err().map(|e| e.to_string()).unwrap_or_default());
+            assert!(message.contains("débruiteurs vocaux"), "{value} : {message}");
+            assert!(message.contains("nemo deps voice-enhancement install"), "{message}");
+        }
+        let unknown = parse_tool("inconnu").err().map(|e| format!("{e:#}")).unwrap_or_default();
+        assert!(unknown.contains("ressource inconnue") && !unknown.contains("deep_filter"));
+        assert!(parse_tool("ffmpeg").is_ok());
+    }
+
+    #[test]
+    fn a_declined_install_or_upgrade_reports_the_cancelled_status() -> Result<()> {
+        for message in ["Installation annulée.", "Mise à jour annulée."] {
+            let rendered = serde_json::to_value(declined("Dépendances", message)?)?;
+            assert_eq!(rendered["data"]["status"], "cancelled");
+            assert!(rendered.to_string().contains(message), "{rendered}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_declined_removal_goes_through_the_presentation_model() -> Result<()> {

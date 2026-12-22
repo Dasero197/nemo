@@ -162,18 +162,47 @@ pub(crate) fn run_provider_config(
                 );
             }
             let credential_removed = !cleanup.removed.is_empty();
-            emit(
+            let limits_note = registry
+                .get(&profile_id)
+                .filter(|profile| {
+                    profile.uses_generation_budgets()
+                        && (profile.max_context_tokens.is_none()
+                            || profile.max_supported_output_tokens.is_none())
+                })
+                .map(|profile| missing_limits_note(profile.kind, &profile_id));
+            let data = serde_json::json!({
+                "status": "saved",
+                "limits_note": limits_note,
+                "credential_removed": credential_removed,
+                "credential_note": credential_removed.then(|| format!("le protocole ou l'adresse a changé : l'identifiant enregistré a été retiré du trousseau ; enregistre celui de la nouvelle cible avec `{}`", crate::cli::hints::profile_set_credential(&profile_id))),
+                "credential_cleanup": cleanup,
+                "target_change": target_change,
+                "dropped_target_settings": (!dropped.is_empty()).then_some(&dropped),
+                "config": store.path().display().to_string(),
+                "registry": registry,
+            });
+            let mut sentences = vec![format!("Profil `{profile_id}` enregistré.")];
+            if credential_removed {
+                sentences.push(
+                    "L'identifiant enregistré a été retiré du trousseau : le protocole ou l'adresse a changé."
+                        .to_owned(),
+                );
+            }
+            if !dropped.is_empty() {
+                sentences
+                    .push("Des réglages propres à l'ancienne cible ont été retirés.".to_owned());
+            }
+            if let Some(note) = limits_note {
+                sentences.push(format!("Étape suivante : {note}."));
+            }
+            emit_presentation(
                 json,
-                &serde_json::json!({
-                    "status": "saved",
-                    "credential_removed": credential_removed,
-                    "credential_note": credential_removed.then(|| format!("le protocole ou l'adresse a changé : l'identifiant enregistré a été retiré du trousseau ; enregistre celui de la nouvelle cible avec `{}`", crate::cli::hints::profile_set_credential(&profile_id))),
-                    "credential_cleanup": cleanup,
-                    "target_change": target_change,
-                    "dropped_target_settings": (!dropped.is_empty()).then_some(&dropped),
-                    "config": store.path().display().to_string(),
-                    "registry": registry,
-                }),
+                &outcome_model(
+                    "Profil enregistré",
+                    nemo_core::PresentationBadge::success("ENREGISTRÉ"),
+                    sentences,
+                    &data,
+                )?,
             )?;
         }
         ProviderConfigCommand::Remove { id, with_credential } => {
@@ -299,8 +328,32 @@ pub(crate) fn run_provider_config(
                 Ok(())
             })?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
-            emit(
+            let tokens =
+                |value: Option<u32>| format_provider_tokens(value.map(u64::from), "non déclarée");
+            let sentences = vec![
+                format!(
+                    "Contrat du modèle de `{id}` : fenêtre {} tokens, entrée maximale {}, capacité de sortie {}.",
+                    tokens(updated.max_context_tokens),
+                    tokens(updated.max_input_tokens),
+                    tokens(updated.max_supported_output_tokens),
+                ),
+                format!(
+                    "Comptabilisation du contexte : {} ; réserve de sécurité de {} tokens en entrée et de {} en sortie.",
+                    label_of(&updated.model_contract.context_accounting),
+                    format_provider_tokens(
+                        Some(u64::from(updated.model_contract.context_safety_reserve_tokens)),
+                        "?"
+                    ),
+                    format_provider_tokens(
+                        Some(u64::from(updated.model_contract.output_safety_reserve_tokens)),
+                        "?"
+                    ),
+                ),
+            ];
+            emit_saved(
                 json,
+                "Contrat du modèle enregistré",
+                sentences,
                 &serde_json::json!({
                     "status": "model_contract_saved",
                     "profile": id,
@@ -373,8 +426,27 @@ pub(crate) fn run_provider_config(
                 Ok(())
             })?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
-            emit(
+            let tokenizer = &updated.model_contract.tokenizer;
+            let sentences = vec![
+                format!(
+                    "Tokenizer de `{id}` : {}, portée de comptage {}.",
+                    label_of(&tokenizer.backend),
+                    label_of(&tokenizer.counting_scope),
+                ),
+                format!(
+                    "Incertitude retenue : {} %.{}",
+                    tokenizer.uncertainty_percent,
+                    if tokenizer.allow_estimator_fallback {
+                        " Une estimation sert de repli si le tokenizer est indisponible."
+                    } else {
+                        " Aucun repli sur une estimation si le tokenizer est indisponible."
+                    }
+                ),
+            ];
+            emit_saved(
                 json,
+                "Tokenizer enregistré",
+                sentences,
                 &serde_json::json!({
                     "status": "tokenizer_saved",
                     "profile": id,
@@ -485,8 +557,18 @@ pub(crate) fn run_provider_config(
                 Ok(())
             })?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
-            emit(
+            let ratios = &updated.token_budget_ratios;
+            let sentences = vec![format!(
+                "Ratios de budget de `{id}` : contexte réservé 1/{}, requête unique 1/{} du contexte en entrée, {} octet(s) pour {} token(s).",
+                ratios.context_overhead_divisor,
+                ratios.single_shot_input_context_divisor,
+                ratios.tokens_per_byte_denominator,
+                ratios.tokens_per_byte_numerator,
+            )];
+            emit_saved(
                 json,
+                "Ratios de budget enregistrés",
+                sentences,
                 &serde_json::json!({
                     "status": "budget_ratios_saved",
                     "profile": id,
@@ -593,8 +675,28 @@ pub(crate) fn run_provider_config(
                 registry.validate().context("validation du registre fournisseurs")?;
                 Ok(runtime)
             })?;
-            emit(
+            let limit = |value: Option<u64>| match value {
+                Some(value) => format_provider_tokens(Some(value), "?"),
+                None => "aucune limite".to_owned(),
+            };
+            let sentences = vec![
+                format!(
+                    "Limites d'exécution de `{id}` : requêtes par minute, {} ; jetons par minute, {} ; requêtes par jour, {}.",
+                    limit(runtime.max_requests_per_minute.map(u64::from)),
+                    limit(runtime.max_tokens_per_minute),
+                    limit(runtime.max_requests_per_day.map(u64::from)),
+                ),
+                format!(
+                    "{} requête(s) simultanée(s) au plus ; pause de {} s à {} s après un échec.",
+                    runtime.max_concurrent_requests,
+                    runtime.cooldown_base_seconds,
+                    runtime.cooldown_max_seconds,
+                ),
+            ];
+            emit_saved(
                 json,
+                "Limites d'exécution enregistrées",
+                sentences,
                 &serde_json::json!({
                     "status": "runtime_saved",
                     "profile": id,
@@ -652,8 +754,18 @@ pub(crate) fn run_provider_config(
                 registry.validate().context("validation du registre fournisseurs")?;
                 Ok(policy)
             })?;
-            emit(
+            let sentences = vec![format!(
+                "Nouvelles tentatives de `{id}` : {} appel(s) au plus, délai de {} ms à {} ms, attente demandée par le serveur acceptée jusqu'à {} s, variation de {} %.",
+                policy.max_attempts,
+                policy.base_delay_ms,
+                policy.max_delay_ms,
+                policy.max_retry_after_seconds,
+                policy.jitter_percent,
+            )];
+            emit_saved(
                 json,
+                "Nouvelles tentatives enregistrées",
+                sentences,
                 &serde_json::json!({
                     "status": "retry_policy_saved",
                     "profile": id,
@@ -669,15 +781,15 @@ pub(crate) fn run_provider_config(
             show_provider_credential_status(&store, &registry, json, id)?;
         }
         ProviderConfigCommand::RemoveCredential { id } => {
-            remove_provider_credential(&store, &registry, json, id)?;
+            remove_provider_credential(&store, json, id)?;
         }
         ProviderConfigCommand::RebindCredential { id } => {
             let interaction = KeyInteraction { json, no_interactive, yes };
             rebind_provider_credential(&store, &registry, interaction, id)?;
         }
-        ProviderConfigCommand::RemoveAllCredentials { dry_run } => {
+        ProviderConfigCommand::RemoveAllCredentials { dry_run, list_only } => {
             let interaction = KeyInteraction { json, no_interactive, yes };
-            remove_all_provider_credentials(&store, interaction, dry_run)?;
+            remove_all_provider_credentials(&store, interaction, dry_run, list_only)?;
         }
     }
     Ok(())
@@ -725,4 +837,60 @@ pub(crate) fn resolve_profile_connection(
         );
     }
     Ok(registry.connection(current).cloned())
+}
+
+/// Nom d'une valeur de réglage tel qu'on le saisit dans la commande (sans tiret bas).
+fn label_of<T: Serialize>(value: &T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(|name| name.replace('_', "-")))
+        .unwrap_or_else(|| "?".to_owned())
+}
+
+/// Phrase qui dit comment fournir les limites du modèle qui manquent. `refresh`
+/// n'est proposé que si le type de fournisseur les publie : OpenAI ne les
+/// annonce pas, et Ollama ou llama.cpp ne donnent qu'une fenêtre maximale,
+/// jamais proposée comme limite.
+fn missing_limits_note(kind: ProviderKind, profile_id: &str) -> String {
+    use crate::cli::hints;
+    let declare = hints::provider_set_model_limits(
+        profile_id,
+        &[(hints::ModelLimit::ContextTokens, None), (hints::ModelLimit::OutputTokens, None)],
+    );
+    let prefix = "les limites du modèle ne sont pas déclarées, le moteur IA les exige : ";
+    if kind.publishes_refreshable_limits() {
+        return format!(
+            "{prefix}lis-les avec `{}` ou déclare-les avec `{declare}`",
+            hints::provider_refresh(profile_id)
+        );
+    }
+    if kind == ProviderKind::Ollama {
+        return format!(
+            "{prefix}déclare la fenêtre de contexte avec `{}` et les autres limites avec `{declare}`",
+            hints::provider_set_context_limit_choose(profile_id)
+        );
+    }
+    format!("{prefix}déclare-les avec `{declare}`")
+}
+
+#[cfg(test)]
+mod missing_limits_note_tests {
+    use super::*;
+
+    #[test]
+    fn the_note_only_offers_refresh_where_the_kind_publishes_limits() {
+        for kind in [ProviderKind::Gemini, ProviderKind::Anthropic, ProviderKind::OpenAiCompatible]
+        {
+            let note = missing_limits_note(kind, "p");
+            assert!(note.contains("providers refresh --profile p"), "{kind:?}: {note}");
+            assert!(note.contains("set-model-limits"), "{kind:?}: {note}");
+        }
+        for kind in [ProviderKind::OpenAi, ProviderKind::LlamaCpp, ProviderKind::Ollama] {
+            let note = missing_limits_note(kind, "p");
+            assert!(!note.contains("refresh"), "{kind:?}: {note}");
+            assert!(note.contains("set-model-limits"), "{kind:?}: {note}");
+        }
+        let ollama = missing_limits_note(ProviderKind::Ollama, "p");
+        assert!(ollama.contains("set-context-limit p --tokens N"), "{ollama}");
+    }
 }

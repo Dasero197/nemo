@@ -29,6 +29,14 @@ impl AiExecutionEngine {
                 None,
             ));
 
+            // Une reprise repart du fan-in déjà retenu pour ce niveau : elle ne
+            // rejoue pas l'échelle de troncatures qui l'avait fait baisser.
+            if let Some(saved) =
+                checkpoints.load_reduce_fan_in(operation_id, &stage, strategy.semantic_version())?
+            {
+                max_children = max_children.min(saved.max(2));
+            }
+
             // Si une sortie Reduce reste tronquée après toutes les escalades de
             // tokens, on replanifie tout le niveau avec un fan-in plus faible.
             // Les checkpoints déjà réussis restent immuables et sont réutilisés
@@ -155,6 +163,15 @@ impl AiExecutionEngine {
 
                 if let Some(next_max_children) = replan_with {
                     max_children = next_max_children;
+                    // Écriture au mieux : sans elle, la reprise rejoue la troncature.
+                    if let Err(error) = checkpoints.save_reduce_fan_in(
+                        operation_id,
+                        &stage,
+                        strategy.semantic_version(),
+                        max_children,
+                    ) {
+                        tracing::warn!(%error, "fan-in Reduce non enregistré");
+                    }
                     continue;
                 }
 

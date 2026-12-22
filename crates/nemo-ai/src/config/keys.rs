@@ -677,5 +677,5 @@ fn config_connection<'a>(
     config
         .providers
         .connection(connection_id)
-        .ok_or_else(|| ProviderConfigError::NotFound(connection_id.to_owned()))
+        .ok_or_else(|| ProviderConfigError::ConnectionNotFound(connection_id.to_owned()))
 }

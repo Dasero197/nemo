@@ -590,6 +590,26 @@ fn a_refused_key_is_reported_without_the_response_body() -> TestResult {
 }
 
 #[test]
+fn gemini_key_refused_with_a_400_is_a_refused_key() -> TestResult {
+    let invalid_key = r#"{"error":{"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#;
+    let server = spawn_server(vec![Route {
+        path_prefix: "/models?pageSize=1000",
+        status: "400 Bad Request",
+        body: invalid_key.to_owned(),
+    }])?;
+    let target = DiscoveryTarget::with_credential(
+        ProviderKind::Gemini,
+        Some(server.base_url.clone()),
+        true,
+        Some("bad".to_owned()),
+    )?;
+    let error = ProviderDiscovery::new(target)?.list_models().err();
+    finish(server)?;
+    assert_eq!(error, Some(DiscoveryError::Unauthorized(400)));
+    Ok(())
+}
+
+#[test]
 fn ollama_listing_details_each_local_model() -> TestResult {
     let server = spawn_server(vec![
         Route {
@@ -1310,4 +1330,35 @@ fn only_tests_of_declared_capabilities_confirm_a_disappearance() {
         )],
     );
     assert!(!answered.missing, "un modèle qui répond existe, quel que soit le test");
+}
+
+#[test]
+fn a_rate_limited_listing_keeps_the_advised_delay_and_names_the_quota_page() {
+    let rate_limited = |headers: &[(&'static str, &'static str)], body: &str| match json_body(
+        exchange(429, body, headers),
+        Some("https://quota.example/limits"),
+    ) {
+        Err(DiscoveryError::Http { status: 429, message }) => message,
+        other => format!("inattendu : {other:?}"),
+    };
+    let from_header = rate_limited(&[("retry-after", "7")], "");
+    assert!(from_header.contains("réessaie dans 7 s"), "{from_header}");
+    assert!(from_header.contains("<https://quota.example/limits>"), "{from_header}");
+    let gemini = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[
+        {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"31s"}]}}"#;
+    let from_body = rate_limited(&[], gemini);
+    assert!(from_body.contains("réessaie dans 31 s"), "{from_body}");
+    let without_delay = rate_limited(&[], "");
+    assert!(without_delay.contains("réessaie plus tard"), "{without_delay}");
+    match json_body(exchange(429, "", &[]), None) {
+        Err(DiscoveryError::Http { message, .. }) => assert!(!message.contains("quota à relever")),
+        other => panic!("inattendu : {other:?}"),
+    }
+}
+
+#[test]
+fn a_timeout_is_reported_as_a_timeout_not_an_unreachable_provider() {
+    let error = DiscoveryError::from(crate::LlmError::Timeout);
+    assert!(matches!(error, DiscoveryError::Timeout), "{error:?}");
+    assert!(!error.to_string().contains("injoignable"));
 }

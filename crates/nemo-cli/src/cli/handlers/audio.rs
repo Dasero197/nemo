@@ -62,6 +62,23 @@ fn recovery_report_presentation_model(
             if let Some(warning) = &candidate.warning {
                 model.add_paragraph(format!("Attention : {warning}"));
             }
+            if candidate.recoverable {
+                model.add_paragraph(format!(
+                    "Prochaine commande : `{}` · pour l'abandonner : `{}`",
+                    crate::cli::hints::ingest_recover_import(&candidate.capture_id),
+                    crate::cli::hints::ingest_discard(&candidate.capture_id)
+                ));
+            } else if candidate.creator_alive {
+                model.add_paragraph(format!(
+                    "Attends que le processus Nemo qui a créé cette capture se termine, puis lance `{}`",
+                    crate::cli::hints::ingest_recover_import(&candidate.capture_id)
+                ));
+            } else if looks_like_capture_uuid(&candidate.capture_id) {
+                model.add_paragraph(format!(
+                    "Pour l'abandonner : `{}`",
+                    crate::cli::hints::ingest_discard(&candidate.capture_id)
+                ));
+            }
         }
     }
     if !report.issues.is_empty() {
@@ -72,8 +89,29 @@ fn recovery_report_presentation_model(
                 .iter()
                 .map(|issue| format!("Capture {} : {}", issue.capture_id, issue.message)),
         ));
+        let discardable: Vec<String> = report
+            .issues
+            .iter()
+            .filter(|issue| looks_like_capture_uuid(&issue.capture_id))
+            .map(|issue| format!("`{}`", crate::cli::hints::ingest_discard(&issue.capture_id)))
+            .collect();
+        if !discardable.is_empty() {
+            model.add_paragraph(format!(
+                "Pour supprimer une capture inutilisable : {}",
+                discardable.join(" · ")
+            ));
+        }
     }
     Ok(model)
+}
+
+/// Vrai pour un nom de dossier de capture que `nemo ingest discard` accepte (UUID).
+fn looks_like_capture_uuid(capture_id: &str) -> bool {
+    capture_id.len() == 36
+        && capture_id.char_indices().all(|(index, character)| match index {
+            8 | 13 | 18 | 23 => character == '-',
+            _ => character.is_ascii_hexdigit(),
+        })
 }
 
 pub(crate) fn emit_recovery_outcome(
@@ -261,7 +299,62 @@ pub(crate) fn clean_transcript_field(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Message d'échec de création d'un export, adapté à la cause réelle.
+/// `chosen_by_user` vaut `true` pour un chemin que l'utilisateur a donné (`--output`) :
+/// le message propose alors d'en choisir un autre. Pour un document de travail rangé
+/// dans le coffre, aucune option ne permet de changer d'emplacement : le message
+/// renvoie à `nemo doctor`.
+pub(crate) fn export_open_error(
+    path: &Path,
+    error: &std::io::Error,
+    chosen_by_user: bool,
+) -> anyhow::Error {
+    use std::io::ErrorKind;
+    let shown = path.display();
+    let parent = || {
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map_or_else(|| ".".to_owned(), |parent| parent.display().to_string())
+    };
+    match error.kind() {
+        ErrorKind::AlreadyExists if chosen_by_user => anyhow::anyhow!(
+            "le fichier d'export {shown} existe déjà et ne sera pas écrasé ; choisis un autre nom avec `--output` ou supprime ce fichier"
+        ),
+        ErrorKind::AlreadyExists => {
+            anyhow::anyhow!("le document de travail {shown} existe déjà ; relance la commande")
+        }
+        ErrorKind::NotFound if chosen_by_user => anyhow::anyhow!(
+            "le dossier {} n'existe pas ; crée-le ou choisis un autre emplacement avec `--output`",
+            parent()
+        ),
+        ErrorKind::NotFound => anyhow::anyhow!(
+            "le dossier {} du coffre n'existe pas ; lance `nemo doctor` pour le vérifier",
+            parent()
+        ),
+        ErrorKind::PermissionDenied if chosen_by_user => anyhow::anyhow!(
+            "tu n'as pas le droit d'écrire dans {} ; choisis un autre emplacement avec `--output`",
+            parent()
+        ),
+        ErrorKind::PermissionDenied => anyhow::anyhow!(
+            "tu n'as pas le droit d'écrire dans {}, le dossier de travail du coffre ; lance `nemo doctor` pour le vérifier",
+            parent()
+        ),
+        _ => anyhow::anyhow!("impossible de créer le fichier {shown} : {error}"),
+    }
+}
+
+/// Crée un export à un chemin donné par l'utilisateur (`--output`), sans écraser.
 pub(crate) fn write_new_export(path: &Path, contents: &[u8]) -> Result<()> {
+    write_new_file(path, contents, true)
+}
+
+/// Crée un document de travail rangé dans le coffre, sans écraser. Aucune option ne
+/// permet d'en changer l'emplacement.
+pub(crate) fn write_new_workspace_document(path: &Path, contents: &[u8]) -> Result<()> {
+    write_new_file(path, contents, false)
+}
+
+fn write_new_file(path: &Path, contents: &[u8], chosen_by_user: bool) -> Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -269,16 +362,12 @@ pub(crate) fn write_new_export(path: &Path, contents: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path).with_context(|| {
-        format!(
-            "création du fichier d'export {} (un fichier existant ne sera pas écrasé)",
-            path.display()
-        )
-    })?;
+    let mut file =
+        options.open(path).map_err(|error| export_open_error(path, &error, chosen_by_user))?;
     if let Err(error) = file.write_all(contents).and_then(|()| file.sync_all()) {
         drop(file);
-        let _remove_incomplete_export = fs::remove_file(path);
-        return Err(error).with_context(|| format!("écriture de l'export {}", path.display()));
+        let _remove_incomplete_file = fs::remove_file(path);
+        return Err(error).with_context(|| format!("écriture du fichier {}", path.display()));
     }
     Ok(())
 }
@@ -380,16 +469,19 @@ fn transcription_summary_presentation_model(
                     .latest_segment_end_ms
                     .map_or_else(|| "inconnue".to_owned(), format_duration_ms),
             )
-            .add("Couverture temporelle", format!("{:.1} %", report.covered_timeline_percent));
+            .add(
+                "Couverture temporelle",
+                format!("{} %", format_decimal(report.covered_timeline_percent)),
+            );
         if let Some(index) = report.discarded_terminal_segment_index {
             details.add("Bloc terminal écarté", format!("segment {index}"));
         }
         model.add_heading("Étendue de la récupération");
         model.add_paragraph(format!(
-            "Les intervalles des segments récupérés couvrent {} sur {} d'audio ({:.1} %). Cette mesure décrit la couverture temporelle des segments, pas la proportion de paroles reconnues correctement.",
+            "Les intervalles des segments récupérés couvrent {} sur {} d'audio ({} %). Cette mesure décrit la couverture temporelle des segments, pas la proportion de paroles reconnues correctement.",
             format_duration_ms(report.covered_timeline_ms),
             format_duration_ms(report.audio_duration_ms),
-            report.covered_timeline_percent,
+            format_decimal(report.covered_timeline_percent),
         ));
     }
     model.add_key_values(details);
@@ -406,6 +498,13 @@ fn transcription_summary_presentation_model(
         crate::cli::hints::audio_play(&reference, false),
         crate::cli::hints::audio_play(&reference, true)
     ));
+    if outcome.cleanup.as_ref().is_some_and(|report| report.pending_decision > 0) {
+        model.add_paragraph(format!(
+            "Décider les retraits en attente : `{}` puis `{}`",
+            crate::cli::hints::transcript_quarantine_edit(&reference),
+            crate::cli::hints::transcript_reconcile(&reference)
+        ));
+    }
     model.add_paragraph(format!(
         "Prochaine commande : `{}`",
         crate::cli::hints::transcript_edit(&reference)
@@ -444,8 +543,9 @@ fn cleanup_group(report: &nemo_core::TranscriptCleanupReport) -> Option<KeyValue
     group.add(
         "Durée retirée",
         format!(
-            "{} ({share:.1} % de la parole transcrite)",
-            minutes_seconds(report.removed_duration_ms)
+            "{} ({} % de la parole transcrite)",
+            minutes_seconds(report.removed_duration_ms),
+            format_decimal(share)
         ),
     );
     if report.suspended {
@@ -734,10 +834,11 @@ mod presentation_tests {
                 job_reference: "job-preview".to_owned(),
                 job_state: Some("interrupted".to_owned()),
                 recoverable: true,
+                creator_alive: false,
                 warning: Some("capture finalisée avant arrêt inattendu".to_owned()),
             }],
             issues: vec![nemo_app::AudioCaptureRecoveryIssue {
-                capture_id: "capture-broken".to_owned(),
+                capture_id: "11111111-2222-4333-8444-555555555555".to_owned(),
                 message: "manifeste illisible".to_owned(),
             }],
         };
@@ -750,6 +851,42 @@ mod presentation_tests {
         assert!(pretty.contains("captures/capture-preview.wav"));
         assert!(pretty.contains("capture finalisée avant arrêt inattendu"));
         assert!(pretty.contains("manifeste illisible"));
+        assert!(pretty.contains("nemo ingest recover --import capture-preview"));
+        assert!(pretty.contains("nemo ingest discard capture-preview"));
+        assert!(pretty.contains("nemo ingest discard 11111111-2222-4333-8444-555555555555"));
+
+        // Une capture non récupérable reçoit quand même une issue de sortie.
+        let mut blocked = report.candidates[0].clone();
+        blocked.capture_id = "22222222-3333-4444-8555-666666666666".to_owned();
+        blocked.recoverable = false;
+        blocked.warning = Some("empreinte du fichier ready différente du manifeste".to_owned());
+        let blocked_report = nemo_app::AudioCaptureRecoveryReport {
+            candidates: vec![blocked.clone()],
+            issues: Vec::new(),
+        };
+        let mut text = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(
+            &mut text,
+            false,
+            &recovery_report_presentation_model(&blocked_report)?,
+            false,
+        )?;
+        let text = String::from_utf8(text.into_inner())?;
+        assert!(text.contains("nemo ingest discard 22222222-3333-4444-8555-666666666666"));
+        assert!(!text.contains("recover --import"));
+        blocked.creator_alive = true;
+        let alive_report =
+            nemo_app::AudioCaptureRecoveryReport { candidates: vec![blocked], issues: Vec::new() };
+        let mut text = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(
+            &mut text,
+            false,
+            &recovery_report_presentation_model(&alive_report)?,
+            false,
+        )?;
+        let text = String::from_utf8(text.into_inner())?;
+        assert!(text.contains("Attends que le processus Nemo"));
+        assert!(!text.contains("ingest discard"));
 
         let mut json_output = Cursor::new(Vec::new());
         crate::cli::output::render_model_to(&mut json_output, true, &model, false)?;
@@ -883,7 +1020,7 @@ mod presentation_tests {
             "Nettoyage automatique",
             "Copies retirées",
             "Décisions en attente",
-            "02:15 (22.5 % de la parole transcrite)",
+            "02:15 (22,5 % de la parole transcrite)",
             "Copie retirée : 11",
             "Écho probable du prompt : 1",
             "… et 2 autres",
@@ -900,6 +1037,33 @@ mod presentation_tests {
         let json: serde_json::Value = serde_json::from_slice(&json_output.into_inner())?;
         assert_eq!(json["data"]["cleanup"]["copies_removed"], 11);
         assert_eq!(json["data"]["cleanup"]["pending_decision"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn the_summary_names_the_commands_that_settle_pending_removals()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::TranscriptCleanupReport;
+
+        let render = |pending_decision| -> Result<String, Box<dyn std::error::Error>> {
+            let mut outcome = sample_outcome()?;
+            outcome.cleanup = Some(TranscriptCleanupReport {
+                policy: "decoding-artifacts-v2".to_owned(),
+                transcribed_speech_ms: 600_000,
+                copies_removed: 1,
+                pending_decision,
+                ..TranscriptCleanupReport::default()
+            });
+            let model = super::transcription_summary_presentation_model(&outcome)?;
+            let mut pretty = Cursor::new(Vec::new());
+            crate::cli::output::render_model_to(&mut pretty, false, &model, false)?;
+            Ok(String::from_utf8(pretty.into_inner())?)
+        };
+        let pending = render(1)?;
+        assert!(pending.contains("Décider les retraits en attente"), "{pending}");
+        assert!(pending.contains("--quarantine"), "{pending}");
+        assert!(pending.contains("transcript reconcile"), "{pending}");
+        assert!(!render(0)?.contains("Décider les retraits en attente"));
         Ok(())
     }
 

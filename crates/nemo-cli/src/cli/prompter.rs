@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 /// Le clavier, vu par une question.
 pub(crate) trait Prompter {
@@ -41,7 +41,7 @@ impl Prompter for Terminal {
 
     fn masked(&mut self, prompt: &str) -> Result<String> {
         let _waiting = nemo_notify::awaiting_input(prompt);
-        rpassword::prompt_password(prompt).context("lecture masquée impossible")
+        super::interactions::prompt_masked(prompt)
     }
 
     fn notice(&mut self, text: &str) -> Result<()> {
@@ -200,6 +200,11 @@ pub(crate) fn expand_user_path(
     cwd: &Path,
 ) -> Result<PathBuf, Refusal> {
     let typed = input.trim();
+    if typed.chars().any(char::is_control) {
+        return Err(Refusal::invalid(
+            "le chemin contient un caractère de contrôle (Échap ?) : tape le chemin complet du dossier",
+        ));
+    }
     if let Some(rest) = typed.strip_prefix('~') {
         let separated = rest.strip_prefix(['/', '\\']);
         if !rest.is_empty() && separated.is_none() {
@@ -427,6 +432,22 @@ mod tests {
     }
 
     #[test]
+    fn a_path_with_a_control_character_is_asked_again() -> Result<()> {
+        let result = expand_user_path("\u{1b}", None, Path::new("/ici"));
+        assert!(matches!(result, Err(Refusal::Invalid(reason)) if reason.contains("Échap")));
+        let mut script = Script::new("\u{1b}\n/ok\n");
+        let accepted = ask_path_with(
+            &mut script,
+            Question::required("Emplacement : "),
+            None,
+            Some("/ici".into()),
+            |path| Ok(path.to_path_buf()),
+        )?;
+        assert_eq!(accepted, Path::new("/ok"));
+        Ok(())
+    }
+
+    #[test]
     fn a_tilde_without_a_home_directory_is_refused() {
         let result = expand_user_path("~/x", None, Path::new("/ici"));
         assert!(matches!(result, Err(Refusal::Invalid(reason)) if reason.contains("introuvable")));
@@ -461,7 +482,7 @@ mod tests {
         assert!(!script.yes_no("Encore ?")?, "une ligne vide vaut non");
         assert!(!script.yes_no("Et ?")?);
         let shown = script.shown();
-        assert!(shown.contains("Répondez par oui ou non."), "{shown}");
+        assert!(shown.contains("Réponds par oui ou non."), "{shown}");
         assert!(script.yes_no("Fin ?").is_err(), "la fin de l'entrée est une erreur");
         Ok(())
     }

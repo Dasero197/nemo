@@ -406,12 +406,37 @@ impl NemoApp {
         let run_relative = PathBuf::from(run_relative);
         let manifest_relative = run_relative.join("manifest.json");
         let manifest_absolute = self.vault.resolve_relative(&manifest_relative)?;
+        // Un run arrêté avant son manifeste, ou remplacé par une reprise, n'a rien
+        // à relire : on le dit, sans exposer l'erreur système ni un chemin absolu.
+        if matches!(
+            fs::symlink_metadata(&manifest_absolute),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ) {
+            return Err(CoreError::Conflict(format!(
+                "le run {} n'a pas de manifeste : il a été arrêté avant de l'écrire ; `nemo digest runs list` montre les runs reprenables",
+                run_id.short_ref()
+            ))
+            .into());
+        }
         let manifest_bytes =
             read_regular_file_limited(&manifest_absolute, MAX_DIGEST_REVIEW_ARTIFACT_BYTES)?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&manifest_bytes).map_err(|error| {
                 CoreError::Persistence(format!("manifeste du run digest invalide : {error}"))
             })?;
+        let manifest_status = manifest.get("status").and_then(serde_json::Value::as_str);
+        if manifest.get("artifact_kind").and_then(serde_json::Value::as_str)
+            == Some("digest_run_manifest")
+            && manifest.get("run_id").and_then(serde_json::Value::as_str)
+                == Some(run_id.to_string().as_str())
+            && let Some(status) = manifest_status.filter(|status| *status != "needs_review")
+        {
+            return Err(CoreError::Conflict(format!(
+                "le run {} n'est pas un digest en attente de revue (état : {status}) ; `nemo digest runs list` montre les runs reprenables",
+                run_id.short_ref()
+            ))
+            .into());
+        }
         if manifest.get("artifact_kind").and_then(serde_json::Value::as_str)
             != Some("digest_run_manifest")
             || manifest.get("run_id").and_then(serde_json::Value::as_str)

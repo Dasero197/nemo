@@ -48,7 +48,19 @@ pub(super) fn run_asr_remote_command(command: AsrRemoteCommand, json: bool) -> R
             state["active"] = serde_json::json!(preferences.default_engine == AsrEngineId::Remote);
             emit(json, &state)
         }
-        AsrRemoteCommand::SetProvider { id } => emit(json, &apply_remote_provider(&id)?),
+        AsrRemoteCommand::SetProvider { id } => {
+            let state = apply_remote_provider(&id)?;
+            emit_saved(
+                json,
+                "Profil de transcription distante enregistré",
+                vec![
+                    format!("Le profil `{id}` transcrit désormais à distance."),
+                    "Il est le profil par défaut de la capacité transcription, visible avec `nemo config providers defaults show`."
+                        .to_owned(),
+                ],
+                &state,
+            )
+        }
         AsrRemoteCommand::SetSegmentSeconds { seconds } => {
             save_asr_value("asr.remote.segment_seconds", &seconds.to_string(), json)
         }

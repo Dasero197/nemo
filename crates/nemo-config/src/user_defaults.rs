@@ -148,9 +148,9 @@ impl DefaultsRegistry {
         }
         if value.is_empty() || value.chars().count() > 2_048 || value.chars().any(char::is_control)
         {
-            return Err(UserDefaultsError::Invalid(
-                "valeur de default vide ou invalide".to_owned(),
-            ));
+            return Err(UserDefaultsError::Invalid(format!(
+                "valeur de default vide, trop longue ou invalide pour `{key}`"
+            )));
         }
         let previous = self.values.insert(key.to_owned(), value.to_owned());
         if let Err(error) = self.validate() {
@@ -170,12 +170,13 @@ impl DefaultsRegistry {
     pub fn reset(&mut self, key: Option<&str>) -> Result<(), UserDefaultsError> {
         match key {
             Some(key) => {
-                if !Self::SUPPORTED_KEYS.contains(&key) {
+                // Une clé présente dans le fichier se retire même si elle n'est plus
+                // prise en charge : c'est le remède que promet le message de chargement.
+                if self.values.remove(key).is_none() && !Self::SUPPORTED_KEYS.contains(&key) {
                     return Err(UserDefaultsError::Invalid(format!(
                         "clé de default inconnue `{key}`"
                     )));
                 }
-                self.values.remove(key);
             }
             None => self.values.clear(),
         }
@@ -186,6 +187,16 @@ impl DefaultsRegistry {
 #[cfg(test)]
 mod tests {
     use super::{DefaultsRegistry, UserDefaultsError};
+
+    #[test]
+    fn empty_value_error_names_the_key() {
+        let mut defaults = DefaultsRegistry::default();
+        let message = match defaults.set("audio.profile", "  ") {
+            Err(error) => error.to_string(),
+            Ok(()) => String::new(),
+        };
+        assert!(message.contains("`audio.profile`"), "{message}");
+    }
 
     #[test]
     fn audio_preferences_are_checked_value_by_value() -> Result<(), UserDefaultsError> {
@@ -209,6 +220,20 @@ mod tests {
             defaults.values.get("audio.voice_enhancement").map(String::as_str),
             Some("deep-filter")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn reset_removes_an_unknown_key_present_in_the_file() -> Result<(), UserDefaultsError> {
+        let mut defaults = DefaultsRegistry::default();
+        defaults.values.insert("quiz.cout".to_owned(), "5".to_owned());
+        defaults.values.insert("quiz.count".to_owned(), "5".to_owned());
+        assert!(defaults.validate().is_err());
+        defaults.reset(Some("quiz.cout"))?;
+        assert!(!defaults.values.contains_key("quiz.cout"));
+        assert!(defaults.values.contains_key("quiz.count"));
+        // Absente du fichier et inconnue : toujours refusée.
+        assert!(defaults.reset(Some("quiz.cout")).is_err());
         Ok(())
     }
 

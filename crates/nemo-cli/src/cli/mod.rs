@@ -113,7 +113,7 @@ pub(crate) use commands::{
 pub(crate) use configuration::*;
 pub(crate) use handlers::*;
 pub(crate) use interactions::*;
-pub(crate) use shutdown::interruption_exit_code;
+pub(crate) use shutdown::{BROKEN_PIPE_EXIT_CODE, interruption_exit_code, is_broken_pipe};
 use support::*;
 pub(crate) use support::{
     explain_insecure_http, insecure_http_flag_fix, insecure_http_setup_fix, missing_credential_hint,

@@ -12,6 +12,17 @@ pub(crate) fn format_duration_ms(duration_ms: u64) -> String {
     }
 }
 
+/// Formate un nombre à une décimale, avec la virgule du français.
+pub(crate) fn format_decimal(value: f64) -> String {
+    format!("{value:.1}").replace('.', ",")
+}
+
+/// Formate un pourcentage à deux décimales : virgule du français et espace
+/// insécable avant le signe (`100,00 %`).
+pub(crate) fn format_percent(value: f64) -> String {
+    format!("{value:.2}\u{a0}%").replace('.', ",")
+}
+
 /// Formate une taille en octets avec des unités binaires lisibles.
 pub(crate) fn format_size_bytes(size_bytes: u64) -> String {
     const UNITS: [&str; 6] = ["Kio", "Mio", "Gio", "Tio", "Pio", "Eio"];
@@ -40,7 +51,19 @@ pub(crate) fn format_size_bytes(size_bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_duration_ms, format_size_bytes};
+    use super::{format_decimal, format_duration_ms, format_percent, format_size_bytes};
+
+    #[test]
+    fn decimals_use_the_french_comma() {
+        assert_eq!(format_decimal(22.54), "22,5");
+        assert_eq!(format_decimal(0.0), "0,0");
+    }
+
+    #[test]
+    fn percentages_use_the_comma_and_a_no_break_space() {
+        assert_eq!(format_percent(100.0), "100,00\u{a0}%");
+        assert_eq!(format_percent(66.666), "66,67\u{a0}%");
+    }
 
     #[test]
     fn audio_durations_use_readable_clock_format_without_losing_precision() {

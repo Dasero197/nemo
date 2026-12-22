@@ -172,6 +172,9 @@ impl NemoApp {
     /// Réessaie un job échoué/interrompu sans effacer les runs précédents.
     pub fn retry_processing_job(&self, reference: &str) -> Result<ProcessingJob, AppError> {
         let mut job = self.resolve_processing_job(reference)?;
+        if let Some(message) = retry_unsupported_message(job.job_type, job.state) {
+            return Err(CoreError::Conflict(message.to_owned()).into());
+        }
         self.ensure_operations_allowed_on(job.target)?;
         let material_source_is_archived = match job.target {
             ProcessingTarget::Material(material_id) => {
@@ -306,5 +309,31 @@ impl NemoApp {
             }
             .into()),
         }
+    }
+}
+
+/// Message d'un job que `jobs retry` ne peut pas relancer : remettre en file ne lance rien
+/// sauf pour un digest, la commande qui fait le travail est nommée.
+fn retry_unsupported_message(job_type: ProcessingJobType, state: JobState) -> Option<&'static str> {
+    match (job_type, state) {
+        (ProcessingJobType::Transcription, JobState::Running) => Some(
+            "ce job de transcription est marqué en cours ; s'il a été tué (arrêt brutal, coupure), annule-le avec `nemo jobs cancel <job>`, puis relance `nemo transcribe <ressource>` (ou `nemo transcript recover <job>` si son JSON brut a été écrit ; un job de normalisation audio n'a rien à récupérer, relance `nemo transcribe <ressource>`)",
+        ),
+        (ProcessingJobType::Transcription, _) => Some(
+            "`nemo jobs retry` ne relance pas une transcription ; lance `nemo transcribe <ressource> --recompute`, ou `nemo transcript recover <job>` si le JSON brut de ce job a été écrit (inutile pour une normalisation audio)",
+        ),
+        (ProcessingJobType::AudioCapture, _) => Some(
+            "`nemo jobs retry` ne relance pas une capture audio ; récupère-la avec `nemo ingest recover`",
+        ),
+        (ProcessingJobType::Extraction, _) => Some(
+            "`nemo jobs retry` ne relance pas une extraction ; relance `nemo extract <ressource>`, ou annule ce job avec `nemo jobs cancel <job>`",
+        ),
+        (ProcessingJobType::Digest, _) => None,
+        (
+            ProcessingJobType::Denoising | ProcessingJobType::Pipeline | ProcessingJobType::Export,
+            _,
+        ) => Some(
+            "`nemo jobs retry` ne relance que les digests ; annule ce job avec `nemo jobs cancel <job>` et relance la commande qui l'a créé",
+        ),
     }
 }

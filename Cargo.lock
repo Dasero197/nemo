@@ -2695,6 +2695,7 @@ version = "0.5.2"
 dependencies = [
  "ctrlc",
  "signal-hook",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

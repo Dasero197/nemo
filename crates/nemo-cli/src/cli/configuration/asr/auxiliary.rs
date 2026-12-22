@@ -17,8 +17,8 @@ pub(crate) fn parse_asr_artifact(value: &str) -> Result<AsrArtifact> {
     if let Some(artifact) = nemo_asr::auxiliary_artifact(value) {
         return Ok(AsrArtifact::Auxiliary(artifact));
     }
-    AsrModelId::from_str(value).map(AsrArtifact::Model).with_context(|| {
-        format!(
+    AsrModelId::from_str(value).map(AsrArtifact::Model).map_err(|_| {
+        anyhow::anyhow!(
             "artefact ASR invalide `{value}` ; modèles admis : {}, ou {}",
             logical_models().iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
             nemo_asr::AUXILIARY_ARTIFACTS
@@ -301,7 +301,12 @@ pub(super) fn remove(
             artifact.id,
             directory.display()
         ))? {
-            bail!("suppression annulée ; aucun fichier n'a été modifié");
+            return emit_presentation(
+                json,
+                &crate::cli::dependency_commands::removal_cancelled(
+                    "Suppression de l'artefact ASR",
+                )?,
+            );
         }
     }
     // Échoue tout de suite si une transcription s'en sert encore.
@@ -455,6 +460,11 @@ mod tests {
         assert!(matches!(parse_asr_artifact("small")?, AsrArtifact::Model(AsrModelId::Small)));
         let error = parse_asr_artifact("silero").err().map(|error| error.to_string());
         assert!(error.is_some_and(|text| text.contains("silero-vad (")));
+        // Un seul message : la liste interne du parseur de modèle n'est pas recopiée.
+        let text = parse_asr_artifact("bogus").err().map(|error| format!("{error:#}"));
+        assert!(text.is_some_and(
+            |text| !text.contains("attendu :") && text.matches("large-v3").count() == 1
+        ));
         Ok(())
     }
 

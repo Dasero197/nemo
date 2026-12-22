@@ -481,10 +481,10 @@ fn finish_web_quiz(
         ));
         match details.session.grade.as_ref() {
             Some(grade) => model.add_paragraph(format!(
-                "Score : {}/{} ({:.2}%).",
+                "Score : {}/{} ({}).",
                 grade.correct_count,
                 grade.total_count,
-                grade.percentage()
+                format_percent(grade.percentage())
             )),
             None if completed => model.add_paragraph("Session close."),
             None => model.add_paragraph(format!(

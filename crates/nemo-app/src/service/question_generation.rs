@@ -248,25 +248,42 @@ impl NemoApp {
         };
 
         let strategy = QuestionDraftsStrategy::new(input, route.profile.temperature);
-        let (outcome, observed_operation_id) = super::ai_engine_call::execute_on_engine(
-            super::ai_engine_call::EngineCall {
-                vault: &self.vault,
-                route,
-                strategy: &strategy,
-                input: &input_value,
-                operation_id: None,
-                policy: if recompute {
-                    nemo_ai::AiRunPolicy::Recompute
-                } else {
-                    nemo_ai::AiRunPolicy::ReuseOrResume
+        let interrupted = std::cell::Cell::new(false);
+        let cancellation_text = AppError::from(nemo_ai::AiError::Cancelled).to_string();
+        let (outcome, observed_operation_id) =
+            super::ai_engine_call::execute_on_engine_noting_cancellation(
+                super::ai_engine_call::EngineCall {
+                    vault: &self.vault,
+                    route,
+                    strategy: &strategy,
+                    input: &input_value,
+                    operation_id: None,
+                    policy: if recompute {
+                        nemo_ai::AiRunPolicy::Recompute
+                    } else {
+                        nemo_ai::AiRunPolicy::ReuseOrResume
+                    },
+                    label: "Génération IA des questions candidates",
                 },
-                label: "Génération IA des questions candidates",
-            },
-            &generation_id,
-            progress,
-        );
+                &generation_id,
+                progress,
+                |cancelled_operation_id| {
+                    // Le manifeste est écrit tant que l'activité d'arrêt est déclarée :
+                    // après, un arrêt confirmé quitte le processus. Une génération de
+                    // questions peut se reprendre : la relance réutilise les lots Map validés.
+                    interrupted.set(true);
+                    if create_run_directory().is_ok() {
+                        let mut manifest = manifest_base("interrupted");
+                        manifest["ai_operation_id"] = serde_json::json!(cancelled_operation_id);
+                        manifest["failure"] = serde_json::json!(cancellation_text);
+                        manifest["files"] = serde_json::json!({"input": input_path});
+                        let _ = write_json(&manifest_relative, &manifest);
+                    }
+                },
+            );
         let (value, report) = match outcome {
             Ok(result) => result,
+            Err(error) if interrupted.get() => return Err(error.into()),
             Err(error) => {
                 create_run_directory()?;
                 let mut manifest = manifest_base("failed");

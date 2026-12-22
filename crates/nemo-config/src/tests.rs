@@ -417,3 +417,20 @@ fn the_postpone_delay_is_shipped_bounded_and_filled_into_older_files()
     assert!(DefaultsFile::parse(&value.to_string()).is_ok());
     Ok(())
 }
+
+#[test]
+fn load_from_path_names_the_file_and_speaks_french_on_a_syntax_error() {
+    let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let path = directory.path().join("defaults.json");
+    std::fs::write(&path, "{").unwrap_or_else(|error| panic!("{error}"));
+    let error =
+        crate::load_from_path(&path).err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(error.contains(&path.display().to_string()), "{error}");
+    assert!(error.contains("le fichier se termine trop tôt"), "{error}");
+    assert!(!error.contains("EOF"), "{error}");
+    assert_eq!(
+        error.matches("configuration des valeurs par défaut invalide").count(),
+        1,
+        "{error}"
+    );
+}

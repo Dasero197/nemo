@@ -375,15 +375,91 @@ fn relay_package_progress(
     !shutdown.is_requested()
 }
 
+/// Vérifie la destination d'un export avant toute saisie de phrase secrète : le
+/// fichier existant sans `--force`, ou un dossier parent absent. Les droits d'écriture
+/// ne sont pas devinés d'après les attributs du dossier (peu fiables, surtout sous Windows) :
+/// un refus du système est traduit à l'écriture par `package_write_error`.
+/// Quand `output` désigne un dossier, le nom du fichier dépend du libellé de la
+/// portée, inconnu ici : seul le dossier est contrôlé ; `check_export_destination`
+/// complète avec le fichier.
+pub fn check_export_output(output: &Path, overwrite: bool) -> Result<(), AppError> {
+    let names_a_directory = output.as_os_str().to_string_lossy().ends_with(std::path::is_separator);
+    let target = if names_a_directory || output.is_dir() {
+        output.to_path_buf()
+    } else {
+        package_output_path(output, "package")
+    };
+    if names_a_directory && !target.is_dir() {
+        return Err(missing_output_directory(output, &target));
+    }
+    let directory = if target.is_dir() {
+        target.clone()
+    } else {
+        match target.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        }
+    };
+    if !directory.is_dir() {
+        return Err(missing_output_directory(output, &directory));
+    }
+    if !(names_a_directory || output.is_dir()) && target.exists() && !overwrite {
+        return Err(output_exists(&target));
+    }
+    Ok(())
+}
+
+fn missing_output_directory(output: &Path, directory: &Path) -> AppError {
+    AppError::Refused(format!(
+        "impossible d'écrire `{}` : le dossier `{}` n'existe pas ; crée-le ou choisis un autre --output",
+        output.display(),
+        directory.display()
+    ))
+}
+
+pub(super) fn output_exists(target: &Path) -> AppError {
+    AppError::Refused(format!(
+        "le fichier `{}` existe déjà ; ajoute --force pour le remplacer ou choisis un autre nom avec --output",
+        target.display()
+    ))
+}
+
+/// Erreur d'écriture d'un package vers `output` : le chemin et l'action, jamais
+/// le « fichier absent » réservé à la lecture.
+fn package_write_error(error: nemo_package::PackageError, output: &Path) -> AppError {
+    match error {
+        nemo_package::PackageError::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+            output_exists(output)
+        }
+        nemo_package::PackageError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
+            let parent = output.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+            missing_output_directory(output, &parent)
+        }
+        nemo_package::PackageError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
+            let parent = output.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+            AppError::Refused(format!(
+                "impossible d'écrire dans `{}` : accès refusé ; choisis un autre dossier avec --output",
+                parent.display()
+            ))
+        }
+        other => package_error(other),
+    }
+}
+
 fn package_error(error: nemo_package::PackageError) -> AppError {
     match error {
+        nemo_package::PackageError::Source { path, error } => AppError::Refused(format!(
+            "impossible de lire `{}` pour l'exporter ({error}) ; restaure ce document du vault (sauvegarde) ou retire-le, puis relance l'export",
+            path.display()
+        )),
         nemo_package::PackageError::PassphraseRequired => CoreError::Conflict(
             "ce package est chiffré : indique sa phrase secrète (--passphrase-stdin, ou saisie interactive)".to_owned(),
         )
         .into(),
-        nemo_package::PackageError::WrongPassphrase => {
-            CoreError::Conflict("phrase secrète incorrecte pour ce package".to_owned()).into()
-        }
+        nemo_package::PackageError::WrongPassphrase => AppError::Refused(
+            "phrase secrète incorrecte pour ce package ; relance la même commande et saisis la bonne phrase secrète (ou fournis-la avec --passphrase-stdin)"
+                .to_owned(),
+        ),
         nemo_package::PackageError::Cancelled => {
             CoreError::Conflict("arrêt demandé : opération sur le package interrompue".to_owned())
                 .into()

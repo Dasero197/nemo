@@ -29,23 +29,29 @@ impl NemoApp {
         let manifest_relative = relative_directory.join("capture.json");
         let manifest_path = self.vault.resolve_relative(&manifest_relative)?;
         if manifest_path.is_file() {
-            let bytes = fs::read(&manifest_path).map_err(|error| {
-                CoreError::Persistence(format!("lecture du manifeste de capture : {error}"))
-            })?;
-            let manifest: AudioCaptureManifest =
-                serde_json::from_slice(&bytes).map_err(|error| {
-                    CoreError::Persistence(format!("manifeste de capture invalide : {error}"))
-                })?;
-            if manifest.capture_id != capture_id {
-                return Err(CoreError::Conflict(
-                    "le manifeste ne correspond pas à l'identifiant de capture demandé".to_owned(),
-                )
-                .into());
-            }
-            if manifest.material_id.is_some() {
-                return Err(CoreError::Conflict(
-                    "capture déjà importée comme ressource ; utilise `nemo doc remove <resource-ref>`".to_owned(),
-                ).into());
+            // Un manifeste illisible ou invalide ne prouve aucun import : le staging reste
+            // supprimable, sinon la capture serait bloquée à jamais.
+            let manifest = fs::read(&manifest_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<AudioCaptureManifest>(&bytes).ok());
+            if let Some(manifest) = manifest {
+                if manifest.capture_id != capture_id {
+                    return Err(CoreError::Conflict(
+                        "le manifeste ne correspond pas à l'identifiant de capture demandé"
+                            .to_owned(),
+                    )
+                    .into());
+                }
+                if manifest.material_id.is_some() {
+                    return Err(CoreError::Conflict(
+                        "capture déjà importée comme ressource ; utilise `nemo doc remove <resource-ref>`".to_owned(),
+                    ).into());
+                }
+                ensure_creator_not_alive(
+                    &manifest.state,
+                    manifest.process_id,
+                    capture_process_is_running_nemo,
+                )?;
             }
         }
 
@@ -288,5 +294,34 @@ impl NemoApp {
         let outcome = self.recover_audio_capture(&input.capture_id)?;
         progress(ExecutionProgress::percentage(100, "Capture récupérée et importée"));
         Ok(ApplicationResult::ok(outcome))
+    }
+}
+
+/// Refuse de supprimer le staging d'un enregistrement dont le processus créateur tourne encore.
+fn ensure_creator_not_alive(
+    state: &str,
+    process_id: u32,
+    is_running: impl Fn(u32) -> bool,
+) -> Result<(), AppError> {
+    let may_be_live = matches!(state, "recording" | "paused" | "interrupted" | "importing");
+    if may_be_live && is_running(process_id) {
+        return Err(CoreError::Conflict(
+            "le processus Nemo créateur est encore actif ; aucune récupération concurrente n'est autorisée".to_owned(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod discard_tests {
+    use super::*;
+
+    #[test]
+    fn live_creator_blocks_discard_only_in_live_states() {
+        assert!(ensure_creator_not_alive("recording", 42, |_| true).is_err());
+        assert!(ensure_creator_not_alive("paused", 42, |_| true).is_err());
+        assert!(ensure_creator_not_alive("recording", 42, |_| false).is_ok());
+        assert!(ensure_creator_not_alive("ready", 42, |_| true).is_ok());
     }
 }

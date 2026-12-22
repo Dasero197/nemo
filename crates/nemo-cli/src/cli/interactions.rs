@@ -99,6 +99,78 @@ impl Drop for UnixTerminalMode {
     }
 }
 
+/// Lecture d'une saisie masquée (clé API, phrase secrète).
+///
+/// `rpassword` coupe l'écho et ne le rend que dans son `Drop` : si un signal termine Nemo pendant
+/// la saisie, `process::exit` ne l'exécute pas. L'état du terminal est donc confié au hook de
+/// sortie le temps de la lecture.
+pub(crate) fn prompt_masked(prompt: &str) -> Result<String> {
+    let _restore = MaskedInputGuard::enter();
+    rpassword::prompt_password(prompt).map_err(masked_read_error)
+}
+
+/// Traduit l'échec d'une saisie masquée : la fin de saisie (Ctrl+D) dit la même chose que
+/// pour une question ordinaire, et le texte anglais du système n'est pas montré.
+fn masked_read_error(error: io::Error) -> anyhow::Error {
+    match error.kind() {
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::Interrupted => {
+            anyhow::anyhow!("saisie interrompue : la question n'a pas reçu de réponse")
+        }
+        kind => {
+            tracing::debug!(%error, ?kind, "lecture masquée impossible");
+            anyhow::anyhow!(
+                "le terminal ne permet pas la saisie masquée ; lance la commande dans un terminal interactif"
+            )
+        }
+    }
+}
+
+/// Garde l'état du terminal le temps d'une saisie masquée.
+struct MaskedInputGuard {
+    #[cfg(unix)]
+    state: Option<String>,
+}
+
+impl MaskedInputGuard {
+    fn enter() -> Self {
+        #[cfg(unix)]
+        {
+            let state = ProcessCommand::new("stty")
+                .arg("-g")
+                .stdin(Stdio::inherit())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+                .filter(|state| !state.is_empty());
+            Self::with_state(state)
+        }
+        #[cfg(not(unix))]
+        {
+            Self {}
+        }
+    }
+
+    #[cfg(unix)]
+    fn with_state(state: Option<String>) -> Self {
+        if state.is_some() {
+            remember_terminal_state(state.clone());
+        }
+        Self { state }
+    }
+}
+
+impl Drop for MaskedInputGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(state) = &self.state {
+            remember_terminal_state(None);
+            restore_terminal_state(state);
+        }
+    }
+}
+
 impl FunctionKeyReader {
     /// Retourne `None` lorsque l'entrée/sortie n'est pas un terminal, que `TERM` est absent ou
     /// `dumb`, ou que `stty` est absent.
@@ -185,9 +257,9 @@ pub(crate) fn prompt_line_from<R: BufRead, W: Write>(
     super::output::render_paragraph_to(output, prompt, false, false)?;
     let mut answer = String::new();
     if input.read_line(&mut answer)? == 0 {
-        bail!(
-            "saisie interrompue ; la configuration n'est pas finalisée et pourra être reprise avec `nemo setup`"
-        );
+        // Message neutre : l'invite sert aussi au quiz, à la relecture et à l'accueil,
+        // qui ajoutent chacun la commande qui reprend, quand il y en a une.
+        bail!("saisie interrompue : la question n'a pas reçu de réponse");
     }
     Ok(answer.trim().to_owned())
 }
@@ -401,10 +473,15 @@ pub(crate) fn prompt_yes_no_on_terminal(prompt: &str) -> Result<bool> {
     const TERMINAL: &str = "/dev/tty";
     #[cfg(not(unix))]
     const TERMINAL: &str = "CONIN$";
-    let mut input = io::BufReader::new(std::fs::File::open(TERMINAL)?);
-    let stderr = io::stderr();
-    let mut output = stderr.lock();
-    prompt_yes_no_from(&mut input, &mut output, prompt)
+    prompt_yes_no_on_reader(&mut io::BufReader::new(std::fs::File::open(TERMINAL)?), prompt)
+}
+
+fn prompt_yes_no_on_reader<R: BufRead>(input: &mut R, prompt: &str) -> Result<bool> {
+    // Pas de `lock()` : le verrou de la sortie d'erreur ne doit pas rester pris pendant
+    // l'attente de la réponse, sinon le fil des signaux ne peut plus écrire l'avis
+    // d'arrêt forcé (second Ctrl+C) et le processus ne se termine jamais.
+    let mut output = io::stderr();
+    prompt_yes_no_from(input, &mut output, prompt)
 }
 
 pub(crate) fn prompt_yes_no_from<R: BufRead, W: Write>(
@@ -419,7 +496,7 @@ pub(crate) fn prompt_yes_no_from<R: BufRead, W: Write>(
             "o" | "oui" | "y" | "yes" => return Ok(true),
             "" | "n" | "non" | "no" => return Ok(false),
             _ => {
-                super::output::render_paragraph_to(output, "Répondez par oui ou non.", true, false)?
+                super::output::render_paragraph_to(output, "Réponds par oui ou non.", true, false)?
             }
         }
     }
@@ -543,6 +620,79 @@ mod tests {
     };
     use anyhow::{Context, Result};
     use std::io::Cursor;
+
+    /// Lecteur qui reste bloqué tant qu'on ne lui envoie pas la réponse.
+    struct BlockedReader {
+        waiting: std::sync::mpsc::Sender<()>,
+        answer: std::sync::mpsc::Receiver<&'static [u8]>,
+    }
+
+    impl std::io::Read for BlockedReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.waiting.send(());
+            let bytes = self.answer.recv().unwrap_or(b"");
+            buffer[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    #[test]
+    fn the_quit_question_does_not_hold_the_error_stream_while_it_waits() -> Result<()> {
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let (answer_tx, answer_rx) = std::sync::mpsc::channel();
+        let asker = std::thread::spawn(move || {
+            let mut input =
+                std::io::BufReader::new(BlockedReader { waiting: waiting_tx, answer: answer_rx });
+            super::prompt_yes_no_on_reader(&mut input, "Quitter ?")
+        });
+        waiting_rx.recv().context("la question attend sa réponse")?;
+        // Le fil des signaux écrit l'avis d'arrêt forcé pendant l'attente.
+        let (written_tx, written_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(std::io::stderr().lock());
+            let _ = written_tx.send(());
+        });
+        let free = written_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+        answer_tx.send(b"o\n").context("réponse envoyée")?;
+        let answered = asker.join().map_err(|_| anyhow::anyhow!("fil de la question"))??;
+        assert!(answered);
+        assert!(free, "la sortie d'erreur est restée verrouillée pendant la question");
+        Ok(())
+    }
+
+    #[test]
+    fn a_masked_prompt_ended_with_ctrl_d_reads_like_any_other_prompt() {
+        let end = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "unexpected end of file");
+        let message = format!("{:#}", super::masked_read_error(end));
+        assert_eq!(message, "saisie interrompue : la question n'a pas reçu de réponse");
+        let other = std::io::Error::from_raw_os_error(5);
+        let message = format!("{:#}", super::masked_read_error(other));
+        assert!(message.contains("saisie masquée") && !message.contains("os error"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn masked_input_hands_the_terminal_state_to_the_exit_hook_until_it_ends() {
+        let guard = super::MaskedInputGuard::with_state(Some(String::from("sane")));
+        let held = super::remember_terminal_state(Some(String::from("sane")));
+        assert_eq!(held.as_deref(), Some("sane"));
+        drop(guard);
+        assert_eq!(super::remember_terminal_state(None), None);
+    }
+
+    #[test]
+    fn end_of_input_error_names_no_command() -> Result<()> {
+        let result =
+            super::prompt_line_from(&mut Cursor::new(Vec::new()), &mut Vec::new(), "Titre ");
+        let message =
+            format!("{:#}", result.err().context("une entrée vide met fin à la question")?);
+        assert!(message.contains("saisie interrompue"), "{message}");
+        assert!(
+            !message.contains("nemo"),
+            "le message ne renvoie vers aucune commande : {message}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn key_reader_is_not_created_without_raw_key_capability() -> Result<()> {

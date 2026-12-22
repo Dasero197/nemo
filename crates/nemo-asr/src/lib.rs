@@ -58,4 +58,4 @@ pub use transcribe_set::{
 
 pub(crate) use process::{is_text_file_busy, run_command};
 pub use whisper_cpp::WhisperCliEngine;
-pub use whisper_json::{ParsedTranscription, parse_whisper_json};
+pub use whisper_json::{ParsedTranscription, parse_whisper_json, sanitize_whisper_json_bytes};

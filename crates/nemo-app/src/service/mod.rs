@@ -106,7 +106,7 @@ pub use exchange::{
     DocumentsExportFormat, ExchangeScope, ExportCompression, ExportDocumentsInput,
     ExportDocumentsReport, ExportPackageInput, ExportPackageReport, ImportConflict, ImportOutcome,
     ImportPackageOptions, ImportPlanReport, ImportTargetInput, PackageInspection,
-    PackageOutlineNode, PreviousImport, documents_by_folder, human_bytes,
+    PackageOutlineNode, PreviousImport, check_export_output, documents_by_folder, human_bytes,
 };
 mod ingest;
 mod lifecycle;

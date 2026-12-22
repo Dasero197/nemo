@@ -138,7 +138,11 @@ Le recalcul forcé s'obtient avec `nemo digest run --recompute`,
 `nemo questions generate --recompute` ou `nemo topics suggest --recompute`.
 Changer de profil ou de modèle change l'empreinte : l'opération est calculée à
 nouveau. Changer seulement un quota, une politique de retry, un timeout ou un
-tarif ne change pas l'empreinte.
+tarif ne change pas l'empreinte. Les limites du modèle déclarées sur le profil
+(`nemo config providers set-model-limits`) ne sont pas dans l'empreinte, mais
+elles fixent le découpage en unités : une reprise lancée après les avoir
+changées retrouve l'opération sans pouvoir réutiliser aucune étape validée, et
+rejoue tout. `nemo digest resume` le dit (« étapes rejouées »).
 
 Conséquences par fonctionnalité :
 
@@ -296,10 +300,33 @@ Le budget d'entrée Map (`map_input_context_divisor`) dimensionne le
 **contenu** de chaque unité, c'est-à-dire son prompt utilisateur. Les
 instructions fixes de l'étape (prompt système, schéma de réponse, enveloppe)
 sont payées par chaque unité quelle que soit sa taille. Elles s'ajoutent donc
-au budget, sans que l'unité dépasse le budget d'entrée One-Shot. Il en va de
-même pour le budget Reduce. Sans cette règle, des instructions plus longues
-que le budget Map rendraient toute unité impossible, même réduite à quelques
-mots. `nemo digest plan` affiche la taille de contenu par unité.
+au budget, sans dépasser le budget One-Shot, ou la fenêtre d'entrée sûre du
+modèle quand les instructions fixes l'exigent. Il en va de même pour le
+budget Reduce. Sans cette règle, des instructions plus longues que le budget
+Map rendraient toute unité impossible, même réduite à quelques mots.
+`nemo digest plan` affiche la taille de contenu par unité.
+
+Avant de planifier, le moteur refuse la fenêtre qui ne laisse pas de place utile
+au contenu : la place restante d'une unité vide (budget d'entrée de l'unité
+moins les instructions fixes) doit atteindre au moins
+`max(budget d'entrée Map / 4, 128)` jetons. Sinon l'opération échoue avec
+« fenêtre trop petite », quelle que soit la taille des éléments, y compris
+quand toutes les sources sont courtes ; le message donne la taille des
+instructions fixes et, quand un regroupement d'essai en trouve une, une fenêtre
+vérifiée pour ce contenu (pas forcément la plus petite : le test n'est pas
+monotone en la fenêtre), sinon aucun nombre ; il nomme
+`nemo config providers set-model-limits` et l'option `--provider`.
+
+Ce seuil ne borne pas le coût. Chaque unité repaie les instructions fixes (le
+prompt Digest compte environ 3 800 jetons) : une fenêtre qui passe le seuil de
+justesse peut encore produire beaucoup d'unités pour une source modeste, soit
+autant d'appels et de jetons d'entrée répétés. `nemo digest run` ne demande
+aucune confirmation et n'avertit pas avant de lancer ces appels : vérifie le
+nombre d'unités et le coût avec `nemo digest plan` ou `nemo digest estimate`
+avant de lancer.
+`nemo compact run` ne demande pas non plus de confirmation, et ces deux
+commandes ne s'appliquent pas à lui : il fait environ un appel par 300 jetons de
+source, quelle que soit la fenêtre (voir `docs/source-compaction.md`).
 
 ### Consolidation (Reduce)
 
@@ -350,7 +377,9 @@ repart de l'usage enregistré dans les checkpoints déjà validés (même versio
 sémantique) : la première unité rejouée n'est pas tronquée à nouveau.
 
 Si une unité Reduce reste tronquée après cette escalade, le moteur réduit le
-fan-in selon `reduce_group_shrink_percent` et replanifie le niveau. Les
+fan-in selon `reduce_group_shrink_percent` et replanifie le niveau. Le fan-in
+retenu est enregistré à la racine du dossier de checkpoints de l'opération : une
+reprise repart de lui et ne renvoie pas les groupes déjà tronqués. Les
 checkpoints validés restent immuables et ne sont réutilisés que si leur
 empreinte d'entrée correspond exactement au nouveau groupe. Le fan-in ne
 descend jamais sous deux : si une paire reste tronquée, l'opération échoue
@@ -391,7 +420,11 @@ Garanties couvertes par les tests de `nemo-ai` :
   est reprise. Une clé métier facultative peut relier les révisions
   successives d'une même source (seules les unités modifiées sont
   recalculées) ; les opérations actuelles de Nemo n'en utilisent pas. Un
-  recalcul complet n'a lieu que sur `AiRunPolicy::Recompute`.
+  recalcul complet n'a lieu que sur `AiRunPolicy::Recompute`, qui crée toujours
+  une nouvelle opération, ou sur `AiRunPolicy::RecomputeOrResume`, qui reprend
+  d'abord l'opération incomplète de mêmes entrées (la compaction des sources
+  l'utilise pour `--recompute`, afin qu'une relance ne repaie pas le travail
+  déjà fait).
 - **Exclusivité.** Un verrou par opération (transaction SQLite exclusive,
   libérée si le processus meurt) empêche deux exécutions simultanées, dans le
   même processus ou entre processus (`AiError::OperationInProgress`). Sans

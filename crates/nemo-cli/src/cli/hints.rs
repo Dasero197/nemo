@@ -282,6 +282,8 @@ pub(crate) enum Quota {
     RequestsPerMinute,
     TokensPerMinute,
     RequestsPerDay,
+    /// Requêtes simultanées ; absent de `ALL`, qui liste les quotas de débit.
+    Concurrency,
 }
 
 impl Quota {
@@ -293,6 +295,7 @@ impl Quota {
             Self::RequestsPerMinute => "--rpm",
             Self::TokensPerMinute => "--tpm",
             Self::RequestsPerDay => "--rpd",
+            Self::Concurrency => "--concurrency",
         }
     }
 }
@@ -375,6 +378,18 @@ pub(crate) fn provider_test(target: ProviderTarget<'_>, model: &str) -> NemoComm
         .option_value("--model", "modèle", model)
 }
 
+/// `nemo config providers test <profil>` : essaie le modèle du profil, coût annoncé.
+pub(crate) fn provider_test_profile(profile: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "test"]).value("profil", profile)
+}
+
+/// `nemo config providers add <profil> --kind <type> --model <modèle> --timeout-seconds N` :
+/// le délai d'un profil se change en redonnant son type et son modèle.
+pub(crate) fn provider_set_timeout(profile: &str) -> NemoCommand {
+    provider_add(Some(profile), ProfileSource::AnyKind, None, false)
+        .option("--timeout-seconds", Text::Number)
+}
+
 /// `nemo config providers models` : modèles visibles, sans rien générer.
 pub(crate) fn provider_models(target: ProviderTarget<'_>, capability: Option<&str>) -> NemoCommand {
     NemoCommand::new(&["config", "providers", "models"]).provider_target(target).option_if(
@@ -404,6 +419,28 @@ pub(crate) fn provider_refresh(profile: &str) -> NemoCommand {
         .flag("--no-probe")
 }
 
+/// `nemo config providers refresh` rejoué avec la sélection d'origine
+/// (`--connection`, `--kind` ou chaque `--profile`) ; `--no-probe` seulement
+/// s'il avait été demandé.
+pub(crate) fn provider_refresh_selection(
+    connection: Option<&str>,
+    kind: Option<&str>,
+    profiles: &[String],
+    no_probe: bool,
+) -> NemoCommand {
+    let mut command = NemoCommand::new(&["config", "providers", "refresh"]);
+    if let Some(connection) = connection {
+        command = command.option_value("--connection", "connexion", connection);
+    }
+    if let Some(kind) = kind {
+        command = command.option_value("--kind", "type", kind);
+    }
+    for profile in profiles {
+        command = command.option_value("--profile", "profil", profile.as_str());
+    }
+    command.flag_if("--no-probe", no_probe)
+}
+
 /// `nemo config providers refresh --profile <p>` : relit et teste un seul profil.
 pub(crate) fn provider_refresh_profile(profile: &str) -> NemoCommand {
     NemoCommand::new(&["config", "providers", "refresh"]).option_value(
@@ -424,6 +461,23 @@ pub(crate) fn provider_set_context_limit(
         .value("profil", profile)
         .option_value("--tokens", "tokens", tokens.to_string())
         .flag_if("--yes", confirmed)
+}
+
+/// `nemo ai cooldowns clear <profil>` : lève l'attente de quota d'un profil.
+pub(crate) fn ai_cooldowns_clear(profile: &str) -> NemoCommand {
+    NemoCommand::new(&["ai", "cooldowns", "clear"]).value("profil", profile)
+}
+
+/// `nemo doctor` : diagnostic de l'installation, fournisseurs IA compris.
+pub(crate) fn doctor() -> NemoCommand {
+    NemoCommand::new(&["doctor"])
+}
+
+/// `nemo config providers set-context-limit <p> --tokens N` : taille à choisir.
+pub(crate) fn provider_set_context_limit_choose(profile: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "set-context-limit"])
+        .value("profil", profile)
+        .option("--tokens", Text::Number)
 }
 
 /// `nemo config providers set-runtime` ; un quota sans valeur s'écrit `N`.
@@ -558,6 +612,14 @@ pub(crate) fn connection_detach(profile: &str) -> NemoCommand {
     NemoCommand::new(&["config", "providers", "connections", "detach"]).value("profil", profile)
 }
 
+/// `nemo config providers connections detach <p1> <p2> …` : détache plusieurs profils.
+pub(crate) fn connection_detach_all(profiles: &[String]) -> NemoCommand {
+    profiles.iter().fold(
+        NemoCommand::new(&["config", "providers", "connections", "detach"]),
+        |command, profile| command.value("profil", profile.as_str()),
+    )
+}
+
 // --- Transcription, audio et ressources -----------------------------------
 
 /// `nemo config asr engine set`.
@@ -575,9 +637,25 @@ pub(crate) fn asr_local_transcribe_set_default(set: &str) -> NemoCommand {
     NemoCommand::new(&["config", "asr", "local", "transcribe-set", "set-default"]).value("set", set)
 }
 
+/// `nemo config asr local transcribe-set validate`.
+pub(crate) fn asr_transcribe_set_validate(set: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "asr", "local", "transcribe-set", "validate"]).value("id", set)
+}
+
 /// `nemo config asr remote set-provider`.
 pub(crate) fn asr_remote_set_provider(profile: &str) -> NemoCommand {
     NemoCommand::new(&["config", "asr", "remote", "set-provider"]).value("profil", profile)
+}
+
+/// `nemo config asr remote set-provider <id>`, profil à choisir.
+pub(crate) fn asr_remote_set_provider_choose() -> NemoCommand {
+    NemoCommand::new(&["config", "asr", "remote", "set-provider"])
+        .positional(Text::Placeholder("id"))
+}
+
+/// `nemo config asr engine set <moteur>`, moteur à choisir.
+pub(crate) fn asr_engine_set_choose() -> NemoCommand {
+    NemoCommand::new(&["config", "asr", "engine", "set"]).positional(Text::Placeholder("moteur"))
 }
 
 /// `nemo config asr set-language`.
@@ -675,6 +753,11 @@ pub(crate) fn setup_section(section: &str) -> NemoCommand {
     NemoCommand::new(&["setup"]).option_value("--section", "section", section)
 }
 
+/// `nemo config defaults set vault.path <chemin>`.
+pub(crate) fn config_defaults_set_vault_path(vault: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "defaults", "set", "vault.path"]).value("chemin", vault)
+}
+
 /// `nemo setup --vault <chemin>`.
 pub(crate) fn setup_vault(vault: &str) -> NemoCommand {
     NemoCommand::new(&["setup"]).option_value("--vault", "chemin", vault)
@@ -701,6 +784,16 @@ pub(crate) fn ingest_add_again(source: &str, course: &str) -> NemoCommand {
         .positional(Text::Placeholder("fichier"))
         .option_value("--source", "source", source)
         .option_value("--course", "cours", course)
+}
+
+/// `nemo ingest recover --import <capture>` : importe une capture interrompue.
+pub(crate) fn ingest_recover_import(capture_id: &str) -> NemoCommand {
+    NemoCommand::new(&["ingest", "recover"]).option_value("--import", "capture", capture_id)
+}
+
+/// `nemo ingest discard <capture>` : supprime le staging d'une capture.
+pub(crate) fn ingest_discard(capture_id: &str) -> NemoCommand {
+    NemoCommand::new(&["ingest", "discard"]).value("capture", capture_id)
 }
 
 /// `nemo doc open`.
@@ -771,6 +864,11 @@ pub(crate) fn transcript_edit(resource: &str) -> NemoCommand {
     NemoCommand::new(&["transcript", "edit"]).value("ressource", resource)
 }
 
+/// `nemo transcript path`.
+pub(crate) fn transcript_path(resource: &str) -> NemoCommand {
+    NemoCommand::new(&["transcript", "path"]).value("ressource", resource)
+}
+
 /// `nemo transcript edit --quarantine`.
 pub(crate) fn transcript_quarantine_edit(resource: &str) -> NemoCommand {
     NemoCommand::new(&["transcript", "edit"]).value("ressource", resource).flag("--quarantine")
@@ -779,6 +877,11 @@ pub(crate) fn transcript_quarantine_edit(resource: &str) -> NemoCommand {
 /// `nemo transcript reconcile`.
 pub(crate) fn transcript_reconcile(resource: &str) -> NemoCommand {
     NemoCommand::new(&["transcript", "reconcile"]).value("ressource", resource)
+}
+
+/// `nemo transcript validate`.
+pub(crate) fn transcript_validate(resource: &str) -> NemoCommand {
+    NemoCommand::new(&["transcript", "validate"]).value("ressource", resource)
 }
 
 /// `nemo transcribe`.
@@ -796,6 +899,61 @@ pub(crate) fn compact_run(mode: &str, session: &str) -> NemoCommand {
     NemoCommand::new(&["compact", "run"])
         .option_value("--mode", "mode", mode)
         .value("séance", session)
+}
+
+/// Options d'un `nemo compact run` qui décident de l'opération IA : une
+/// reprise ne retrouve l'opération interrompue que si elles sont reprises à
+/// l'identique (profil, modèle, extraits et leur texte, recalcul).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CompactRunOptions<'a> {
+    pub(crate) provider: Option<&'a str>,
+    pub(crate) model: Option<&'a str>,
+    pub(crate) excluded: &'a [String],
+    pub(crate) ocr: bool,
+    pub(crate) no_ocr: bool,
+    pub(crate) ocr_languages: Option<&'a str>,
+    pub(crate) recompute: bool,
+}
+
+/// `nemo compact run --mode` avec les options de l'exécution à reprendre.
+pub(crate) fn compact_run_with(
+    mode: &str,
+    session: &str,
+    options: &CompactRunOptions<'_>,
+) -> NemoCommand {
+    let mut command = NemoCommand::new(&["compact", "run"]).option_value("--mode", "mode", mode);
+    if let Some(provider) = options.provider {
+        command = command.option_value("--provider", "profil", provider);
+    }
+    if let Some(model) = options.model {
+        command = command.option_value("--model", "modèle", model);
+    }
+    for material in options.excluded {
+        command = command.option_value("--exclude", "ressource", material.as_str());
+    }
+    if let Some(languages) = options.ocr_languages {
+        command = command.option_value("--ocr-languages", "langues", languages);
+    }
+    command
+        .flag_if("--ocr", options.ocr)
+        .flag_if("--no-ocr", options.no_ocr)
+        .flag_if("--recompute", options.recompute)
+        .value("séance", session)
+}
+
+/// `nemo questions generate --run`.
+pub(crate) fn questions_generate(run: &str) -> NemoCommand {
+    NemoCommand::new(&["questions", "generate"]).option_value("--run", "run", run)
+}
+
+/// `nemo topics suggest`.
+pub(crate) fn topics_suggest(session: &str) -> NemoCommand {
+    NemoCommand::new(&["topics", "suggest"]).value("séance", session)
+}
+
+/// `nemo digest resume`.
+pub(crate) fn digest_resume(run: &str) -> NemoCommand {
+    NemoCommand::new(&["digest", "resume"]).value("run", run)
 }
 
 /// `nemo digest prepare`.
@@ -918,6 +1076,16 @@ mod tests {
             provider_models(ProviderTarget::Connection("google"), Some("text_generation")),
             provider_refresh("gemini-main"),
             provider_refresh_profile("gemini-main"),
+            provider_set_context_limit_choose("local"),
+            doctor(),
+            asr_remote_set_provider_choose(),
+            asr_engine_set_choose(),
+            connection_detach_all(&["p1".to_owned(), "p2".to_owned()]),
+            provider_refresh_selection(None, None, &[], false),
+            provider_refresh_selection(Some("g"), None, &[], true),
+            provider_refresh_selection(None, Some("ollama"), &[], false),
+            provider_refresh_selection(None, None, &["p1".to_owned(), "p3".to_owned()], true),
+            ai_cooldowns_clear("gemini-main"),
             provider_set_context_limit("local", 32_768, false),
             provider_set_context_limit("local", 131_072, true),
             provider_model_search("gemini-main", "flash"),
@@ -962,6 +1130,7 @@ mod tests {
             asr_model_remove("small", Some("faster-whisper")),
             asr_model_download("silero-vad", None, false),
             asr_local_transcribe_set_default("standard"),
+            asr_transcribe_set_validate("standard"),
             asr_model_remove("silero-vad", None),
             tools_install(&["ffmpeg", "typst"], true),
             tools_install_needed(true),
@@ -972,11 +1141,14 @@ mod tests {
             tool_remove("typst", true),
             init("/home/moi/Mes cours", Some("Europe/Paris")),
             setup_vault("/home/moi/nemo"),
+            config_defaults_set_vault_path("/home/moi/nemo"),
             setup_section("ai"),
             year_new("2026-2027"),
             year_use("2026-2027"),
             course_new("Analyse 1"),
             ingest_add_again("upload", "a1b2c3"),
+            ingest_recover_import("11111111-2222-4333-8444-555555555555"),
+            ingest_discard("11111111-2222-4333-8444-555555555555"),
             doc_open("a1b2c3"),
             open("/home/moi/nemo/builds/x.pdf"),
             import_expecting("ABCD-EFGH"),
@@ -997,9 +1169,16 @@ mod tests {
             doc_show("a1b2c3"),
             audio_play("a1b2c3", true),
             transcript_edit("a1b2c3"),
+            transcript_path("a1b2c3"),
             transcript_quarantine_edit("a1b2c3"),
             transcript_reconcile("a1b2c3"),
+            transcript_validate("a1b2c3"),
             digest_prepare("a1b2c3"),
+            questions_generate("r1"),
+            topics_suggest("a1b2c3"),
+            digest_resume("r1"),
+            provider_test_profile("gemini-main"),
+            provider_set_timeout("gemini-main"),
             review("r1", ReviewStep::Approve),
             review("r1", ReviewStep::Reject),
             review("r1", ReviewStep::Edit),
@@ -1060,6 +1239,20 @@ mod tests {
             posix(compact_run("nettoyage", "-s")),
             "nemo compact run --mode nettoyage -- -s"
         );
+        let excluded = ["support".to_owned()];
+        assert_eq!(
+            posix(compact_run_with(
+                "condensation",
+                "a1b2c3",
+                &CompactRunOptions {
+                    provider: Some("p16384"),
+                    excluded: &excluded,
+                    recompute: true,
+                    ..CompactRunOptions::default()
+                }
+            )),
+            "nemo compact run --mode condensation --provider p16384 --exclude support --recompute a1b2c3"
+        );
         assert_eq!(
             posix(provider_set_runtime("p", &[(Quota::RequestsPerMinute, None)])),
             "nemo config providers set-runtime p --rpm N"
@@ -1103,7 +1296,21 @@ mod tests {
 
     #[test]
     fn a_dash_value_parses_as_a_value() {
-        for command in [course_new("-a"), compact_run("nettoyage", "-s")] {
+        let excluded = ["-r".to_owned(), "cours 2".to_owned()];
+        let options = CompactRunOptions {
+            provider: Some("-p"),
+            model: Some("gpt 4"),
+            excluded: &excluded,
+            ocr_languages: Some("fra+eng"),
+            ocr: true,
+            recompute: true,
+            ..CompactRunOptions::default()
+        };
+        for command in [
+            course_new("-a"),
+            compact_run("nettoyage", "-s"),
+            compact_run_with("condensation", "-s", &options),
+        ] {
             let rendered = command.render(ShellKind::Posix);
             let words = shell_words(&rendered);
             assert!(Cli::try_parse_from(&words).is_ok(), "{rendered}");

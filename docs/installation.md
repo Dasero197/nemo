@@ -85,7 +85,15 @@ Windows PowerShell :
 irm https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/uninstall.ps1 | iex
 ```
 
-Le désinstalleur retire le binaire, les préférences, les profils fournisseurs et leurs clés du trousseau système, les jeux de transcription, l'état de l'accueil, les logs hors vault, les données IA hors vault (suivi d'usage, état des exécutions), les caches Nemo et les ajouts Nemo au `PATH`. Il préserve le vault par défaut ainsi que tout vault situé ailleurs, y compris le dossier `ai` d'un vault. Les dépendances système partagées (FFmpeg, Poppler, Tesseract, Typst, Ollama, etc.) ne sont pas désinstallées. Les emplacements personnalisés définis par `NEMO_LOG_DIR`, `NEMO_WHISPER_CPP_SOURCE` ou `NEMO_WHISPER_CLI_BIN` en dehors des répertoires Nemo standard ne sont pas supprimés automatiquement. Si tu utilises des chemins XDG personnalisés sous Linux ou macOS, relance le désinstalleur avec les mêmes variables `XDG_CONFIG_HOME`, `XDG_DATA_HOME` et `XDG_CACHE_HOME` qu'à l'installation. Les clés fournisseurs que Nemo a rangées dans le trousseau système sont listées puis retirées avant toute suppression. Si le binaire Nemo manque ou si une clé ne peut pas être retirée (trousseau verrouillé, par exemple), le désinstalleur s'arrête sans rien supprimer : une fois Nemo parti, plus rien ne pourrait retirer ces clés. Pour les laisser dans le trousseau, passe `--keep-credentials` (`-KeepCredentials` sous Windows) : le désinstalleur les liste et rappelle à la fin qu'elles y restent. Sur Linux/macOS, `--dry-run` prévisualise les suppressions et les clés concernées, et `--yes` évite la confirmation interactive ; sous Windows, utilise `-DryRun` et `-Yes`. Pour passer une option au script lancé par `curl`, écris `… | bash -s -- --dry-run`.
+Le désinstalleur retire le binaire, les préférences, les profils fournisseurs et leurs clés du trousseau système, les jeux de transcription, l'état de l'accueil, les logs hors vault, les données IA hors vault (suivi d'usage, état des exécutions), les caches Nemo et les ajouts Nemo au `PATH`. Il préserve le vault par défaut ainsi que tout vault situé ailleurs, y compris le dossier `ai` d'un vault. Les dépendances système partagées (FFmpeg, Poppler, Tesseract, Typst, Ollama, etc.) ne sont pas désinstallées. Les emplacements personnalisés définis par `NEMO_LOG_DIR`, `NEMO_WHISPER_CPP_SOURCE` ou `NEMO_WHISPER_CLI_BIN` en dehors des répertoires Nemo standard ne sont pas supprimés automatiquement. Si tu utilises des chemins XDG personnalisés (sous Linux, macOS ou Windows), relance le désinstalleur avec les mêmes variables `XDG_CONFIG_HOME`, `XDG_DATA_HOME` et `XDG_CACHE_HOME` qu'à l'installation. Les clés fournisseurs que Nemo a rangées dans le trousseau système sont listées puis retirées avant toute suppression. Si le binaire Nemo manque ou si une clé ne peut pas être retirée (trousseau verrouillé, par exemple), le désinstalleur s'arrête sans rien supprimer : une fois Nemo parti, plus rien ne pourrait retirer ces clés. Pour les laisser dans le trousseau, passe `--keep-credentials` (`-KeepCredentials` sous Windows) : le désinstalleur les liste et rappelle à la fin qu'elles y restent. Sur Linux/macOS, `--dry-run` prévisualise les suppressions et les clés concernées, et `--yes` évite la confirmation interactive ; sous Windows, utilise `-DryRun` et `-Yes`. Pour passer une option au script lancé par `curl`, écris `… | bash -s -- --dry-run`.
+
+Sous Windows, `irm … | iex` ne transmet aucune option au script. Pour en passer, exécute le script comme un bloc :
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/uninstall.ps1))) -KeepCredentials -DryRun
+```
+
+ou télécharge `uninstall.ps1`, lis-le, puis lance `.\uninstall.ps1 -KeepCredentials -DryRun`.
 
 ---
 
@@ -95,20 +103,22 @@ Le désinstalleur retire le binaire, les préférences, les profils fournisseurs
 |-----------|------|------------|
 | Système | Linux x86_64, macOS x86_64/Apple Silicon, Windows x86_64 pour les releases officielles | Cibles publiées |
 | [FFmpeg](https://ffmpeg.org/) et FFprobe | Inspection, lecture, normalisation et traitements audio | Requis pour les fonctions audio concernées |
-| Worker faster-whisper ou `whisper-cli` | Moteur ASR local sélectionné | Requis selon `asr.default_engine` ; faster-whisper est actuellement fourni manuellement |
+| Worker faster-whisper ou `whisper-cli` | Moteur ASR local sélectionné | Requis selon `asr.default_engine` ; faster-whisper s'installe avec `nemo deps tools install` (`NEMO_FASTER_WHISPER_WORKER_BIN` permet de désigner un autre binaire) |
 | Modèle ASR (`tiny` à `large-v3`) | Poids locaux du moteur | Téléchargés depuis des révisions Hugging Face épinglées, puis vérifiés avant installation |
 | [Poppler](https://poppler.freedesktop.org/) | Extraction PDF (`pdftotext`, `pdfimages`, `pdftoppm`) | Requis pour l'extraction PDF |
 | [Tesseract](https://github.com/tesseract-ocr/tesseract) | OCR complémentaire des PDF image | Optionnel |
 | [Typst](https://typst.app/) | Compilation des supports PDF | Optionnel |
 | Ollama / llama.cpp | Fournisseurs LLM locaux | Optionnels ; configuration séparée |
-| ALSA et D-Bus (Linux) | Bibliothèques natives nécessaires au chargement du binaire Linux ; audio CPAL et trousseau Secret Service | Requises au runtime ; contrôlées avant installation, distinctes des outils externes `nemo-deps` |
+| ALSA (Linux) | Bibliothèque native (`libasound.so.2`) nécessaire au chargement du binaire Linux, pour l'audio CPAL | Requise au runtime ; contrôlée avant installation, distincte des outils externes `nemo-deps`. Le trousseau passe par le service de secrets de la session D-Bus (GNOME Keyring, KWallet), sans bibliothèque système |
 | Clé API LLM | Fournisseur distant | Optionnelle |
 
 Après l'installation de Nemo, lance `nemo doctor` pour inspecter le vault et les
 outils externes. Le catalogue intégré permet d'afficher les sources connues
 (`nemo deps list`) et de préparer l'installation des composants automatisables.
-Le worker faster-whisper est actuellement une dépendance fournie par l'utilisateur
-et les modèles ASR peuvent être téléchargés par Nemo depuis les révisions Hugging
+Le worker faster-whisper est installé par `nemo deps tools install` (dernière
+release, vérifiée avec `SHA256SUMS.txt` et son manifeste de capacités) ;
+`NEMO_FASTER_WHISPER_WORKER_BIN` permet de désigner un autre binaire. Les
+modèles ASR peuvent être téléchargés par Nemo depuis les révisions Hugging
 Face épinglées dans son catalogue, avec vérification cryptographique avant leur
 publication dans le cache. Consulte le [guide ASR](./asr.md) avant de préparer
 une installation de transcription.

@@ -373,6 +373,7 @@ impl NemoApp {
                 job_reference,
                 job_state,
                 recoverable,
+                creator_alive: creator_is_alive,
                 warning,
             });
         }

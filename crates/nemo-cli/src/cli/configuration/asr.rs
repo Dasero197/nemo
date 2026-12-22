@@ -63,7 +63,21 @@ use transcribe_sets::*;
 /// préférences effectives qui en résultent ; le fichier n'est remplacé qu'ensuite.
 fn save_asr_value(key: &str, value: &str, json: bool) -> Result<()> {
     apply_asr_value(key, value)?;
-    emit(json, &serde_json::json!({"status":"updated", "key":key, "value":value}))
+    let sentence = match key {
+        "asr.language" => format!("Langue de transcription : {value}."),
+        "asr.timeout_seconds" => format!("Délai maximal d'une transcription locale : {value} s."),
+        "asr.whisper_cpp_program" => format!("Programme whisper.cpp : `{value}`."),
+        "asr.remote.segment_seconds" => {
+            format!("Durée d'un segment de transcription distante : {value} s.")
+        }
+        other => format!("Réglage `{other}` : {value}."),
+    };
+    emit_saved(
+        json,
+        "Réglage de transcription enregistré",
+        vec![sentence],
+        &serde_json::json!({"status":"updated", "key":key, "value":value}),
+    )
 }
 
 /// Enregistre une préférence ASR sans rien afficher (`nemo setup` la réutilise).
@@ -79,6 +93,33 @@ pub(crate) fn apply_asr_value(key: &str, value: &str) -> Result<()> {
 /// Préférences ASR effectives : celles de l'utilisateur, sinon celles livrées.
 pub(crate) fn asr_preferences() -> Result<AsrPreferences> {
     resolved_preferences(&defaults_registry()?)
+}
+
+/// Vrai quand le moteur distant est le moteur par défaut et qu'un profil de
+/// transcription le sert ; à lire avant un changement de profils, pour que
+/// [`remote_unresolved_note`] ne signale que ce que le changement a cassé.
+pub(crate) fn remote_is_served() -> bool {
+    let Some(preferences) = defaults_registry().ok().and_then(|d| resolved_preferences(&d).ok())
+    else {
+        return false;
+    };
+    preferences.default_engine == AsrEngineId::Remote
+        && remote::remote_model_state(&preferences)["status"] == "resolved"
+}
+
+/// Phrase à ajouter quand le moteur distant, servi avant le changement
+/// (`was_served`, lu par [`remote_is_served`]), ne l'est plus ; `None` sinon, ou
+/// si la configuration ASR ne se lit pas (la transcription le dira alors).
+pub(crate) fn remote_unresolved_note(was_served: bool) -> Option<String> {
+    if !was_served || remote_is_served() {
+        return None;
+    }
+    Some(format!(
+        "Le moteur de transcription par défaut est `remote` et aucun profil ne le sert plus : {}, puis choisis-le avec `{}`, ou passe à un moteur local avec `{}`.",
+        TranscriptionKinds::current().declare_sentence(),
+        hints::asr_remote_set_provider_choose(),
+        hints::asr_engine_set_choose()
+    ))
 }
 
 /// Modèle local installé pour ce moteur.
@@ -115,6 +156,20 @@ pub(crate) fn course_prompt_note(
 /// jamais faire échouer la commande, et l'annonce sur la sortie d'erreur.
 fn transcribe_set_store() -> Result<TranscribeSetStore> {
     Ok(opened_transcribe_sets(true)?.0)
+}
+
+/// Charge un Transcribe Set. Un set introuvable est rapporté tel quel : son
+/// message cite déjà l'identifiant et la commande qui liste les sets, un
+/// contexte le répéterait.
+fn load_transcribe_set(
+    store: &TranscribeSetStore,
+    id: &str,
+    context: impl FnOnce() -> String,
+) -> Result<nemo_asr::TranscribeSet> {
+    match store.load(id) {
+        Err(error @ nemo_asr::TranscribeSetError::NotFound(_)) => Err(error.into()),
+        other => other.with_context(context),
+    }
 }
 
 /// Magasin des Transcribe Sets et bilan de sa mise à niveau, ouverts une fois
@@ -267,6 +322,22 @@ mod tests {
         assert!(confirm_model_removal(path, false, &[], true, false, false).is_err());
         assert!(confirm_model_removal(path, false, &[], false, true, false).is_err());
         assert!(confirm_model_removal(path, false, &[], true, false, true).is_ok());
+    }
+
+    #[test]
+    fn a_declined_model_removal_returns_false_and_an_accepted_one_true()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::models::confirm_model_removal_with;
+        let path = Path::new("/cache/asr/whisper.cpp/small/model.bin");
+        let asked = std::cell::Cell::new(false);
+        let declined = confirm_model_removal_with(path, true, &[], false, true, |question| {
+            asked.set(true);
+            assert!(question.contains("modèle par défaut"), "{question}");
+            Ok(false)
+        })?;
+        assert!(!declined && asked.get());
+        assert!(confirm_model_removal_with(path, false, &[], false, true, |_| Ok(true))?);
+        Ok(())
     }
 
     #[test]

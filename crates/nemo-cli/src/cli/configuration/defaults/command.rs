@@ -57,7 +57,7 @@ fn obsolete_key_reason(key: &str) -> &'static str {
             "digest.model est obsolète : renseigne le modèle directement dans `nemo config providers add` ; chaque modèle doit partager son profil avec ses propres capacités et ratios"
         }
         "digest.max_output_tokens" => {
-            "digest.max_output_tokens est obsolète : configure les capacités et ratios avec `nemo config providers set-model-limits` et `set-digest-ratios`"
+            "digest.max_output_tokens est obsolète : configure les capacités et ratios avec `nemo config providers set-model-limits` et `nemo config providers set-budget-ratios`"
         }
         _ => "cette clé est obsolète et n'est plus modifiable",
     }
@@ -205,8 +205,27 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
         // fois (`nemo config providers defaults`) : un reset de defaults n'y touche pas.
         defaults.reset(key.as_deref())?;
         save_defaults(&defaults_path, &defaults)?;
-        return emit(
+        let mut sentences = vec![match key {
+            Some(key) => format!("Le réglage `{key}` retrouve sa valeur par défaut."),
+            None => "Tous les réglages explicites sont effacés ; les valeurs par défaut de Nemo s'appliquent."
+                .to_owned(),
+        }];
+        if let Some(backup) = &backup {
+            sentences.push(format!(
+                "Une copie de l'ancien fichier est gardée dans {}.",
+                backup.display()
+            ));
+        }
+        if key.is_some() {
+            sentences.push(format!(
+                "{} autre(s) réglage(s) explicite(s) restent en place.",
+                defaults.values.len()
+            ));
+        }
+        return emit_saved(
             json,
+            "Réglages réinitialisés",
+            sentences,
             &serde_json::json!({
                 "status": "reset",
                 "key": key,
@@ -364,8 +383,13 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             validate_default_value(&key, &value)?;
             defaults.set(&key, &value)?;
             save_defaults(&defaults_path, &defaults)?;
-            emit(
+            emit_saved(
                 json,
+                "Réglage enregistré",
+                vec![
+                    format!("Réglage `{key}` : {value}."),
+                    format!("Il est écrit dans {}.", defaults_path.display()),
+                ],
                 &serde_json::json!({"status":"saved", "key":key, "value":value, "config":defaults_path.display().to_string()}),
             )?;
         }
@@ -417,5 +441,25 @@ mod generation_setting_tests {
             shipped.timeout_seconds,
         );
         assert_eq!(value, format!("{} (profil)", shipped.timeout_seconds));
+    }
+
+    #[test]
+    fn obsolete_key_messages_cite_existing_commands() {
+        use clap::CommandFactory;
+        let keys = ["digest.model", "digest.max_output_tokens"];
+        for key in keys {
+            let message = obsolete_key_reason(key);
+            for command in message.split('`').skip(1).step_by(2) {
+                let mut words = command.split_whitespace();
+                assert_eq!(words.next(), Some("nemo"), "{key} : {command}");
+                let mut current = crate::cli::Cli::command();
+                for word in words {
+                    current = current
+                        .find_subcommand(word)
+                        .unwrap_or_else(|| panic!("{key} cite une commande inconnue : {command}"))
+                        .clone();
+                }
+            }
+        }
     }
 }

@@ -7,6 +7,41 @@ use nemo_ai::{
 
 use crate::cli::hints;
 
+/// Ce qu'il reste à faire pour qu'une connexion enregistrée ait sa clé.
+enum ConnectionNextStep {
+    /// Saisir la clé dans le trousseau : la commande qui la demande.
+    SetCredential(String),
+    /// Le trousseau ne peut pas la recevoir, ou la connexion nomme déjà sa variable.
+    Environment(String),
+}
+
+impl ConnectionNextStep {
+    fn sentence(&self) -> String {
+        match self {
+            Self::SetCredential(command) => format!("enregistre sa clé avec `{command}`"),
+            Self::Environment(advice) => advice.clone(),
+        }
+    }
+}
+
+fn connection_next_step(
+    connection: &ProviderConnection,
+    inspection: &nemo_ai::ProviderCredentialInspection,
+) -> Option<ConnectionNextStep> {
+    if !connection.kind.requires_api_credential() || inspection.is_available() {
+        return None;
+    }
+    let unreachable =
+        inspection.keyring_failure.is_some_and(nemo_ai::SecretStoreFailure::is_unreachable);
+    Some(if unreachable || connection.credential_env.is_some() {
+        ConnectionNextStep::Environment(connection_environment_key_advice(connection))
+    } else {
+        ConnectionNextStep::SetCredential(
+            hints::connection_set_credential(&connection.id).to_string(),
+        )
+    })
+}
+
 pub(crate) fn run_provider_connections(
     registry: &mut ProviderRegistry,
     store: &AiConfigStore,
@@ -37,15 +72,23 @@ pub(crate) fn run_provider_connections(
                     https_only,
                 },
             };
+            if registry
+                .connection(&request.id)
+                .is_some_and(|existing| existing.kind != request.kind)
+            {
+                refuse_connection_in_use(registry, &request.id, "son type ne peut pas changer")?;
+            }
             let plan = plan_connection(registry, &request);
             confirm_connection_retarget(registry, &resolver, interaction, &plan)?;
             let saved = save_connection_plan(registry, store, &request, &plan)?;
             let connection = plan.connection;
             let retargeted = saved.retargeted;
             let inspection = resolver.inspect_connection(&connection);
-            let next_step = (connection.kind.requires_api_credential()
-                && !inspection.is_available())
-            .then(|| hints::connection_set_credential(&connection.id).to_string());
+            let next_step = connection_next_step(&connection, &inspection);
+            let next_command = match &next_step {
+                Some(ConnectionNextStep::SetCredential(command)) => Some(command.clone()),
+                _ => None,
+            };
             if json {
                 return emit(
                     true,
@@ -59,7 +102,8 @@ pub(crate) fn run_provider_connections(
                         "keyring_error": saved.cleanup.kept.first().map(|kept| &kept.reason),
                         "credential_cleanup": saved.cleanup,
                         "credential": inspection,
-                        "next_step": next_step,
+                        "next_step": next_command,
+                        "next_step_advice": next_step.as_ref().map(ConnectionNextStep::sentence),
                     }),
                 );
             }
@@ -69,15 +113,15 @@ pub(crate) fn run_provider_connections(
             ))
             .with_badge(nemo_core::PresentationBadge::success("OK"));
             model.add_key_values(connection_key_values(&connection, &inspection, &retargeted));
-            if let Some(command) = next_step {
-                model
-                    .add_paragraph(format!("Étape suivante : enregistre sa clé avec `{command}`."));
+            if let Some(step) = next_step {
+                model.add_paragraph(format!("Étape suivante : {}.", step.sentence()));
             }
             emit_presentation(false, &model)
         }
         ProviderConnectionCommand::Remove { id } => {
             let ((), mut cleanup) =
                 update_provider_registry_reporting(store, registry, |registry| {
+                    refuse_connection_in_use(registry, &id, "elle ne peut pas être retirée")?;
                     registry.remove_connection(&id).map_err(anyhow::Error::from)
                 })?;
             // Sa clé est retirée juste après : elle n'est pas « restée ».
@@ -91,6 +135,14 @@ pub(crate) fn run_provider_connections(
                 Ok(removed) => (removed, None),
                 Err(error) => (false, Some(error.to_string())),
             };
+            let next_step = keyring_error
+                .as_ref()
+                .map(|_| crate::cli::hints::connection_remove_credential(&id).to_string());
+            if let (Some(error), Some(command)) = (keyring_error.as_deref(), next_step.as_deref()) {
+                crate::nemo_eprintln!(
+                    "Avertissement : la clé de la connexion `{id}` n'a pas été retirée du trousseau ({error}) ; `{command}` la retire."
+                );
+            }
             emit(
                 json,
                 &serde_json::json!({
@@ -98,6 +150,7 @@ pub(crate) fn run_provider_connections(
                     "connection": id,
                     "credential_removed": credential_removed,
                     "keyring_error": keyring_error,
+                    "next_step": next_step,
                 }),
             )
         }
@@ -200,19 +253,43 @@ pub(crate) fn run_provider_connections(
             )
         }
         ProviderConnectionCommand::Attach { id, profiles } => {
-            let target_changes = update_provider_registry(store, registry, |registry| {
-                if registry.connection(&id).is_none() {
-                    bail!(connection_not_found(&id));
-                }
-                let mut changes = Vec::new();
-                for profile_id in &profiles {
-                    changes.extend(
-                        registry.attach_connection(profile_id, &id).map_err(anyhow::Error::from)?,
-                    );
-                }
-                Ok(changes)
-            })?;
+            let (target_changes, dropped) = update_provider_registry(
+                store,
+                registry,
+                |registry| {
+                    if registry.connection(&id).is_none() {
+                        bail!(connection_not_found(&id));
+                    }
+                    let mut changes = Vec::new();
+                    let mut dropped = Vec::new();
+                    for profile_id in &profiles {
+                        if registry.get(profile_id).is_none() {
+                            bail!(
+                                "profil fournisseur `{profile_id}` introuvable ; liste les profils avec `nemo config providers list`"
+                            );
+                        }
+                        let before = registry.get(profile_id).map(Transport::of_profile);
+                        changes.extend(
+                            registry
+                                .attach_connection(profile_id, &id)
+                                .map_err(anyhow::Error::from)?,
+                        );
+                        if let (Some(before), Some(profile)) = (before, registry.get(profile_id)) {
+                            dropped.extend(attach_dropped_lines(
+                                profile_id,
+                                &id,
+                                &before,
+                                &Transport::of_profile(profile),
+                            ));
+                        }
+                    }
+                    Ok((changes, dropped))
+                },
+            )?;
             report_target_changes(&target_changes);
+            for line in &dropped {
+                crate::nemo_eprintln!("{line}");
+            }
             emit(
                 json,
                 &serde_json::json!({
@@ -220,7 +297,8 @@ pub(crate) fn run_provider_connections(
                     "connection": id,
                     "profiles": profiles,
                     "target_changes": target_changes,
-                    "note": "les clés propres de ces profils restent dans le trousseau sans être utilisées ; `nemo config providers remove-credential <profil>` les retire",
+                    "dropped_transport": dropped,
+                    "note": "les clés propres de ces profils restent dans le trousseau sans être utilisées ; `nemo config providers remove-credential <profil>` les retire, même quand le profil est rattaché",
                 }),
             )
         }
@@ -246,6 +324,12 @@ fn detach_profiles(
             nemo_ai::DetachKey::Connection
         }
     });
+    // Un profil nommé deux fois ne se détache qu'une fois : le second passage
+    // échouerait après avoir déjà écrit dans le trousseau.
+    let mut seen = std::collections::HashSet::new();
+    let profiles: Vec<String> =
+        profiles.iter().filter(|profile| seen.insert(profile.as_str())).cloned().collect();
+    let profiles = profiles.as_slice();
     // 1. Un choix par profil, avant toute écriture.
     let mut plans = Vec::with_capacity(profiles.len());
     for profile_id in profiles {
@@ -608,14 +692,14 @@ pub(crate) fn credential_label(
             "OK {}",
             inspection.environment_variable.as_deref().unwrap_or("variable d'environnement")
         ),
+        (CredentialSource::None, CredentialKeyringStatus::BoundElsewhere) => {
+            "ERREUR clé saisie pour une autre adresse".to_owned()
+        }
         (CredentialSource::None, _) if !kind.requires_api_credential() => {
             "aucune (non requise)".to_owned()
         }
         (CredentialSource::None, CredentialKeyringStatus::Unavailable) => {
             "ERREUR trousseau indisponible".to_owned()
-        }
-        (CredentialSource::None, CredentialKeyringStatus::BoundElsewhere) => {
-            "ERREUR clé saisie pour une autre adresse".to_owned()
         }
         (CredentialSource::None, _) => "MANQUANTE".to_owned(),
     }
@@ -636,6 +720,24 @@ fn connection_key_values(
     group
 }
 
+/// Refuse l'opération sur une connexion encore utilisée et nomme la commande
+/// qui détache ses profils.
+fn refuse_connection_in_use(
+    registry: &ProviderRegistry,
+    id: &str,
+    consequence: &str,
+) -> Result<()> {
+    let users = profile_ids(registry, id);
+    if users.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "la connexion `{id}` est utilisée par {} : {consequence} ; détache d'abord ces profils avec `{}`",
+        users.join(", "),
+        hints::connection_detach_all(&users)
+    );
+}
+
 fn profile_ids(registry: &ProviderRegistry, connection_id: &str) -> Vec<String> {
     registry.profiles_using(connection_id).iter().map(|profile| profile.id.clone()).collect()
 }
@@ -647,6 +749,46 @@ pub(crate) fn connection_not_found(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn inspection(
+        failure: Option<nemo_ai::SecretStoreFailure>,
+    ) -> nemo_ai::ProviderCredentialInspection {
+        nemo_ai::ProviderCredentialInspection {
+            connection: None,
+            source: nemo_ai::CredentialSource::None,
+            keyring: nemo_ai::CredentialKeyringStatus::Missing,
+            environment_variable: None,
+            keyring_error: failure.map(|_| "trousseau indisponible".to_owned()),
+            keyring_failure: failure,
+            bound_url: None,
+        }
+    }
+
+    #[test]
+    fn the_next_step_is_the_declared_variable_when_the_keyring_cannot_hold_the_key() {
+        let mut connection = ProviderConnection::new("c1".to_owned(), ProviderKind::OpenAi);
+        connection.credential_env = Some("CKEY".to_owned());
+        let bare = ProviderConnection::new("c2".to_owned(), ProviderKind::OpenAi);
+        let reachable = connection_next_step(&bare, &inspection(None));
+        assert!(reachable.is_some_and(|step| step.sentence().contains("set-credential c2")));
+        let unreachable = connection_next_step(
+            &connection,
+            &inspection(Some(nemo_ai::SecretStoreFailure::Unavailable)),
+        );
+        let unreachable = unreachable.map(|step| step.sentence()).unwrap_or_default();
+        assert!(unreachable.contains("CKEY"), "{unreachable}");
+        assert!(!unreachable.contains("set-credential"), "{unreachable}");
+    }
+
+    #[test]
+    fn a_key_bound_elsewhere_is_an_error_even_on_a_keyless_kind() {
+        let mut bound = inspection(None);
+        bound.keyring = nemo_ai::CredentialKeyringStatus::BoundElsewhere;
+        let label = credential_label(ProviderKind::OpenAiCompatible, &bound);
+        assert_eq!(label, "ERREUR clé saisie pour une autre adresse");
+        let none = credential_label(ProviderKind::OpenAiCompatible, &inspection(None));
+        assert_eq!(none, "aucune (non requise)");
+    }
 
     fn request(base_url: Option<&str>) -> ConnectionRequest {
         ConnectionRequest {

@@ -132,7 +132,7 @@ faster-whisper, la résolution du programme suit cet ordre :
 
 1. `NEMO_FASTER_WHISPER_WORKER_BIN`, lorsqu'il est défini explicitement ;
 2. le worker installé par `nemo deps tools install` dans le magasin de ressources
-   (`resources/faster-whisper-worker/<version>/` sous le répertoire de données
+   (`resources/nemo_faster_whisper_worker/<version>/` sous le répertoire de données
    de Nemo, ou sous `%LOCALAPPDATA%\Nemo\Nemo\data` sous Windows), téléchargé depuis la dernière release du worker et vérifié par
    son empreinte ;
 3. le worker voisin du binaire Nemo (packaging portable) ;
@@ -250,7 +250,7 @@ nemo deps asr-models verify small
 nemo config asr local set-model small
 ```
 
-`set-default` sélectionne un ID logique ; il ne garantit pas que l'artefact est
+`nemo config asr local set-model` sélectionne un ID logique ; il ne garantit pas que l'artefact est
 installé. Le préflight de transcription valide l'exécutable, le modèle local,
 le Transcribe Set, les options et les empreintes avant toute normalisation audio
 coûteuse.
@@ -266,7 +266,7 @@ les petits fichiers stockés comme blobs Git sont vérifiés avec le SHA-1 Git,
 qui inclut l'en-tête `blob <taille>\0`. Une révision upstream différente de celle
 épinglée dans le catalogue fait échouer le téléchargement et la vérification.
 
-La suppression passe par `model remove`, demande une confirmation (ou `--yes`
+La suppression passe par `nemo deps asr-models remove`, demande une confirmation (ou `--yes`
 hors terminal, avec `--json` ou `--no-interactive`) et utilise un verrou exclusif. Elle échoue si une transcription utilise déjà l'artefact.
 
 ## Transcribe Sets

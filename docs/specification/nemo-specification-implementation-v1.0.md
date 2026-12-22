@@ -885,7 +885,7 @@ Les notifications système, le suivi du temps et le calendrier synchronisé ne s
 
 `nemo doctor` combine deux responsabilités sans imposer l'initialisation préalable
 d'un vault : la frontière CLI exécute toujours les contrôles des outils externes
-produits depuis `DEPENDENCY_CATALOG` dans `nemo-deps` ; `nemo-app` ajoute les
+produits depuis `RESOURCE_CATALOG` dans `nemo-deps` ; `nemo-app` ajoute les
 contrôles du vault et de la persistance uniquement lorsqu'un vault existe et peut
 être ouvert. Un vault absent est un état `not_configured` non bloquant qui recommande
 `nemo setup` ou `nemo init`. Un vault existant mais invalide est signalé comme

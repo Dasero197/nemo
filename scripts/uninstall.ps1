@@ -94,10 +94,14 @@ function Test-NemoBinary {
     return (($binaryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)
 }
 
+# Le désinstalleur ne doit ni interroger GitHub ni lancer l'accueil de Nemo.
+$env:NEMO_NO_UPDATE_CHECK = '1'
+$env:NEMO_NO_ONBOARDING = '1'
+
 # Liste les clés de Nemo dans le trousseau, sans rien retirer.
 $keysListed = $false
 function Show-StoredKeys {
-    & $nemoBinary --no-interactive config providers remove-all-credentials --dry-run
+    & $nemoBinary --no-interactive config providers remove-all-credentials --dry-run --list-only
     if ($LASTEXITCODE -eq 0) {
         $script:keysListed = $true
     } else {

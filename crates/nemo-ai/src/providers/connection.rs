@@ -62,7 +62,7 @@ impl ProviderConnection {
             && !valid_environment_name(variable)
         {
             return Err(ProviderConfigError::Invalid(
-                    "credential_env doit être un nom de variable d'environnement valide (ex. GEMINI_API_KEY), pas la clé API elle-même".to_owned(),
+                    "le nom de la variable d'environnement de la clé (--api-key-env) doit être un nom de variable valide (ex. GEMINI_API_KEY), pas la clé elle-même".to_owned(),
                 ));
         }
         validate_base_url(self.effective_base_url(), self.allow_insecure_http)

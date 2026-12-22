@@ -73,12 +73,26 @@ pub(crate) fn set_provider_context_limit(
             bail!("fenêtre de `{id}` inchangée");
         }
     }
-    update_provider_registry(store, registry, |registry| {
+    let lowered = update_provider_registry(store, registry, |registry| {
         let mut profile = registry
             .get(&id)
             .cloned()
             .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
         profile.max_context_tokens = tokens;
+        // Une sortie ou une entrée au-delà de la nouvelle fenêtre ne tiendrait plus
+        // dans le contrat du modèle : elles suivent la fenêtre.
+        let mut lowered = Vec::new();
+        if let Some(window) = tokens {
+            for (value, label) in [
+                (&mut profile.max_supported_output_tokens, "capacité de sortie"),
+                (&mut profile.max_input_tokens, "entrée maximale"),
+            ] {
+                if value.is_some_and(|current| current > window) {
+                    *value = Some(window);
+                    lowered.push(label);
+                }
+            }
+        }
         profile.large_context_confirmed =
             large.filter(|tokens| needs_window_confirmation(profile.kind, *tokens));
         nemo_ai::RefreshField::MaxContextTokens.forget(&mut profile);
@@ -86,17 +100,40 @@ pub(crate) fn set_provider_context_limit(
         registry
             .upsert(profile)
             .context("validation de la limite de contexte et des chaînes fallback")?;
-        Ok(())
+        Ok(lowered)
     })?;
-    emit(
+    let mut sentences = vec![match tokens {
+        Some(window) => format!(
+            "Limite de contexte de `{id}` : {} tokens.",
+            format_provider_tokens(Some(u64::from(window)), "?")
+        ),
+        None => format!("Limite de contexte de `{id}` : retirée."),
+    }];
+    if large.is_some() {
+        sentences.push("Fenêtre confirmée : `nemo doctor` ne l'avertira plus.".to_owned());
+    }
+    if !lowered.is_empty() {
+        sentences.push(format!(
+            "Une limite ne peut pas dépasser la fenêtre ; valeurs ramenées à cette limite : {}.",
+            lowered.join(" ; ")
+        ));
+    }
+    let data = serde_json::json!({
+        "status": "context_limit_saved",
+        "profile": id,
+        "max_context_tokens": tokens,
+        "large_context_confirmed": large.is_some(),
+        "lowered": lowered,
+        "registry": registry,
+    });
+    emit_presentation(
         json,
-        &serde_json::json!({
-            "status": "context_limit_saved",
-            "profile": id,
-            "max_context_tokens": tokens,
-            "large_context_confirmed": large.is_some(),
-            "registry": registry,
-        }),
+        &outcome_model(
+            "Limite de contexte enregistrée",
+            nemo_core::PresentationBadge::success("ENREGISTRÉ"),
+            sentences,
+            &data,
+        )?,
     )?;
     Ok(())
 }
@@ -138,14 +175,27 @@ pub(crate) fn set_provider_request_accounting(
         Ok(())
     })?;
     let updated = registry.get(&id).context("profil mis à jour introuvable")?;
-    emit(
+    let accounting = &updated.model_contract.request_accounting;
+    let sentences = vec![format!(
+        "Surcoûts de requête de `{id}` : {} tokens fixes, {} par message, {} par outil.",
+        format_provider_tokens(Some(u64::from(accounting.fixed_overhead_tokens)), "?"),
+        format_provider_tokens(Some(u64::from(accounting.per_message_overhead_tokens)), "?"),
+        format_provider_tokens(Some(u64::from(accounting.per_tool_overhead_tokens)), "?"),
+    )];
+    let data = serde_json::json!({
+        "status": "request_accounting_saved",
+        "profile": id,
+        "request_accounting": accounting,
+        "registry": registry,
+    });
+    emit_presentation(
         json,
-        &serde_json::json!({
-            "status": "request_accounting_saved",
-            "profile": id,
-            "request_accounting": updated.model_contract.request_accounting,
-            "registry": registry,
-        }),
+        &outcome_model(
+            "Comptabilisation des requêtes enregistrée",
+            nemo_core::PresentationBadge::success("ENREGISTRÉ"),
+            sentences,
+            &data,
+        )?,
     )?;
     Ok(())
 }
@@ -221,6 +271,37 @@ mod tests {
         )?;
         let local = load_provider_registry(&store)?.get("local").cloned().context("profil")?;
         assert_eq!((local.max_context_tokens, local.large_context_confirmed), (Some(8_192), None));
+        Ok(())
+    }
+
+    /// La réduction conseillée par `nemo doctor` doit aboutir quand la sortie
+    /// déclarée égale l'ancienne fenêtre.
+    #[test]
+    fn lowering_the_window_brings_the_output_capacity_with_it() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = provider_config_store_in(directory.path());
+        let mut registry = ProviderRegistry::default();
+        update_provider_registry(&store, &mut registry, |registry| {
+            let mut profile =
+                ProviderProfile::new("oll".to_owned(), ProviderKind::Ollama, "qwen3:8b".to_owned());
+            profile.max_context_tokens = Some(131_072);
+            profile.max_supported_output_tokens = Some(131_072);
+            profile.large_context_confirmed = Some(131_072);
+            registry.upsert(profile).map_err(anyhow::Error::from)
+        })?;
+        let scripted = KeyInteraction { json: true, no_interactive: true, yes: false };
+        set_provider_context_limit(
+            &mut registry,
+            &store,
+            scripted,
+            "oll".to_owned(),
+            Some(32_768),
+            false,
+        )?;
+        let saved = load_provider_registry(&store)?;
+        let oll = saved.get("oll").context("profil")?;
+        assert_eq!(oll.max_context_tokens, Some(32_768));
+        assert_eq!(oll.max_supported_output_tokens, Some(32_768));
         Ok(())
     }
 }

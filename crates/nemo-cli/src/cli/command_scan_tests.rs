@@ -54,6 +54,7 @@ const PLACEHOLDERS: &[(&str, &str)] = &[
     ("crates/nemo-app/src/service/audio_capture/recovery_scan.rs", "course_ref"),
     ("crates/nemo-app/src/service/resource_helpers.rs", "course_ref"),
     ("crates/nemo-app/src/service/audio/transcribe.rs", "job_ref"),
+    ("crates/nemo-app/src/service/digest_resume.rs", "run_ref"),
     ("crates/nemo-app/src/service/digest_sources.rs", "material_ref"),
     ("crates/nemo-app/src/service/digest_sources.rs", "session_ref"),
     // Identifiant d'un traitement : un UUID.

@@ -238,6 +238,9 @@ pub(crate) fn discovery_error(error: DiscoveryError, owner: KeyOwner<'_>) -> any
         DiscoveryError::Transport(_) => {
             " ; vérifie l'adresse et que le service est lancé et joignable".to_owned()
         }
+        DiscoveryError::Timeout => {
+            " ; réessaie, ou vérifie que le service n'est pas surchargé".to_owned()
+        }
         DiscoveryError::Redirect { .. } => format!(" ; {}", owner.address_fix()),
         DiscoveryError::InvalidVariableName => {
             " ; passe à --api-key-env le nom de la variable, par exemple --api-key-env GEMINI_API_KEY"
@@ -387,7 +390,7 @@ fn rate_limit_reporting_label(reporting: RateLimitReporting) -> &'static str {
         RateLimitReporting::HeadersUnqualified => {
             "parfois annoncés, fenêtre propre au service : à confirmer sur sa page"
         }
-        RateLimitReporting::QuotaErrors => "non publiés : consultez la page des quotas du compte",
+        RateLimitReporting::QuotaErrors => "non publiés : consulte la page des quotas du compte",
         RateLimitReporting::NotApplicable => "aucun (serveur local)",
     }
 }
@@ -423,7 +426,7 @@ fn add_listing_notes(presentation: &mut PresentationModel, listing: &ModelListin
     }
 }
 
-fn empty_listing_hint(kind: ProviderKind) -> String {
+pub(super) fn empty_listing_hint(kind: ProviderKind) -> String {
     match kind {
         ProviderKind::Ollama => {
             "Aucun modèle installé : télécharge-en un avec `ollama pull <modèle>`.".to_owned()
@@ -670,8 +673,9 @@ pub(crate) fn cost_sentence(cost: ProbeCost, requests: usize) -> String {
             plural(requests)
         ),
         ProbeCost::Billed => format!(
-            "Ce test envoie {count} facturée{} au tarif du modèle : quelques dizaines de tokens chacune, jusqu'à {} tokens de sortie pour un modèle qui raisonne.",
+            "Ce test envoie {count} facturée{} au tarif du modèle : quelques dizaines de tokens{}, jusqu'à {} tokens de sortie pour un modèle qui raisonne.",
             plural(requests),
+            if requests > 1 { " chacune" } else { "" },
             nemo_ai::PROBE_MAX_OUTPUT_TOKENS
         ),
         ProbeCost::ServiceDependent => format!(
@@ -707,7 +711,10 @@ fn probe_presentation(
             capability_label(report.capability).to_owned(),
             outcome_status(&report.outcome).to_owned(),
             outcome_label(resolved.target.kind(), &report.outcome),
-            format!("{:.1} s", report.elapsed_ms as f64 / 1_000.0),
+            format!(
+                "{} s",
+                crate::cli::handlers::format_decimal(report.elapsed_ms as f64 / 1_000.0)
+            ),
         ]);
     }
     presentation.add_table(table);
@@ -862,12 +869,32 @@ pub(super) fn plural(count: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_listing_timeout_is_not_an_unreachable_provider() {
+        let message = discovery_error(DiscoveryError::Timeout, KeyOwner::Given).to_string();
+        assert!(message.contains("n'a pas répondu dans le délai"), "{message}");
+        assert!(message.contains("n'est pas surchargé"), "{message}");
+        assert!(!message.contains("injoignable"), "{message}");
+    }
+
     use nemo_ai::{
         DiscoveryError, DiscoveryTarget, ProviderConnection, ProviderKind, ProviderProfile,
         ProviderRegistry,
     };
 
-    use super::{KeyOwner, discovery_error};
+    use super::{KeyOwner, cost_sentence, discovery_error};
+
+    #[test]
+    fn the_billed_cost_says_each_only_for_several_requests() {
+        let one = cost_sentence(nemo_ai::ProbeCost::Billed, 1);
+        assert!(one.contains("1 requête facturée"), "{one}");
+        assert!(!one.contains("chacune"), "{one}");
+        let several = cost_sentence(nemo_ai::ProbeCost::Billed, 3);
+        assert!(
+            several.contains("3 requêtes facturées") && several.contains("chacune"),
+            "{several}"
+        );
+    }
 
     /// Une redirection se corrige là où l'adresse est tenue : la connexion d'un
     /// profil rattaché, le profil lui-même, ou l'option passée.

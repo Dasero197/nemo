@@ -30,7 +30,7 @@ pub(crate) fn provider_doctor_checks() -> Vec<DoctorCheck> {
                 |connection| resolver.inspect_connection(connection),
             );
             match store.ledger_report() {
-                Ok(report) => checks.extend(ledger_check(&report)),
+                Ok(report) => checks.extend(ledger_check(&report, &registry)),
                 Err(error) => checks.push(check(
                     "ai_credential_bindings",
                     CheckStatus::Warning,
@@ -83,7 +83,10 @@ pub(super) fn diagnose_providers(
 
 /// Clés que le registre des liaisons garde sans propriétaire, ou qui attendent
 /// d'être retirées : lu sans interroger le trousseau.
-fn ledger_check(report: &nemo_ai::LedgerReport) -> Option<DoctorCheck> {
+fn ledger_check(
+    report: &nemo_ai::LedgerReport,
+    registry: &ProviderRegistry,
+) -> Option<DoctorCheck> {
     if report.orphans.is_empty() && report.pending.is_empty() {
         return None;
     }
@@ -103,10 +106,34 @@ fn ledger_check(report: &nemo_ai::LedgerReport) -> Option<DoctorCheck> {
         let keys = report
             .pending
             .iter()
-            .map(|key| format!("`{}` (saisie pour {})", key.slot, key.base_url))
+            .map(|key| {
+                let owner_exists = match nemo_ai::KeySlotOwner::of_slot(&key.slot) {
+                    Some(nemo_ai::KeySlotOwner::Profile(id)) => registry.get(&id).is_some(),
+                    Some(nemo_ai::KeySlotOwner::Connection(id)) => {
+                        registry.connection(&id).is_some()
+                    }
+                    None => false,
+                };
+                if owner_exists {
+                    format!(
+                        "`{}` (saisie pour {}) : retire-la avec `{}`, ou garde-la pour l'adresse actuelle avec `{}`",
+                        key.slot,
+                        key.base_url,
+                        remove_command(&key.slot),
+                        rebind_command(&key.slot)
+                    )
+                } else {
+                    format!(
+                        "`{}` (saisie pour {}) : son propriétaire n'existe plus, retire-la avec `{}`",
+                        key.slot,
+                        key.base_url,
+                        remove_command(&key.slot)
+                    )
+                }
+            })
             .collect::<Vec<_>>();
         details.push(format!(
-            "clés liées à une ancienne adresse, que le trousseau n'a pas encore laissé retirer : {} ; Nemo ne les envoie plus et réessaie à la prochaine modification",
+            "clés liées à une ancienne adresse, que le trousseau n'a pas encore laissé retirer ; Nemo ne les envoie plus : {}",
             keys.join(", ")
         ));
     }
@@ -119,6 +146,15 @@ pub(crate) fn remove_command(slot: &str) -> hints::NemoCommand {
         Some(nemo_ai::KeySlotOwner::Connection(id)) => hints::connection_remove_credential(&id),
         Some(nemo_ai::KeySlotOwner::Profile(id)) => hints::profile_remove_credential(&id),
         None => hints::profile_remove_credential(slot),
+    }
+}
+
+/// Commande qui garde la clé de `slot` pour l'adresse actuelle de son propriétaire.
+fn rebind_command(slot: &str) -> hints::NemoCommand {
+    match nemo_ai::KeySlotOwner::of_slot(slot) {
+        Some(nemo_ai::KeySlotOwner::Connection(id)) => hints::connection_rebind_credential(&id),
+        Some(nemo_ai::KeySlotOwner::Profile(id)) => hints::profile_rebind_credential(&id),
+        None => hints::profile_rebind_credential(slot),
     }
 }
 
@@ -169,7 +205,9 @@ fn connection_check(
 ) -> DoctorCheck {
     let name = format!("ai_connection_{}", connection.id);
     let summary = format!("{} ; profils : {}", connection.kind.as_str(), users.join(", "));
-    if expects_credential(connection.kind, inspection) && !inspection.is_available() {
+    if (expects_credential(connection.kind, inspection) || is_bound_elsewhere(inspection))
+        && !inspection.is_available()
+    {
         let remedy = if inspection.keyring == CredentialKeyringStatus::BoundElsewhere {
             super::credentials::bound_elsewhere_advice(super::credentials::connection_key_commands(
                 &connection.id,
@@ -188,6 +226,20 @@ fn connection_check(
             format!("{summary} ; {} ; {remedy}", missing_credential(inspection)),
         );
     }
+    if inspection.keyring == CredentialKeyringStatus::BoundElsewhere && inspection.is_available() {
+        // La variable sert, mais la clé du trousseau attend une décision.
+        return check(
+            &name,
+            CheckStatus::Warning,
+            format!(
+                "{summary} ; {} ; {}",
+                missing_credential(inspection),
+                super::credentials::bound_elsewhere_advice(
+                    super::credentials::connection_key_commands(&connection.id)
+                )
+            ),
+        );
+    }
     check(
         &name,
         CheckStatus::Ok,
@@ -204,7 +256,7 @@ fn profile_check(
     let id = &profile.id;
     let mut problems = Vec::new();
     if let Some(inspection) = credential
-        && expects_credential(profile.kind, inspection)
+        && (expects_credential(profile.kind, inspection) || is_bound_elsewhere(inspection))
         && !inspection.is_available()
     {
         let remedy = if inspection.keyring == CredentialKeyringStatus::BoundElsewhere {
@@ -340,6 +392,13 @@ fn expects_credential(kind: ProviderKind, inspection: &ProviderCredentialInspect
     kind.requires_api_credential() || inspection.environment_variable.is_some()
 }
 
+/// Une clé a été saisie pour une autre adresse : elle n'est pas lue, même si le
+/// type de fournisseur n'en exige pas, et les requêtes partent alors sans
+/// autorisation.
+fn is_bound_elsewhere(inspection: &ProviderCredentialInspection) -> bool {
+    inspection.keyring == CredentialKeyringStatus::BoundElsewhere
+}
+
 /// Le trousseau ne sert pas du tout : y enregistrer la clé échouerait aussi.
 fn keyring_unreachable(inspection: &ProviderCredentialInspection) -> bool {
     inspection.keyring_failure.is_some_and(nemo_ai::SecretStoreFailure::is_unreachable)
@@ -350,16 +409,27 @@ fn missing_credential(inspection: &ProviderCredentialInspection) -> String {
     let keyring = match (inspection.keyring, inspection.keyring_error.as_deref()) {
         (CredentialKeyringStatus::Unavailable, Some(error)) => error.to_owned(),
         (CredentialKeyringStatus::Unavailable, None) => "trousseau système indisponible".to_owned(),
-        (CredentialKeyringStatus::BoundElsewhere, _) => format!(
-            "la clé du trousseau a été saisie pour {}, une autre adresse : Nemo ne l'envoie pas",
-            inspection.bound_url.as_deref().unwrap_or("une autre adresse")
-        ),
+        (CredentialKeyringStatus::BoundElsewhere, _) => {
+            bound_elsewhere_keyring(inspection.bound_url.as_deref())
+        }
         _ => "aucune clé dans le trousseau".to_owned(),
     };
     match inspection.environment_variable.as_deref() {
         Some(_) if inspection.is_available() => keyring,
         Some(variable) => format!("{keyring}, et la variable {variable} est absente ou vide"),
         None => keyring,
+    }
+}
+
+/// Une clé du trousseau saisie pour une autre adresse ; l'adresse n'est
+/// nommée que quand elle est connue.
+fn bound_elsewhere_keyring(bound_url: Option<&str>) -> String {
+    match bound_url {
+        Some(url) => format!(
+            "la clé du trousseau a été saisie pour {url}, une autre adresse : Nemo ne l'envoie pas"
+        ),
+        None => "la clé du trousseau a été saisie pour une autre adresse : Nemo ne l'envoie pas"
+            .to_owned(),
     }
 }
 
@@ -385,18 +455,28 @@ mod tests {
 
     #[test]
     fn the_ledger_names_leftover_keys_and_pending_removals_with_their_command() -> TestResult {
-        assert!(ledger_check(&nemo_ai::LedgerReport::default()).is_none());
+        assert!(
+            ledger_check(&nemo_ai::LedgerReport::default(), &ProviderRegistry::default()).is_none()
+        );
         let report = nemo_ai::LedgerReport {
             orphans: vec![nemo_ai::LeftKey {
                 slot: "connection:old".to_owned(),
                 base_url: Some("https://a.example".to_owned()),
             }],
-            pending: vec![nemo_ai::RemovedKey {
-                slot: "provider:cloud".to_owned(),
-                base_url: "https://b.example".to_owned(),
-            }],
+            pending: vec![
+                nemo_ai::RemovedKey {
+                    slot: "provider:cloud".to_owned(),
+                    base_url: "https://b.example".to_owned(),
+                },
+                nemo_ai::RemovedKey {
+                    slot: "provider:gone".to_owned(),
+                    base_url: "https://c.example".to_owned(),
+                },
+            ],
         };
-        let check = ledger_check(&report).ok_or("contrôle attendu")?;
+        let mut registry = ProviderRegistry::default();
+        registry.upsert(ready("cloud", ProviderKind::OpenAiCompatible))?;
+        let check = ledger_check(&report, &registry).ok_or("contrôle attendu")?;
         assert_eq!(check.status, CheckStatus::Warning);
         assert!(
             check.detail.contains(
@@ -405,7 +485,21 @@ mod tests {
             "{}",
             check.detail
         );
-        assert!(check.detail.contains("`provider:cloud` (saisie pour https://b.example)"));
+        assert!(
+            check.detail.contains(
+                "`provider:cloud` (saisie pour https://b.example) : retire-la avec `nemo config providers remove-credential cloud`, ou garde-la pour l'adresse actuelle avec `nemo config providers rebind-credential cloud`"
+            ),
+            "{}",
+            check.detail
+        );
+        assert!(
+            check.detail.contains(
+                "`provider:gone` (saisie pour https://c.example) : son propriétaire n'existe plus, retire-la avec `nemo config providers remove-credential gone`"
+            ),
+            "{}",
+            check.detail
+        );
+        assert!(!check.detail.contains("rebind-credential gone"), "{}", check.detail);
         Ok(())
     }
 
@@ -436,6 +530,20 @@ mod tests {
 
     fn find<'a>(checks: &'a [DoctorCheck], name: &str) -> Result<&'a DoctorCheck, String> {
         checks.iter().find(|check| check.name == name).ok_or_else(|| format!("{name} absent"))
+    }
+
+    #[test]
+    fn a_key_bound_elsewhere_names_the_address_only_once() {
+        assert_eq!(
+            bound_elsewhere_keyring(Some("https://a.example/v1")),
+            "la clé du trousseau a été saisie pour https://a.example/v1, une autre adresse : Nemo ne l'envoie pas"
+        );
+        let unknown = bound_elsewhere_keyring(None);
+        assert_eq!(
+            unknown,
+            "la clé du trousseau a été saisie pour une autre adresse : Nemo ne l'envoie pas"
+        );
+        assert_eq!(unknown.matches("une autre adresse").count(), 1);
     }
 
     #[test]
@@ -582,6 +690,54 @@ mod tests {
         let defaults = find(&checks, "ai_defaults")?;
         assert_eq!(defaults.status, CheckStatus::Warning);
         assert!(defaults.detail.contains("defaults set text_generation"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_bound_elsewhere_is_reported_even_where_no_key_is_required() -> TestResult {
+        let mut registry = ProviderRegistry::default();
+        registry.upsert(ready("local", ProviderKind::OpenAiCompatible))?;
+        let bound = |_: &ProviderProfile| ProviderCredentialInspection {
+            keyring: CredentialKeyringStatus::BoundElsewhere,
+            bound_url: Some("http://127.0.0.1:9101/v1".to_owned()),
+            ..inspection(CredentialSource::None)
+        };
+        let checks = diagnose_providers(&registry, bound, |_| inspection(CredentialSource::None));
+        let profile = find(&checks, "ai_profile_local")?;
+        assert_eq!(profile.status, CheckStatus::Warning);
+        assert!(profile.detail.contains("rebind-credential local"), "{}", profile.detail);
+        Ok(())
+    }
+
+    #[test]
+    fn a_connection_variable_hides_no_key_bound_to_another_address() -> TestResult {
+        let mut registry = ProviderRegistry::default();
+        registry.upsert_connection(ProviderConnection {
+            id: "google".to_owned(),
+            kind: ProviderKind::Gemini,
+            base_url: None,
+            allow_insecure_http: false,
+            credential_env: Some("GEMINI_API_KEY".to_owned()),
+        })?;
+        registry.upsert(ready("flash", ProviderKind::Gemini))?;
+        registry.attach_connection("flash", "google")?;
+        let checks = diagnose_providers(
+            &registry,
+            |_| inspection(CredentialSource::None),
+            |connection| ProviderCredentialInspection {
+                source: CredentialSource::Environment,
+                keyring: CredentialKeyringStatus::BoundElsewhere,
+                environment_variable: connection.credential_env.clone(),
+                ..inspection(CredentialSource::None)
+            },
+        );
+        let connection = find(&checks, "ai_connection_google")?;
+        assert_eq!(connection.status, CheckStatus::Warning, "{}", connection.detail);
+        assert!(
+            connection.detail.contains("connections rebind-credential google"),
+            "{}",
+            connection.detail
+        );
         Ok(())
     }
 

@@ -223,7 +223,7 @@ impl NemoApp {
             };
         let (mut result, mut report) = run_engine(
             if input.recompute {
-                nemo_ai::AiRunPolicy::Recompute
+                nemo_ai::AiRunPolicy::RecomputeOrResume
             } else {
                 nemo_ai::AiRunPolicy::ReuseOrResume
             },

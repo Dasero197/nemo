@@ -261,9 +261,15 @@ pub(super) fn acquire_transcription_revision_lock(
         )
         .into());
     }
-    FileExt::try_lock_exclusive(&file).map_err(|_| {
-        CoreError::Conflict("une autre édition de cette transcription est déjà en cours".to_owned())
+    let acquired = nemo_fs::lock::try_lock_file(&file).map_err(|error| {
+        CoreError::Persistence(format!("verrou des révisions de transcription : {error}"))
     })?;
+    if !acquired {
+        return Err(CoreError::Conflict(
+            "une autre édition de cette transcription est déjà en cours".to_owned(),
+        )
+        .into());
+    }
     Ok(file)
 }
 

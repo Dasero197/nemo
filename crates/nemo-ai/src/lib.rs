@@ -75,9 +75,9 @@ pub use adaptive::{
     account_structured_request, estimate_utf8, percentile_stats,
 };
 pub use contracts::{
-    AiCallObserver, AttemptReport, FallbackNotice, LlmError, LlmProvider, NoopCallObserver,
-    ProviderCapabilities, QuotaKind, QuotaWaitNotice, RetryNotice, StructuredRequest,
-    StructuredResponse, TokenUsage,
+    AiCallObserver, AttemptReport, FallbackNotice, LlmError, LlmFailureKind, LlmProvider,
+    NoopCallObserver, ProfileFailure, ProviderCapabilities, QuotaKind, QuotaWaitNotice,
+    RetryNotice, StructuredRequest, StructuredResponse, TokenUsage,
 };
 pub use discovery::{
     DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence, FieldUpdate,

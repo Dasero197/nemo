@@ -2,7 +2,7 @@
 //! sémantique ; budgets, segmentation, choix du mode, appels et checkpoints
 //! restent de la responsabilité de cette crate.
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -283,13 +283,21 @@ impl AiExecutionEngine {
             return Err(AiError::OperationInProgress(strategy.operation_type().to_owned()));
         };
         let operation_id = match (operation_id, run_options.policy) {
-            (Some(_), AiRunPolicy::Recompute) => {
+            (Some(_), AiRunPolicy::Recompute | AiRunPolicy::RecomputeOrResume) => {
                 return Err(AiError::Configuration(
                     "un recalcul complet crée une nouvelle opération : aucun identifiant ne doit être fourni".to_owned(),
                 ));
             }
             (Some(id), AiRunPolicy::ReuseOrResume) => id.to_owned(),
             (None, AiRunPolicy::Recompute) => Uuid::now_v7().to_string(),
+            (None, AiRunPolicy::RecomputeOrResume) => runs
+                .find_latest(
+                    strategy.operation_type(),
+                    run_options.business_key,
+                    &input_fingerprint,
+                )?
+                .filter(|record| record.state != AiRunState::Completed)
+                .map_or_else(|| Uuid::now_v7().to_string(), |record| record.operation_id),
             (None, AiRunPolicy::ReuseOrResume) => runs
                 .find_latest(
                     strategy.operation_type(),

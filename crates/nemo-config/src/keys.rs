@@ -171,10 +171,9 @@ impl ValueRule {
                 .filter(|item| !item.is_empty())
                 .all(|item| choices.contains(&item)),
             Self::Integer { min, max } => {
-                value.trim().parse::<u64>().is_ok_and(|number| (min..=max).contains(&number))
+                value.parse::<u64>().is_ok_and(|number| (min..=max).contains(&number))
             }
             Self::Decimal { min, max } => value
-                .trim()
                 .parse::<f64>()
                 .is_ok_and(|number| number.is_finite() && (min..=max).contains(&number)),
             Self::AbsolutePath => std::path::Path::new(value).is_absolute(),
@@ -286,10 +285,14 @@ mod tests {
     #[test]
     fn rules_accept_their_bounds_and_refuse_beyond() {
         let integer = Integer { min: 1, max: 100 };
-        assert!(integer.accepts("1") && integer.accepts("100") && integer.accepts(" 7 "));
+        assert!(integer.accepts("1") && integer.accepts("100") && integer.accepts("7"));
+        // Les consommateurs lisent la valeur telle quelle : un fichier édité à la
+        // main avec des espaces est refusé au chargement, pas à l'usage.
+        assert!(!integer.accepts(" 7") && !integer.accepts("7 "));
         assert!(!integer.accepts("0") && !integer.accepts("101") && !integer.accepts("-1"));
         let decimal = Decimal { min: 0.0, max: 2.0 };
         assert!(decimal.accepts("0.7") && !decimal.accepts("NaN") && !decimal.accepts("2.1"));
+        assert!(!decimal.accepts(" 0.7"));
         assert!(ListOf(NOTIFICATION_EVENTS).accepts("task_failed, input_required"));
         assert!(!ListOf(NOTIFICATION_EVENTS).accepts("task_failed,unknown"));
         assert!(Slug { max_len: 48 }.accepts("cours-2"));

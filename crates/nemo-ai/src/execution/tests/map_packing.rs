@@ -5,6 +5,9 @@ use super::*;
 enum SplitBehavior {
     NoProgress,
     Progress,
+    /// Chaque élément se découpe en une moitié commune à tous les éléments et
+    /// une moitié qui lui est propre (plages qui se chevauchent).
+    SharedHalf,
 }
 
 struct PackingStrategy {
@@ -65,6 +68,18 @@ impl AiOperationStrategy for PackingStrategy {
                     id: "child-b".to_owned(),
                     payload: item.payload.clone(),
                     provenance: item.provenance.clone(),
+                },
+            ])),
+            Some(SplitBehavior::SharedHalf) => Ok(Some(vec![
+                AiWorkItem {
+                    id: "shared-half".to_owned(),
+                    payload: serde_json::json!({"content": "z".repeat(500)}),
+                    provenance: Value::Null,
+                },
+                AiWorkItem {
+                    id: format!("own-{}", item.id),
+                    payload: serde_json::json!({"content": "w".repeat(500)}),
+                    provenance: Value::Null,
                 },
             ])),
             Some(SplitBehavior::Progress) => Ok(Some(vec![
@@ -278,5 +293,305 @@ fn oversized_split_cannot_reuse_another_source_item_id() -> Result<(), AiError> 
     ];
     let result = engine.pack_map_items(&profile, &strategy, &items, 1_024, 256);
     assert!(matches!(result, Err(AiError::Strategy(message)) if message.contains("identifiants")));
+    Ok(())
+}
+
+#[test]
+fn two_overlapping_items_splitting_to_the_same_half_plan_it_once() -> Result<(), AiError> {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let strategy =
+        PackingStrategy { split_behavior: Some(SplitBehavior::SharedHalf), fixed_instructions: 0 };
+    let items = [oversized_item("left"), oversized_item("right")];
+    let batches = engine.pack_map_items(&profile(), &strategy, &items, 256, 256)?;
+    let ids: Vec<String> = batches.iter().flatten().map(|item| item.id.clone()).collect();
+    assert_eq!(ids.iter().filter(|id| id.as_str() == "shared-half").count(), 1, "{ids:?}");
+    assert!(ids.contains(&"own-left".to_owned()) && ids.contains(&"own-right".to_owned()));
+    Ok(())
+}
+
+#[test]
+fn a_window_too_small_for_the_fixed_prompt_names_the_fix() {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let mut profile = profile();
+    profile.max_context_tokens = Some(2_048);
+    profile.max_input_tokens = Some(2_048);
+    profile.max_supported_output_tokens = Some(512);
+    let strategy = PackingStrategy {
+        split_behavior: Some(SplitBehavior::NoProgress),
+        fixed_instructions: 9_000,
+    };
+    let result = engine.pack_map_items(&profile, &strategy, &[oversized_item("tiny")], 256, 256);
+    match result {
+        Err(AiError::CannotReduce(message)) => {
+            assert!(message.contains("trop petite"), "{message}");
+            // L'élément ne tient dans aucune fenêtre : aucun nombre n'est annoncé.
+            assert!(
+                message.contains("set-model-limits <profil> --max-context-tokens N")
+                    && !message.contains("Une fenêtre de ")
+                    && message.contains("`map-packing-profile`"),
+                "{message}"
+            );
+            assert!(message.contains("--provider"), "{message}");
+        }
+        other => panic!("erreur attendue, obtenu {other:?}"),
+    }
+}
+
+#[test]
+fn a_window_without_room_for_content_is_refused_even_when_every_item_is_small() {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let mut profile = profile();
+    profile.max_context_tokens = Some(2_048);
+    profile.max_input_tokens = Some(2_048);
+    profile.max_supported_output_tokens = Some(512);
+    let strategy = PackingStrategy { split_behavior: None, fixed_instructions: 9_000 };
+    let items: Vec<_> = (0..40)
+        .map(|index| AiWorkItem {
+            id: format!("small-{index}"),
+            payload: serde_json::json!({"content": "court"}),
+            provenance: Value::Null,
+        })
+        .collect();
+    let result = engine.pack_map_items(&profile, &strategy, &items, 256, 256);
+    match result {
+        Err(AiError::CannotReduce(message)) => {
+            assert!(message.contains("trop petite"), "{message}");
+            let window: u32 = message
+                .split("Une fenêtre de ")
+                .nth(1)
+                .and_then(|rest| rest.split(' ').next())
+                .and_then(|number| number.parse().ok())
+                .unwrap_or_default();
+            assert!(window > 2_048, "{message}");
+            // La fenêtre annoncée suffit vraiment.
+            let mut wide = profile.clone();
+            wide.max_context_tokens = Some(window);
+            wide.max_input_tokens = Some(window);
+            let Ok(budgets) = wide.token_budgets() else {
+                panic!("budgets de la fenêtre annoncée : {message}");
+            };
+            assert!(
+                engine
+                    .pack_map_items(
+                        &wide,
+                        &strategy,
+                        &items,
+                        budgets.map_input_tokens,
+                        budgets.map_output_tokens
+                    )
+                    .is_ok(),
+                "{message}"
+            );
+        }
+        other => panic!("erreur attendue, obtenu {other:?}"),
+    }
+}
+
+#[test]
+fn a_suggested_window_always_packs_whatever_the_refused_window() {
+    // Des éléments que la fenêtre sûre ne contient jamais : le vérificateur de
+    // consignes fixes seul annoncerait une fenêtre où le regroupement échoue.
+    assert_suggested_windows_pack(900, false);
+    assert_suggested_windows_pack(150, true);
+}
+
+fn assert_suggested_windows_pack(words: usize, expects_suggestion: bool) {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let strategy = PackingStrategy { split_behavior: None, fixed_instructions: 9_000 };
+    let items: Vec<_> = (0..6)
+        .map(|index| AiWorkItem {
+            id: format!("item-{index}"),
+            payload: serde_json::json!({"content": "mot ".repeat(words)}),
+            provenance: Value::Null,
+        })
+        .collect();
+    let mut suggestions = 0;
+    for window in (2_048_u32..=24_576).step_by(1_024) {
+        let mut profile = profile();
+        profile.max_context_tokens = Some(window);
+        profile.max_input_tokens = Some(window);
+        profile.max_supported_output_tokens = Some(512);
+        let Ok(budgets) = profile.token_budgets() else { continue };
+        let result = engine.pack_map_items(
+            &profile,
+            &strategy,
+            &items,
+            budgets.map_input_tokens,
+            budgets.map_output_tokens,
+        );
+        let Err(AiError::CannotReduce(message)) = result else { continue };
+        let Some(suggested) = message
+            .split("Une fenêtre de ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|number| number.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        suggestions += 1;
+        assert!(suggested > window, "{message}");
+        let mut wide = profile.clone();
+        wide.max_context_tokens = Some(suggested);
+        wide.max_input_tokens = Some(suggested);
+        let Ok(wide_budgets) = wide.token_budgets() else {
+            panic!("budgets de la fenêtre annoncée : {message}");
+        };
+        let packed = engine.pack_map_items(
+            &wide,
+            &strategy,
+            &items,
+            wide_budgets.map_input_tokens,
+            wide_budgets.map_output_tokens,
+        );
+        assert!(packed.is_ok(), "fenêtre {window} puis {suggested} : {packed:?}");
+    }
+    assert_eq!(suggestions > 0, expects_suggestion, "{words} mots : {suggestions} suggestion(s)");
+}
+
+#[test]
+fn a_fixed_prompt_above_the_one_shot_budget_still_plans_in_a_32k_window() -> Result<(), AiError> {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let mut profile = profile();
+    profile.max_context_tokens = Some(32_768);
+    profile.max_input_tokens = Some(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    let budgets =
+        profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
+    let strategy = PackingStrategy {
+        split_behavior: Some(SplitBehavior::NoProgress),
+        fixed_instructions: 16_000,
+    };
+    let items: Vec<_> = (0..4)
+        .map(|index| AiWorkItem {
+            id: format!("small-{index}"),
+            payload: serde_json::json!({"content": "court"}),
+            provenance: Value::Null,
+        })
+        .collect();
+    let batches = engine.pack_map_items(&profile, &strategy, &items, 866, 217)?;
+    assert!(!batches.is_empty());
+    assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 4);
+    // Les consignes fixes dépassent bien le budget One-Shot : sans le plafond
+    // de fenêtre sûre, aucune unité ne tiendrait.
+    let template = strategy.build_map(&[])?;
+    let fixed = LocalTokenizer::new()
+        .count_text(&profile, &template.system_prompt)
+        .map_err(AiError::Configuration)?
+        .upper_bound;
+    assert!(fixed > u64::from(budgets.single_shot_input_tokens), "{fixed}");
+    Ok(())
+}
+
+#[test]
+fn a_fixed_prompt_above_the_unit_budget_names_the_commands_instead_of_splitting() {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let mut profile = profile();
+    profile.max_context_tokens = Some(32_768);
+    profile.max_input_tokens = Some(32_768);
+    profile.max_supported_output_tokens = Some(32_768);
+    let strategy = PackingStrategy {
+        split_behavior: Some(SplitBehavior::Progress),
+        fixed_instructions: 200_000,
+    };
+    let items = [AiWorkItem {
+        id: "small".to_owned(),
+        payload: serde_json::json!({"content": "court"}),
+        provenance: Value::Null,
+    }];
+    match engine.pack_map_items(&profile, &strategy, &items, 866, 217) {
+        Err(AiError::CannotReduce(message)) => {
+            assert!(!message.contains("set-budget-ratios"), "{message}");
+            assert!(message.contains("--provider"), "{message}");
+            assert!(message.contains("set-model-limits <profil>"), "{message}");
+        }
+        other => panic!("erreur attendue, obtenu {other:?}"),
+    }
+}
+
+fn small_items(count: usize) -> Vec<AiWorkItem> {
+    (0..count)
+        .map(|index| AiWorkItem {
+            id: format!("small-{index}"),
+            payload: serde_json::json!({"content": "court texte de l'unité"}),
+            provenance: Value::Null,
+        })
+        .collect()
+}
+
+#[test]
+fn a_window_leaving_no_room_for_content_fails_instead_of_planning_tiny_units() {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let mut profile = profile();
+    profile.max_context_tokens = Some(16_384);
+    profile.max_input_tokens = Some(16_384);
+    profile.max_supported_output_tokens = Some(4_096);
+    let budgets = profile.token_budgets().unwrap_or_else(|error| panic!("{error}"));
+    // Consignes fixes qui occupent presque toute la fenêtre d'une unité.
+    let strategy = PackingStrategy {
+        split_behavior: Some(SplitBehavior::NoProgress),
+        fixed_instructions: 34_200,
+    };
+    let result = engine.pack_map_items(
+        &profile,
+        &strategy,
+        &small_items(40),
+        budgets.map_input_tokens,
+        budgets.map_output_tokens,
+    );
+    match result {
+        Err(AiError::CannotReduce(message)) => {
+            assert!(message.contains("trop petite"), "{message}");
+            assert!(!message.contains("set-budget-ratios"), "{message}");
+        }
+        other => panic!("erreur attendue, obtenu {other:?}"),
+    }
+}
+
+#[test]
+fn an_item_within_the_content_budget_that_cannot_fit_names_the_window_fix() {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let mut profile = profile();
+    profile.max_context_tokens = Some(16_384);
+    profile.max_input_tokens = Some(16_384);
+    profile.max_supported_output_tokens = Some(4_096);
+    let strategy = PackingStrategy {
+        split_behavior: Some(SplitBehavior::NoProgress),
+        fixed_instructions: 33_500,
+    };
+    let items = [AiWorkItem {
+        id: "item".to_owned(),
+        payload: serde_json::json!({"content": "mot ".repeat(225)}),
+        provenance: Value::Null,
+    }];
+    // L'élément (900 octets) est plus petit que le budget de contenu (1 000),
+    // mais la place laissée par les consignes fixes ne le contient pas : la
+    // fenêtre est en cause, pas la stratégie de découpage.
+    let result = engine.pack_map_items(&profile, &strategy, &items, 1_000, 217);
+    assert!(
+        matches!(&result, Err(AiError::CannotReduce(message)) if message.contains("set-model-limits")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_32k_window_keeps_the_map_plan_proportional_to_the_source() -> Result<(), AiError> {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let mut profile = profile();
+    profile.max_context_tokens = Some(32_768);
+    profile.max_input_tokens = Some(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    let budgets =
+        profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
+    let strategy = PackingStrategy { split_behavior: None, fixed_instructions: 8_000 };
+    let items = small_items(400);
+    let batches = engine.pack_map_items(
+        &profile,
+        &strategy,
+        &items,
+        budgets.map_input_tokens,
+        budgets.map_output_tokens,
+    )?;
+    assert!(batches.len() <= items.len() / 2, "{} unités", batches.len());
+    assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), items.len());
     Ok(())
 }

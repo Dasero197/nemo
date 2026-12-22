@@ -137,6 +137,30 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
     let original_run_reference = candidate.run_reference.clone();
     let job_reference = candidate.job_reference.clone();
 
+    // `digest runs show` diagnostique un run échoué, puis un run tué avant
+    // l'écriture de son manifeste, sans erreur système brute.
+    let failed_diagnostics = app.digest_run_diagnostics(&original_run_reference)?;
+    assert_eq!(failed_diagnostics["can_resume"], true, "{failed_diagnostics}");
+    assert_eq!(failed_diagnostics["ai_operation_id"], failed_operation_id.as_str());
+    assert!(
+        failed_diagnostics["validated_steps"].as_array().is_some_and(|steps| !steps.is_empty())
+    );
+    let manifest_path = app.vault().resolve_relative(
+        std::path::PathBuf::from(".nemo/digests/runs")
+            .join(&candidate.session_id)
+            .join(format!("run-{original_run_id}"))
+            .join("manifest.json"),
+    )?;
+    let manifest_bytes = std::fs::read(&manifest_path)?;
+    std::fs::remove_file(&manifest_path)?;
+    let killed = app.digest_run_diagnostics(&original_run_reference);
+    std::fs::write(&manifest_path, &manifest_bytes)?;
+    let killed = killed?;
+    let text = killed["diagnostic"].as_str().unwrap_or_default();
+    assert!(text.contains("avant l'écriture de son manifeste"), "{killed}");
+    assert!(text.ends_with(&format!("{original_run_reference}`")), "{killed}");
+    assert!(!text.contains("<run>"), "{killed}");
+
     // Une reprise exige le même profil et le même modèle.
     let mut changed_profile = profile.clone();
     changed_profile.model = "another-model".to_owned();
@@ -169,6 +193,7 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
     let resumed =
         app.resume_digest_run(&original_run_reference, digest_route(&profile, &resume_provider))?;
     assert_eq!(resumed.job_reference, job_reference);
+    assert_eq!(resumed.disposition, crate::DigestRunDisposition::Resumed);
     assert_ne!(resumed.run_id, original_run_id);
     assert_eq!(resumed.review_state, "needs_review");
     assert!(resumed.item_count > 0);
@@ -207,6 +232,32 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
     assert_eq!(ai_run.state, nemo_ai::AiRunState::Completed);
     assert_eq!(ai_run.executions, 2);
     assert!(app.list_resumable_digest_runs(10)?.is_empty());
+
+    // Le run repris n'est plus listé : `runs show` le dit simplement, sans erreur
+    // système ni chemin absolu.
+    let replaced = app
+        .digest_run_diagnostics(&original_run_reference)
+        .err()
+        .ok_or("le run remplacé par une reprise n'a plus de diagnostic")?
+        .to_string();
+    assert!(replaced.contains("nemo digest runs list"), "{replaced}");
+    assert!(replaced.contains("état : failed"), "{replaced}");
+    assert!(!replaced.contains("os error") && !replaced.contains('/'), "{replaced}");
+    let manifest_path = app.vault().resolve_relative(
+        std::path::PathBuf::from(".nemo/digests/runs")
+            .join(&candidate.session_id)
+            .join(format!("run-{original_run_id}"))
+            .join("manifest.json"),
+    )?;
+    std::fs::remove_file(&manifest_path)?;
+    let missing = app
+        .digest_run_diagnostics(&original_run_reference)
+        .err()
+        .ok_or("un run sans manifeste n'a pas de diagnostic")?
+        .to_string();
+    assert!(missing.contains("n'a pas de manifeste"), "{missing}");
+    assert!(missing.contains("nemo digest runs list"), "{missing}");
+    assert!(!missing.contains("os error") && !missing.contains('/'), "{missing}");
     Ok(())
 }
 
@@ -447,6 +498,13 @@ fn digest_run_preflight_resumes_reuses_refuses_and_abandons_by_inputs()
     let failed = app.list_resumable_digest_runs(10)?;
     assert_eq!(failed.len(), 1);
     assert!(!failed[0].legacy_pipeline && failed[0].digest_input_fingerprint.is_some());
+    // Un run incomplet n'a pas d'artefact : sa séance se retrouve par son job.
+    assert_eq!(
+        app.context_selection_for(&crate::ContextTarget::DigestRun(
+            failed[0].run_reference.clone()
+        ))?,
+        nemo_core::SelectedReference::Session(session.id)
+    );
     let resumed = run(crate::DigestRunMode::Auto, None, &valid)?;
     assert_eq!(resumed.disposition, crate::DigestRunDisposition::Resumed);
     assert_eq!(resumed.job_reference, failed[0].job_reference);

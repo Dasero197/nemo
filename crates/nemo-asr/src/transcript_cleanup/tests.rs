@@ -514,3 +514,17 @@ fn no_phrase_is_removed_for_its_wording() -> Result<(), Box<dyn std::error::Erro
     }
     Ok(())
 }
+
+#[test]
+fn a_dictated_multi_word_digit_sequence_is_not_shortened() -> Result<(), Box<dyn std::error::Error>>
+{
+    let raw = serde_json::json!({"transcription": [
+        {"offsets": {"from": 0, "to": 2000}, "text": " 1 0 1 0 1 0 1 0 1 0"},
+        {"offsets": {"from": 2000, "to": 4000}, "text": " 0 1 2 3 0 1 2 3 0 1 2 3 0 1 2 3 0 1 2 3"}
+    ]});
+    let output = clean(&serde_json::to_vec(&raw)?)?;
+    let texts = output.segments.iter().map(|segment| segment.text.as_str()).collect::<Vec<_>>();
+    assert_eq!(texts, ["1 0 1 0 1 0 1 0 1 0", "0 1 2 3 0 1 2 3 0 1 2 3 0 1 2 3 0 1 2 3"]);
+    assert!(output.diagnostics.iter().all(|item| item.code != "repeated_phrase_in_segment"));
+    Ok(())
+}

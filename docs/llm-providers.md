@@ -216,7 +216,7 @@ nemo config providers connections list                         # clé, adresse, 
 |---|---|
 | `connections add <id> --kind <type> [--base-url] [--api-key-env \| --no-api-key-env] [--allow-insecure-http \| --https-only]` | crée ou met à jour la connexion ; une option omise garde sa valeur, sauf variable de clé et autorisation HTTP, qui ne suivent pas vers une autre adresse. Ses profils suivent la nouvelle adresse, après confirmation (`--yes` hors terminal) : ils perdent les valeurs de l'ancienne cible. Son type ne change plus tant qu'un profil l'utilise. |
 | `connections set-credential <id> [--from-profile <profil>]` | enregistre la clé (saisie masquée), ou reprend celle qu'envoie un profil qui vise la même adresse (celle de sa connexion s'il est rattaché), sans la ressaisir |
-| `connections attach <id> <profil>…` | rattache des profils existants du même type |
+| `connections attach <id> <profil>…` | rattache des profils existants du même type ; la clé propre d'un profil rattaché n'est plus lue, `providers remove-credential <profil>` la retire sans toucher à celle de la connexion |
 | `connections detach <profil>… [--key own\|connection]` | détache des profils ; chacun garde l'adresse et reçoit la clé de la connexion. Une clé propre saisie pour cette adresse reste ; une clé propre saisie pour une autre, ou d'adresse inconnue, est remplacée (ou retirée si la connexion n'en a pas). Si sa clé propre et celle de la connexion valent toutes deux et diffèrent, Nemo demande laquelle garder ; hors terminal, `--key` est requis. |
 | `connections remove-credential <id>` | retire la clé du trousseau, y compris celle d'une connexion déjà supprimée |
 | `connections rebind-credential <id>` | garde la clé enregistrée pour l'adresse actuelle de la connexion, après confirmation |
@@ -224,16 +224,20 @@ nemo config providers connections list                         # clé, adresse, 
 
 Une connexion `openai-compatible` exige `--base-url`. Un serveur local (Ollama,
 llama.cpp) n'a souvent qu'une adresse et pas de clé. Pour un profil rattaché,
-`set-credential` et `remove-credential` refusent d'agir et nomment la commande
+`set-credential` et `rebind-credential` refusent d'agir et nomment la commande
 de la connexion : modifier la clé par un seul profil la changerait pour tous.
+`remove-credential <profil>` ne retire que la clé propre du profil, qu'il ne lit
+plus, et laisse celle de la connexion.
 `remove-all-credentials` retire toutes les clés de Nemo : celles des profils et
 des connexions, celles restées après un retrait et, sous Linux et macOS, celles
 d'anciennes versions trouvées dans le trousseau (le gestionnaire d'identifiants
 Windows n'est pas parcouru). Il les liste d'abord, avec leur état, et ne retire
 rien sans accord : `--yes` hors terminal, `--dry-run` pour seulement les voir.
 Un échec sur une clé n'arrête pas les autres, mais la commande échoue et nomme
-la clé. Sans aucun service de secrets, il n'y a rien à retirer : la commande le
-dit et réussit. Dans le trousseau, la clé d'une connexion vit sous
+la clé. Sans service de secrets joignable (SSH, `sudo`, cron), l'aperçu le dit et
+réussit, mais le retrait échoue : les clés d'une session de bureau y restent
+peut-être. Les désinstalleurs s'arrêtent alors ; `--keep-credentials` les
+laisse aller au bout en gardant les clés. Dans le trousseau, la clé d'une connexion vit sous
 `connection:<id>`, celle d'un profil sous `provider:<id>` : les deux ne se
 confondent jamais.
 
@@ -355,6 +359,11 @@ l'offre du compte (quota nul, crédit épuisé), clé refusée, modèle introuva
 requête refusée (avec le code structuré du fournisseur, jamais le texte de sa
 réponse), fournisseur indisponible.
 
+Le verdict d'un test est dans chaque rapport (`reports[].outcome` avec `--json`,
+colonne Résultat sinon) : la commande sort avec le code 0 et `"status": "ok"` même
+quand aucun modèle ne répond, ces codes ne signalent qu'une erreur d'usage. Un
+script lit donc `outcome`, pas le code de sortie.
+
 Hors session interactive, ou avec `--json`, un test qui coûte exige `--yes`. Un test
 sur un serveur local ne coûte rien et ne demande pas de confirmation ; le premier
 appel charge le modèle en mémoire et peut prendre du temps.
@@ -468,6 +477,12 @@ script), n'est jamais remplacée. Une valeur saisie par `providers add --max-*`,
 `set-model-limits`, `set-context-limit` (y compris `--clear`) ou `set-runtime`
 appartient à l'utilisateur même si elle égale celle du rafraîchissement.
 
+Quand aucun profil n'a pu être interrogé (serveur injoignable, clé absente,
+trousseau inaccessible), le bilan porte le badge « aucun profil interrogé » au
+lieu de « à jour », le statut JSON est `incomplete` et la commande sort avec le
+code 2. Si une partie seulement a pu être lue, le badge est « lecture incomplète »,
+le statut JSON aussi, et le code reste 0.
+
 Les mises à jour s'appliquent après confirmation, ou avec `--yes`. Un profil dont le
 modèle a disparu (absent ou retiré de la liste, et aucun test ne prouve le
 contraire) n'est jamais retiré par `--yes` seul. La disparition est **confirmée**
@@ -505,9 +520,10 @@ JSON).
 
 Le fichier porte sa propre version (`schema_version = 1`) et contient le
 registre des profils dans la table `providers`. Le registre porte la version
-minimale qui décrit son contenu : v4 sans connexion ni valeur rafraîchie, v5 dès
+minimale qui décrit son contenu : v4 sans connexion, valeur rafraîchie ni fenêtre Ollama confirmée, v5 dès
 qu'une connexion existe ou qu'un profil note des valeurs écrites par
-`providers refresh` (table `discovered`). Un Nemo antérieur continue donc de lire
+`providers refresh` (table `discovered`) ou une fenêtre confirmée
+(`large_context_confirmed`). Un Nemo antérieur continue donc de lire
 un registre v4, et refuse un registre v5 au lieu d'ignorer la clé partagée de ses
 profils. Les registres v1 à v3 sont migrés en mémoire à la lecture et réécrits à
 la première modification : un diagnostic, une liste ou une aide ne touchent pas
@@ -594,11 +610,11 @@ explicitement.
 
 ## Retries, fallbacks et erreurs
 
-Les erreurs HTTP sont classées sans exposer le corps fournisseur : `503/502/504` signifie une indisponibilité temporaire, `429` un quota ou une limite de débit, `401/403` un problème d'identification ou d'autorisation, et `404` un modèle ou endpoint inexistant.
+Les erreurs HTTP sont classées sans exposer le corps fournisseur : `503/502/504/529` signifie une indisponibilité temporaire, `429` un quota ou une limite de débit, `401/403` un problème d'identification ou d'autorisation, et `404` un modèle ou endpoint inexistant.
 
-**Retry (même profil).** Les timeouts, erreurs de transport et HTTP 408/425/429/500/502/503/504 sont réessayés selon la politique `retry_policy` du profil. Les profils sans cette section reçoivent les valeurs de `config/defaults.json` (`ai.retry`) : trois tentatives au total, délai exponentiel de 500 ms plafonné à 8 s, jitter de 20 % et prise en charge de `Retry-After` jusqu'à 60 s. Les délais `Retry-After` numériques et HTTP-date sont reconnus. Si le serveur demande un délai supérieur au maximum configuré, Nemo ne réessaie pas trop tôt : l'erreur remonte au routeur et le profil passe en cooldown. Les erreurs 400/401/403/404, les requêtes invalides, les réponses JSON invalides et les preuves métier invalides ne sont jamais réessayées sur le même profil.
+**Retry (même profil).** Les timeouts, erreurs de transport et HTTP 408/425/429/500/502/503/504/529 sont réessayés selon la politique `retry_policy` du profil. Les profils sans cette section reçoivent les valeurs de `config/defaults.json` (`ai.retry`) : trois tentatives au total, délai exponentiel de 500 ms plafonné à 8 s, jitter de 20 % et prise en charge de `Retry-After` jusqu'à 60 s. Les délais `Retry-After` numériques et HTTP-date sont reconnus. Si le serveur demande un délai supérieur au maximum configuré, Nemo ne réessaie pas trop tôt : l'erreur remonte au routeur et le profil passe en cooldown. Les erreurs 400/401/403/404, les requêtes invalides, les réponses JSON invalides et les preuves métier invalides ne sont jamais réessayées sur le même profil.
 
-**Fallback (profil suivant).** Un profil peut référencer une liste ordonnée de profils alternatifs. Après épuisement des retries du profil courant, la bascule est déclenchée pour : timeout, transport, HTTP 401/403/408/425/429/500/502/503/504, cooldown actif, quota local atteint ou attente de quota trop longue, et identifiant absent. Les erreurs HTTP 400 et 404, les requêtes invalides, les réponses JSON invalides, les preuves invalides et un blocage explicite du modèle (`model_outcome_blocked`) ne déclenchent pas de bascule.
+**Fallback (profil suivant).** Un profil peut référencer une liste ordonnée de profils alternatifs. Après épuisement des retries du profil courant, la bascule est déclenchée pour : timeout, transport, HTTP 401/403/408/425/429/500/502/503/504/529, cooldown actif, quota local atteint ou attente de quota trop longue, et identifiant absent. Les erreurs HTTP 400 et 404, les requêtes invalides, les réponses JSON invalides, les preuves invalides et un blocage explicite du modèle (`model_outcome_blocked`) ne déclenchent pas de bascule.
 
 Chaque route conserve son propre modèle, son endpoint, sa politique de retry et son identifiant de profil. Les prompts sont réutilisés, mais le champ `model` de la requête est remplacé par le modèle de la route appelée. Le profil qui a réellement répondu est enregistré dans chaque checkpoint, dans le rapport d'opération et dans l'usage ; les secrets et corps d'erreur ne sont jamais ajoutés aux journaux de fallback.
 
@@ -685,7 +701,7 @@ nemo config providers inspect <profile-id>
 nemo config providers list
 ```
 
-Les paramètres absents d'une commande restent inchangés. `set-model-limits` préserve les ratios, le runtime et les réglages de retry, et enregistre les ratios par défaut dans les profils historiques qui en étaient dépourvus ; `set-budget-ratios` n'est nécessaire que pour les personnaliser. `set-context-limit <profile-id> --tokens <n>` modifie seulement la fenêtre de contexte déclarée ; `--clear` l'efface explicitement. Pour un profil Ollama, une fenêtre au-delà de la plus grande taille de `ai.ollama.context_window_presets` (32 768 par défaut) se confirme : Ollama en réserve toute la mémoire au chargement du modèle. La commande le demande, ou l'accepte avec `--yes`, et note la fenêtre confirmée dans le profil (`large_context_confirmed`, registre v5) ; `nemo doctor` avertit tant qu'une telle fenêtre n'est pas confirmée.
+Les paramètres absents d'une commande restent inchangés. `set-model-limits` préserve les ratios, le runtime et les réglages de retry, et enregistre les ratios par défaut dans les profils historiques qui en étaient dépourvus ; `set-budget-ratios` n'est nécessaire que pour les personnaliser. `set-context-limit <profile-id> --tokens <n>` modifie la fenêtre de contexte déclarée ; `--clear` l'efface explicitement. Une capacité de sortie ou une entrée maximale supérieure à la nouvelle fenêtre est ramenée à cette fenêtre ; avec `--json`, le champ `lowered` liste les capacités ramenées. Pour un profil Ollama, une fenêtre au-delà de la plus grande taille de `ai.ollama.context_window_presets` (32 768 par défaut) se confirme : Ollama en réserve toute la mémoire au chargement du modèle. La commande le demande, ou l'accepte avec `--yes`, et note la fenêtre confirmée dans le profil (`large_context_confirmed`, registre v5) ; `nemo doctor` avertit tant qu'une telle fenêtre n'est pas confirmée.
 
 En mode humain, `providers list` présente les capacités, les budgets sûrs et les budgets One-Shot/Map/Reduce calculés (entrée/sortie), le fan-in Reduce, puis le tokenizer, les quotas runtime et les fallbacks. Les valeurs RPM/TPM indiquent uniquement les limites locales configurées dans Nemo ; « non configuré » ne signifie pas que le fournisseur n'impose aucun quota. `providers inspect <id>` affiche le même résumé pour un profil, suivi de sa configuration détaillée. Les deux commandes conservent une structure destinée aux scripts avec `--json`.
 
@@ -757,7 +773,7 @@ Après épuisement des retries, une défaillance de transport ou un statut HTTP 
 
 ### Nouvelles tentatives et cooldowns : régler et inspecter
 
-Un cooldown est une pause du profil, pas un quota. Il commence quand toutes les tentatives d'une requête ont échoué sur une erreur transitoire : délai dépassé, transport, HTTP 408/425/429/500/502/503/504. Il dure `cooldown_base_seconds`, puis double à chaque nouvel échec consécutif jusqu'à `cooldown_max_seconds`, et le premier succès l'efface. Un HTTP 503 signifie que le serveur du fournisseur est surchargé : ton quota peut être intact alors que le modèle refuse les requêtes.
+Un cooldown est une pause du profil, pas un quota. Il commence quand toutes les tentatives d'une requête ont échoué sur une erreur transitoire : délai dépassé, transport, HTTP 408/425/429/500/502/503/504/529. Il dure `cooldown_base_seconds`, puis double à chaque nouvel échec consécutif jusqu'à `cooldown_max_seconds`, et le premier succès l'efface. Un HTTP 503 signifie que le serveur du fournisseur est surchargé : ton quota peut être intact alors que le modèle refuse les requêtes.
 
 Pendant un cooldown :
 

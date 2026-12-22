@@ -87,7 +87,9 @@ impl RemoteAsrEngine {
             .write(true)
             .open(&lock_path)
             .map_err(|error| remote_error("lock", format!("verrou de reprise : {error}")))?;
-        if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+        let acquired = nemo_fs::lock::try_lock_file(&lock)
+            .map_err(|error| remote_error("lock", format!("verrou de reprise : {error}")))?;
+        if !acquired {
             return Err(remote_error(
                 "lock",
                 "une transcription distante de cet audio est déjà en cours dans un autre processus Nemo",

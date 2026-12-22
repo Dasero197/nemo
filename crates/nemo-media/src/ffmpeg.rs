@@ -1178,8 +1178,9 @@ fn check_scratch_space(
         "scratch_space",
         format!(
             "espace disque insuffisant dans {} : il faut environ {} Go libres et {} Go \
-             le sont ; libère de l'espace sur ce volume ou choisis un autre débruiteur \
-             (`nemo config audio voice-enhancement set rnnoise`)",
+             le sont ; libère de l'espace sur ce volume ou choisis un autre débruiteur : \
+             `--voice-enhancement rnnoise` pour cette commande, ou \
+             `nemo config audio voice-enhancement set rnnoise` pour tous les audios",
             work_root.display(),
             gigabytes(required_bytes),
             gigabytes(available_bytes),
@@ -1694,6 +1695,10 @@ mod tests {
             crate::voice_enhancement::rnnoise_models_directory(&dir.path().join("resources"));
         fs::create_dir_all(&models)?;
         fs::write(models.join("std.rnnn"), b"altere")?;
+        // Sans reçu d'installation, le dossier se lit « absent » ; avec lui, altéré.
+        let inspection = engine(&with_filter).inspect_voice_enhancement(rnnoise)?;
+        assert_eq!(inspection.state, VoiceEnhancementResourceState::Missing);
+        crate::voice_enhancement::mark_models_managed(&dir.path().join("resources"))?;
         let inspection = engine(&with_filter).inspect_voice_enhancement(rnnoise)?;
         assert_eq!(inspection.state, VoiceEnhancementResourceState::Damaged);
         let error = engine(&with_filter)
@@ -1718,7 +1723,7 @@ mod tests {
         let absent = dir.path().join("absent").join("deep-filter");
         let (engine, _log) = deep_filter_engine(dir.path(), &absent)?;
         let inspection = engine.inspect_voice_enhancement(method)?;
-        assert_eq!(inspection.state, VoiceEnhancementResourceState::Damaged);
+        assert_eq!(inspection.state, VoiceEnhancementResourceState::Unusable);
         assert!(inspection.detail.contains(DEEP_FILTER_INSTALL_COMMAND), "{}", inspection.detail);
 
         let old = dir.path().join("deep-filter-ancien");
@@ -1726,7 +1731,8 @@ mod tests {
         let (engine, _log) = deep_filter_engine(dir.path(), &old)?;
         assert_eq!(
             engine.inspect_voice_enhancement(method)?.state,
-            VoiceEnhancementResourceState::Damaged
+            VoiceEnhancementResourceState::Unusable,
+            "un deep-filter trop ancien n'est pas altéré : Nemo n'a rien modifié"
         );
 
         let current = dir.path().join("deep-filter");
@@ -1838,6 +1844,75 @@ mod tests {
         .with_resources_root(dir.join("resources"))
         .with_deep_filter_program(deep_filter);
         Ok((engine, ffmpeg_log))
+    }
+
+    /// La branche RNNoise de la normalisation : FFmpeg tourne dans le dossier
+    /// des modèles, entrée et sortie en chemins absolus, le filtre cite le modèle
+    /// par son nom, et l'outil déclaré est celui du préflight.
+    #[test]
+    fn rnnoise_normalization_runs_in_the_models_directory_with_absolute_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{RnnoiseSettings, VoiceEnhancement};
+        let dir = tempfile::tempdir()?;
+        let resources = dir.path().join("resources");
+        crate::voice_enhancement::pin_fake_models(&resources)?;
+        let source = dir.path().join("cours.m4a");
+        fs::write(&source, b"source-audio-original")?;
+        let ffprobe = dir.path().join("fake-ffprobe");
+        write_executable(&ffprobe, &format!("#!/bin/sh\ncat <<'JSON'\n{OUTPUT_PROBE}\nJSON\n"))?;
+        let ffmpeg = dir.path().join("fake-ffmpeg");
+        let ffmpeg_log = dir.path().join("ffmpeg.log");
+        write_executable(
+            &ffmpeg,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *-filters*) echo ' TS arnndn A->A RNN.'; exit 0;; esac\n\
+                 echo \"$PWD|$*\" >> '{}'\nfor last do :; done\n\
+                 printf 'RIFF0000WAVE' > \"$last\"\n",
+                ffmpeg_log.display()
+            ),
+        )?;
+        let engine = FfmpegAudioEngine::with_programs(
+            ffmpeg.into_os_string(),
+            ffprobe.into_os_string(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .with_resources_root(&resources);
+        let enhancement = VoiceEnhancement::Rnnoise(RnnoiseSettings::default());
+        let options = AudioNormalizationOptions {
+            voice_enhancement: Some(enhancement),
+            ..AudioNormalizationOptions::default()
+        };
+        let mut no_progress = |_event: nemo_core::ExecutionProgress| {};
+        let preflight = engine.check_voice_enhancement(enhancement, &mut no_progress)?;
+
+        let output = dir.path().join("normalized.wav");
+        let result = engine.normalize(&source, &output, options)?;
+
+        assert_eq!(result.voice_enhancement_tool, Some(preflight));
+        assert_eq!(fs::read(&output)?, b"RIFF0000WAVE");
+        let log = fs::read_to_string(&ffmpeg_log)?;
+        let call = log.lines().last().ok_or("FFmpeg n'a pas été lancé")?;
+        let (current_dir, arguments) = call.split_once('|').ok_or("journal mal formé")?;
+        let models =
+            fs::canonicalize(crate::voice_enhancement::rnnoise_models_directory(&resources))?;
+        assert_eq!(fs::canonicalize(current_dir)?, models, "{call}");
+        let words = arguments.split(' ').collect::<Vec<_>>();
+        let input_argument = words
+            .iter()
+            .position(|word| *word == "-i")
+            .and_then(|index| words.get(index + 1))
+            .ok_or("-i absent")?;
+        assert!(Path::new(input_argument).is_absolute(), "{call}");
+        assert!(input_argument.ends_with("cours.m4a"), "{call}");
+        let output_argument = words.last().ok_or("sortie absente")?;
+        assert!(Path::new(output_argument).is_absolute(), "{call}");
+        assert!(
+            output_argument.contains(".nemo-") || output_argument.contains("partial"),
+            "{call}"
+        );
+        assert!(arguments.contains("arnndn=m=sh.rnnn"), "{call}");
+        Ok(())
     }
 
     #[test]
@@ -2119,6 +2194,7 @@ mod tests {
         assert!(error.contains("espace disque insuffisant"), "{error}");
         assert!(error.contains("/vault/.nemo/work/audio"), "{error}");
         assert!(error.contains("3,0 Go") && error.contains("1,0 Go"), "{error}");
+        assert!(error.contains("`--voice-enhancement rnnoise` pour cette commande"), "{error}");
         assert!(error.contains("`nemo config audio voice-enhancement set rnnoise`"), "{error}");
     }
 

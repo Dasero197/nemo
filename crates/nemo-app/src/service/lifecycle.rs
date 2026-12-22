@@ -301,8 +301,21 @@ impl NemoApp {
             | nemo_core::ResolvedModelArtifact::Directory { path, .. } => path,
         };
         descriptor.validate_path(&path).map_err(|error| {
+            let download = format!("nemo deps asr-models download {model}");
+            if std::fs::symlink_metadata(&path)
+                .is_err_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+            {
+                return CoreError::Conflict(format!(
+                    "le modèle `{model}` n'est pas installé ; Nemo ne le télécharge jamais automatiquement : lance `{download}`."
+                ));
+            }
+            // `validate_path` renvoie déjà un conflit : on reprend son message, sans le préfixer deux fois.
+            let detail = match error {
+                CoreError::Conflict(message) => message,
+                other => other.to_string(),
+            };
             CoreError::Conflict(format!(
-                "{error} ; le modèle `{model}` doit être installé ; Nemo ne le télécharge jamais automatiquement : lance `nemo deps asr-models download {model}`."
+                "{detail} ; le modèle `{model}` est incomplet ou altéré : relance `{download}`."
             ))
         })?;
         Ok(path)

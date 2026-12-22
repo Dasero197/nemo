@@ -203,6 +203,7 @@ fournisseur :
 | `ai_defaults` | le profil qu'utilisera chaque capacité ; une capacité ambiguë (plusieurs profils, aucun défaut) ou l'absence de profil de génération |
 | `ai_connection_<id>` | la clé d'une connexion : trousseau, variable, ou absente avec la commande qui l'enregistre |
 | `ai_profile_<id>` | la clé d'un profil sans connexion (ou la variable qu'il déclare, même pour un service où la clé est facultative), la fenêtre et la sortie maximale avec la commande qui convient à son fournisseur, les quotas non renseignés avec la page du fournisseur |
+| `ai_credential_bindings` | les clés qui ont pu rester dans le trousseau sans profil ni connexion, ou liées à une ancienne adresse et pas encore retirées, chacune avec la commande qui la retire |
 
 Un problème de fournisseur est un avertissement, jamais une erreur bloquante :
 Nemo fonctionne sans IA. Pour vérifier qu'un modèle répond vraiment, lance

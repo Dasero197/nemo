@@ -704,7 +704,10 @@ pub(super) fn is_cooldown_failure(error: &LlmError) -> bool {
         error,
         LlmError::Timeout
             | LlmError::Transport(_)
-            | LlmError::ProviderHttpStatus { status: 408 | 425 | 429 | 500 | 502 | 503 | 504, .. }
+            | LlmError::ProviderHttpStatus {
+                status: 408 | 425 | 429 | 500 | 502 | 503 | 504 | 529,
+                ..
+            }
     )
 }
 

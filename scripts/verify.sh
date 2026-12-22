@@ -150,6 +150,8 @@ for task in "${TASKS[@]}"; do
       ./scripts/check-atomic-writes.sh
       section "Autonomie architecturale de nemo-ai"
       ./scripts/check-nemo-ai-architecture.sh
+      section "Isolation du trousseau des tests e2e"
+      ./scripts/check-e2e-keyring-isolation.sh
       section "Développement local du worker faster-whisper"
       ./scripts/test-worker-source.sh
       ;;

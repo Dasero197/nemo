@@ -66,9 +66,10 @@ fn set_local_engine(engine: &str, json: bool) -> Result<()> {
     let path = defaults_config_path()?;
     let mut defaults = load_defaults(&path)?;
     let current = resolved_preferences(&defaults)?;
-    let set = transcribe_set_store()?.load(&current.default_transcribe_set).with_context(|| {
-        format!("chargement du Transcribe Set `{}`", current.default_transcribe_set)
-    })?;
+    let set =
+        load_transcribe_set(&transcribe_set_store()?, &current.default_transcribe_set, || {
+            format!("chargement du Transcribe Set `{}`", current.default_transcribe_set)
+        })?;
     set.validate_for_engine(engine).with_context(|| {
         format!(
             "impossible de choisir {engine} : le Transcribe Set `{}` ne contient pas ses options",
@@ -86,17 +87,20 @@ fn set_local_engine(engine: &str, json: bool) -> Result<()> {
     }
     resolved_preferences(&defaults)?.validate().context("préférences ASR refusées")?;
     save_defaults(&path, &defaults)?;
-    emit(
+    let note = if default_follows {
+        "le moteur par défaut étant local, il devient ce moteur"
+    } else {
+        "le moteur par défaut reste distant ; `nemo transcribe --engine local` utilisera ce moteur"
+    };
+    emit_saved(
         json,
+        "Moteur local enregistré",
+        vec![format!("Moteur local : {engine}."), capitalized_sentence(note)],
         &serde_json::json!({
             "status":"updated",
             "local_engine":engine,
             "default_engine": if default_follows { engine } else { current.default_engine },
-            "note": if default_follows {
-                "le moteur par défaut étant local, il devient ce moteur"
-            } else {
-                "le moteur par défaut reste distant ; `nemo transcribe --engine local` utilisera ce moteur"
-            },
+            "note": note,
         }),
     )
 }

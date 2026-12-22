@@ -1182,3 +1182,95 @@ fn imports_respect_the_lifecycle_of_the_destination_course() -> TestResult {
     assert!(again.creates.is_empty(), "rien de nouveau : l'import reste permis");
     Ok(())
 }
+
+#[test]
+fn export_destinations_are_checked_with_actionable_messages() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let existing = directory.path().join("deja.nemo-pack");
+    std::fs::write(&existing, "x")?;
+    let refused = check_export_output(&existing, false).err().map(|error| error.to_string());
+    let refused = refused.ok_or_else(|| invalid("destination existante acceptée"))?;
+    assert!(refused.contains("existe déjà") && refused.contains("--force"), "{refused}");
+    assert!(!refused.contains("conflit"), "{refused}");
+    assert!(check_export_output(&existing, true).is_ok());
+    assert!(check_export_output(directory.path(), false).is_ok());
+    assert!(check_export_output(&directory.path().join("nouveau.nemo-pack"), false).is_ok());
+
+    let missing = directory.path().join("nodir").join("x.nemo-pack");
+    let message = check_export_output(&missing, false).err().map(|error| error.to_string());
+    let message = message.ok_or_else(|| invalid("dossier absent accepté"))?;
+    assert!(message.contains("nodir") && message.contains("n'existe pas"), "{message}");
+
+    let new_directory = format!("{}/nouveau/", directory.path().display());
+    let message = check_export_output(Path::new(&new_directory), false)
+        .err()
+        .map(|error| error.to_string())
+        .ok_or_else(|| invalid("dossier de sortie absent accepté"))?;
+    assert!(message.contains("nouveau") && message.contains("n'existe pas"), "{message}");
+
+    let wrong = package_error(nemo_package::PackageError::WrongPassphrase).to_string();
+    assert!(!wrong.contains("conflit") && wrong.contains("relance"), "{wrong}");
+    let absent = package_write_error(
+        nemo_package::PackageError::Io(std::io::ErrorKind::NotFound.into()),
+        &missing,
+    )
+    .to_string();
+    assert!(absent.contains("nodir") && !absent.contains("fichier absent"), "{absent}");
+    let denied = package_write_error(
+        nemo_package::PackageError::Io(std::io::ErrorKind::PermissionDenied.into()),
+        &missing,
+    )
+    .to_string();
+    assert!(denied.contains("nodir") && denied.contains("--output"), "{denied}");
+    Ok(())
+}
+
+#[test]
+fn a_source_file_error_names_the_file_not_the_destination() {
+    let message = package_write_error(
+        nemo_package::PackageError::Source {
+            path: PathBuf::from("/vault/cours/support.txt"),
+            error: std::io::ErrorKind::NotFound.into(),
+        },
+        Path::new("/sortie/existe/x.nemo-pack"),
+    )
+    .to_string();
+    assert!(message.contains("support.txt"), "{message}");
+    assert!(!message.contains("--output") && !message.contains("n'existe pas"), "{message}");
+}
+
+#[test]
+fn export_destination_check_finds_an_existing_file_inside_a_folder_output() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let folder = directory.path().join("sortie");
+    std::fs::create_dir(&folder)?;
+    let existing = package_output_path(&folder, "Apprentissage automatique");
+    std::fs::write(&existing, "x")?;
+    let refused = source
+        .app
+        .check_export_destination(ExchangeScope::Course, &source.course_ref, &folder, false)
+        .err()
+        .map(|error| error.to_string())
+        .ok_or_else(|| invalid("fichier existant accepté"))?;
+    assert!(refused.contains("existe déjà") && refused.contains("--force"), "{refused}");
+    source.app.check_export_destination(
+        ExchangeScope::Course,
+        &source.course_ref,
+        &folder,
+        true,
+    )?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn export_precheck_does_not_guess_write_access_from_folder_attributes() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir()?;
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o555))?;
+    let outcome = check_export_output(&directory.path().join("x.nemo-pack"), false);
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o755))?;
+    assert!(outcome.is_ok(), "{outcome:?}");
+    Ok(())
+}

@@ -128,7 +128,7 @@ pub enum ActiveJobsOnArchive {
     Refuse,
     /// Annule les traitements actifs.
     Cancel,
-    /// Interrompt les traitements en cours (relançables après désarchivage) et
+    /// Interrompt les traitements en cours (un digest se relance) et
     /// annule ceux qui n'ont pas démarré.
     Interrupt,
 }

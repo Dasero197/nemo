@@ -67,7 +67,7 @@ tout le reste (ASR, audio, PDF, fournisseurs IA, defaults).
 | Lire des PDF | Poppler | `nemo deps tools install --needed` |
 | PDF scannés | Tesseract (optionnel) | `nemo deps tools install tesseract` |
 | Audio | FFmpeg | `nemo deps tools install --needed` |
-| Transcrire | un moteur ASR : worker faster-whisper (fourni à part), `whisper-cli` ou un service distant | [Guide ASR](./asr.md) |
+| Transcrire | un moteur ASR : worker faster-whisper (`nemo deps tools install`), `whisper-cli` ou un service distant | [Guide ASR](./asr.md) |
 | Digest, questions IA | un fournisseur IA local ou distant | [Fournisseurs IA](./llm-providers.md) |
 | Supports PDF | Typst (optionnel) | `nemo deps tools install typst` |
 
@@ -214,8 +214,8 @@ obligatoire : `nemo digest prepare` extrait lui-même ce qui manque.
 
 ## 5. Transcrire un audio
 
-> **Il faut un moteur ASR.** En local : le worker faster-whisper (fourni à
-> part) ou whisper.cpp, avec un modèle téléchargé par
+> **Il faut un moteur ASR.** En local : le worker faster-whisper (installé par
+> `nemo deps tools install`) ou whisper.cpp, avec un modèle téléchargé par
 > `nemo deps asr-models download <modèle>`. Sinon, un service distant
 > via `--engine remote`. `nemo config asr show` dit ce qui est prêt. Voir le
 > [guide ASR](./asr.md).
@@ -406,7 +406,9 @@ Détails : [Import et export](./import-export.md).
 - **« Référence ambiguë » ou « aucune séance »** : `nemo context show`, puis
   `nemo context use <ref>` ou une référence explicite.
 - **« le cours est terminé / archivé »** : `nemo course reopen <cours>`.
-- **Un traitement a échoué** : `nemo jobs list`, puis `nemo jobs retry <job>`.
+- **Un traitement a échoué** : `nemo jobs list` ; une transcription se relance
+  par `nemo transcribe <ressource> --recompute` (ou `nemo transcript recover
+  <job>` si son JSON brut existe), un digest par `nemo jobs retry <job>`.
 - **L'IA ne répond pas** : `nemo doctor` dit ce qui manque (clé, fenêtre,
   profil par défaut, quotas), sans rien envoyer ; `nemo config providers test
   <profil>` vérifie ensuite le modèle, coût annoncé avant l'envoi.

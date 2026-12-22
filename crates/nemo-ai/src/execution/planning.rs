@@ -109,7 +109,8 @@ pub(super) fn plan_stage_request(
 /// fixes de l'étape (prompt système, schéma, enveloppe), payées par chaque unité
 /// quelle que soit sa taille, s'ajoutent au budget. Sans cela, un prompt fixe plus grand que le budget
 /// rendrait toute unité impossible, même réduite à quelques mots. Le budget
-/// d'une unité ne dépasse jamais celui d'une requête One-Shot.
+/// d'une unité ne dépasse celui d'une requête One-Shot que si les instructions
+/// fixes l'exigent, et jamais la fenêtre d'entrée sûre du modèle.
 pub(super) fn plan_content_stage_request(
     profile: &ProviderProfile,
     request: &StructuredRequest,
@@ -123,11 +124,18 @@ pub(super) fn plan_content_stage_request(
     let content_tokens =
         tokenizer.count_text(profile, content).map_err(AiError::Configuration)?.upper_bound;
     let fixed_overhead = planned.input_tokens_upper_bound.saturating_sub(content_tokens);
-    let ceiling = profile
+    let one_shot = profile
         .token_budgets()
         .map_err(|error| AiError::Configuration(error.to_string()))?
         .single_shot_input_tokens
         .max(content_budget);
+    // Quand les consignes fixes dépassent à elles seules le budget One-Shot, la
+    // vraie limite d'une unité est la fenêtre d'entrée sûre du modèle.
+    let safe_window = BudgetEngine::usable(profile)
+        .map_err(AiError::Configuration)?
+        .safe_input_tokens
+        .saturating_sub(request.max_output_tokens);
+    let ceiling = one_shot.max(safe_window);
     let budget = u64::from(content_budget).saturating_add(fixed_overhead).min(u64::from(ceiling));
     Ok(AiPlannedRequest { input_budget: u32::try_from(budget).unwrap_or(ceiling), ..planned })
 }

@@ -44,6 +44,7 @@ use manifest::{read_backup_manifest, write_manifest};
 const MANIFEST_FILE: &str = "manifest.json";
 const MANIFEST_FORMAT_VERSION: u32 = 1;
 const DATABASE_RELATIVE_PATH: &str = ".nemo/state.sqlite3";
+const TRANSCRIPT_WORKSPACES_DIRECTORY: &str = "transcript-workspaces";
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 const SPACE_ESTIMATE_MARGIN_PERCENT: u64 = 5;
 const SPACE_ESTIMATE_PER_FILE_OVERHEAD_BYTES: u64 = 4 * 1024;

@@ -152,7 +152,10 @@ impl PackageBuilder {
         progress: ProgressFn<'_>,
     ) -> PackageResult<PackageSummary> {
         if output.exists() && !options.overwrite {
-            return Err(PackageError::invalid("le fichier de sortie existe déjà"));
+            return Err(PackageError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "le fichier de sortie existe déjà",
+            )));
         }
         let mut record_sets: BTreeMap<String, Vec<PackageRecord>> = BTreeMap::new();
         for record in self.records.into_values() {
@@ -245,7 +248,14 @@ impl PackageBuilder {
                 BlobSource::Memory(bytes) => append(&mut tar, &path, &bytes)?,
                 BlobSource::File(source) => {
                     let mut reader = Tracked {
-                        inner: HashingReader::new(File::open(&source)?.take(blob.size)),
+                        inner: HashingReader::new(
+                            File::open(&source)
+                                .map_err(|error| PackageError::Source {
+                                    path: source.clone(),
+                                    error,
+                                })?
+                                .take(blob.size),
+                        ),
                         progress: &mut *progress,
                         done,
                         total,

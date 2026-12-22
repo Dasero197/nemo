@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn retryable_classification_is_explicit_and_does_not_include_auth_or_client_errors() {
-        for status in [408, 425, 429, 500, 502, 503, 504] {
+        for status in [408, 425, 429, 500, 502, 503, 504, 529] {
             let error = LlmError::ProviderHttpStatus {
                 status,
                 retry_after: None,

@@ -7,7 +7,6 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, Utc};
-use directories::ProjectDirs;
 use tracing_subscriber::{
     EnvFilter,
     layer::{Layer, SubscriberExt},
@@ -66,9 +65,9 @@ fn resolve_log_directory(vault_path: Option<&Path>) -> Result<PathBuf> {
         return Ok(directory);
     }
 
-    let directories = ProjectDirs::from("org", "Nemo", "Nemo")
+    let data_directory = nemo_config::user_data_directory()
         .context("impossible de déterminer le répertoire de données utilisateur pour les logs")?;
-    ensure_directory(&directories.data_dir().join("logs"))
+    ensure_directory(&data_directory.join("logs"))
 }
 
 fn vault_log_directory(vault_path: &Path) -> Result<Option<PathBuf>> {

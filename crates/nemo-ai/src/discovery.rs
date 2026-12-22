@@ -76,6 +76,9 @@ pub enum DiscoveryError {
     Http { status: u16, message: String },
     #[error("fournisseur injoignable : {0}")]
     Transport(String),
+    /// Le fournisseur ne répond pas (ou s'arrête de répondre) dans le délai.
+    #[error("le fournisseur n'a pas répondu dans le délai")]
+    Timeout,
     #[error("réponse inattendue du fournisseur : {0}")]
     InvalidResponse(String),
 }
@@ -96,7 +99,7 @@ impl From<LlmError> for DiscoveryError {
         match error {
             LlmError::MissingCredential { profile_id } => Self::MissingCredential(profile_id),
             LlmError::Transport(message) => Self::Transport(message),
-            LlmError::Timeout => Self::Transport("délai dépassé".to_owned()),
+            LlmError::Timeout => Self::Timeout,
             LlmError::InvalidResponse(message) => Self::InvalidResponse(message),
             other => Self::Invalid(other.to_string()),
         }
@@ -168,7 +171,7 @@ impl ProviderDiscovery {
             self.target.owner(),
         )?;
         let response = builder.send().map_err(map_transport_error)?;
-        json_body(RawExchange::read(response)?)
+        json_body(RawExchange::read(response)?, self.support().rate_limits_page.as_deref())
     }
 
     /// `POST` JSON qui doit aboutir dans `timeout`, corps compris.
@@ -185,18 +188,48 @@ impl ProviderDiscovery {
             self.target.owner(),
         )?;
         let response = builder.json(body).send().map_err(map_transport_error)?;
-        json_body(RawExchange::read(response)?)
+        json_body(RawExchange::read(response)?, self.support().rate_limits_page.as_deref())
     }
 }
 
-fn json_body(exchange: RawExchange) -> Result<Value, DiscoveryError> {
+/// Message d'un 429 : le délai conseillé (en-tête `Retry-After` ou, pour
+/// Gemini, `retryDelay`) et, pour un service distant, la page où lire le quota.
+fn rate_limited_message(exchange: &RawExchange, rate_limits_page: Option<&str>) -> String {
+    let header = exchange
+        .headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(crate::adapters::http::parse_retry_after);
+    let signals = crate::adapters::http::rate_limit_signals(429, &exchange.body);
+    let retry_after = header.or(signals.retry_delay);
+    let mut message = crate::adapters::http::http_provider_status_message(429);
+    match retry_after {
+        Some(delay) => message
+            .push_str(&format!(" ; réessaie dans {} s", delay.as_millis().div_ceil(1_000).max(1))),
+        None => message.push_str(" ; réessaie plus tard"),
+    }
+    if let Some(page) = rate_limits_page {
+        message.push_str(&format!(" (quota à relever sur <{page}>)"));
+    }
+    message
+}
+
+fn json_body(
+    exchange: RawExchange,
+    rate_limits_page: Option<&str>,
+) -> Result<Value, DiscoveryError> {
     match exchange.status {
         200..=299 => serde_json::from_str(&exchange.body)
             .map_err(|_| DiscoveryError::InvalidResponse("corps non JSON".to_owned())),
         status @ (401 | 403) => Err(DiscoveryError::Unauthorized(status)),
+        // Gemini refuse une clé invalide par un 400, pas par un 401.
+        400 if probe::api_key_rejected(&exchange.body) => Err(DiscoveryError::Unauthorized(400)),
         status @ 300..=399 => Err(DiscoveryError::Redirect {
             status,
             location: crate::adapters::http::redirect_target(&exchange.headers),
+        }),
+        429 => Err(DiscoveryError::Http {
+            status: 429,
+            message: rate_limited_message(&exchange, rate_limits_page),
         }),
         status => Err(DiscoveryError::Http {
             status,

@@ -871,7 +871,7 @@ pub(crate) enum ProviderConfigCommand {
         clear_daily_reset: bool,
     },
     /// Configure les nouvelles tentatives d'un profil après une erreur transitoire
-    /// (délai dépassé, transport, HTTP 408/425/429/500/502/503/504).
+    /// (délai dépassé, transport, HTTP 408/425/429/500/502/503/504/529).
     SetRetry {
         /// Identifiant du profil fournisseur
         id: String,
@@ -920,6 +920,10 @@ pub(crate) enum ProviderConfigCommand {
         /// Montre les clés qui seraient retirées, sans rien retirer.
         #[arg(long)]
         dry_run: bool,
+        /// Avec --dry-run, ne liste que les clés, sans la commande qui les retire (réservé aux
+        /// désinstalleurs, qui ne laissent plus de commande Nemo à lancer).
+        #[arg(long, requires = "dry_run", hide = true)]
+        list_only: bool,
     },
 }
 

@@ -157,6 +157,8 @@ sous le répertoire de données de Nemo (sous Windows, dans les données locales
 
 ```text
 <données Nemo>/resources/<ressource>/<version>/      contenu installé + .nemo-receipt.json
+                                                    (<ressource> : identifiant du catalogue, par exemple
+                                                    nemo_faster_whisper_worker ou whisper_cli)
 <données Nemo>/resources/<ressource>/current.json    version courante
 <données Nemo>/resources/asr-models/<moteur>/<modèle>/<révision>/
 <données Nemo>/resources/asr-models/whisper.cpp/silero-vad/<révision>/
@@ -222,8 +224,8 @@ ldd "$HOME/.local/bin/nemo" | grep 'not found' || true
 
 Cette liste concerne les dépendances de chargement connues de la release ; elle
 ne remplace pas une vérification `ldd` après évolution du graphe de dépendances
-Rust ou du packaging natif. Les conteneurs du laboratoire incluent ces deux
-bibliothèques pour permettre de tester le CLI et `nemo-deps` sans être bloqués
+Rust ou du packaging natif. Les conteneurs du laboratoire incluent cette
+bibliothèque pour permettre de tester le CLI et `nemo-deps` sans être bloqués
 avant le démarrage.
 
 ## Commandes utilisateur

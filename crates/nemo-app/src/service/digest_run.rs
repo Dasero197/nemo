@@ -6,7 +6,7 @@
 //! manifeste `needs_review` lu par la revue et l'export, questions sources et
 //! enrichissement.
 
-use super::ai_engine_call::{EngineCall, execute_on_engine};
+use super::ai_engine_call::{EngineCall, execute_on_engine_noting_cancellation};
 use super::digest_input::{DigestInputSpec, PreparedDigestInput};
 use super::digest_strategy::{DIGEST_OPERATION_TYPE, DIGEST_SEMANTIC_VERSION, DigestStrategy};
 use super::*;
@@ -129,6 +129,7 @@ impl NemoApp {
             "ai_run_policy": match policy {
                 AiRunPolicy::ReuseOrResume => "reuse_or_resume",
                 AiRunPolicy::Recompute => "recompute",
+                AiRunPolicy::RecomputeOrResume => "recompute_or_resume",
             },
             "digest_input_fingerprint": input_fingerprint,
             "packet_id": packet.packet_id,
@@ -223,7 +224,38 @@ impl NemoApp {
             .map_err(|error| fail_setup("digest_progress_failed", error))?;
         let resume_operation_id =
             resume.as_ref().and_then(|resume| resume.ai_operation_id.as_deref());
-        let (engine_outcome, observed_operation_id) = execute_on_engine(
+        // Étapes déjà validées au moment de la reprise : si le moteur n'en
+        // réutilise aucune, la reprise a tout rejoué (les budgets du profil
+        // décident du découpage, donc des identifiants d'unités).
+        let validated_before_resume = match resume_operation_id {
+            Some(operation_id) => {
+                nemo_ai::AiCheckpointStore::open(&self.vault).list(operation_id)?.len()
+            }
+            None => 0,
+        };
+        let interrupted_by_cancellation = std::cell::Cell::new(false);
+        let cancellation_text = AppError::from(nemo_ai::AiError::Cancelled).to_string();
+        let generation_manifest = |status: &str, operation_id: Option<&str>, failure: &str| {
+            serde_json::json!({
+                "schema_version": 1,
+                "artifact_kind": "digest_run_manifest",
+                "run_id": run_id,
+                "ai_operation_id": operation_id,
+                "job_id": job.id.to_string(),
+                "packet_id": packet.packet_id,
+                "packet_path": packet_path,
+                "packet_sha256": packet_sha256,
+                "provider_profile_id": provider_profile.id,
+                "provider_kind": provider_profile.kind.as_str(),
+                "model": provider_profile.model,
+                "prompt_version": DIGEST_SEMANTIC_VERSION,
+                "digest_input_fingerprint": input_fingerprint,
+                "status": status,
+                "failure": truncate_failure_message(failure),
+                "created_at": created_at,
+            })
+        };
+        let (engine_outcome, observed_operation_id) = execute_on_engine_noting_cancellation(
             EngineCall {
                 vault: &self.vault,
                 route,
@@ -235,6 +267,29 @@ impl NemoApp {
             },
             &run_id,
             progress,
+            |cancelled_operation_id| {
+                // Le manifeste et le job passent à `interrupted` avant que l'activité
+                // d'arrêt ne se termine : après, un arrêt confirmé quitte le processus.
+                if let Ok(bytes) = serde_json::to_vec_pretty(&generation_manifest(
+                    "interrupted",
+                    cancelled_operation_id,
+                    &cancellation_text,
+                )) {
+                    let _ = self.write_new_digest_artifact(&manifest_relative, &bytes);
+                }
+                let recorded = ProcessingFailure::new(
+                    "digest_interrupted",
+                    "génération interrompue ; reprise possible avec `nemo digest run`",
+                )
+                .map_err(AppError::from)
+                .and_then(|failure| self.interrupt_processing_job(&job_reference, Some(failure)));
+                match recorded {
+                    Ok(_) => interrupted_by_cancellation.set(true),
+                    Err(error) => {
+                        tracing::warn!(error = %error, "interruption du digest non enregistrée");
+                    }
+                }
+            },
         );
         let generation = engine_outcome.map_err(AppError::from).and_then(|(value, report)| {
             let draft: DigestDraft = serde_json::from_value(value.clone()).map_err(|error| {
@@ -270,32 +325,24 @@ impl NemoApp {
         let (mut draft, report) = match generation {
             Ok(result) => result,
             Err(error) => {
-                let failure_manifest = serde_json::json!({
-                    "schema_version": 1,
-                    "artifact_kind": "digest_run_manifest",
-                    "run_id": run_id,
-                    "ai_operation_id": observed_operation_id,
-                    "job_id": job.id.to_string(),
-                    "packet_id": packet.packet_id,
-                    "packet_path": packet_path,
-                    "packet_sha256": packet_sha256,
-                    "provider_profile_id": provider_profile.id,
-                    "provider_kind": provider_profile.kind.as_str(),
-                    "model": provider_profile.model,
-                    "prompt_version": DIGEST_SEMANTIC_VERSION,
-                    "digest_input_fingerprint": input_fingerprint,
-                    "status": "failed",
-                    "failure": truncate_failure_message(&error.to_string()),
-                    "created_at": created_at,
-                });
-                if let Ok(bytes) = serde_json::to_vec_pretty(&failure_manifest) {
-                    let _ = self.write_new_digest_artifact(&manifest_relative, &bytes);
+                // Une interruption a déjà son manifeste, écrit sous protection.
+                if !interrupted_by_cancellation.get() {
+                    let failure_manifest = generation_manifest(
+                        "failed",
+                        observed_operation_id.as_deref(),
+                        &error.to_string(),
+                    );
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&failure_manifest) {
+                        let _ = self.write_new_digest_artifact(&manifest_relative, &bytes);
+                    }
                 }
-                let _ = self.fail_processing_job(
-                    &job_reference,
-                    "digest_generation_failed",
-                    &truncate_failure_message(&error.to_string()),
-                );
+                if !interrupted_by_cancellation.get() {
+                    let _ = self.fail_processing_job(
+                        &job_reference,
+                        "digest_generation_failed",
+                        &truncate_failure_message(&error.to_string()),
+                    );
+                }
                 return Err(error);
             }
         };
@@ -342,6 +389,30 @@ impl NemoApp {
             error
         };
 
+        // Un arrêt confirmé pendant une étape suivante est une interruption, pas
+        // un échec : même manifeste, même état de job que pendant la génération.
+        let interrupt_stage = |error: AppError| -> AppError {
+            if let Ok(bytes) = serde_json::to_vec_pretty(&generation_manifest(
+                "interrupted",
+                Some(report.operation_id.as_str()),
+                &cancellation_text,
+            )) {
+                let _ = self.write_new_digest_artifact(&manifest_relative, &bytes);
+            }
+            let recorded = ProcessingFailure::new(
+                "digest_interrupted",
+                "génération interrompue ; reprise possible avec `nemo digest run`",
+            )
+            .map_err(AppError::from)
+            .and_then(|failure| self.interrupt_processing_job(&job_reference, Some(failure)));
+            if let Err(record_error) = recorded {
+                tracing::warn!(error = %record_error, "interruption du digest non enregistrée");
+            }
+            error
+        };
+        let is_cancelled =
+            |error: &AppError| matches!(error, AppError::Llm(nemo_ai::LlmError::Cancelled));
+
         progress(ExecutionProgress::activity(
             "Extraction des questions présentes dans les sources",
         ));
@@ -354,6 +425,7 @@ impl NemoApp {
             progress,
         ) {
             Ok(summary) => summary,
+            Err(error) if is_cancelled(&error) => return Err(interrupt_stage(error)),
             Err(error) => {
                 let failure_relative = run_directory.join("source-questions/failure.json");
                 let failure = serde_json::json!({
@@ -392,6 +464,7 @@ impl NemoApp {
         };
         let enrichment = match enrichment {
             Ok(summary) => summary,
+            Err(error) if is_cancelled(&error) => return Err(interrupt_stage(error)),
             Err(error) => {
                 let failure_relative = run_directory.join("enrichment/failure.json");
                 let failure = serde_json::json!({
@@ -569,11 +642,11 @@ impl NemoApp {
             raw_response_path,
             request_path,
             manifest_path,
-            disposition: if resumed {
-                DigestRunDisposition::Resumed
-            } else {
-                DigestRunDisposition::Generated
-            },
+            disposition: run_disposition(
+                resumed,
+                validated_before_resume,
+                report.reused_checkpoints,
+            ),
             abandoned_run_references: Vec::new(),
         })
     }
@@ -605,5 +678,34 @@ impl NemoApp {
             ))
             .into()
         })
+    }
+}
+
+/// Origine d'un run : génération, reprise, ou reprise qui a tout rejoué parce
+/// qu'aucune des étapes déjà validées n'a pu être réutilisée.
+fn run_disposition(
+    resumed: bool,
+    validated_before_resume: usize,
+    reused_checkpoints: u64,
+) -> DigestRunDisposition {
+    match (resumed, validated_before_resume, reused_checkpoints) {
+        (false, _, _) => DigestRunDisposition::Generated,
+        (true, validated, 0) if validated > 0 => DigestRunDisposition::ResumedReplayed,
+        (true, _, _) => DigestRunDisposition::Resumed,
+    }
+}
+
+#[cfg(test)]
+mod disposition_tests {
+    use super::*;
+
+    #[test]
+    fn a_resume_that_reuses_nothing_validated_is_reported_as_replayed() {
+        assert_eq!(run_disposition(false, 0, 0), DigestRunDisposition::Generated);
+        assert_eq!(run_disposition(true, 12, 12), DigestRunDisposition::Resumed);
+        assert_eq!(run_disposition(true, 12, 3), DigestRunDisposition::Resumed);
+        assert_eq!(run_disposition(true, 12, 0), DigestRunDisposition::ResumedReplayed);
+        // Rien n'était validé : il n'y avait rien à réutiliser.
+        assert_eq!(run_disposition(true, 0, 0), DigestRunDisposition::Resumed);
     }
 }

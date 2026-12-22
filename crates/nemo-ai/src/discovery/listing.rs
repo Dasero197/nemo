@@ -405,7 +405,11 @@ fn fetch_ollama(discovery: &ProviderDiscovery) -> Result<Fetched, DiscoveryError
                 }
                 // Un modèle illisible reste listé, sans détails ; une clé refusée ou
                 // un serveur injoignable arrête la liste.
-                Err(error @ (DiscoveryError::Unauthorized(_) | DiscoveryError::Transport(_))) => {
+                Err(
+                    error @ (DiscoveryError::Unauthorized(_)
+                    | DiscoveryError::Transport(_)
+                    | DiscoveryError::Timeout),
+                ) => {
                     return Err(error);
                 }
                 Err(_) => {}

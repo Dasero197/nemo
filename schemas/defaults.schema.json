@@ -31,22 +31,28 @@
           "type": "object",
           "properties": {
             "anthropic": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^https?://"
             },
             "gemini": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^https?://"
             },
             "openai": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^https?://"
             },
             "openai_compatible": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^https?://"
             },
             "ollama": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^https?://"
             },
             "llama_cpp": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^https?://"
             }
           },
           "additionalProperties": false,
@@ -466,10 +472,12 @@
               "type": "object",
               "properties": {
                 "api_keys": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^https://"
                 },
                 "rate_limits": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^https://"
                 }
               },
               "additionalProperties": false,
@@ -482,10 +490,12 @@
               "type": "object",
               "properties": {
                 "api_keys": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^https://"
                 },
                 "rate_limits": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^https://"
                 }
               },
               "additionalProperties": false,
@@ -498,10 +508,12 @@
               "type": "object",
               "properties": {
                 "api_keys": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^https://"
                 },
                 "rate_limits": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^https://"
                 }
               },
               "additionalProperties": false,

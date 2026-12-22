@@ -64,8 +64,11 @@ function Add-StubBinary($Paths) {
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$NEMO_STUB_LOG"
 case "$*" in
-  "--no-interactive config providers remove-all-credentials --dry-run")
+  "--no-interactive config providers remove-all-credentials --dry-run --list-only")
     printf 'Clés de Nemo dans le trousseau : provider:stub\n' ;;
+  "--no-interactive config providers remove-all-credentials --dry-run")
+    # Sans --list-only, l'aperçu renvoie vers une commande Nemo : les désinstalleurs doivent l'éviter.
+    printf 'Clés de Nemo dans le trousseau : provider:stub\n`nemo config providers remove-all-credentials --yes` les retirent.\n' ;;
   "--yes --no-interactive config providers remove-all-credentials")
     exit "${NEMO_STUB_PURGE_EXIT:-0}" ;;
   *) exit 64 ;;
@@ -178,6 +181,7 @@ try {
         Add-StubBinary $paths
         $preview = & $uninstaller -DryRun | Out-String
         Assert-True ($preview -like "*provider:stub*") "-DryRun ne liste pas les clés du trousseau"
+        Assert-True ($preview -notlike "*remove-all-credentials --yes*") "-DryRun renvoie vers une commande Nemo qui n'existera plus après la désinstallation"
         Assert-True (-not (Test-PurgeCalled $paths)) "-DryRun a retiré des clés"
         Assert-Untouched $paths "-DryRun"
         $removed = & $uninstaller -Yes | Out-String
