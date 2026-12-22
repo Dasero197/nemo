@@ -158,3 +158,115 @@ fn a_session_without_date_takes_the_date_of_its_year_time_zone() -> TestResult {
     assert_eq!(app.today()?.date, app.vault.local_date());
     Ok(())
 }
+
+#[test]
+fn detaching_a_topic_that_is_not_attached_names_the_topic_and_the_session() -> TestResult {
+    let Fixture { app, .. } = fixture()?;
+    let year = app.create_year("2025-2026", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Algèbre", None)?;
+    let session = app.create_session(&course.name, None, Some("S1".into()))?;
+    app.create_topic("Groupes", Some(&course.name), None, Vec::new(), None)?;
+
+    let message = app
+        .detach_topic_from_session("Groupes", &session.id.to_string())
+        .err()
+        .ok_or("refus attendu")?
+        .to_string();
+    assert!(message.contains("« Groupes »") && message.contains("« S1 »"), "{message}");
+    assert!(message.contains("rien à retirer"), "{message}");
+    assert!(!message.contains(&session.id.to_string()), "{message}");
+    Ok(())
+}
+
+#[test]
+fn detaching_a_topic_that_is_not_attached_names_the_topic_and_the_document() -> TestResult {
+    let Fixture { _dir, app } = fixture()?;
+    let year = app.create_year("2025-2026", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Algèbre", None)?;
+    app.create_topic("Groupes", Some(&course.name), None, Vec::new(), None)?;
+    let source = _dir.path().join("polycopie.txt");
+    std::fs::write(&source, "Les groupes.")?;
+    let imported = app.ingest_add(&source, "other", Some(&course.id.short_ref()), None)?;
+
+    let message = app
+        .detach_topic_from_material("Groupes", &imported.material.id.short_ref())
+        .err()
+        .ok_or("refus attendu")?
+        .to_string();
+    assert!(message.contains("« Groupes »") && message.contains("« polycopie.txt »"), "{message}");
+    assert!(message.contains("rien à retirer"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn a_session_outside_the_year_or_identical_to_another_is_created_with_a_warning() -> TestResult {
+    let Fixture { app, .. } = fixture()?;
+    let date = |text: &str| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d");
+    let year =
+        app.create_year("2025-2026", Some(date("2025-09-01")?), Some(date("2026-06-30")?), None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Algèbre", None)?;
+
+    let (_, warnings) = app.create_session_in_context_reporting(
+        Some(&course.name),
+        Some(date("2025-10-02")?),
+        Some("Cours 1".into()),
+    )?;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (_, warnings) = app.create_session_in_context_reporting(
+        Some(&course.name),
+        Some(date("2030-01-01")?),
+        Some("Futur".into()),
+    )?;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("2030-01-01") && warnings[0].contains("2025-09-01"));
+    let (_, warnings) = app.create_session_in_context_reporting(
+        Some(&course.name),
+        Some(date("2025-10-02")?),
+        Some("cours 1".into()),
+    )?;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("existe déjà") && warnings[0].contains("nemo session rename"));
+    assert_eq!(app.list_sessions(Some(&course.name))?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn renaming_a_topic_at_the_alias_cap_reports_the_dropped_aliases_and_alias_add_restores_one()
+-> TestResult {
+    let Fixture { app, .. } = fixture()?;
+    let year = app.create_year("2025-2026", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Algèbre", None)?;
+    let aliases = (0..32).map(|index| format!("alias-{index:02}")).collect::<Vec<_>>();
+    app.create_topic("Groupes", Some(&course.name), None, aliases, None)?;
+
+    let result = app.rename_topic_use_case(&crate::RenameTopicInput {
+        topic_reference: "Groupes".to_owned(),
+        name: "Groupes finis".to_owned(),
+        course_reference: None,
+    })?;
+    assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+    let warning = &result.warnings[0];
+    assert!(warning.contains("« alias-00 »"), "{warning}");
+    assert!(warning.contains("nemo topics alias add"), "{warning}");
+    assert!(!result.data.aliases.iter().any(|alias| alias == "alias-00"));
+
+    // Sous le plafond : pas d'avertissement.
+    app.create_topic("Anneaux", Some(&course.name), None, Vec::new(), None)?;
+    let quiet = app.rename_topic_use_case(&crate::RenameTopicInput {
+        topic_reference: "Anneaux".to_owned(),
+        name: "Anneaux commutatifs".to_owned(),
+        course_reference: None,
+    })?;
+    assert!(quiet.warnings.is_empty());
+
+    // Au plafond, l'ajout est refusé ; après un retrait, il passe.
+    assert!(app.add_topic_alias("Groupes finis", "alias-00", None).is_err());
+    app.remove_topic_alias("Groupes finis", "alias-05", None)?;
+    let topic = app.add_topic_alias("Groupes finis", "alias-00", None)?;
+    assert!(topic.aliases.iter().any(|alias| alias == "alias-00"));
+    Ok(())
+}

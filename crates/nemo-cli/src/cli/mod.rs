@@ -23,9 +23,9 @@ use nemo_ai::{
     ProviderRegistry, ProviderTokenCountingScope, ProviderTokenizerBackend,
 };
 use nemo_app::{
-    AbandonQuizInput, AccumulateQuestionsInput, AccumulateTopicsInput, AdoptDigestNotesInput,
-    AnswerQuizInput, ArchiveCourseInput, ArchiveQuestionInput, ArchiveSessionInput,
-    ArchiveYearInput, AttachTopicToMaterialInput, AttachTopicToSessionInput,
+    AbandonQuizInput, AccumulateQuestionsInput, AccumulateTopicsInput, AddTopicAliasInput,
+    AdoptDigestNotesInput, AnswerQuizInput, ArchiveCourseInput, ArchiveQuestionInput,
+    ArchiveSessionInput, ArchiveYearInput, AttachTopicToMaterialInput, AttachTopicToSessionInput,
     BuildDigestExportDocumentInput, CancelProcessingJobInput, ChooseAllReviewItemsInput,
     ChooseReviewItemInput, ClearCurrentContextInput, CompactSourcesInput, CompactionMode,
     CompactionSelection, CompareQuestionFormulationsInput, CompareTopicFormulationsInput,

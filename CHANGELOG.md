@@ -1573,14 +1573,40 @@
 - Après 32 alias cumulés, renommer ou fusionner une notion échouait
   définitivement, car chaque renommage ajoute l'ancien nom et rien ne retirait
   un alias. Un renommage ou une fusion laisse maintenant tomber les alias les
-  plus anciens au lieu d'échouer, et `nemo topics alias remove <notion> <alias>`
-  retire un alias à la main ; le message d'un dépassement à la saisie cite cette
-  commande. Les alias déjà enregistrés sont nettoyés (caractères invisibles et
-  sauts de ligne retirés) plutôt que refusés quand une notion est absorbée.
+  plus anciens au lieu d'échouer, en nommant sur stderr les alias retirés (aussi
+  avec `--json`, sans toucher au document de stdout) ;
+  `nemo topics alias add <notion> <alias>` et
+  `nemo topics alias remove <notion> <alias>` ajoutent et retirent un alias à la
+  main, et le message d'un dépassement à la saisie cite la seconde. Les alias
+  déjà enregistrés sont nettoyés (caractères invisibles et sauts de ligne
+  retirés) plutôt que refusés quand une notion est absorbée.
 - Le fuseau horaire d'une année (`nemo year new --timezone`) était enregistré et
   affiché mais jamais utilisé : une séance créée sans date prenait la date du
   fuseau du vault. Elle prend maintenant la date du jour dans le fuseau de
   l'année de son cours ; `nemo today` garde le fuseau du vault.
+- `nemo topics detach` sur une notion qui n'était pas rattachée affichait
+  « association topic-séance introuvable » avec deux identifiants complets. Le
+  message nomme maintenant la notion et la séance (ou la ressource) et dit qu'il
+  n'y a rien à retirer.
+- Une date mal saisie (`nemo session new --date 22/12/2026`, ou `--start` et
+  `--end` de `nemo year new`) était refusée avec un texte anglais sans le format
+  attendu, et un type de relation inconnu (`nemo topics relate --kind PartOf`)
+  n'énumérait pas les valeurs possibles. Le message donne maintenant le format
+  `AAAA-MM-JJ` avec un exemple, dit quand le jour n'existe pas au calendrier, et
+  liste `related_to`, `prerequisite_of`, `part_of` et `contrasts_with` ; l'état
+  de `nemo topics suggestions --state` liste de même ses trois valeurs.
+- `nemo session new` créait sans rien dire une séance à une date hors des
+  bornes de l'année du cours, ou identique (même titre, même date) à une séance
+  existante. La séance est toujours créée, mais Nemo signale l'écart sur stderr
+  et nomme la commande qui permet de renommer ou d'archiver la séance.
+- `nemo topics suggest` et `nemo topics suggestions` n'affichaient que « notion
+  existante » ou « — » quand une suggestion visait une notion déjà présente. Les
+  tableaux donnent maintenant son nom et une colonne « Cible » (existante ou
+  nouvelle), et `--json` ajoute `suggested_topic_name`.
+- Un fuseau horaire invalide passé à `nemo year new --timezone` ou à
+  `nemo init --timezone` parlait de « configuration du vault invalide » sans
+  dire que la casse compte. Le message donne la valeur refusée et des exemples
+  (`Europe/Paris`, `America/St_Johns`, `UTC`).
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

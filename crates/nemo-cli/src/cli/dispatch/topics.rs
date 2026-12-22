@@ -49,24 +49,22 @@ pub(super) fn dispatch(
                     emit(cli.json, &topic)?;
                 }
                 TopicsCommand::Rename { reference, name, course } => {
-                    let topic = app
-                        .rename_topic_use_case(&RenameTopicInput {
-                            topic_reference: reference,
-                            name,
-                            course_reference: course,
-                        })?
-                        .data;
-                    emit(cli.json, &topic)?;
+                    let result = app.rename_topic_use_case(&RenameTopicInput {
+                        topic_reference: reference,
+                        name,
+                        course_reference: course,
+                    })?;
+                    emit(cli.json, &result.data)?;
+                    emit_warning_notices(cli.json, "Alias retirés", &result.warnings)?;
                 }
                 TopicsCommand::Merge { source, target, course } => {
-                    let topic = app
-                        .merge_topics_use_case(&MergeTopicsInput {
-                            source_reference: source,
-                            target_reference: target,
-                            course_reference: course,
-                        })?
-                        .data;
-                    emit(cli.json, &topic)?;
+                    let result = app.merge_topics_use_case(&MergeTopicsInput {
+                        source_reference: source,
+                        target_reference: target,
+                        course_reference: course,
+                    })?;
+                    emit(cli.json, &result.data)?;
+                    emit_warning_notices(cli.json, "Alias retirés", &result.warnings)?;
                 }
                 TopicsCommand::Relate { source, target, kind, course } => {
                     let relation_kind = kind.parse::<nemo_domain::TopicRelationKind>()?;
@@ -91,6 +89,16 @@ pub(super) fn dispatch(
                     emit_topic_unrelated(cli.json, &source, &target, relation_kind)?;
                 }
                 TopicsCommand::Alias { command } => match command {
+                    TopicAliasCommand::Add { reference, alias, course } => {
+                        let topic = app
+                            .add_topic_alias_use_case(&AddTopicAliasInput {
+                                topic_reference: reference,
+                                alias,
+                                course_reference: course,
+                            })?
+                            .data;
+                        emit(cli.json, &topic)?;
+                    }
                     TopicAliasCommand::Remove { reference, alias, course } => {
                         let topic = app
                             .remove_topic_alias_use_case(&RemoveTopicAliasInput {
@@ -273,7 +281,8 @@ pub(super) fn dispatch(
                             return Err(error);
                         }
                     };
-                    emit_topic_suggestions_outcome(cli.json, &outcome)?;
+                    let names = topic_names(app, Some(session.course_id.to_string()))?;
+                    emit_topic_suggestions_outcome(cli.json, &outcome, &names)?;
                 }
                 TopicsCommand::Suggestions { course, state } => {
                     let state = state
@@ -284,11 +293,12 @@ pub(super) fn dispatch(
                         )?;
                     let suggestions = app
                         .list_topic_suggestions_use_case(&ListTopicSuggestionsInput {
-                            course_reference: course,
+                            course_reference: course.clone(),
                             state,
                         })?
                         .data;
-                    emit(cli.json, &suggestions)?;
+                    let names = topic_names(app, course)?;
+                    emit_topic_suggestions_list(cli.json, &suggestions, &names)?;
                 }
                 TopicsCommand::Accept { references } => {
                     decide_topic_suggestions(
@@ -311,6 +321,16 @@ pub(super) fn dispatch(
         }
         other => Ok(Some(other)),
     }
+}
+
+/// Noms des notions du cours, pour nommer la notion existante qu'une suggestion vise.
+fn topic_names(app: &NemoApp, course_reference: Option<String>) -> Result<TopicNames> {
+    Ok(app
+        .list_topics_use_case(&ListTopicsInput { course_reference })?
+        .data
+        .into_iter()
+        .map(|topic| (topic.id.to_string(), topic.name))
+        .collect())
 }
 
 /// Accepte ou rejette chaque suggestion désignée.

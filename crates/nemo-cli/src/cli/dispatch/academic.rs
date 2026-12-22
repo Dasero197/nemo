@@ -171,17 +171,17 @@ pub(super) fn dispatch(
         Command::Session { command } => {
             match command {
                 SessionCommand::New { course, date, title } => {
-                    let session = app
-                        .create_session_use_case(&CreateSessionInput {
-                            course_reference: course,
-                            date,
-                            title,
-                        })?
-                        .data;
+                    let created = app.create_session_use_case(&CreateSessionInput {
+                        course_reference: course,
+                        date,
+                        title,
+                    })?;
+                    let session = created.data;
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: session.id.to_string(),
                     })?;
                     emit_session_view(app, cli.json, &session)?;
+                    emit_warning_notices(cli.json, "Séance créée", &created.warnings)?;
                 }
                 SessionCommand::List { course } => {
                     let input = ListSessionsInput { course_reference: course };

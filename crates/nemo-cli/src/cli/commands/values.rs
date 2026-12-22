@@ -41,6 +41,65 @@ impl TypedValueParser for Checked {
     }
 }
 
+/// Date civile au format AAAA-MM-JJ ; une saisie refusée dit le format attendu et, pour
+/// une date qui n'existe pas au calendrier, le dit aussi.
+#[derive(Clone, Copy)]
+pub(crate) struct IsoDate;
+
+impl IsoDate {
+    pub(crate) fn parse(text: &str) -> Result<chrono::NaiveDate> {
+        let shaped = text.len() == 10
+            && text.char_indices().all(|(index, character)| match index {
+                4 | 7 => character == '-',
+                _ => character.is_ascii_digit(),
+            });
+        if !shaped {
+            anyhow::bail!("date invalide `{text}` : écris-la AAAA-MM-JJ, par exemple 2026-12-22");
+        }
+        chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| {
+            anyhow::anyhow!(
+                "date invalide `{text}` : ce jour n'existe pas au calendrier ; écris-la \
+                 AAAA-MM-JJ, par exemple 2026-12-22"
+            )
+        })
+    }
+}
+
+impl TypedValueParser for IsoDate {
+    type Value = chrono::NaiveDate;
+
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        _argument: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<chrono::NaiveDate, clap::Error> {
+        let Some(text) = value.to_str() else {
+            return Err(clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(command));
+        };
+        Self::parse(text).map_err(|error| {
+            let mut refused = clap::Error::raw(ErrorKind::InvalidValue, format!("{error:#}\n"));
+            refused.insert(ContextKind::InvalidValue, ContextValue::String(text.to_owned()));
+            refused
+        })
+    }
+}
+
+/// Type de relation entre deux notions : related_to, prerequisite_of, part_of ou
+/// contrasts_with.
+pub(crate) fn topic_relation_kind() -> Checked {
+    Checked(|value| {
+        value.parse::<nemo_domain::TopicRelationKind>().map(drop).map_err(anyhow::Error::from)
+    })
+}
+
+/// État d'une suggestion de notion : pending, accepted ou rejected.
+pub(crate) fn topic_suggestion_state() -> Checked {
+    Checked(|value| {
+        value.parse::<nemo_domain::TopicSuggestionState>().map(drop).map_err(anyhow::Error::from)
+    })
+}
+
 /// Outil du catalogue de `nemo deps tools`.
 pub(crate) fn tool() -> Checked {
     Checked(|value| crate::cli::dependency_commands::parse_tool(value).map(drop))
@@ -102,6 +161,17 @@ mod tests {
                 "type de fournisseur invalide",
             ),
             (&["nemo", "config", "providers", "defaults", "clear", "chat"], "capacité `chat`"),
+            (
+                &["nemo", "topics", "relate", "A", "B", "--kind", "PartOf"],
+                "valeurs possibles : related_to, prerequisite_of, part_of, contrasts_with",
+            ),
+            (
+                &["nemo", "topics", "suggestions", "--state", "done"],
+                "valeurs possibles : pending, accepted, rejected",
+            ),
+            (&["nemo", "session", "new", "--date", "22/12/2026"], "écris-la AAAA-MM-JJ"),
+            (&["nemo", "session", "new", "--date", "2025-02-29"], "n'existe pas au calendrier"),
+            (&["nemo", "year", "new", "X", "--start", "demain"], "par exemple 2026-12-22"),
         ] {
             let error = refused(arguments);
             assert_eq!(error.kind(), ErrorKind::InvalidValue, "{arguments:?}");

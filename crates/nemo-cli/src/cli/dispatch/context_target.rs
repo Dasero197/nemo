@@ -207,7 +207,9 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
                 course_ref.as_deref().map(course)
             }
             TopicsCommand::Alias {
-                command: TopicAliasCommand::Remove { course: course_ref, .. },
+                command:
+                    TopicAliasCommand::Add { course: course_ref, .. }
+                    | TopicAliasCommand::Remove { course: course_ref, .. },
             } => course_ref.as_deref().map(course),
             TopicsCommand::New(args) => args.course.as_deref().map(course),
             TopicsCommand::Accumulate { session: session_ref, runs, .. } => {

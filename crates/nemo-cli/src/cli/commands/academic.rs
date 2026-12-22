@@ -8,10 +8,10 @@ pub(crate) enum YearCommand {
         /// Libellé de l'année (par exemple 2025-2026)
         label: String,
         /// Date de début (AAAA-MM-JJ)
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::IsoDate)]
         start: Option<NaiveDate>,
         /// Date de fin (AAAA-MM-JJ), postérieure ou égale au début
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::IsoDate)]
         end: Option<NaiveDate>,
         /// Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault. Il fixe la date du jour des séances de l'année
         #[arg(long)]
@@ -113,7 +113,7 @@ pub(crate) enum SessionCommand {
         #[arg(long)]
         course: Option<String>,
         /// Date de la séance (AAAA-MM-JJ) ; sinon date du jour dans le fuseau de l'année du cours
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::IsoDate)]
         date: Option<NaiveDate>,
         /// Titre ; sinon « Séance du `DATE` »
         #[arg(long)]

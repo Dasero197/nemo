@@ -64,7 +64,8 @@ impl Topic {
     ) -> Result<Self, DomainError> {
         let name = non_empty("topic.name", name.into(), 120)?;
         let slug = validate_topic_slug(slug.into())?;
-        let aliases = bounded_aliases(checked_aliases(aliases)?, &name, AliasOverflow::Refuse)?;
+        let (aliases, _) =
+            bounded_aliases(checked_aliases(aliases)?, &name, AliasOverflow::Refuse)?;
         let description = description
             .map(|value| non_empty_multiline("topic.description", value, 2_000))
             .transpose()?;
@@ -80,12 +81,13 @@ impl Topic {
         })
     }
 
-    /// Renomme le label canonique en conservant l'ancien nom comme alias.
+    /// Renomme le label canonique en conservant l'ancien nom comme alias ; rend les
+    /// alias que le plafond a fait tomber, du plus ancien au plus récent.
     pub fn rename(
         &mut self,
         name: impl Into<String>,
         slug: impl Into<String>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<Vec<String>, DomainError> {
         let name = non_empty("topic.name", name.into(), 120)?;
         let slug = validate_topic_slug(slug.into())?;
         let mut aliases = cleaned_stored_terms(&self.aliases);
@@ -97,11 +99,12 @@ impl Topic {
         }
         // Chaque renommage ajoute l'ancien nom : au-delà du plafond, les alias les plus
         // anciens cèdent la place au lieu de rendre tout renommage impossible.
-        self.aliases =
+        let (aliases, dropped) =
             bounded_aliases(cleaned_stored_terms(&aliases), &name, AliasOverflow::DropOldest)?;
+        self.aliases = aliases;
         self.name = name;
         self.slug = slug;
-        Ok(())
+        Ok(dropped)
     }
 
     /// Décrit le premier terme (nom, slug ou alias) de cette notion qui égale, casse,
@@ -150,7 +153,7 @@ impl Topic {
         }
         let mut aliases = cleaned_stored_terms(&self.aliases);
         aliases.push(alias);
-        self.aliases = bounded_aliases(aliases, &self.name, AliasOverflow::Refuse)?;
+        self.aliases = bounded_aliases(aliases, &self.name, AliasOverflow::Refuse)?.0;
         Ok(())
     }
 
@@ -161,8 +164,9 @@ impl Topic {
         self.aliases.len() != before
     }
 
-    /// Préserve les références et la description d'un topic absorbé sans dépasser les bornes.
-    pub fn absorb_aliases_from(&mut self, source: &Self) -> Result<(), DomainError> {
+    /// Préserve les références et la description d'un topic absorbé sans dépasser les
+    /// bornes ; rend les alias que le plafond a fait tomber, du plus ancien au plus récent.
+    pub fn absorb_aliases_from(&mut self, source: &Self) -> Result<Vec<String>, DomainError> {
         // Termes déjà enregistrés : nettoyés plutôt que refusés, la fusion étant justement
         // le moyen d'assainir une notion créée avec un alias aujourd'hui invalide. Le nom
         // et le slug de la notion absorbée passent en dernier : ce sont les plus utiles
@@ -170,7 +174,7 @@ impl Topic {
         let mut aliases = cleaned_stored_terms(&self.aliases);
         aliases.extend(cleaned_stored_terms(&source.aliases));
         aliases.extend(cleaned_stored_terms(&[source.name.clone(), source.slug.clone()]));
-        let aliases = bounded_aliases(aliases, &self.name, AliasOverflow::DropOldest)?;
+        let (aliases, dropped) = bounded_aliases(aliases, &self.name, AliasOverflow::DropOldest)?;
         let description = match (&self.description, &source.description) {
             (None, Some(source_description)) => Some(source_description.clone()),
             (Some(target_description), Some(source_description))
@@ -187,7 +191,7 @@ impl Topic {
         };
         self.aliases = aliases;
         self.description = description;
-        Ok(())
+        Ok(dropped)
     }
 }
 
@@ -228,7 +232,13 @@ impl FromStr for TopicRelationKind {
             "prerequisite_of" => Ok(Self::PrerequisiteOf),
             "part_of" => Ok(Self::PartOf),
             "contrasts_with" => Ok(Self::ContrastsWith),
-            _ => Err(DomainError::invalid_field("topic_relation.kind", value)),
+            _ => Err(DomainError::invalid_field(
+                "topic_relation.kind",
+                format!(
+                    "`{value}` est inconnu ; valeurs possibles : related_to, prerequisite_of, \
+                     part_of, contrasts_with"
+                ),
+            )),
         }
     }
 }
@@ -347,7 +357,10 @@ impl FromStr for TopicSuggestionState {
             "pending" => Ok(Self::Pending),
             "accepted" => Ok(Self::Accepted),
             "rejected" => Ok(Self::Rejected),
-            _ => Err(DomainError::invalid_field("topic_suggestion.state", value)),
+            _ => Err(DomainError::invalid_field(
+                "topic_suggestion.state",
+                format!("`{value}` est inconnu ; valeurs possibles : pending, accepted, rejected"),
+            )),
         }
     }
 }
@@ -526,13 +539,15 @@ fn cleaned_stored_terms(values: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Écarte le nom canonique et les doublons logiques, puis applique le plafond.
+/// Écarte le nom canonique et les doublons logiques, puis applique le plafond ; rend
+/// les alias gardés et ceux que le plafond a fait tomber (toujours vide en saisie directe).
 fn bounded_aliases(
     values: Vec<String>,
     canonical_name: &str,
     overflow: AliasOverflow,
-) -> Result<Vec<String>, DomainError> {
+) -> Result<(Vec<String>, Vec<String>), DomainError> {
     let mut aliases: Vec<String> = Vec::with_capacity(values.len().min(MAX_TOPIC_ALIASES));
+    let mut dropped = Vec::new();
     for alias in values {
         if nemo_search::same_term(&alias, canonical_name)
             || aliases.iter().any(|existing| nemo_search::same_term(existing, &alias))
@@ -550,9 +565,9 @@ fn bounded_aliases(
                 ));
             }
             AliasOverflow::DropOldest => {
-                aliases.drain(..aliases.len() - MAX_TOPIC_ALIASES);
+                dropped = aliases.drain(..aliases.len() - MAX_TOPIC_ALIASES).collect();
             }
         }
     }
-    Ok(aliases)
+    Ok((aliases, dropped))
 }

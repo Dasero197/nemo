@@ -14,6 +14,11 @@ pub enum VaultError {
     AlreadyInitialized(PathBuf),
     #[error("configuration du vault invalide : {0}")]
     InvalidConfig(String),
+    #[error(
+        "fuseau horaire IANA inconnu : `{0}` ; écris-le avec ses majuscules, par exemple \
+         Europe/Paris, America/St_Johns ou UTC"
+    )]
+    UnknownTimezone(String),
     #[error("le fichier `{0}` existe déjà ; il n'est jamais remplacé")]
     FileExists(PathBuf),
     #[error("chemin relatif non sûr : {0}")]

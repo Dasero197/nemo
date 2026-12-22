@@ -6130,3 +6130,87 @@ fn lexicon_files_ignore_byte_order_marks_and_titles_stay_on_one_line() -> Result
     assert!(refused.is_err_and(|error| error.to_string().contains("session.title")));
     Ok(())
 }
+
+/// Les refus de saisie parlent français, nomment ce qui était attendu et les
+/// avertissements d'une commande réussie arrivent sur stderr.
+#[test]
+fn input_refusals_and_warnings_are_in_plain_french() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let nemo = |arguments: &[&str]| run_nemo(&vault, &config_home, string_args(arguments));
+    let refusal = |arguments: &[&str]| -> Result<String> {
+        match run_nemo(&vault, &config_home, string_args(arguments)) {
+            Ok(value) => bail!("refus attendu pour {arguments:?}, obtenu : {value}"),
+            Err(error) => Ok(error.to_string()),
+        }
+    };
+    nemo(&["init", "--timezone", "UTC"])?;
+
+    // Fuseau : la valeur refusée et un exemple, sans accuser le vault.
+    let message = refusal(&["year", "new", "X1", "--timezone", "europe/paris"])?;
+    assert!(message.contains("`europe/paris`") && message.contains("Europe/Paris"), "{message}");
+    assert!(!message.contains("configuration du vault"), "{message}");
+
+    nemo(&["year", "new", "2025-2026", "--start", "2025-09-01", "--end", "2026-06-30"])?;
+    nemo(&["course", "new", "Algèbre"])?;
+    nemo(&["topics", "new", "Groupes"])?;
+    nemo(&["topics", "new", "Anneaux"])?;
+
+    // Dates : format attendu, jour inexistant ; relation : valeurs possibles.
+    let message = refusal(&["session", "new", "--date", "22/12/2026"])?;
+    assert!(message.contains("AAAA-MM-JJ") && message.contains("2026-12-22"), "{message}");
+    assert!(!message.contains("input contains invalid characters"), "{message}");
+    let message = refusal(&["session", "new", "--date", "2025-02-29"])?;
+    assert!(message.contains("n'existe pas au calendrier"), "{message}");
+    let message = refusal(&["topics", "relate", "Groupes", "Anneaux", "--kind", "PartOf"])?;
+    assert!(message.contains("part_of") && message.contains("contrasts_with"), "{message}");
+
+    // Séance hors de l'année, puis doublon : créées, avec un avertissement sur stderr.
+    let (_, stderr) = run_nemo_human_streams(
+        &vault,
+        &config_home,
+        string_args(&["session", "new", "--date", "2030-01-01", "--title", "Futur"]),
+    )?;
+    assert!(stderr.contains("sort de l'année") && stderr.contains("2025-09-01"), "{stderr}");
+    let (_, stderr) = run_nemo_human_streams(
+        &vault,
+        &config_home,
+        string_args(&["session", "new", "--date", "2030-01-01", "--title", "Futur"]),
+    )?;
+    assert!(stderr.contains("existe déjà") && stderr.contains("nemo session rename"), "{stderr}");
+
+    // Détacher une notion non rattachée : noms, pas d'identifiants.
+    nemo(&["session", "new", "--date", "2026-01-05", "--title", "Rentrée"])?;
+    let message = refusal(&["topics", "detach", "Groupes", "--session", "Rentrée"])?;
+    assert!(message.contains("« Groupes »") && message.contains("« Rentrée »"), "{message}");
+    assert!(message.contains("rien à retirer"), "{message}");
+
+    // Plafond d'alias : renommer nomme l'alias retiré, en texte comme en JSON.
+    let mut arguments = vec!["topics".to_owned(), "new".to_owned(), "Corps".to_owned()];
+    for index in 0..32 {
+        arguments.push("--alias".to_owned());
+        arguments.push(format!("alias-{index:02}"));
+    }
+    let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+    nemo(&arguments)?;
+    let (_, stderr) = run_nemo_human_streams(
+        &vault,
+        &config_home,
+        string_args(&["topics", "rename", "Corps", "Corps finis"]),
+    )?;
+    assert!(
+        stderr.contains("« alias-00 »") && stderr.contains("nemo topics alias add"),
+        "{stderr}"
+    );
+    let output = isolated_nemo_command(&config_home)
+        .arg("--vault")
+        .arg(&vault)
+        .arg("--json")
+        .args(["topics", "rename", "Corps finis", "Corps commutatifs"])
+        .output()?;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(serde_json::from_slice::<Value>(&output.stdout).is_ok());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("« alias-02 »"));
+    Ok(())
+}

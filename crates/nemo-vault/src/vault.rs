@@ -101,7 +101,9 @@ impl Vault {
                 VaultConfig::CURRENT_SCHEMA_VERSION
             )));
         }
-        let timezone = Self::parse_timezone(&config.timezone)?;
+        // Le fuseau vient du fichier de configuration : l'erreur désigne ce fichier.
+        let timezone = Self::parse_timezone(&config.timezone)
+            .map_err(|error| VaultError::InvalidConfig(error.to_string()))?;
         Ok(Self { root, config, timezone })
     }
 
@@ -136,9 +138,7 @@ impl Vault {
     }
 
     fn parse_timezone(value: &str) -> Result<Tz, VaultError> {
-        value.trim().parse::<Tz>().map_err(|_| {
-            VaultError::InvalidConfig(format!("fuseau horaire IANA inconnu : `{}`", value.trim()))
-        })
+        value.trim().parse::<Tz>().map_err(|_| VaultError::UnknownTimezone(value.trim().to_owned()))
     }
 
     /// Chemin de la base SQLite active, exclue de Git.
@@ -387,6 +387,19 @@ mod tests {
         let temp = tempfile::tempdir()?;
         assert!(Vault::initialize(temp.path().join("vault"), "Mars/Olympus").is_err());
         Ok(())
+    }
+
+    #[test]
+    fn an_unknown_timezone_names_the_value_and_an_example_without_blaming_the_vault() {
+        let message = Vault::validate_timezone("europe/paris")
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            message.contains("`europe/paris`") && message.contains("Europe/Paris"),
+            "{message}"
+        );
+        assert!(!message.contains("configuration du vault"), "{message}");
     }
 
     #[test]

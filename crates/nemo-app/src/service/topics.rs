@@ -90,15 +90,27 @@ impl NemoApp {
         name: &str,
         course_reference: Option<&str>,
     ) -> Result<Topic, AppError> {
+        self.rename_topic_reporting(topic_reference, name, course_reference)
+            .map(|(topic, _dropped)| topic)
+    }
+
+    /// Comme [`Self::rename_topic`], et rend aussi les alias que le plafond de 32 a fait
+    /// tomber (les plus anciens d'abord), pour que l'appelant les signale.
+    pub fn rename_topic_reporting(
+        &self,
+        topic_reference: &str,
+        name: &str,
+        course_reference: Option<&str>,
+    ) -> Result<(Topic, Vec<String>), AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
         ensure_course_accepts_operations(&course)?;
         let mut topic = self.resolve_topic_for_course(course.id, topic_reference)?;
         let mut renamed = topic.clone();
         renamed.name = name.to_owned();
-        topic.rename(name, self.unique_topic_slug(&renamed)?)?;
+        let dropped = topic.rename(name, self.unique_topic_slug(&renamed)?)?;
         self.ensure_topic_terms_unique(&topic, &[topic.id])?;
         self.repository.update_topic(&topic)?;
-        Ok(topic)
+        Ok((topic, dropped))
     }
 
     /// Fusionne le topic source dans le topic cible en préservant aliases, tags et relations.
@@ -108,14 +120,26 @@ impl NemoApp {
         target_reference: &str,
         course_reference: Option<&str>,
     ) -> Result<Topic, AppError> {
+        self.merge_topics_reporting(source_reference, target_reference, course_reference)
+            .map(|(topic, _dropped)| topic)
+    }
+
+    /// Comme [`Self::merge_topics`], et rend aussi les alias que le plafond de 32 a fait
+    /// tomber (les plus anciens d'abord), pour que l'appelant les signale.
+    pub fn merge_topics_reporting(
+        &self,
+        source_reference: &str,
+        target_reference: &str,
+        course_reference: Option<&str>,
+    ) -> Result<(Topic, Vec<String>), AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
         ensure_course_accepts_operations(&course)?;
         let source = self.resolve_topic_for_course(course.id, source_reference)?;
         let target = self.resolve_topic_for_course(course.id, target_reference)?;
         let mut merged_target = target.clone();
-        merged_target.absorb_aliases_from(&source)?;
+        let dropped = merged_target.absorb_aliases_from(&source)?;
         self.ensure_topic_terms_unique(&merged_target, &[source.id, target.id])?;
-        Ok(self.repository.merge_topics(source.id, target.id)?)
+        Ok((self.repository.merge_topics(source.id, target.id)?, dropped))
     }
 
     /// Ajoute une relation manuelle entre deux notions du même cours.
@@ -166,6 +190,22 @@ impl NemoApp {
             ))),
             other => other.map_err(AppError::from),
         }
+    }
+
+    /// Ajoute un alias à une notion ; un alias déjà présent ne change rien.
+    pub fn add_topic_alias(
+        &self,
+        topic_reference: &str,
+        alias: &str,
+        course_reference: Option<&str>,
+    ) -> Result<Topic, AppError> {
+        let course = self.resolve_course_for_context(course_reference)?;
+        ensure_course_accepts_operations(&course)?;
+        let mut topic = self.resolve_topic_for_course(course.id, topic_reference)?;
+        topic.add_alias(alias)?;
+        self.ensure_topic_terms_unique(&topic, &[topic.id])?;
+        self.repository.update_topic(&topic)?;
+        Ok(topic)
     }
 
     /// Retire un alias d'une notion ; le nom et le slug ne se retirent pas.
@@ -233,8 +273,13 @@ impl NemoApp {
         // association existante, que la lecture seule ne doit pas empêcher.
         let session = self.resolve_session(session_reference)?;
         let topic = self.resolve_topic_for_course(session.course_id, topic_reference)?;
-        self.repository.detach_topic_from_session(topic.id, session.id)?;
-        Ok(topic)
+        match self.repository.detach_topic_from_session(topic.id, session.id) {
+            Err(CoreError::NotFound { .. }) => Err(AppError::Refused(format!(
+                "la notion « {} » n'est pas rattachée à la séance « {} » : il n'y a rien à retirer",
+                topic.name, session.title
+            ))),
+            other => other.map(|()| topic).map_err(AppError::from),
+        }
     }
 
     /// Associe manuellement une notion à une ressource de son cours.
@@ -259,8 +304,13 @@ impl NemoApp {
         // Le retrait reste permis dans un cours archivé (voir `detach_topic_from_session`).
         let material = self.resolve_material(material_reference)?;
         let topic = self.resolve_topic_for_course(material.course_id, topic_reference)?;
-        self.repository.detach_topic_from_material(topic.id, material.id)?;
-        Ok(topic)
+        match self.repository.detach_topic_from_material(topic.id, material.id) {
+            Err(CoreError::NotFound { .. }) => Err(AppError::Refused(format!(
+                "la notion « {} » n'est pas rattachée à la ressource « {} » : il n'y a rien à retirer",
+                topic.name, material.original_name
+            ))),
+            other => other.map(|()| topic).map_err(AppError::from),
+        }
     }
 
     // ─── Wrappers typés — mutations topics ───────────────────────────────────
@@ -287,8 +337,12 @@ impl NemoApp {
         &self,
         input: &crate::RenameTopicInput,
     ) -> Result<ApplicationResult<Topic>, AppError> {
-        self.rename_topic(&input.topic_reference, &input.name, input.course_reference.as_deref())
-            .map(ApplicationResult::ok)
+        let (topic, dropped) = self.rename_topic_reporting(
+            &input.topic_reference,
+            &input.name,
+            input.course_reference.as_deref(),
+        )?;
+        Ok(with_dropped_aliases_warning(ApplicationResult::ok(topic), &dropped))
     }
 
     /// Cas d'usage typé de fusion de deux notions.
@@ -297,12 +351,12 @@ impl NemoApp {
         &self,
         input: &crate::MergeTopicsInput,
     ) -> Result<ApplicationResult<Topic>, AppError> {
-        self.merge_topics(
+        let (topic, dropped) = self.merge_topics_reporting(
             &input.source_reference,
             &input.target_reference,
             input.course_reference.as_deref(),
-        )
-        .map(ApplicationResult::ok)
+        )?;
+        Ok(with_dropped_aliases_warning(ApplicationResult::ok(topic), &dropped))
     }
 
     /// Cas d'usage typé de création d'une relation entre deux notions.
@@ -330,6 +384,20 @@ impl NemoApp {
             &input.source_reference,
             &input.target_reference,
             input.relation_kind.as_str(),
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'ajout d'un alias de notion.
+    #[tracing::instrument(skip_all, fields(operation = "topics.add_topic_alias"))]
+    pub fn add_topic_alias_use_case(
+        &self,
+        input: &crate::AddTopicAliasInput,
+    ) -> Result<ApplicationResult<Topic>, AppError> {
+        self.add_topic_alias(
+            &input.topic_reference,
+            &input.alias,
             input.course_reference.as_deref(),
         )
         .map(ApplicationResult::ok)
@@ -388,4 +456,27 @@ impl NemoApp {
         self.detach_topic_from_material(&input.topic_reference, &input.material_reference)
             .map(ApplicationResult::ok)
     }
+}
+
+/// Ajoute à un résultat l'avertissement qui nomme les alias retirés par le plafond ;
+/// sans alias retiré, le résultat reste inchangé.
+fn with_dropped_aliases_warning(
+    result: ApplicationResult<Topic>,
+    dropped: &[String],
+) -> ApplicationResult<Topic> {
+    if dropped.is_empty() {
+        return result;
+    }
+    let names = dropped.iter().map(|alias| format!("« {alias} »")).collect::<Vec<_>>().join(", ");
+    let count = dropped.len();
+    let removed = if count == 1 {
+        format!("l'alias le plus ancien a été retiré : {names}")
+    } else {
+        format!("les {count} alias les plus anciens ont été retirés : {names}")
+    };
+    result.with_warning(format!(
+        "la notion avait atteint le plafond de 32 alias ; {removed}. Pour en remettre un, retire \
+         d'abord un autre alias avec `nemo topics alias remove <notion> <alias>`, puis ajoute-le \
+         avec `nemo topics alias add <notion> <alias>`."
+    ))
 }

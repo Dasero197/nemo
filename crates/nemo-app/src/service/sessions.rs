@@ -9,12 +9,14 @@ impl NemoApp {
         &self,
         input: &crate::CreateSessionInput,
     ) -> Result<ApplicationResult<Session>, AppError> {
-        self.create_session_in_context(
+        let (session, warnings) = self.create_session_in_context_reporting(
             input.course_reference.as_deref(),
             input.date,
             input.title.clone(),
-        )
-        .map(ApplicationResult::ok)
+        )?;
+        Ok(warnings
+            .into_iter()
+            .fold(ApplicationResult::ok(session), |result, warning| result.with_warning(warning)))
     }
 
     /// Cas d'usage typé de renommage d'une séance.
@@ -103,7 +105,7 @@ impl NemoApp {
     ) -> Result<Session, AppError> {
         let course = self.resolve_course(course_reference)?;
         ensure_course_accepts_sessions(&course)?;
-        self.create_session_for(&course, date, title)
+        self.create_session_for(&course, date, title).map(|(session, _warnings)| session)
     }
 
     /// Crée la séance d'un cours. Sans date, la séance prend la date du jour dans le
@@ -113,17 +115,48 @@ impl NemoApp {
         course: &Course,
         date: Option<NaiveDate>,
         title: Option<String>,
-    ) -> Result<Session, AppError> {
-        let date = match date {
-            Some(date) => date,
-            None => match self.repository.get_year(course.academic_year_id)? {
-                Some(year) => self.vault.local_date_in(&year.timezone),
-                None => self.vault.local_date(),
-            },
+    ) -> Result<(Session, Vec<String>), AppError> {
+        let year = self.repository.get_year(course.academic_year_id)?;
+        let date = match (date, &year) {
+            (Some(date), _) => date,
+            (None, Some(year)) => self.vault.local_date_in(&year.timezone),
+            (None, None) => self.vault.local_date(),
         };
         let session = Session::new(course.id, date, title)?;
+        // La date et le titre restent permis (rattrapage, séance préparée d'avance), mais
+        // une date hors de l'année ou une séance identique sont signalées, pas passées sous silence.
+        let mut warnings = Vec::new();
+        if let Some(year) = &year {
+            let before_start = year.start_date.is_some_and(|start| date < start);
+            let after_end = year.end_date.is_some_and(|end| date > end);
+            if before_start || after_end {
+                let bounds = match (year.start_date, year.end_date) {
+                    (Some(start), Some(end)) => format!("du {start} au {end}"),
+                    (Some(start), None) => format!("à partir du {start}"),
+                    (None, Some(end)) => format!("jusqu'au {end}"),
+                    (None, None) => String::new(),
+                };
+                warnings.push(format!(
+                    "la date {date} sort de l'année « {} » ({bounds}) ; la séance est créée \
+                     quand même. Si la date est une erreur, archive-la avec \
+                     `nemo session archive <séance>` et recrée-la avec `--date`.",
+                    year.label
+                ));
+            }
+        }
+        let duplicate = self.repository.list_sessions(Some(course.id))?.into_iter().any(|other| {
+            other.session_date == date && nemo_search::same_term(&other.title, &session.title)
+        });
+        if duplicate {
+            warnings.push(format!(
+                "une séance « {} » du {date} existe déjà dans ce cours ; elles ne se distinguent \
+                 que par leur référence courte. Renomme l'une avec \
+                 `nemo session rename <séance> <titre>`.",
+                session.title
+            ));
+        }
         self.repository.create_session(&session)?;
-        Ok(session)
+        Ok((session, warnings))
     }
 
     /// Crée une séance dans le cours explicite ou le cours courant.
@@ -134,8 +167,22 @@ impl NemoApp {
         date: Option<NaiveDate>,
         title: Option<String>,
     ) -> Result<Session, AppError> {
+        self.create_session_in_context_reporting(course_reference, date, title)
+            .map(|(session, _warnings)| session)
+    }
+
+    /// Comme [`Self::create_session_in_context`], et rend aussi les avertissements : date
+    /// hors de l'année du cours, séance identique déjà présente.
+    pub fn create_session_in_context_reporting(
+        &self,
+        course_reference: Option<&str>,
+        date: Option<NaiveDate>,
+        title: Option<String>,
+    ) -> Result<(Session, Vec<String>), AppError> {
         if let Some(reference) = course_reference {
-            return self.create_session(reference, date, title);
+            let course = self.resolve_course(reference)?;
+            ensure_course_accepts_sessions(&course)?;
+            return self.create_session_for(&course, date, title);
         }
         let context = self.repository.current_context()?;
         if let Some(course_id) = context.course_id {

@@ -3217,7 +3217,23 @@ Gère les alias d'une notion
 Usage: nemo topics alias [OPTIONS] <COMMAND>
 
 Commands:
+  add     Ajoute un alias à une notion (32 au plus ; au-delà, retire-en un d'abord)
   remove  Retire un alias d'une notion (le nom et le slug ne se retirent pas)
+```
+
+## `nemo topics alias add`
+
+```text
+Ajoute un alias à une notion (32 au plus ; au-delà, retire-en un d'abord)
+
+Usage: nemo topics alias add [OPTIONS] <REFERENCE> <ALIAS>
+
+Arguments:
+  <REFERENCE>  Notion : nom, slug, alias, identifiant complet ou court
+  <ALIAS>      Alias à ajouter
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
 ## `nemo topics alias remove`

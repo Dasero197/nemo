@@ -2,6 +2,16 @@ use clap::{Args, Subcommand};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum TopicAliasCommand {
+    /// Ajoute un alias à une notion (32 au plus ; au-delà, retire-en un d'abord).
+    Add {
+        /// Notion : nom, slug, alias, identifiant complet ou court
+        reference: String,
+        /// Alias à ajouter
+        alias: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
+        #[arg(long)]
+        course: Option<String>,
+    },
     /// Retire un alias d'une notion (le nom et le slug ne se retirent pas).
     Remove {
         /// Notion : nom, slug, alias, identifiant complet ou court
@@ -66,7 +76,7 @@ pub(crate) enum TopicsCommand {
         /// Notion de destination de la relation : nom, slug, alias, identifiant complet ou court
         target: String,
         /// related_to, prerequisite_of, part_of ou contrasts_with.
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::topic_relation_kind())]
         kind: String,
         /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
@@ -79,7 +89,7 @@ pub(crate) enum TopicsCommand {
         /// Notion de destination de la relation : nom, slug, alias, identifiant complet ou court
         target: String,
         /// related_to, prerequisite_of, part_of ou contrasts_with.
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::topic_relation_kind())]
         kind: String,
         /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
@@ -124,7 +134,7 @@ pub(crate) enum TopicsCommand {
         #[arg(long)]
         course: Option<String>,
         /// pending, accepted ou rejected.
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::topic_suggestion_state())]
         state: Option<String>,
     },
     /// Accepte une ou plusieurs suggestions et crée/associe le topic si nécessaire.

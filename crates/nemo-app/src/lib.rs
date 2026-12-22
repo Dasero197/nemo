@@ -81,6 +81,7 @@ pub use use_cases::{
     AccumulateQuestionsInput,
     AccumulateTopicsInput,
     ActiveJobsOnArchive,
+    AddTopicAliasInput,
     AdoptDigestNotesInput,
     AnswerQuizInput,
     // Cycle de vie académique et contexte

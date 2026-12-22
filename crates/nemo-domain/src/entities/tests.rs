@@ -538,3 +538,37 @@ fn stored_question_text_with_invisible_marks_stays_readable_but_new_input_is_ref
     assert!(clean.validate_new().is_ok());
     Ok(())
 }
+
+#[test]
+fn rename_and_merge_report_the_aliases_the_cap_dropped() -> Result<(), crate::DomainError> {
+    let course = crate::CourseId::new();
+    let aliases = (0..32).map(|index| format!("alias-{index:02}")).collect::<Vec<_>>();
+    let mut topic = super::Topic::new(course, "Nom 0", "nom-0", None, aliases, None)?;
+    // Le renommage ajoute l'ancien nom et l'ancien slug : deux alias de trop, les plus anciens.
+    let dropped = topic.rename("Nom 1", "nom-1")?;
+    assert_eq!(dropped, vec!["alias-00".to_owned(), "alias-01".to_owned()]);
+    assert_eq!(topic.aliases.len(), 32);
+    // Sous le plafond, rien n'est retiré.
+    let mut small = super::Topic::new(course, "Petit", "petit", None, Vec::new(), None)?;
+    assert!(small.rename("Petit 2", "petit-2")?.is_empty());
+
+    let source = super::Topic::new(course, "Source", "source", None, Vec::new(), None)?;
+    let dropped = topic.absorb_aliases_from(&source)?;
+    // Le nom de la source (son slug lui est équivalent) entre : un alias de trop.
+    assert_eq!(dropped, vec!["alias-02".to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn an_unknown_relation_kind_or_suggestion_state_lists_the_valid_values() {
+    let message = "PartOf".parse::<crate::TopicRelationKind>().err().map(|e| e.to_string());
+    let message = message.unwrap_or_default();
+    for value in ["related_to", "prerequisite_of", "part_of", "contrasts_with", "PartOf"] {
+        assert!(message.contains(value), "{value} absent de : {message}");
+    }
+    let message = "done".parse::<crate::TopicSuggestionState>().err().map(|e| e.to_string());
+    let message = message.unwrap_or_default();
+    for value in ["pending", "accepted", "rejected"] {
+        assert!(message.contains(value), "{value} absent de : {message}");
+    }
+}

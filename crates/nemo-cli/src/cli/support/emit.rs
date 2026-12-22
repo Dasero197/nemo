@@ -115,3 +115,19 @@ pub(crate) fn emit_table(
     model.add_table(table);
     emit_presentation(json, &model)
 }
+
+/// Signale sur stderr les avertissements d'un cas d'usage réussi (alias retirés par le
+/// plafond, date hors de l'année...), après le résultat : le document `--json` de stdout
+/// reste intact.
+pub(crate) fn emit_warning_notices(json: bool, label: &str, warnings: &[String]) -> Result<()> {
+    for warning in warnings {
+        crate::cli::output::emit_notice_to_stderr(
+            json,
+            crate::cli::output::PresentationEventClass::Warning,
+            warning,
+            label,
+            nemo_core::BadgeTone::Warning,
+        )?;
+    }
+    Ok(())
+}
