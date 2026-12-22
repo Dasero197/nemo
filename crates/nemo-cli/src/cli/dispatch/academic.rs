@@ -249,21 +249,11 @@ pub(super) fn dispatch(
                             "`nemo context set` exige au moins `--year`, `--course` ou `--session`"
                         );
                     }
-                    if let Some(reference) = set.year.as_deref() {
-                        app.use_year_use_case(&UseYearInput {
-                            year_reference: reference.to_owned(),
-                        })?;
-                    }
-                    if let Some(reference) = set.course.as_deref() {
-                        app.use_reference_use_case(&UseReferenceInput {
-                            reference: reference.to_owned(),
-                        })?;
-                    }
-                    if let Some(reference) = set.session.as_deref() {
-                        app.use_reference_use_case(&UseReferenceInput {
-                            reference: reference.to_owned(),
-                        })?;
-                    }
+                    app.set_context_use_case(&SetContextInput {
+                        year_reference: set.year,
+                        course_reference: set.course,
+                        session_reference: set.session,
+                    })?;
                     emit(
                         cli.json,
                         &serde_json::json!({

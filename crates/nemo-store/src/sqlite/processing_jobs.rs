@@ -31,7 +31,8 @@ impl ProcessingJobRepository for SqliteStore {
         .map_err(map_sql_error)?;
         if course_status.as_deref() == Some("archived") {
             return Err(CoreError::Conflict(
-                "le cours est archivé : il est en lecture seule, aucun traitement n'est possible"
+                "le cours est archivé : il est en lecture seule, aucun traitement n'est possible ; \
+                 rouvre-le avec `nemo course reopen <cours>`"
                     .to_owned(),
             ));
         }

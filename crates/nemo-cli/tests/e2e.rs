@@ -1119,6 +1119,156 @@ fn context_follows_the_last_successful_explicitly_targeted_command() -> Result<(
     Ok(())
 }
 
+/// `nemo context set` résout et vérifie toutes ses références avant d'écrire : une
+/// référence en échec ou contradictoire ne change rien.
+#[test]
+fn context_set_checks_every_reference_before_changing_the_context() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2025-2026"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["course", "new", "Algèbre", "--year", "2025-2026"]),
+    )?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["course", "new", "CourseB", "--year", "2026-2027"]),
+    )?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "session",
+            "new",
+            "--course",
+            "CourseB",
+            "--date",
+            "2026-12-03",
+            "--title",
+            "SB",
+        ]),
+    )?;
+    let context = || -> Result<Value> {
+        Ok(run_nemo(&vault, &config_home, string_args(&["context", "show"]))?["current_context"]
+            .clone())
+    };
+    run_nemo(&vault, &config_home, string_args(&["context", "set", "--year", "2026-2027"]))?;
+    let before = context()?;
+
+    let failing: [&[&str]; 4] = [
+        &["context", "set", "--year", "2025-2026", "--course", "introuvable"],
+        &["context", "set", "--course", "SB"],
+        &["context", "set", "--year", "2025-2026", "--course", "CourseB"],
+        &["context", "set", "--course", "Algèbre", "--session", "SB"],
+    ];
+    for args in failing {
+        let error = run_nemo_human(&vault, &config_home, string_args(args))
+            .err()
+            .context("la sélection doit être refusée")?;
+        assert!(!error.to_string().is_empty());
+        assert_eq!(context()?, before, "{args:?} a modifié le contexte");
+    }
+
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "context",
+            "set",
+            "--year",
+            "2026-2027",
+            "--course",
+            "CourseB",
+            "--session",
+            "SB",
+        ]),
+    )?;
+    let after = context()?;
+    assert!(after["course_id"].is_string() && after["session_id"].is_string(), "{after}");
+    Ok(())
+}
+
+/// Les relations se lisent (origine, type, cible), se retirent, comme les alias, et le
+/// retrait d'une association reste possible dans un cours archivé.
+#[test]
+fn topic_relations_are_readable_and_removable_and_aliases_too() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2025-2026"]))?;
+    run_nemo(&vault, &config_home, string_args(&["course", "new", "Algèbre"]))?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "session",
+            "new",
+            "--course",
+            "Algèbre",
+            "--date",
+            "2026-01-05",
+            "--title",
+            "S1",
+        ]),
+    )?;
+    run_nemo(&vault, &config_home, string_args(&["topics", "new", "Groupes", "--alias", "G"]))?;
+    run_nemo(&vault, &config_home, string_args(&["topics", "new", "Anneaux"]))?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["topics", "relate", "Groupes", "Anneaux", "--kind", "prerequisite_of"]),
+    )?;
+
+    let table =
+        run_nemo_human(&vault, &config_home, string_args(&["topics", "relations", "Groupes"]))?;
+    for expected in ["Groupes", "est un prérequis de", "Anneaux", "manuelle"] {
+        assert!(table.contains(expected), "{expected} absent de :\n{table}");
+    }
+
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["topics", "unrelate", "Groupes", "Anneaux", "--kind", "prerequisite_of"]),
+    )?;
+    let relations =
+        run_nemo(&vault, &config_home, string_args(&["topics", "relations", "Groupes"]))?;
+    assert_eq!(relations.as_array().map(Vec::len), Some(0), "{relations}");
+    assert!(
+        run_nemo(
+            &vault,
+            &config_home,
+            string_args(&["topics", "unrelate", "Groupes", "Anneaux", "--kind", "prerequisite_of"]),
+        )
+        .is_err()
+    );
+
+    let topic = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["topics", "alias", "remove", "Groupes", "G"]),
+    )?;
+    assert_eq!(topic["aliases"].as_array().map(Vec::len), Some(0), "{topic}");
+
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["topics", "attach", "Groupes", "--session", "S1"]),
+    )?;
+    run_nemo(&vault, &config_home, string_args(&["course", "archive", "Algèbre"]))?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["topics", "detach", "Groupes", "--session", "S1"]),
+    )?;
+    Ok(())
+}
+
 #[test]
 fn commands_relying_on_the_context_announce_it_and_archiving_moves_it_up() -> Result<()> {
     let workspace = tempfile::tempdir()?;

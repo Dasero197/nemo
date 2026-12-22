@@ -96,6 +96,82 @@ fn topic_suggestion_state_label(state: nemo_domain::TopicSuggestionState) -> &'s
     }
 }
 
+/// Libellé français d'un type de relation, lu « origine · type · destination ».
+pub(crate) const fn topic_relation_kind_label(
+    kind: nemo_domain::TopicRelationKind,
+) -> &'static str {
+    match kind {
+        nemo_domain::TopicRelationKind::RelatedTo => "est lié à",
+        nemo_domain::TopicRelationKind::PrerequisiteOf => "est un prérequis de",
+        nemo_domain::TopicRelationKind::PartOf => "fait partie de",
+        nemo_domain::TopicRelationKind::ContrastsWith => "s'oppose à",
+    }
+}
+
+/// Relations d'une notion : référence, notion d'origine, type, notion de destination et
+/// provenance. Le JSON reste la liste brute des relations.
+pub(crate) fn emit_topic_relations(
+    json: bool,
+    topics: &[nemo_domain::Topic],
+    relations: &[nemo_domain::TopicRelation],
+) -> Result<()> {
+    let mut model = presentation_from_data("Relations entre notions", relations)?;
+    if relations.is_empty() {
+        model.add_paragraph("Aucune relation ; ajoute-en une avec `nemo topics relate`.");
+        return emit_presentation(json, &model);
+    }
+    let name = |id: nemo_domain::TopicId| {
+        topics
+            .iter()
+            .find(|topic| topic.id == id)
+            .map_or_else(|| id.short_ref(), |topic| topic.name.clone())
+    };
+    let mut table =
+        PresentationTable::new(["Réf.", "Notion d'origine", "Type", "Notion cible", "Origine"]);
+    for relation in relations {
+        table.add_row([
+            relation.id.short_ref(),
+            name(relation.source_topic_id),
+            topic_relation_kind_label(relation.relation_kind).to_owned(),
+            name(relation.target_topic_id),
+            match relation.origin {
+                nemo_domain::TopicRelationOrigin::Manual => "manuelle",
+                nemo_domain::TopicRelationOrigin::Assistant => "assistant",
+            }
+            .to_owned(),
+        ]);
+    }
+    model.add_table(table);
+    emit_presentation(json, &model)
+}
+
+/// Confirmation du retrait d'une relation.
+pub(crate) fn emit_topic_unrelated(
+    json: bool,
+    source: &str,
+    target: &str,
+    kind: nemo_domain::TopicRelationKind,
+) -> Result<()> {
+    let data = serde_json::json!({
+        "status": "removed",
+        "source": source,
+        "target": target,
+        "relation_kind": kind.as_str(),
+    });
+    emit_presentation(
+        json,
+        &outcome_model(
+            "Relation retirée",
+            PresentationBadge::success("RETIRÉE"),
+            [format!(
+                "`{source}` {} `{target}` : la relation n'existe plus ; les deux notions sont conservées.",
+                topic_relation_kind_label(kind)
+            )],
+            &data,
+        )?,
+    )
+}
+
 pub(crate) fn emit_accumulated_topics(
     json: bool,
     outcome: &nemo_app::AccumulatedTopicsOutcome,

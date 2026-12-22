@@ -1552,6 +1552,35 @@
 - La recherche et la résolution par nom coupaient les mots des écritures qui
   utilisent des marques combinantes (devanagari, thaï, tamoul, bengali...) :
   « हिन्दी » devenait plusieurs fragments. Ces marques restent dans leur mot.
+- `nemo context set` appliquait ses options une à une : une référence introuvable
+  laissait l'année déjà changée et le cours effacé, `--course` acceptait une
+  séance (et `--session` un cours), et une année ou un cours contradictoire
+  était accepté en silence. Nemo résout et vérifie maintenant les trois
+  références ensemble (un cours de l'année demandée, une séance du cours
+  demandé, un cours pour `--course`, une séance pour `--session`), refuse une
+  incohérence en nommant les deux éléments, puis écrit le contexte une seule
+  fois.
+- `nemo topics relations` n'affichait qu'une colonne de références : ni origine,
+  ni type, ni cible, et aucune commande ne retirait une relation. Le tableau
+  donne maintenant la notion d'origine, le type (« est un prérequis de »,
+  « fait partie de »...), la notion cible et l'origine de la relation, et la
+  nouvelle commande `nemo topics unrelate <origine> <cible> --kind <type>` en
+  retire une, y compris dans un cours archivé.
+- La documentation des notions promettait que retirer une association reste
+  possible dans un cours archivé, mais `nemo topics detach` la refusait. Le
+  retrait fonctionne maintenant dans un cours archivé, et le message d'un cours
+  en lecture seule indique `nemo course reopen <cours>` pour le rouvrir.
+- Après 32 alias cumulés, renommer ou fusionner une notion échouait
+  définitivement, car chaque renommage ajoute l'ancien nom et rien ne retirait
+  un alias. Un renommage ou une fusion laisse maintenant tomber les alias les
+  plus anciens au lieu d'échouer, et `nemo topics alias remove <notion> <alias>`
+  retire un alias à la main ; le message d'un dépassement à la saisie cite cette
+  commande. Les alias déjà enregistrés sont nettoyés (caractères invisibles et
+  sauts de ligne retirés) plutôt que refusés quand une notion est absorbée.
+- Le fuseau horaire d'une année (`nemo year new --timezone`) était enregistré et
+  affiché mais jamais utilisé : une séance créée sans date prenait la date du
+  fuseau du vault. Elle prend maintenant la date du jour dans le fuseau de
+  l'année de son cours ; `nemo today` garde le fuseau du vault.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

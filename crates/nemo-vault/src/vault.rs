@@ -123,6 +123,13 @@ impl Vault {
         Utc::now().with_timezone(&self.timezone).date_naive()
     }
 
+    /// Date courante dans le fuseau IANA donné ; un fuseau inconnu retombe sur celui du vault.
+    #[must_use]
+    pub fn local_date_in(&self, timezone: &str) -> NaiveDate {
+        let zone = Self::parse_timezone(timezone).unwrap_or(self.timezone);
+        Utc::now().with_timezone(&zone).date_naive()
+    }
+
     /// Valide un identifiant de fuseau IANA avant de le persister.
     pub fn validate_timezone(value: &str) -> Result<(), VaultError> {
         Self::parse_timezone(value).map(|_| ())

@@ -185,6 +185,17 @@ pub struct UseReferenceInput {
     pub reference: String,
 }
 
+/// Entrée de sélection groupée de l'année, du cours et de la séance courants.
+///
+/// Les trois références sont résolues et vérifiées ensemble avant toute écriture.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetContextInput {
+    pub year_reference: Option<String>,
+    pub course_reference: Option<String>,
+    pub session_reference: Option<String>,
+}
+
 /// Entrée vide de lecture du contexte courant.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

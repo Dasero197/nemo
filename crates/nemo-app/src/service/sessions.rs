@@ -53,6 +53,20 @@ impl NemoApp {
         self.use_reference(&input.reference).map(ApplicationResult::ok)
     }
 
+    /// Cas d'usage typé de sélection groupée de l'année, du cours et de la séance.
+    #[tracing::instrument(skip_all, fields(operation = "session.set_context"))]
+    pub fn set_context_use_case(
+        &self,
+        input: &crate::SetContextInput,
+    ) -> Result<ApplicationResult<CurrentContext>, AppError> {
+        self.set_context(
+            input.year_reference.as_deref(),
+            input.course_reference.as_deref(),
+            input.session_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
     /// Cas d'usage typé de lecture du contexte courant.
     #[tracing::instrument(skip_all, fields(operation = "session.current_context"))]
     pub fn current_context_use_case(
@@ -89,8 +103,25 @@ impl NemoApp {
     ) -> Result<Session, AppError> {
         let course = self.resolve_course(course_reference)?;
         ensure_course_accepts_sessions(&course)?;
-        let session =
-            Session::new(course.id, date.unwrap_or_else(|| self.vault.local_date()), title)?;
+        self.create_session_for(&course, date, title)
+    }
+
+    /// Crée la séance d'un cours. Sans date, la séance prend la date du jour dans le
+    /// fuseau de l'année du cours ; « today » garde celui du vault.
+    fn create_session_for(
+        &self,
+        course: &Course,
+        date: Option<NaiveDate>,
+        title: Option<String>,
+    ) -> Result<Session, AppError> {
+        let date = match date {
+            Some(date) => date,
+            None => match self.repository.get_year(course.academic_year_id)? {
+                Some(year) => self.vault.local_date_in(&year.timezone),
+                None => self.vault.local_date(),
+            },
+        };
+        let session = Session::new(course.id, date, title)?;
         self.repository.create_session(&session)?;
         Ok(session)
     }
@@ -113,10 +144,7 @@ impl NemoApp {
                 CoreError::NotFound { entity: "cours courant", reference: course_id.to_string() }
             })?;
             ensure_course_accepts_sessions(&course)?;
-            let session =
-                Session::new(course.id, date.unwrap_or_else(|| self.vault.local_date()), title)?;
-            self.repository.create_session(&session)?;
-            Ok(session)
+            self.create_session_for(&course, date, title)
         } else {
             let courses = self
                 .repository
@@ -126,15 +154,7 @@ impl NemoApp {
                 .filter(|course| course.status.accepts_source_changes())
                 .collect::<Vec<_>>();
             match courses.as_slice() {
-                [course] => {
-                    let session = Session::new(
-                        course.id,
-                        date.unwrap_or_else(|| self.vault.local_date()),
-                        title,
-                    )?;
-                    self.repository.create_session(&session)?;
-                    Ok(session)
-                }
+                [course] => self.create_session_for(course, date, title),
                 [] => Err(CoreError::NotFound {
                     entity: "cours courant",
                     reference: "utilise `nemo context use <cours>` ou passe --course".to_owned(),
@@ -311,6 +331,94 @@ impl NemoApp {
         }
         self.repository.record_selection(selected)?;
         Ok(selected)
+    }
+
+    /// Sélectionne l'année, le cours et la séance en une seule opération.
+    ///
+    /// Les trois références sont d'abord résolues et leur cohérence vérifiée (un cours
+    /// de l'année demandée, une séance du cours demandé, `--course` désigne bien un
+    /// cours et `--session` une séance) : une référence en échec ne laisse donc rien
+    /// de modifié. Le contexte n'est écrit qu'ensuite, une seule fois, au niveau le
+    /// plus fin demandé.
+    pub fn set_context(
+        &self,
+        year_reference: Option<&str>,
+        course_reference: Option<&str>,
+        session_reference: Option<&str>,
+    ) -> Result<CurrentContext, AppError> {
+        let year = year_reference.map(|reference| self.resolve_year(reference)).transpose()?;
+        let course = course_reference
+            .map(|reference| -> Result<Course, AppError> {
+                match self.resolve_selected_reference(reference)? {
+                    SelectedReference::Course(id) => self.course_of(id),
+                    SelectedReference::Session(_) => Err(CoreError::Conflict(format!(
+                        "`{}` désigne une séance et non un cours : passe-la avec `--session`, \
+                     ou liste les cours avec `nemo course list`",
+                        reference.trim()
+                    ))
+                    .into()),
+                }
+            })
+            .transpose()?;
+        let session = session_reference
+            .map(|reference| -> Result<Session, AppError> {
+                match self.resolve_selected_reference(reference)? {
+                    SelectedReference::Session(id) => {
+                        self.repository.get_session(id)?.ok_or_else(|| {
+                            CoreError::NotFound { entity: "séance", reference: id.to_string() }
+                                .into()
+                        })
+                    }
+                    SelectedReference::Course(_) => Err(CoreError::Conflict(format!(
+                        "`{}` désigne un cours et non une séance : passe-le avec `--course`, \
+                     ou liste les séances avec `nemo session list`",
+                        reference.trim()
+                    ))
+                    .into()),
+                }
+            })
+            .transpose()?;
+        let session_course = match &session {
+            Some(session) => Some(self.course_of(session.course_id)?),
+            None => None,
+        };
+        if let (Some(course), Some(session), Some(owner)) = (&course, &session, &session_course)
+            && owner.id != course.id
+        {
+            return Err(CoreError::Conflict(format!(
+                "la séance `{}` appartient au cours `{}` et non au cours `{}` : \
+                 retire `--course` ou choisis une séance de ce cours avec `nemo session list`",
+                session.title, owner.name, course.name
+            ))
+            .into());
+        }
+        if let Some(year) = &year {
+            for owner in course.iter().chain(session_course.iter()) {
+                if owner.academic_year_id != year.id {
+                    return Err(CoreError::Conflict(format!(
+                        "le cours `{}` n'appartient pas à l'année `{}` : \
+                         retire `--year` ou liste ses cours avec `nemo course list --year <année>`",
+                        owner.name, year.label
+                    ))
+                    .into());
+                }
+            }
+        }
+        // Écriture : un seul changement de contexte, au niveau le plus fin.
+        if let Some(session) = &session {
+            self.repository.set_current_session(session.id)?;
+        } else if let Some(course) = &course {
+            self.repository.set_current_course(course.id)?;
+        } else if let Some(year) = &year {
+            self.repository.set_active_year(year.id)?;
+        }
+        if let Some(course) = &course {
+            self.repository.record_selection(SelectedReference::Course(course.id))?;
+        }
+        if let Some(session) = &session {
+            self.repository.record_selection(SelectedReference::Session(session.id))?;
+        }
+        Ok(self.repository.current_context()?)
     }
 
     /// Contexte courant persisté.

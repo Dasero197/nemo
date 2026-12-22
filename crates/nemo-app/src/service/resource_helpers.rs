@@ -104,7 +104,8 @@ pub(super) fn ensure_course_accepts_operations(course: &Course) -> Result<(), Ap
         return Ok(());
     }
     Err(CoreError::Conflict(format!(
-        "le cours `{}` est archivé : il est en lecture seule, aucun traitement n'est possible",
+        "le cours `{}` est archivé : il est en lecture seule, aucun traitement n'est possible ; \
+         rouvre-le avec `nemo course reopen <cours>`",
         course.name
     ))
     .into())

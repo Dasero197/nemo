@@ -201,10 +201,14 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             | TopicsCommand::Rename { course: course_ref, .. }
             | TopicsCommand::Merge { course: course_ref, .. }
             | TopicsCommand::Relate { course: course_ref, .. }
+            | TopicsCommand::Unrelate { course: course_ref, .. }
             | TopicsCommand::Relations { course: course_ref, .. }
             | TopicsCommand::Suggestions { course: course_ref, .. } => {
                 course_ref.as_deref().map(course)
             }
+            TopicsCommand::Alias {
+                command: TopicAliasCommand::Remove { course: course_ref, .. },
+            } => course_ref.as_deref().map(course),
             TopicsCommand::New(args) => args.course.as_deref().map(course),
             TopicsCommand::Accumulate { session: session_ref, runs, .. } => {
                 session_or_single_run(session_ref.as_ref(), runs)

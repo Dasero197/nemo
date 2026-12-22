@@ -36,6 +36,15 @@ impl TopicRepository for SqliteStore {
         self.list_topic_relations_impl(topic_id)
     }
 
+    fn delete_topic_relation(
+        &self,
+        source: TopicId,
+        target: TopicId,
+        kind: TopicRelationKind,
+    ) -> CoreResult<()> {
+        self.delete_topic_relation_impl(source, target, kind)
+    }
+
     fn attach_topic_to_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()> {
         self.attach_topic_to_session_impl(topic_id, session_id)
     }

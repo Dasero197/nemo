@@ -21,8 +21,8 @@ use nemo_domain::{
     QuestionVersionId, QuestionVersionReviewAction, QuestionVersionReviewActionKind,
     QuestionVersionState, QuizPlanId, QuizQuestion, QuizSessionId, ReviewIteration,
     ReviewIterationId, ReviewIterationState, Session, SessionId, Topic, TopicId, TopicRelation,
-    TopicSuggestion, TopicSuggestionEvidence, TopicSuggestionId, TopicSuggestionReviewAction,
-    TopicSuggestionReviewActionKind, TopicSuggestionState, YearId,
+    TopicRelationKind, TopicSuggestion, TopicSuggestionEvidence, TopicSuggestionId,
+    TopicSuggestionReviewAction, TopicSuggestionReviewActionKind, TopicSuggestionState, YearId,
 };
 use nemo_quiz::{
     GradedAnswer, QuestionPerformance, QuizAnswer, QuizHistorySnapshot, QuizPlan, QuizPlanRecord,

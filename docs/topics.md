@@ -27,13 +27,13 @@ seulement rattaché à la main n'y suffit pas.
 
 - Chaque topic appartient à un seul cours.
 - Un cours possède une hiérarchie parent/enfant facultative. Le parent doit appartenir au même cours et aucun cycle n'est autorisé.
-- Un topic possède un nom, un slug stable pour les commandes, jusqu'à 32 alias et une description facultative.
+- Un topic possède un nom, un slug stable pour les commandes, jusqu'à 32 alias (`nemo topics alias remove` en retire un) et une description facultative.
 - Le nom, le slug et les alias doivent rester uniques sans ambiguïté dans le même cours. La résolution est insensible à la casse, aux accents et aux ligatures (« Équation », « equation » et « ÉQUATION » désignent la même notion) ; si plusieurs notions correspondent, le nom exactement saisi l'emporte. Un nom sans lettre latine, ou dont le slug serait déjà pris, reçoit un slug suivi de la référence courte de la notion (`notion-01a2…`).
-- Le renommage conserve le nom et le slug précédents comme alias ; une fusion conserve également le nom, le slug et les alias de la source.
+- Le renommage conserve le nom et le slug précédents comme alias ; une fusion conserve également le nom, le slug et les alias de la source. Si le plafond de 32 alias est atteint, un renommage ou une fusion laisse tomber les alias les plus anciens au lieu d'échouer ; une création ou un ajout direct qui dépasse 32 alias est refusé. Les alias déjà enregistrés sont nettoyés (caractères invisibles et sauts de ligne retirés) au lieu d'être refusés.
 - Les relations sont distinctes de la hiérarchie. Elles sont orientées et portent l'un des types `related_to`, `prerequisite_of`, `part_of` ou `contrasts_with`.
 - Les topics peuvent être associés à des séances et à des ressources du même cours. Les associations aux questions sont préservées lors d'une fusion.
 - La fusion est transactionnelle : le nom, le slug, les alias, les descriptions (concaténées si elles diffèrent), les associations, les relations et les références de suggestions sont reportés sur le topic cible avant suppression de la source.
-- Un cours archivé n'accepte pas la création/édition des topics, les relations ou de nouvelles associations. Le retrait d'une association existante reste possible pour permettre le nettoyage.
+- Un cours archivé n'accepte pas la création/édition des topics, les relations ou de nouvelles associations. Le retrait d'une association existante (`nemo topics detach`) et d'une relation (`nemo topics unrelate`) reste possible pour permettre le nettoyage. `nemo topics relations` affiche pour chaque relation la notion d'origine, le type (« est un prérequis de », « fait partie de »…), la notion cible et l'origine (manuelle ou assistant).
 - Une association manuelle conserve sa provenance lorsqu'elle est fusionnée avec une suggestion automatisée existante.
 
 ## Commandes
@@ -53,6 +53,10 @@ nemo topics merge regularisation-l2 regularisation
 # Relations orientées entre notions.
 nemo topics relate regularisation validation --kind prerequisite_of
 nemo topics relations regularisation
+nemo topics unrelate regularisation validation --kind prerequisite_of
+
+# Retirer un alias devenu inutile.
+nemo topics alias remove regularisation penalty
 
 # Associer ou retirer un topic d'une séance ou d'une ressource.
 nemo topics attach regularisation --session <session-ref>

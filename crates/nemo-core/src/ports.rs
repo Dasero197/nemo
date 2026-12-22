@@ -5,7 +5,8 @@ use nemo_domain::{
     QuestionPayload, QuestionState, QuestionVersion, QuestionVersionId,
     QuestionVersionReviewAction, QuestionVersionState, QuizPlanId, QuizQuestion, QuizSessionId,
     ReviewIteration, ReviewIterationId, Session, SessionId, Topic, TopicId, TopicRelation,
-    TopicSuggestion, TopicSuggestionId, TopicSuggestionReviewAction, TopicSuggestionState, YearId,
+    TopicRelationKind, TopicSuggestion, TopicSuggestionId, TopicSuggestionReviewAction,
+    TopicSuggestionState, YearId,
 };
 use nemo_quiz::{
     GradedAnswer, QuizAnswer, QuizHistorySnapshot, QuizPlanRecord, QuizSession, QuizSessionDetails,
@@ -196,6 +197,13 @@ pub trait TopicRepository: Send + Sync {
     fn merge_topics(&self, source: TopicId, target: TopicId) -> CoreResult<Topic>;
     fn create_topic_relation(&self, relation: &TopicRelation) -> CoreResult<()>;
     fn list_topic_relations(&self, topic_id: TopicId) -> CoreResult<Vec<TopicRelation>>;
+    /// Retire la relation `source` → `target` du type donné ; introuvable est une erreur.
+    fn delete_topic_relation(
+        &self,
+        source: TopicId,
+        target: TopicId,
+        kind: TopicRelationKind,
+    ) -> CoreResult<()>;
     fn attach_topic_to_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()>;
     fn detach_topic_from_session(&self, topic_id: TopicId, session_id: SessionId)
     -> CoreResult<()>;

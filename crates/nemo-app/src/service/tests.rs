@@ -4040,6 +4040,7 @@ fn archived_year_is_reactivated_by_year_use() -> Result<(), Box<dyn std::error::
 }
 
 mod cleanup;
+mod context_topics;
 
 /// Vieillit un fichier ou un dossier de `by` secondes.
 fn age_path(path: &Path, by: u64) -> std::io::Result<()> {

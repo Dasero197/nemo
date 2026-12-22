@@ -142,6 +142,53 @@ impl NemoApp {
         Ok(relation)
     }
 
+    /// Retire une relation entre deux notions du même cours. Comme le retrait d'une
+    /// association, c'est un nettoyage : il reste permis dans un cours archivé.
+    pub fn unrelate_topics(
+        &self,
+        source_reference: &str,
+        target_reference: &str,
+        relation_kind: &str,
+        course_reference: Option<&str>,
+    ) -> Result<(), AppError> {
+        let course = self.resolve_course_for_context(course_reference)?;
+        let source = self.resolve_topic_for_course(course.id, source_reference)?;
+        let target = self.resolve_topic_for_course(course.id, target_reference)?;
+        let relation_kind = relation_kind.parse::<TopicRelationKind>()?;
+        match self.repository.delete_topic_relation(source.id, target.id, relation_kind) {
+            Err(CoreError::NotFound { .. }) => Err(AppError::Refused(format!(
+                "aucune relation « {} » de « {} » vers « {} » : la relation est orientée, \
+                 l'ordre origine puis cible compte. `nemo topics relations <notion>` liste \
+                 les relations existantes.",
+                relation_kind.as_str(),
+                source_reference.trim(),
+                target_reference.trim(),
+            ))),
+            other => other.map_err(AppError::from),
+        }
+    }
+
+    /// Retire un alias d'une notion ; le nom et le slug ne se retirent pas.
+    pub fn remove_topic_alias(
+        &self,
+        topic_reference: &str,
+        alias: &str,
+        course_reference: Option<&str>,
+    ) -> Result<Topic, AppError> {
+        let course = self.resolve_course_for_context(course_reference)?;
+        ensure_course_accepts_operations(&course)?;
+        let mut topic = self.resolve_topic_for_course(course.id, topic_reference)?;
+        if !topic.remove_alias(alias) {
+            return Err(CoreError::NotFound {
+                entity: "alias de la notion",
+                reference: alias.trim().to_owned(),
+            }
+            .into());
+        }
+        self.repository.update_topic(&topic)?;
+        Ok(topic)
+    }
+
     /// Liste les relations entrantes et sortantes d'une notion.
     pub fn list_topic_relations(
         &self,
@@ -182,8 +229,9 @@ impl NemoApp {
         topic_reference: &str,
         session_reference: &str,
     ) -> Result<Topic, AppError> {
+        // Le retrait reste permis dans un cours archivé : c'est le nettoyage d'une
+        // association existante, que la lecture seule ne doit pas empêcher.
         let session = self.resolve_session(session_reference)?;
-        self.ensure_operations_allowed(session.course_id)?;
         let topic = self.resolve_topic_for_course(session.course_id, topic_reference)?;
         self.repository.detach_topic_from_session(topic.id, session.id)?;
         Ok(topic)
@@ -208,8 +256,8 @@ impl NemoApp {
         topic_reference: &str,
         material_reference: &str,
     ) -> Result<Topic, AppError> {
+        // Le retrait reste permis dans un cours archivé (voir `detach_topic_from_session`).
         let material = self.resolve_material(material_reference)?;
-        self.ensure_operations_allowed(material.course_id)?;
         let topic = self.resolve_topic_for_course(material.course_id, topic_reference)?;
         self.repository.detach_topic_from_material(topic.id, material.id)?;
         Ok(topic)
@@ -267,6 +315,35 @@ impl NemoApp {
             &input.source_reference,
             &input.target_reference,
             input.relation_kind.as_str(),
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de retrait d'une relation entre deux notions.
+    #[tracing::instrument(skip_all, fields(operation = "topics.unrelate_topics"))]
+    pub fn unrelate_topics_use_case(
+        &self,
+        input: &crate::UnrelateTopicsInput,
+    ) -> Result<ApplicationResult<()>, AppError> {
+        self.unrelate_topics(
+            &input.source_reference,
+            &input.target_reference,
+            input.relation_kind.as_str(),
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de retrait d'un alias de notion.
+    #[tracing::instrument(skip_all, fields(operation = "topics.remove_topic_alias"))]
+    pub fn remove_topic_alias_use_case(
+        &self,
+        input: &crate::RemoveTopicAliasInput,
+    ) -> Result<ApplicationResult<Topic>, AppError> {
+        self.remove_topic_alias(
+            &input.topic_reference,
+            &input.alias,
             input.course_reference.as_deref(),
         )
         .map(ApplicationResult::ok)

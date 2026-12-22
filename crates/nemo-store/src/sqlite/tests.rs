@@ -1368,6 +1368,16 @@ fn topics_round_trip_associations_relations_and_merge_atomically()
     )?;
     store.create_topic_relation(&relation)?;
     assert!(store.create_topic_relation(&relation).is_err());
+    // Retirer une relation : une seule fois, et seulement dans le bon sens.
+    assert!(
+        store.delete_topic_relation(sibling.id, child.id, TopicRelationKind::RelatedTo).is_err()
+    );
+    store.delete_topic_relation(child.id, sibling.id, TopicRelationKind::RelatedTo)?;
+    assert!(store.list_topic_relations(child.id)?.is_empty());
+    assert!(
+        store.delete_topic_relation(child.id, sibling.id, TopicRelationKind::RelatedTo).is_err()
+    );
+    store.create_topic_relation(&relation)?;
     {
         let connection =
             store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;

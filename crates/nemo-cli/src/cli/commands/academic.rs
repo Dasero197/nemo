@@ -13,7 +13,7 @@ pub(crate) enum YearCommand {
         /// Date de fin (AAAA-MM-JJ), postérieure ou égale au début
         #[arg(long)]
         end: Option<NaiveDate>,
-        /// Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault
+        /// Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault. Il fixe la date du jour des séances de l'année
         #[arg(long)]
         timezone: Option<String>,
     },
@@ -112,7 +112,7 @@ pub(crate) enum SessionCommand {
         /// Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active.
         #[arg(long)]
         course: Option<String>,
-        /// Date de la séance (AAAA-MM-JJ) ; sinon date du jour du vault
+        /// Date de la séance (AAAA-MM-JJ) ; sinon date du jour dans le fuseau de l'année du cours
         #[arg(long)]
         date: Option<NaiveDate>,
         /// Titre ; sinon « Séance du `DATE` »

@@ -80,14 +80,41 @@ pub(super) fn dispatch(
                         .data;
                     emit(cli.json, &relation)?;
                 }
+                TopicsCommand::Unrelate { source, target, kind, course } => {
+                    let relation_kind = kind.parse::<nemo_domain::TopicRelationKind>()?;
+                    app.unrelate_topics_use_case(&UnrelateTopicsInput {
+                        source_reference: source.clone(),
+                        target_reference: target.clone(),
+                        relation_kind,
+                        course_reference: course,
+                    })?;
+                    emit_topic_unrelated(cli.json, &source, &target, relation_kind)?;
+                }
+                TopicsCommand::Alias { command } => match command {
+                    TopicAliasCommand::Remove { reference, alias, course } => {
+                        let topic = app
+                            .remove_topic_alias_use_case(&RemoveTopicAliasInput {
+                                topic_reference: reference,
+                                alias,
+                                course_reference: course,
+                            })?
+                            .data;
+                        emit(cli.json, &topic)?;
+                    }
+                },
                 TopicsCommand::Relations { reference, course } => {
+                    let topics = app
+                        .list_topics_use_case(&ListTopicsInput {
+                            course_reference: course.clone(),
+                        })?
+                        .data;
                     let relations = app
                         .list_topic_relations_use_case(&ListTopicRelationsInput {
                             topic_reference: reference,
                             course_reference: course,
                         })?
                         .data;
-                    emit(cli.json, &relations)?;
+                    emit_topic_relations(cli.json, &topics, &relations)?;
                 }
                 TopicsCommand::Attach(args) => {
                     let topic = match (args.session.as_deref(), args.material.as_deref()) {

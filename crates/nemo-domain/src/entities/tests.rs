@@ -120,6 +120,65 @@ fn topic_aliases_are_bounded_and_case_insensitively_unique() -> Result<(), crate
 }
 
 #[test]
+fn renaming_past_the_alias_cap_drops_the_oldest_aliases() -> Result<(), crate::DomainError> {
+    let mut topic =
+        super::Topic::new(crate::CourseId::new(), "Nom 0", "nom-0", None, Vec::new(), None)?;
+    for index in 1..=40 {
+        topic.rename(format!("Nom {index}"), format!("nom-{index}"))?;
+    }
+    assert_eq!(topic.name, "Nom 40");
+    assert_eq!(topic.aliases.len(), 32);
+    // Le plus récent est gardé, le plus ancien a cédé la place.
+    assert!(topic.aliases.iter().any(|alias| alias == "Nom 39"));
+    assert!(!topic.aliases.iter().any(|alias| alias == "Nom 0"));
+    Ok(())
+}
+
+#[test]
+fn merging_two_topics_full_of_aliases_keeps_the_source_name_and_stays_bounded()
+-> Result<(), crate::DomainError> {
+    let course = crate::CourseId::new();
+    let many = |prefix: &str| (0..20).map(|index| format!("{prefix}{index}")).collect::<Vec<_>>();
+    let mut target = super::Topic::new(course, "Cible", "cible", None, many("t"), None)?;
+    let source = super::Topic::new(course, "Source", "source", None, many("s"), None)?;
+    target.absorb_aliases_from(&source)?;
+    assert_eq!(target.aliases.len(), 32);
+    assert!(target.aliases.iter().any(|alias| alias == "Source"));
+    assert!(target.aliases.iter().any(|alias| alias == "s19"));
+    Ok(())
+}
+
+#[test]
+fn adding_an_alias_past_the_cap_is_refused_with_the_removal_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let aliases = (0..32).map(|index| format!("alias-{index}")).collect();
+    let mut topic =
+        super::Topic::new(crate::CourseId::new(), "Notion", "notion", None, aliases, None)?;
+    let message = topic.add_alias("trente-troisième").err().ok_or("plafond attendu")?.to_string();
+    assert!(message.contains("nemo topics alias remove"), "{message}");
+    assert!(topic.remove_alias("ALIAS-3"));
+    assert!(!topic.remove_alias("alias-3"));
+    assert!(topic.add_alias("trente-troisième").is_ok());
+    Ok(())
+}
+
+#[test]
+fn merging_a_topic_whose_stored_terms_hold_invisible_marks_cleans_them()
+-> Result<(), crate::DomainError> {
+    let course = crate::CourseId::new();
+    let mut target = super::Topic::new(course, "Cible", "cible", None, Vec::new(), None)?;
+    let mut source = super::Topic::new(course, "Source", "source", None, Vec::new(), None)?;
+    // Créée avant le durcissement de la saisie : alias avec marque d'orientation et saut de ligne.
+    source.aliases =
+        vec!["ri\u{200e}dge".to_owned(), "deux\nlignes".to_owned(), "\u{202e}".to_owned()];
+    target.absorb_aliases_from(&source)?;
+    assert!(target.aliases.iter().any(|alias| alias == "ridge"), "{:?}", target.aliases);
+    assert!(target.aliases.iter().any(|alias| alias == "deux lignes"), "{:?}", target.aliases);
+    assert!(target.aliases.iter().all(|alias| !alias.is_empty()));
+    Ok(())
+}
+
+#[test]
 fn topic_names_and_aliases_compare_without_case_or_accents() -> Result<(), crate::DomainError> {
     let course = crate::CourseId::new();
     let mut topic = super::Topic::new(course, "Équation", "equation", None, Vec::new(), None)?;

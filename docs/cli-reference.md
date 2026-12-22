@@ -153,7 +153,7 @@ Parcours type d'une séance : `nemo context set …` → `nemo ingest add <fichi
 ## Découverte et contexte
 
 - `nemo discover [--json] [--command <commande>]` expose récursivement les commandes réelles, leurs arguments, descriptions et sous-commandes.
-- `nemo context set --year <année> [--course <cours>] [--session <séance>]` sélectionne plusieurs dimensions du contexte actif.
+- `nemo context set --year <année> [--course <cours>] [--session <séance>]` sélectionne plusieurs dimensions du contexte actif. Les trois références sont vérifiées ensemble avant toute écriture : une référence introuvable ne change rien, `--course` désigne un cours (pas une séance), `--session` une séance, et le cours doit appartenir à l'année, la séance au cours.
 - `nemo context use <référence>` sélectionne un cours ou une séance.
 - `nemo context show [--course <référence>]` affiche le contexte courant et l'état de la journée : chaque élément (année, cours, séance) avec son nom, le slug du cours et son identifiant court, réutilisables comme références ; `nemo context clear` conserve l'historique.
 
@@ -1952,7 +1952,7 @@ Arguments:
 Options:
       --start <START>        Date de début (AAAA-MM-JJ)
       --end <END>            Date de fin (AAAA-MM-JJ), postérieure ou égale au début
-      --timezone <TIMEZONE>  Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault
+      --timezone <TIMEZONE>  Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault. Il fixe la date du jour des séances de l'année
 ```
 
 ## `nemo year list`
@@ -2134,7 +2134,7 @@ Usage: nemo session new [OPTIONS]
 
 Options:
       --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active
-      --date <DATE>      Date de la séance (AAAA-MM-JJ) ; sinon date du jour du vault
+      --date <DATE>      Date de la séance (AAAA-MM-JJ) ; sinon date du jour dans le fuseau de l'année du cours
       --title <TITLE>    Titre ; sinon « Séance du `DATE` »
 ```
 
@@ -3085,6 +3085,8 @@ Commands:
   rename       Renomme une notion et conserve l'ancien nom comme alias
   merge        Fusionne une notion source dans une notion cible du même cours
   relate       Ajoute une relation orientée entre deux notions du même cours
+  unrelate     Retire une relation orientée entre deux notions du même cours
+  alias        Gère les alias d'une notion
   relations    Liste les relations entrantes et sortantes d'une notion
   attach       Associe une notion à une séance ou à une ressource
   detach       Retire une association sans supprimer la notion
@@ -3188,6 +3190,48 @@ Arguments:
 
 Options:
       --kind <KIND>      related_to, prerequisite_of, part_of ou contrasts_with
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo topics unrelate`
+
+```text
+Retire une relation orientée entre deux notions du même cours
+
+Usage: nemo topics unrelate [OPTIONS] --kind <KIND> <SOURCE> <TARGET>
+
+Arguments:
+  <SOURCE>  Notion d'origine de la relation : nom, slug, alias, identifiant complet ou court
+  <TARGET>  Notion de destination de la relation : nom, slug, alias, identifiant complet ou court
+
+Options:
+      --kind <KIND>      related_to, prerequisite_of, part_of ou contrasts_with
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo topics alias`
+
+```text
+Gère les alias d'une notion
+
+Usage: nemo topics alias [OPTIONS] <COMMAND>
+
+Commands:
+  remove  Retire un alias d'une notion (le nom et le slug ne se retirent pas)
+```
+
+## `nemo topics alias remove`
+
+```text
+Retire un alias d'une notion (le nom et le slug ne se retirent pas)
+
+Usage: nemo topics alias remove [OPTIONS] <REFERENCE> <ALIAS>
+
+Arguments:
+  <REFERENCE>  Notion : nom, slug, alias, identifiant complet ou court
+  <ALIAS>      Alias à retirer
+
+Options:
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 

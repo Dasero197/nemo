@@ -1,6 +1,20 @@
 use clap::{Args, Subcommand};
 
 #[derive(Debug, Subcommand)]
+pub(crate) enum TopicAliasCommand {
+    /// Retire un alias d'une notion (le nom et le slug ne se retirent pas).
+    Remove {
+        /// Notion : nom, slug, alias, identifiant complet ou court
+        reference: String,
+        /// Alias à retirer
+        alias: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
+        #[arg(long)]
+        course: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub(crate) enum TopicsCommand {
     /// Liste les notions du cours courant ou de --course.
     List {
@@ -57,6 +71,24 @@ pub(crate) enum TopicsCommand {
         /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
+    },
+    /// Retire une relation orientée entre deux notions du même cours.
+    Unrelate {
+        /// Notion d'origine de la relation : nom, slug, alias, identifiant complet ou court
+        source: String,
+        /// Notion de destination de la relation : nom, slug, alias, identifiant complet ou court
+        target: String,
+        /// related_to, prerequisite_of, part_of ou contrasts_with.
+        #[arg(long)]
+        kind: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
+        #[arg(long)]
+        course: Option<String>,
+    },
+    /// Gère les alias d'une notion.
+    Alias {
+        #[command(subcommand)]
+        command: TopicAliasCommand,
     },
     /// Liste les relations entrantes et sortantes d'une notion.
     Relations {
