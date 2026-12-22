@@ -382,6 +382,37 @@ fn grades_single_choice_and_true_false_exactly() -> Result<(), Box<dyn std::erro
 }
 
 #[test]
+fn score_is_rounded_to_the_nearest_basis_point() -> Result<(), Box<dyn std::error::Error>> {
+    let course = course_id();
+    let topic = topic_id();
+    let pool = (0..3)
+        .map(|_| candidate(course, vec![topic], &["b"], QuestionType::SingleChoice))
+        .collect::<Result<Vec<_>, _>>()?;
+    let plan = build_deterministic_plan(
+        &request(course, 3, vec![])?,
+        &pool,
+        &QuizHistorySnapshot::default(),
+        Utc::now(),
+    )?;
+    let answers = plan
+        .ordered_questions
+        .iter()
+        .enumerate()
+        .map(|(index, question)| QuizAnswer {
+            question_id: question.question_id,
+            version_id: question.version_id,
+            selected_option_ids: vec![if index < 2 { "b" } else { "a" }.to_owned()],
+            elapsed_ms: Some(1),
+            answered_at: Utc::now(),
+        })
+        .collect::<Vec<_>>();
+    let grade = grade_quiz(&plan, &answers)?;
+    assert_eq!(grade.correct_count, 2);
+    assert_eq!(grade.score_basis_points, 6_667);
+    Ok(())
+}
+
+#[test]
 fn multi_select_requires_an_exact_set_without_partial_credit()
 -> Result<(), Box<dyn std::error::Error>> {
     let course = course_id();

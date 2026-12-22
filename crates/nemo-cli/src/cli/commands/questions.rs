@@ -18,8 +18,8 @@ pub(crate) enum QuestionsCommand {
         /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
-        /// Nombre maximal de questions comparées
-        #[arg(long, default_value_t = 100)]
+        /// Nombre maximal de questions comparées (1 à 2000)
+        #[arg(long, default_value_t = 500)]
         limit: usize,
     },
     /// Accumule les questions validées sur plusieurs runs d'une séance en conservant la provenance.

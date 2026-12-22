@@ -651,7 +651,7 @@ fn digest_direct_and_iter_review_paths_produce_equivalent_final_results()
                 make_item("iter-correction", "Texte initial iter."),
                 make_item("direct-rejection", "Rejet direct."),
                 make_item("iter-rejection", "Rejet iter."),
-                make_item("deferred-item", "Élément reporté.")
+                make_item("deferred-item", "Élément\n\treporté   sur\nplusieurs lignes.")
             ]
         })
         .to_string(),
@@ -695,6 +695,23 @@ fn digest_direct_and_iter_review_paths_produce_equivalent_final_results()
     // Parcours itératif : les mêmes décisions sont provisoires jusqu'à confirmation.
     let iteration = app.start_digest_review_iteration(&run.run_reference)?;
     assert_eq!(iteration.items.len(), 3);
+    for item in &iteration.items {
+        // Libellé français (jamais l'identifiant interne) et extrait sur une seule ligne.
+        assert!(
+            !item.title.contains("definition") && !item.title.contains("summary"),
+            "{}",
+            item.title
+        );
+        assert!(!item.summary.contains(['\n', '\t']), "{:?}", item.summary);
+    }
+    assert!(
+        iteration
+            .items
+            .iter()
+            .any(|item| item.summary.ends_with(" · Élément reporté sur plusieurs lignes.")),
+        "{:?}",
+        iteration.items.iter().map(|item| &item.summary).collect::<Vec<_>>()
+    );
     app.choose_review_iteration_item(
         "iter-correction",
         "correct",

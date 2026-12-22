@@ -1653,6 +1653,26 @@
   approuvé, rejeté ou corrigé entre-temps par `nemo review` échouait sans dire
   comment sortir de l'impasse. Le message cite maintenant `nemo iter revise`,
   `nemo iter choose <élément> defer` et `nemo iter cancel`.
+- Confirmer une itération de revue de questions dont une question avait été
+  révisée entre-temps échouait sur « la version v1 est obsolète » sans nommer
+  la question ni la sortie, et bloquait toutes les autres approbations. Le
+  message cite maintenant la question, `nemo iter choose <version> defer` et
+  `nemo iter cancel`, et rien n'est appliqué tant que le blocage demeure.
+- `nemo questions list` et `nemo questions compare` s'arrêtaient en silence à
+  leur limite (50 et 100 questions par défaut) : les doublons au-delà n'étaient
+  jamais signalés. Les deux commandes affichent maintenant « N questions
+  affichées sur M » avec la manière d'obtenir le reste, et `compare` parcourt
+  toute la banque (jusqu'à 2 000 questions, 500 par défaut).
+- `nemo iter` affichait le type d'un élément de digest par son identifiant
+  interne anglais (« definition ») et laissait des retours à la ligne et des
+  tabulations dans l'extrait. Il utilise le même libellé français que
+  `nemo review` et un extrait sur une seule ligne.
+- Le score d'un quiz était tronqué au lieu d'être arrondi : 2 bonnes réponses
+  sur 3 affichaient 66,66 % au lieu de 66,67 %.
+- `nemo quiz sessions` affichait les dates au format brut avec nanosecondes,
+  l'état en anglais et « pas encore terminée » pour une séance abandonnée. Les
+  dates sont lisibles (AAAA-MM-JJ HH:MM UTC), l'état est en français et une
+  séance abandonnée ou terminée sans note affiche « — ».
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

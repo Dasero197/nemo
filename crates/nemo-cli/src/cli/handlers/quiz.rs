@@ -259,6 +259,11 @@ pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetai
     emit_presentation(json, &model)
 }
 
+/// Date lisible, comme les autres tableaux de la ligne de commande.
+fn format_session_instant(instant: &chrono::DateTime<chrono::Utc>) -> String {
+    instant.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
 pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession]) -> Result<()> {
     let mut model = presentation_from_data("Sessions de quiz", sessions)?;
     if sessions.is_empty() {
@@ -295,8 +300,13 @@ pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession])
     ])
     .with_status_columns([1]);
     for session in sessions {
+        let (state_label, missing_grade) = match session.state {
+            nemo_app::QuizSessionState::InProgress => ("en cours", "pas encore terminée"),
+            nemo_app::QuizSessionState::Completed => ("terminée", "—"),
+            nemo_app::QuizSessionState::Abandoned => ("abandonnée", "—"),
+        };
         let score = session.grade.as_ref().map_or_else(
-            || "pas encore terminée".to_owned(),
+            || missing_grade.to_owned(),
             |grade| {
                 format!(
                     "{} / {} · {}",
@@ -308,10 +318,10 @@ pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession])
         );
         table.add_row([
             session.id.short_ref(),
-            session.state.as_str().to_owned(),
+            state_label.to_owned(),
             score,
-            session.started_at.to_rfc3339(),
-            session.finished_at.as_ref().map_or_else(|| "—".to_owned(), |value| value.to_rfc3339()),
+            format_session_instant(&session.started_at),
+            session.finished_at.as_ref().map_or_else(|| "—".to_owned(), format_session_instant),
         ]);
     }
     model.add_table(table);

@@ -102,15 +102,18 @@ pub(super) fn dispatch(
                     };
                     emit_questions_generated_outcome(cli.json, &outcome)?;
                 }
-                QuestionsCommand::Compare { course, limit } => emit_similarities(
-                    cli.json,
-                    "Questions proches",
-                    "Aucune paire de questions proches ou identiques.",
-                    &app.compare_question_formulations_use_case(
+                QuestionsCommand::Compare { course, limit } => {
+                    let result = app.compare_question_formulations_use_case(
                         &CompareQuestionFormulationsInput { course_reference: course, limit },
-                    )?
-                    .data,
-                )?,
+                    )?;
+                    emit_similarities(
+                        cli.json,
+                        "Questions proches",
+                        "Aucune paire de questions proches ou identiques.",
+                        &result.data,
+                    )?;
+                    emit_warning_notices(cli.json, "Comparaison partielle", &result.warnings)?;
+                }
                 QuestionsCommand::Accumulate { session, runs } => {
                     let resolved = app
                         .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
@@ -142,14 +145,13 @@ pub(super) fn dispatch(
                     }
                     let state = args.state.as_deref().map(str::parse::<QuestionState>).transpose()
                         .context("état de question invalide ; valeurs : draft, active, disabled, archived")?;
-                    let questions = app
-                        .list_questions_use_case(&ListQuestionsInput {
-                            course_reference: args.course.clone(),
-                            state,
-                            limit: args.limit,
-                        })?
-                        .data;
-                    emit_question_list(cli.json, &questions)?;
+                    let result = app.list_questions_use_case(&ListQuestionsInput {
+                        course_reference: args.course.clone(),
+                        state,
+                        limit: args.limit,
+                    })?;
+                    emit_question_list(cli.json, &result.data)?;
+                    emit_warning_notices(cli.json, "Liste tronquée", &result.warnings)?;
                 }
                 QuestionsCommand::Show { reference, course } => {
                     let details = app

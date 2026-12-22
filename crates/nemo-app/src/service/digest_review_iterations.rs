@@ -42,7 +42,8 @@ impl NemoApp {
             let kind = serde_json::to_value(reviewed.item.kind).map_err(|error| {
                 CoreError::Persistence(format!("sérialisation du type de digest : {error}"))
             })?;
-            let kind_label = kind.as_str().unwrap_or("élément");
+            let kind_label =
+                super::digest_review_support::digest_item_kind_label(reviewed.item.kind);
             let origin_type = reviewed.item.effective_origin_type();
             let origin_label = super::digest_origin_label(origin_type);
             let derived_from_item_ids = reviewed
@@ -51,7 +52,15 @@ impl NemoApp {
                 .as_ref()
                 .map(|origin| origin.derived_from_item_ids.as_slice())
                 .unwrap_or_default();
-            let excerpt = reviewed.item.content.chars().take(220).collect::<String>();
+            let excerpt = reviewed
+                .item
+                .content
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(220)
+                .collect::<String>();
             let summary = format!(
                 "{} · {} · {} preuve(s) · {}",
                 kind_label,

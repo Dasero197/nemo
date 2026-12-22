@@ -771,6 +771,92 @@ fn quiz_application_flow_persists_answers_stats_and_anki_cards()
 }
 
 #[test]
+fn question_list_and_compare_warn_when_truncated_and_stale_review_names_the_way_out()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Apprentissage automatique", None)?;
+    app.use_reference(&course.id.short_ref())?;
+    let topic =
+        app.create_topic("Régularisation", Some(&course.id.short_ref()), None, Vec::new(), None)?;
+    let source_path = directory.path().join("support.txt");
+    std::fs::write(&source_path, "La régularisation L2 pénalise les grands coefficients.")?;
+    let material =
+        app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
+    let payload_for = |prompt: &str| -> Result<QuestionPayload, Box<dyn std::error::Error>> {
+        Ok(QuestionPayload::new(
+            QuestionType::SingleChoice,
+            prompt,
+            vec![
+                QuestionOption::new("a", "Pénaliser les grands coefficients", true)?,
+                QuestionOption::new("b", "Supprimer les observations", false)?,
+            ],
+            "La pénalité L2 réduit les amplitudes des coefficients.",
+            vec![topic.id],
+            vec![QuestionEvidence::new(
+                material.material.id,
+                None,
+                Some(0),
+                Some(1_000),
+                Some("pénalise les grands coefficients".to_owned()),
+            )?],
+        )?)
+    };
+    let (first, _) = app.create_question_draft(
+        payload_for("Quel est l'effet de la régularisation L2 ?")?,
+        Some(&course.id.short_ref()),
+    )?;
+    let (_, second_version) = app.create_question_draft(
+        payload_for("Que fait la régularisation L2 sur les coefficients ?")?,
+        Some(&course.id.short_ref()),
+    )?;
+
+    // Troncature signalée par `list` et `compare`, jamais silencieuse.
+    let course_ref = Some(course.id.short_ref());
+    let listed = app.list_questions_use_case(&crate::ListQuestionsInput {
+        course_reference: course_ref.clone(),
+        state: None,
+        limit: 1,
+    })?;
+    assert_eq!(listed.data.len(), 1);
+    assert!(listed.warnings[0].contains("1 questions affichées sur 2"), "{:?}", listed.warnings);
+    let full = app.list_questions_use_case(&crate::ListQuestionsInput {
+        course_reference: course_ref.clone(),
+        state: None,
+        limit: 2,
+    })?;
+    assert!(full.warnings.is_empty(), "{:?}", full.warnings);
+    let compared =
+        app.compare_question_formulations_use_case(&crate::CompareQuestionFormulationsInput {
+            course_reference: course_ref.clone(),
+            limit: 1,
+        })?;
+    assert!(compared.warnings[0].contains("1 questions sur 2"), "{:?}", compared.warnings);
+
+    // Une question révisée après le début de la revue : message actionnable, rien d'appliqué.
+    let iteration = app.start_question_review_iteration(Some(&course.id.short_ref()))?;
+    assert_eq!(iteration.items.len(), 2);
+    app.revise_question(
+        &first.id.short_ref(),
+        payload_for("Quel est l'effet de la régularisation L2 sur un modèle ?")?,
+        Some(&course.id.short_ref()),
+    )?;
+    app.choose_all_review_iteration_items("approve")?;
+    let error = app.confirm_review_iteration().err().ok_or("revue périmée acceptée")?.to_string();
+    assert!(
+        error.contains(&first.id.short_ref())
+            && error.contains("nemo iter choose")
+            && error.contains("nemo iter cancel"),
+        "{error}"
+    );
+    let still_draft = app.show_question(&second_version.question_id.to_string(), None)?;
+    assert_eq!(still_draft.versions[0].state, QuestionVersionState::Draft);
+    Ok(())
+}
+
+#[test]
 fn question_review_iteration_approves_latest_version_and_rejects_atomically()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;

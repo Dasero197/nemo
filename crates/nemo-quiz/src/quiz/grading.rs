@@ -163,9 +163,11 @@ pub fn grade_quiz(plan: &QuizPlan, answers: &[QuizAnswer]) -> Result<QuizGrade, 
         ));
     }
     let total_count = graded.len();
+    // Arrondi au plus proche : 2 sur 3 donne 66,67 %, pas 66,66 %.
     let score_basis_points = correct_count
-        .saturating_mul(10_000)
-        .checked_div(total_count)
+        .saturating_mul(20_000)
+        .saturating_add(total_count)
+        .checked_div(total_count.saturating_mul(2))
         .and_then(|score| u16::try_from(score).ok())
         .unwrap_or(0);
 

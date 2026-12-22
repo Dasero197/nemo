@@ -3416,7 +3416,7 @@ Usage: nemo questions compare [OPTIONS]
 
 Options:
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
-      --limit <LIMIT>    Nombre maximal de questions comparées [default: 100]
+      --limit <LIMIT>    Nombre maximal de questions comparées (1 à 2000) [default: 500]
 ```
 
 ## `nemo questions accumulate`

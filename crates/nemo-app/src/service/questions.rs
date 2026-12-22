@@ -3,6 +3,8 @@
 use super::*;
 
 pub(super) const QUESTION_SCAN_PAGE_SIZE: usize = 500;
+/// Nombre maximal de questions comparées deux à deux en une commande (coût quadratique).
+const COMPARE_QUESTIONS_MAX: usize = 2_000;
 
 impl NemoApp {
     /// Crée une question en brouillon dans le cours explicite ou le contexte courant.
@@ -102,9 +104,25 @@ impl NemoApp {
         state: Option<QuestionState>,
         limit: usize,
     ) -> Result<Vec<QuestionListEntry>, AppError> {
+        Ok(self.list_questions_counted(course_reference, state, limit)?.0)
+    }
+
+    /// Comme `list_questions`, mais renvoie aussi le nombre total de questions correspondant
+    /// au filtre, pour que l'appelant signale une troncature au lieu de la taire.
+    fn list_questions_counted(
+        &self,
+        course_reference: Option<&str>,
+        state: Option<QuestionState>,
+        limit: usize,
+    ) -> Result<(Vec<QuestionListEntry>, usize), AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
         let questions = self.repository.list_questions(Some(course.id), state, limit)?;
-        questions
+        let total = if questions.len() >= limit {
+            self.all_course_questions(course.id, state)?.len()
+        } else {
+            questions.len()
+        };
+        let entries = questions
             .into_iter()
             .map(|question| {
                 let latest =
@@ -116,7 +134,8 @@ impl NemoApp {
                     latest_prompt: latest.map(|version| version.payload.prompt),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, AppError>>()?;
+        Ok((entries, total))
     }
 
     /// Cas d'usage typé de consultation de la banque de questions.
@@ -125,8 +144,26 @@ impl NemoApp {
         &self,
         input: &crate::ListQuestionsInput,
     ) -> Result<ApplicationResult<Vec<QuestionListEntry>>, AppError> {
-        self.list_questions(input.course_reference.as_deref(), input.state, input.limit)
-            .map(ApplicationResult::ok)
+        let (entries, total) = self.list_questions_counted(
+            input.course_reference.as_deref(),
+            input.state,
+            input.limit,
+        )?;
+        let shown = entries.len();
+        let mut result = ApplicationResult::ok(entries);
+        if total > shown {
+            let advice = if input.limit < QUESTION_SCAN_PAGE_SIZE {
+                format!(
+                    "ajoute `--limit {}` (maximum {QUESTION_SCAN_PAGE_SIZE}) ou `--state`",
+                    total.min(QUESTION_SCAN_PAGE_SIZE)
+                )
+            } else {
+                "la limite maximale est atteinte ; ajoute `--state` pour filtrer".to_owned()
+            };
+            result =
+                result.with_warning(format!("{shown} questions affichées sur {total} ; {advice}."));
+        }
+        Ok(result)
     }
 
     /// Compare les formulations de questions du cours sans supprimer ni fusionner les ressources.
@@ -136,8 +173,30 @@ impl NemoApp {
         &self,
         input: &crate::CompareQuestionFormulationsInput,
     ) -> Result<ApplicationResult<Vec<ResourceSimilarity>>, AppError> {
-        self.compare_question_formulations(input.course_reference.as_deref(), input.limit)
-            .map(ApplicationResult::ok)
+        let (comparisons, compared, total) = self.compare_question_formulations_counted(
+            input.course_reference.as_deref(),
+            input.limit,
+        )?;
+        let mut result = ApplicationResult::ok(comparisons);
+        if total > compared {
+            result = result.with_warning(format!(
+                "seules {compared} questions sur {total} ont été comparées ; les doublons \
+                 avec les autres ne sont pas signalés. {}",
+                if input.limit < COMPARE_QUESTIONS_MAX {
+                    format!(
+                        "Ajoute `--limit {}` (maximum {COMPARE_QUESTIONS_MAX}) pour en comparer \
+                         davantage.",
+                        total.min(COMPARE_QUESTIONS_MAX)
+                    )
+                } else {
+                    format!(
+                        "La banque dépasse les {COMPARE_QUESTIONS_MAX} questions comparables en \
+                         une fois ; retire les questions obsolètes."
+                    )
+                }
+            ));
+        }
+        Ok(result)
     }
 
     pub fn compare_question_formulations(
@@ -145,7 +204,38 @@ impl NemoApp {
         course_reference: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ResourceSimilarity>, AppError> {
-        let entries = self.list_questions(course_reference, None, limit)?;
+        Ok(self.compare_question_formulations_counted(course_reference, limit)?.0)
+    }
+
+    /// Renvoie les paires proches, le nombre de questions comparées et le total de la banque.
+    fn compare_question_formulations_counted(
+        &self,
+        course_reference: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<ResourceSimilarity>, usize, usize), AppError> {
+        if limit == 0 || limit > COMPARE_QUESTIONS_MAX {
+            return Err(CoreError::Conflict(format!(
+                "la limite de comparaison doit être comprise entre 1 et {COMPARE_QUESTIONS_MAX}"
+            ))
+            .into());
+        }
+        let course = self.resolve_course_for_context(course_reference)?;
+        let bank = self.all_course_questions(course.id, None)?;
+        let total = bank.len();
+        let entries = bank
+            .into_iter()
+            .take(limit)
+            .map(|question| {
+                let latest =
+                    self.repository.list_question_versions(question.id)?.into_iter().next();
+                Ok(QuestionListEntry {
+                    question,
+                    latest_version_no: latest.as_ref().map(|version| version.version_no),
+                    latest_version_state: latest.as_ref().map(|version| version.state),
+                    latest_prompt: latest.map(|version| version.payload.prompt),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
         let mut comparisons = Vec::new();
         for left_index in 0..entries.len() {
             let left = &entries[left_index];
@@ -167,7 +257,7 @@ impl NemoApp {
                 }
             }
         }
-        Ok(comparisons)
+        Ok((comparisons, entries.len(), total))
     }
 
     /// Affiche une question et toutes ses versions sans modifier le contexte courant.
@@ -429,6 +519,29 @@ impl NemoApp {
                 return Err(CoreError::Conflict(
                     "une question de cette revue n'appartient pas au cours indiqué par son périmètre".to_owned(),
                 ).into());
+            }
+
+            if matches!(item.selected_option.as_deref(), Some("approve" | "reject")) {
+                let latest_no = self
+                    .repository
+                    .list_question_versions(question.id)?
+                    .into_iter()
+                    .map(|candidate| candidate.version_no)
+                    .max()
+                    .unwrap_or(version.version_no);
+                if version.version_no != latest_no {
+                    return Err(CoreError::Conflict(format!(
+                        "la question {} a été révisée depuis le début de la revue : la version \
+                         v{} n'est plus la dernière (v{latest_no}) et aucun choix n'a été \
+                         appliqué. Reporte l'élément {} avec `nemo iter choose <version> defer`, \
+                         puis relance `nemo iter confirm`, ou annule la revue avec `nemo iter cancel` \
+                         et reprends-la avec `nemo iter start questions`.",
+                        question.id.short_ref(),
+                        version.version_no,
+                        version.id.short_ref(),
+                    ))
+                    .into());
+                }
             }
 
             match item.selected_option.as_deref() {

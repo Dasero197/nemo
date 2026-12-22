@@ -480,7 +480,10 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     )?;
     assert!(human_sessions.contains("+"));
     assert!(human_sessions.contains("État"));
-    assert!(human_sessions.contains("completed"));
+    assert!(human_sessions.contains("terminée"), "{human_sessions}");
+    assert!(!human_sessions.contains("completed"), "{human_sessions}");
+    assert!(!human_sessions.contains("+00:00"), "{human_sessions}");
+    assert!(human_sessions.contains(" UTC"), "{human_sessions}");
     assert!(human_sessions.contains("100,00\u{a0}%"), "{human_sessions}");
     assert!(!human_sessions.contains("100.00"), "{human_sessions}");
 
