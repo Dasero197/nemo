@@ -104,6 +104,12 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
     contract_driven_budgets(&mut profile);
 
     let instructions = "Préserve les nuances et relie chaque principe à ses exemples.";
+    let accepted = crate::WorkloadRecord {
+        total_calls: 10_000,
+        amplification_tenths: 10_000,
+        confirmed: true,
+        level: crate::WorkloadLevel::ConfirmationRequired,
+    };
     assert!(
         app.run_digest_use_case(
             &crate::RunDigestInput {
@@ -113,6 +119,7 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
                 user_instructions: Some(instructions.to_owned()),
                 mode: crate::DigestRunMode::Auto,
                 enrich: false,
+                workload: Some(accepted.clone()),
             },
             digest_route(&profile, &failing_provider),
             &mut |_| {},
@@ -190,6 +197,42 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
         prompt_versions: std::sync::Mutex::new(Vec::new()),
         max_context_tokens: 32_768,
     };
+    // La charge de la reprise est mesurée sans appel : étapes validées et accord consigné.
+    let measured = app.inspect_digest_resume_workload(
+        &original_run_reference,
+        digest_route(&profile, &resume_provider),
+        crate::DigestDetailLevel::Detailed,
+        &crate::WorkloadThresholds::default(),
+    )?;
+    match &measured.decision {
+        crate::DigestRunPlanDecision::Resume { validated_steps, stored, .. } => {
+            assert_eq!(*validated_steps, u64::try_from(candidate.validated_steps)?);
+            assert_eq!(stored.as_ref(), Some(&accepted));
+        }
+        other => return Err(format!("reprise attendue, obtenu {other:?}").into()),
+    }
+    assert!(measured.already_confirmed(), "un plan qui n'a pas grandi ne redemande rien");
+    let remaining = measured.effective_workload().ok_or("charge restante absente")?;
+    let full = measured.workload.as_ref().ok_or("charge entière absente")?;
+    assert!(remaining.total_calls < full.total_calls, "les étapes validées ne sont pas rejouées");
+    let grown = crate::DigestRunAssessment {
+        decision: crate::DigestRunPlanDecision::Resume {
+            run_reference: original_run_reference.clone(),
+            validated_steps: 0,
+            stored: Some(crate::WorkloadRecord { total_calls: 1, ..accepted.clone() }),
+        },
+        ..measured.clone()
+    };
+    assert!(!grown.already_confirmed());
+    assert_eq!(grown.grown_from_calls(), Some(1));
+    assert!(
+        resume_provider
+            .prompt_versions
+            .lock()
+            .map_err(|_| "compteur de prompts de reprise empoisonné")?
+            .is_empty(),
+        "mesurer la reprise n'appelle aucun fournisseur"
+    );
     let resumed =
         app.resume_digest_run(&original_run_reference, digest_route(&profile, &resume_provider))?;
     assert_eq!(resumed.job_reference, job_reference);
@@ -204,6 +247,8 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
     assert_eq!(details.runs[0].state, nemo_domain::ProcessingRunState::Failed);
     assert_eq!(details.runs[1].state, nemo_domain::ProcessingRunState::Succeeded);
     assert_eq!(details.runs[1].attempt_number, 2);
+    // L'accord consigné suit la reprise : il n'est pas redemandé à la suivante.
+    assert_eq!(details.runs[1].options["workload"], serde_json::to_value(&accepted)?);
 
     let resumed_prompts = resume_provider
         .prompt_versions
@@ -479,6 +524,7 @@ fn digest_run_preflight_resumes_reuses_refuses_and_abandons_by_inputs()
                 user_instructions: instructions.map(str::to_owned),
                 mode,
                 enrich: false,
+                workload: None,
             },
             digest_route(&profile, provider),
             &mut |_| {},
@@ -505,6 +551,34 @@ fn digest_run_preflight_resumes_reuses_refuses_and_abandons_by_inputs()
         ))?,
         nemo_core::SelectedReference::Session(session.id)
     );
+    let assess = |mode: crate::DigestRunMode| {
+        app.assess_digest_run_use_case(
+            &crate::RunDigestInput {
+                session_reference: session.id.short_ref(),
+                packet_reference: Some(packet.packet_id.clone()),
+                detail_level: crate::DigestDetailLevel::Detailed,
+                user_instructions: None,
+                mode,
+                enrich: false,
+                workload: None,
+            },
+            digest_route(&profile, &invalid),
+            &crate::WorkloadThresholds::default(),
+        )
+        .map(|result| result.data)
+    };
+    // Le run incomplet aux mêmes entrées serait repris : sa charge est mesurée sans
+    // écriture ni appel, et un nouveau run (`--recompute`) est mesuré en entier.
+    let before_resume = assess(crate::DigestRunMode::Auto)?;
+    assert!(matches!(
+        before_resume.decision,
+        crate::DigestRunPlanDecision::Resume { ref run_reference, .. }
+            if *run_reference == failed[0].run_reference
+    ));
+    assert!(before_resume.workload.is_some() && before_resume.assessment.is_some());
+    let recomputed_load = assess(crate::DigestRunMode::Recompute);
+    assert!(recomputed_load.is_err(), "un run incomplet bloque le recalcul : {recomputed_load:?}");
+    assert_eq!(digest_job_count(&app)?, 1, "mesurer ne crée aucun job");
     let resumed = run(crate::DigestRunMode::Auto, None, &valid)?;
     assert_eq!(resumed.disposition, crate::DigestRunDisposition::Resumed);
     assert_eq!(resumed.job_reference, failed[0].job_reference);
@@ -525,6 +599,7 @@ fn digest_run_preflight_resumes_reuses_refuses_and_abandons_by_inputs()
             user_instructions: None,
             mode: crate::DigestRunMode::Auto,
             enrich: false,
+            workload: None,
         },
         &profile,
     )?;
@@ -533,6 +608,15 @@ fn digest_run_preflight_resumes_reuses_refuses_and_abandons_by_inputs()
         Some(resumed.run_reference.as_str())
     );
     assert!(preflight.incomplete.is_empty());
+
+    // Un run terminé aux mêmes entrées est réutilisé : aucune charge à mesurer.
+    let reuse = assess(crate::DigestRunMode::Auto)?;
+    assert_eq!(reuse.decision, crate::DigestRunPlanDecision::Reuse);
+    assert!(reuse.workload.is_none() && reuse.assessment.is_none());
+    let regenerate = assess(crate::DigestRunMode::Recompute)?;
+    assert_eq!(regenerate.decision, crate::DigestRunPlanDecision::Generate);
+    let load = regenerate.workload.ok_or("charge d'un nouveau run attendue")?;
+    assert!(load.total_calls >= 1 && load.source_tokens >= 1);
 
     // `--recompute` crée un nouveau run même aux mêmes entrées.
     let recomputed = run(crate::DigestRunMode::Recompute, None, &valid)?;

@@ -1028,6 +1028,17 @@ fn topic_suggestions_require_human_review_before_taxonomy_changes()
         session_reference: session.id.short_ref(),
         recompute: false,
     };
+    // Avant tout run, la charge est mesurée sans appel ni écriture.
+    let measured = app
+        .inspect_topic_suggestions_workload(
+            &session.id.short_ref(),
+            false,
+            digest_route(&profile, &StaticDigestProvider { output: "invalide".to_owned() }),
+        )?
+        .ok_or("une première suggestion n'a aucun résultat à réutiliser")?;
+    assert_eq!(measured.total_calls, 1);
+    assert_eq!(measured.source_questions_calls, 0);
+    assert!(app.list_ai_runs(Some("topic_suggestions"), 10)?.is_empty());
     let mut topic_progress = Vec::new();
     let outcome = app
         .suggest_topics_for_session_use_case(
@@ -1065,6 +1076,23 @@ fn topic_suggestions_require_human_review_before_taxonomy_changes()
     assert_eq!(reused.run_id, outcome.run_id);
     assert_eq!(reused.suggestions.len(), 1);
     assert_eq!(app.list_ai_runs(Some("topic_suggestions"), 10)?.len(), 1);
+    // Un résultat réutilisable n'envoie rien : aucune charge, sauf avec `--recompute`.
+    assert!(
+        app.inspect_topic_suggestions_workload(
+            &session.id.short_ref(),
+            false,
+            digest_route(&profile, &silent_provider),
+        )?
+        .is_none()
+    );
+    assert!(
+        app.inspect_topic_suggestions_workload(
+            &session.id.short_ref(),
+            true,
+            digest_route(&profile, &silent_provider),
+        )?
+        .is_some()
+    );
     // `--recompute` : nouvelle opération, puis fusion ; la proposition de même
     // cible remplace la suggestion en attente au lieu de la dupliquer.
     let recomputed = app

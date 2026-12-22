@@ -153,54 +153,8 @@ impl NemoApp {
             .into());
         }
         ensure_nemo_ai_route(provider)?;
-        let session = self.resolve_session(session_reference)?;
-        if session.status == SessionStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de suggérer des topics pour une séance archivée".to_owned(),
-            )
-            .into());
-        }
-        let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
-            CoreError::NotFound { entity: "cours", reference: session.course_id.to_string() }
-        })?;
-        if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de suggérer des topics dans un cours archivé".to_owned(),
-            )
-            .into());
-        }
-
-        // Même préparation déterministe que le digest (sources et bornes
-        // identiques), sans remplacer le paquet actif de la séance.
-        let packet = self.prepare_digest_context_without_activation(
-            &session.id.to_string(),
-            nemo_config::defaults().document_extraction.ocr,
-            &nemo_config::defaults().document_extraction.ocr_languages,
-        )?;
-        progress(ExecutionProgress::activity(format!(
-            "Contexte topics prêt : {} extrait(s)",
-            packet.chunks.len(),
-        )));
-        if packet.chunks.is_empty() {
-            return Err(CoreError::Conflict("aucun extrait exploitable pour proposer des topics ; aucun appel IA n'a été effectué".to_owned()).into());
-        }
-        let existing_topics = self.repository.list_topics(course.id)?;
-        let input = TopicSuggestionsInput {
-            session_id: packet.session_id.clone(),
-            session_title: packet.session_title.clone(),
-            authorized_topics: existing_topics
-                .iter()
-                .map(|topic| TopicContext {
-                    id: topic.id.to_string(),
-                    name: topic.name.clone(),
-                    slug: topic.slug.clone(),
-                    aliases: topic.aliases.clone(),
-                    description: topic.description.clone(),
-                })
-                .collect(),
-            chunks: packet.chunks.clone(),
-        };
-        let input_value = input.to_value()?;
+        let TopicSuggestionContext { session, course, packet, input, input_value } =
+            self.prepare_topic_suggestion_input(session_reference, progress)?;
 
         let run_id = Uuid::now_v7().to_string();
         let run_directory = PathBuf::from(TOPIC_SUGGESTION_RUNS_DIRECTORY).join(&run_id);
@@ -760,4 +714,90 @@ fn topic_terms_match(existing: &Topic, candidate: &Topic) -> bool {
         .chain(std::iter::once(existing.slug.as_str()))
         .chain(existing.aliases.iter().map(String::as_str))
         .any(|term| candidate_terms.contains(&term.to_lowercase()))
+}
+
+/// Entrées déterministes d'une suggestion de topics, communes au run et à la
+/// mesure de sa charge.
+struct TopicSuggestionContext {
+    session: Session,
+    course: Course,
+    packet: DigestPreparedPacket,
+    input: TopicSuggestionsInput,
+    input_value: serde_json::Value,
+}
+
+impl NemoApp {
+    fn prepare_topic_suggestion_input(
+        &self,
+        session_reference: &str,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<TopicSuggestionContext, AppError> {
+        let session = self.resolve_session(session_reference)?;
+        if session.status == SessionStatus::Archived {
+            return Err(CoreError::Conflict(
+                "impossible de suggérer des topics pour une séance archivée".to_owned(),
+            )
+            .into());
+        }
+        let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "cours", reference: session.course_id.to_string() }
+        })?;
+        if course.status == CourseStatus::Archived {
+            return Err(CoreError::Conflict(
+                "impossible de suggérer des topics dans un cours archivé".to_owned(),
+            )
+            .into());
+        }
+
+        // Même préparation déterministe que le digest (sources et bornes
+        // identiques), sans remplacer le paquet actif de la séance.
+        let packet = self.prepare_digest_context_without_activation(
+            &session.id.to_string(),
+            nemo_config::defaults().document_extraction.ocr,
+            &nemo_config::defaults().document_extraction.ocr_languages,
+        )?;
+        progress(ExecutionProgress::activity(format!(
+            "Contexte topics prêt : {} extrait(s)",
+            packet.chunks.len(),
+        )));
+        if packet.chunks.is_empty() {
+            return Err(CoreError::Conflict("aucun extrait exploitable pour proposer des topics ; aucun appel IA n'a été effectué".to_owned()).into());
+        }
+        let existing_topics = self.repository.list_topics(course.id)?;
+        let input = TopicSuggestionsInput {
+            session_id: packet.session_id.clone(),
+            session_title: packet.session_title.clone(),
+            authorized_topics: existing_topics
+                .iter()
+                .map(|topic| TopicContext {
+                    id: topic.id.to_string(),
+                    name: topic.name.clone(),
+                    slug: topic.slug.clone(),
+                    aliases: topic.aliases.clone(),
+                    description: topic.description.clone(),
+                })
+                .collect(),
+            chunks: packet.chunks.clone(),
+        };
+        let input_value = input.to_value()?;
+        Ok(TopicSuggestionContext { session, course, packet, input, input_value })
+    }
+
+    /// Charge d'une suggestion de topics, mesurée sans appel ni écriture. `None`
+    /// quand des entrées identiques seraient servies par un résultat déjà calculé.
+    pub fn inspect_topic_suggestions_workload(
+        &self,
+        session_reference: &str,
+        recompute: bool,
+        route: nemo_ai::AiRoute<'_>,
+    ) -> Result<Option<crate::AiWorkload>, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        let context = self.prepare_topic_suggestion_input(session_reference, &mut no_progress)?;
+        let strategy = TopicSuggestionsStrategy::new(context.input, route.profile.temperature);
+        if !recompute && route.has_completed_result(&self.vault, &strategy, &context.input_value)? {
+            return Ok(None);
+        }
+        let plan = route.plan(&strategy, &context.input_value)?;
+        Ok(Some(crate::AiWorkload::from_plan(&plan)))
+    }
 }

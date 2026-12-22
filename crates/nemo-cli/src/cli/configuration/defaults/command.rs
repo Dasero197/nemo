@@ -291,6 +291,10 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     "notifications.backend": effective_user_default(&defaults, "notifications.backend"),
                     "notifications.focus_detection": effective_user_default(&defaults, "notifications.focus_detection"),
                     "onboarding.postpone_hours": effective_user_default(&defaults, "onboarding.postpone_hours"),
+                    "workload.warn_calls": effective_user_default(&defaults, "workload.warn_calls"),
+                    "workload.confirm_calls": effective_user_default(&defaults, "workload.confirm_calls"),
+                    "workload.warn_amplification": effective_user_default(&defaults, "workload.warn_amplification"),
+                    "workload.confirm_amplification": effective_user_default(&defaults, "workload.confirm_amplification"),
                 },
             });
             if json {

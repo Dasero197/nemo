@@ -1,5 +1,6 @@
 //! Dispatch des commandes topics de Nemo.
 use super::*;
+use crate::cli::handlers::WorkloadOperation;
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -177,6 +178,33 @@ pub(super) fn dispatch(
                             no_fallback: false,
                         },
                     )?;
+                    // Mesure sans appel : avertit, demande l'accord ou refuse un plan très gros.
+                    let thresholds =
+                        resolve_workload_thresholds(&load_defaults(&defaults_config_path()?)?)?;
+                    if let Some(workload) = app
+                        .inspect_topic_suggestions_workload(
+                            &session_reference,
+                            recompute,
+                            route.as_route(),
+                        )
+                        .ok()
+                        .flatten()
+                        && !super::workload::guard_single_plan(
+                            cli,
+                            &workload,
+                            &thresholds,
+                            &super::workload::notice_context(
+                                WorkloadOperation::TopicSuggestions,
+                                &session.id.short_ref(),
+                                hints::topics_suggest_yes(&session.id.short_ref()).to_string(),
+                                &route.profile,
+                                false,
+                                None,
+                            ),
+                        )?
+                    {
+                        return Ok(None);
+                    }
                     let outcome = match run_with_cli_operation_events(
                         "topics.suggest",
                         cli.json,

@@ -324,6 +324,11 @@ fn a_window_too_small_for_the_fixed_prompt_names_the_fix() {
     match result {
         Err(AiError::CannotReduce(message)) => {
             assert!(message.contains("trop petite"), "{message}");
+            // La documentation cite cette phrase : elle ne doit pas dériver.
+            assert!(
+                message.contains("est trop petite pour cette opération : les consignes fixes"),
+                "{message}"
+            );
             // L'élément ne tient dans aucune fenêtre : aucun nombre n'est annoncé.
             assert!(
                 message.contains("set-model-limits <profil> --max-context-tokens N")

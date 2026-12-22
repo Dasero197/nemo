@@ -306,6 +306,23 @@
 - Nemo reconnaît les terminaux sans capacités (`TERM` absent ou `dumb`, shell
   Emacs, consoles d'éditeur) : plus de couleurs ni de séquences d'écran, et les
   choix au clavier passent par des numéros au lieu des touches F1–F12.
+- `nemo digest plan`, `nemo digest estimate`, `nemo digest run` et
+  `nemo digest resume` mesurent la charge du digest avant tout appel : appels IA
+  (Map, Reduce par le modèle, questions des sources ; l'enrichissement n'est pas
+  compté), jetons envoyés et rapport à la taille des sources. Ils avertissent à
+  40 appels ou 8 × les sources et demandent ton accord à 500 appels ou 20 × :
+  dans un terminal, une question dont la réponse par défaut est « non » ; sans
+  terminal, avec `--json` ou `--no-interactive`, `--yes` est exigé (code 2
+  sinon, rien n'est créé ni envoyé). L'avis nomme les moyens de réduire (moins de
+  documents, sources condensées, profil à plus grande fenêtre, fenêtre déclarée)
+  et rappelle que les petits modèles locaux conviennent mieux à la compaction et
+  à la transcription qu'au digest. Les seuils se règlent par `workload.*`
+  (`nemo config defaults`, `0` désactive) et viennent d'une mesure sur des cours
+  de 30 000 à 276 000 jetons (tableau dans `docs/digest-adaptive-budget.md`).
+  Une reprise déjà acceptée ne redemande rien tant que le plan ne grandit pas ;
+  `nemo digest runs show` montre la charge consignée. `nemo topics suggest` et
+  `nemo questions generate` suivent la même règle. `nemo digest plan --json`
+  expose `workload`, `assessment` et `source_questions_plan`.
 
 ### Modifié
 
@@ -500,6 +517,16 @@
   `<XDG_CACHE_HOME>/nemo`, comme le reste de Nemo. Les thèmes PDF déjà créés
   restent dans l'ancien dossier de configuration : déplace-les vers
   `<XDG_CONFIG_HOME>/nemo/pdf/themes`.
+- Sans terminal (ou avec `--json` ou `--no-interactive`), un digest, une
+  suggestion de topics ou une génération de questions d'au moins 500 appels ou
+  20 × la taille des sources exige désormais `--yes` (code de sortie 2 sinon).
+  D'après la mesure, les fenêtres de 128 000 jetons et plus n'y arrivent pas
+  sur des cours jusqu'à 276 000 jetons, celles de 64 000 jetons à partir d'environ
+  200 000 jetons, celles de 32 000 jetons et moins dès 30 000 jetons : pas
+  seulement des sources de plusieurs millions de jetons. Pour garder l'ancien
+  comportement : `nemo config defaults set workload.confirm_calls 0` et
+  `workload.confirm_amplification 0`. Dès 40 appels ou 8 ×, un avertissement
+  s'ajoute sur la sortie d'erreur ; la sortie standard ne change pas.
 
 ### Corrigé
 
@@ -966,8 +993,8 @@
   et nomme `nemo config providers set-model-limits` et l'option `--provider`. Le seuil
   est une place d'au moins le quart du budget d'entrée Map (128 jetons au
   minimum) : une fenêtre qui le passe peut encore produire beaucoup d'unités,
-  et `nemo digest run` ne demande pas de confirmation ; `nemo digest plan` et
-  `nemo digest estimate` donnent le nombre d'unités avant de lancer.
+  et `nemo digest plan` compte ses appels et la taille envoyée, que `nemo digest run`
+  signale puis soumet à ton accord au-delà des seuils `workload.*`.
 - `nemo digest runs show <run>` sur un run échoué, interrompu ou arrêté de
   force (second Ctrl+C) répondait par une erreur de persistance qui nommait un
   chemin absolu. Il affiche maintenant l'état du job, l'opération IA et les

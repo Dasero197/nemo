@@ -137,8 +137,9 @@ pub(crate) fn emit_digest_plan(
     json: bool,
     report: &nemo_app::DigestPlanningReport,
     explain: bool,
+    ollama: bool,
 ) -> Result<()> {
-    let model = digest_plan_presentation_model(report, explain)?;
+    let model = digest_plan_presentation_model(report, explain, ollama)?;
     emit_presentation(json, &model)
 }
 
@@ -156,6 +157,7 @@ fn planned_request_summary(request: &nemo_ai::AiPlannedRequest) -> String {
 fn digest_plan_presentation_model(
     report: &nemo_app::DigestPlanningReport,
     explain: bool,
+    ollama: bool,
 ) -> Result<PresentationModel> {
     let plan = &report.plan;
     let (mode, decision) = match (plan.mode, plan.decision) {
@@ -222,7 +224,42 @@ fn digest_plan_presentation_model(
             },
         );
     }
+    let level = report.assessment.level;
+    let load = crate::cli::handlers::workload_charge_row(&report.workload);
+    kv.add_pair(match level {
+        nemo_app::WorkloadLevel::Ok => nemo_core::KeyValuePair::new("Charge", load),
+        nemo_app::WorkloadLevel::Warning => nemo_core::KeyValuePair::new("Charge", load)
+            .with_badge(PresentationBadge::warning("VOLUMINEUX")),
+        nemo_app::WorkloadLevel::ConfirmationRequired => {
+            nemo_core::KeyValuePair::new("Charge", load)
+                .with_badge(PresentationBadge::error("ACCORD REQUIS"))
+        }
+    });
     model.add_key_values(kv);
+    if level == nemo_app::WorkloadLevel::Ok {
+        if let Some(line) = crate::cli::handlers::workload_fixed_instructions_line(&report.workload)
+        {
+            model.add_paragraph(line);
+        }
+    } else {
+        let notice = crate::cli::handlers::workload_notice_model(
+            &report.workload,
+            &report.assessment,
+            &crate::cli::handlers::WorkloadNoticeContext {
+                operation: crate::cli::handlers::WorkloadOperation::Digest,
+                target: &report.session_id,
+                accept_command: crate::cli::hints::digest_run_yes(&report.session_id).to_string(),
+                profile_id: &plan.provider_profile_id,
+                ollama,
+                enrichment: report.workload.enrichment_not_counted,
+                resume: None,
+            },
+        );
+        if let Some(title) = notice.title.clone() {
+            model.add_heading(title);
+        }
+        model.sections.extend(notice.sections);
+    }
     if explain && !plan.map_units.is_empty() {
         let mut table = PresentationTable::new(["Unité", "Éléments", "Entrée ≤", "Sortie estimée"]);
         for unit in &plan.map_units {
@@ -448,40 +485,47 @@ mod specialized_output_tests {
             expected_output_tokens: 200,
             output_budget: 400,
             within_context: true,
+            fixed_overhead_tokens: 0,
         };
+        let plan = nemo_ai::AiExecutionPlan {
+            operation_type: "digest".to_owned(),
+            semantic_version: "v1".to_owned(),
+            provider_profile_id: "plan-profile".to_owned(),
+            model: "plan-model".to_owned(),
+            tokenizer_id: "tokenizer".to_owned(),
+            tokenizer_uncertainty_percent: 10,
+            mode: nemo_ai::AiExecutionMode::MapReduce,
+            decision: nemo_ai::AiPlanDecision::OutputExceedsOneShot,
+            budgets,
+            calibrated_output_percent: Some(30),
+            one_shot: request,
+            map_units: vec![nemo_ai::AiPlannedMapUnit {
+                unit_id: "map-0123".to_owned(),
+                item_ids: vec!["a".to_owned(), "b".to_owned()],
+                request,
+            }],
+            reduce: Some(nemo_ai::AiPlannedReduce {
+                reduction: nemo_ai::AiReduction::Model,
+                estimated_input_tokens: 200,
+                input_budget: 1_000,
+                max_children: 4,
+                minimum_levels: 0,
+            }),
+        };
+        let workload = nemo_app::AiWorkload::from_digest_plans(&plan, None, false);
+        let assessment = workload.assess(&nemo_app::WorkloadThresholds::default());
         let report = nemo_app::DigestPlanningReport {
             session_id: "session-id".to_owned(),
             packet_id: "packet-id".to_owned(),
             packet_sha256: "sha".to_owned(),
             detail_level: "detailed".to_owned(),
             digest_input_fingerprint: "fingerprint".to_owned(),
-            plan: nemo_ai::AiExecutionPlan {
-                operation_type: "digest".to_owned(),
-                semantic_version: "v1".to_owned(),
-                provider_profile_id: "plan-profile".to_owned(),
-                model: "plan-model".to_owned(),
-                tokenizer_id: "tokenizer".to_owned(),
-                tokenizer_uncertainty_percent: 10,
-                mode: nemo_ai::AiExecutionMode::MapReduce,
-                decision: nemo_ai::AiPlanDecision::OutputExceedsOneShot,
-                budgets,
-                calibrated_output_percent: Some(30),
-                one_shot: request,
-                map_units: vec![nemo_ai::AiPlannedMapUnit {
-                    unit_id: "map-0123".to_owned(),
-                    item_ids: vec!["a".to_owned(), "b".to_owned()],
-                    request,
-                }],
-                reduce: Some(nemo_ai::AiPlannedReduce {
-                    reduction: nemo_ai::AiReduction::Model,
-                    estimated_input_tokens: 200,
-                    input_budget: 1_000,
-                    max_children: 4,
-                    minimum_levels: 0,
-                }),
-            },
+            plan,
+            source_questions_plan: None,
+            workload,
+            assessment,
         };
-        let model = digest_plan_presentation_model(&report, true)?;
+        let model = digest_plan_presentation_model(&report, true, false)?;
         let mut pretty = Cursor::new(Vec::new());
         crate::cli::output::render_model_to(&mut pretty, false, &model, false)?;
         let pretty = String::from_utf8(pretty.into_inner())?;
@@ -490,6 +534,8 @@ mod specialized_output_tests {
             "SANS APPEL IA",
             "la sortie estimée dépasse le budget de sortie One-Shot",
             "30 % de l'entrée",
+            "Charge",
+            "appels (Map 1)",
             "map-0123",
             "plan-profile / plan-model",
         ] {

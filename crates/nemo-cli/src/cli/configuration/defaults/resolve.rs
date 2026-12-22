@@ -145,3 +145,96 @@ pub(super) fn effective_user_default(defaults: &DefaultsRegistry, key: &str) -> 
         .cloned()
         .unwrap_or_else(|| "non défini".to_owned())
 }
+
+/// Seuils de la charge d'un traitement IA volumineux (`workload.*`) : valeurs
+/// configurées, sinon livrées. `0` désactive un seuil ; un seuil d'accord non nul
+/// ne peut pas être inférieur à son seuil d'avertissement.
+pub(crate) fn resolve_workload_thresholds(
+    defaults: &DefaultsRegistry,
+) -> Result<nemo_app::WorkloadThresholds> {
+    let read = |key: &str| -> Result<u64> {
+        effective_default_value(defaults, key)?
+            .parse::<u64>()
+            .with_context(|| format!("{key} invalide : entier attendu"))
+    };
+    let thresholds = nemo_app::WorkloadThresholds {
+        warn_calls: read("workload.warn_calls")?,
+        confirm_calls: read("workload.confirm_calls")?,
+        warn_amplification: read("workload.warn_amplification")?,
+        confirm_amplification: read("workload.confirm_amplification")?,
+    };
+    for (warn_key, warn, confirm_key, confirm) in [
+        (
+            "workload.warn_calls",
+            thresholds.warn_calls,
+            "workload.confirm_calls",
+            thresholds.confirm_calls,
+        ),
+        (
+            "workload.warn_amplification",
+            thresholds.warn_amplification,
+            "workload.confirm_amplification",
+            thresholds.confirm_amplification,
+        ),
+    ] {
+        if confirm != 0 && confirm < warn {
+            bail!(
+                "{confirm_key} ({confirm}) ne peut pas être inférieur à {warn_key} ({warn}) : corrige-le avec `{}`",
+                crate::cli::hints::config_defaults_set_workload(confirm_key),
+            );
+        }
+    }
+    Ok(thresholds)
+}
+
+#[cfg(test)]
+mod workload_tests {
+    use super::*;
+
+    fn registry(pairs: &[(&str, &str)]) -> Result<DefaultsRegistry> {
+        let mut defaults = DefaultsRegistry::default();
+        for (key, value) in pairs {
+            defaults.set(key, value)?;
+        }
+        Ok(defaults)
+    }
+
+    #[test]
+    fn the_shipped_thresholds_match_the_engine_constants() -> Result<()> {
+        let thresholds = resolve_workload_thresholds(&DefaultsRegistry::default())?;
+        assert_eq!(thresholds, nemo_app::WorkloadThresholds::default());
+        Ok(())
+    }
+
+    #[test]
+    fn a_configured_threshold_replaces_the_shipped_one_and_zero_is_accepted() -> Result<()> {
+        let thresholds = resolve_workload_thresholds(&registry(&[
+            ("workload.confirm_calls", "0"),
+            ("workload.confirm_amplification", "0"),
+            ("workload.warn_calls", "10"),
+        ])?)?;
+        assert_eq!(thresholds.confirm_calls, 0);
+        assert_eq!(thresholds.confirm_amplification, 0);
+        assert_eq!(thresholds.warn_calls, 10);
+        Ok(())
+    }
+
+    #[test]
+    fn a_confirmation_threshold_below_its_warning_threshold_is_refused_with_the_fix() -> Result<()>
+    {
+        let error = resolve_workload_thresholds(&registry(&[("workload.confirm_calls", "10")])?)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("le seuil incohérent devait être refusé"))?
+            .to_string();
+        assert!(error.contains("workload.confirm_calls (10)"), "{error}");
+        assert!(error.contains("workload.warn_calls (40)"), "{error}");
+        assert!(error.contains("`nemo config defaults set workload.confirm_calls N`"), "{error}");
+        let error =
+            resolve_workload_thresholds(&registry(&[("workload.warn_amplification", "30")])?)
+                .err()
+                .ok_or_else(|| anyhow::anyhow!("le seuil incohérent devait être refusé"))?
+                .to_string();
+        assert!(error.contains("workload.confirm_amplification"), "{error}");
+        Ok(())
+    }
+}

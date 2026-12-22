@@ -31,7 +31,7 @@ Les builds non installés conservent une copie compilée dans l'exécutable, de 
 |---|---|
 | `app` | Fuseau horaire initial utilisé pour créer un nouveau vault. |
 | `cli` | Limites de listes et valeurs initiales de certaines options CLI. |
-| `user_defaults` | Valeurs livrées pour le mécanisme de préférences `nemo config defaults` (`digest.detail_level`, `digest.enrichment`, `question_generation.max_questions`, `quiz.*`, `asr.*`). |
+| `user_defaults` | Valeurs livrées pour le mécanisme de préférences `nemo config defaults` (`digest.detail_level`, `digest.enrichment`, `question_generation.max_questions`, `quiz.*`, `asr.*`, `workload.*`). |
 | `quiz` | Taille et intervalle de répétition des nouveaux quiz. |
 | `audio` | Délais d'inspection/normalisation et paramètres WAV normalisés. |
 | `transcription` | Anciennes valeurs conservées dans les defaults embarqués pour compatibilité interne ; les préférences utilisateur sont désormais gérées sous `asr.*`. |

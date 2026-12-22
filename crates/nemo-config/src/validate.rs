@@ -91,6 +91,10 @@ impl DefaultsFile {
             "quiz.count",
             "quiz.repeat_after_days",
             "onboarding.postpone_hours",
+            "workload.warn_calls",
+            "workload.confirm_calls",
+            "workload.warn_amplification",
+            "workload.confirm_amplification",
         ] {
             if !self.user_defaults.contains_key(key) {
                 return Err(invalid(&format!("user_defaults doit contenir `{key}`")));

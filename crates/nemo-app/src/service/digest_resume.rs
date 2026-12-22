@@ -217,6 +217,7 @@ impl NemoApp {
             "generation_mode": manifest["generation_mode"],
             "token_usage": manifest["token_usage"],
             "calibrated_output_percent": manifest["calibrated_output_percent"],
+            "workload": manifest["workload"],
             "ai_operation_id": ai_operation_id,
             "ai_run": ai_run,
             "validated_steps": steps,
@@ -326,10 +327,11 @@ impl NemoApp {
         route: nemo_ai::AiRoute<'_>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<DigestRunOutcome>, AppError> {
-        self.resume_digest_run_with_progress(
+        self.resume_digest_run_recorded(
             &input.run_reference,
             route,
             input.detail_level,
+            input.workload.clone(),
             progress,
         )
         .map(ApplicationResult::ok)
@@ -349,17 +351,13 @@ impl NemoApp {
         )
     }
 
-    /// Reprend un run Digest échoué ou interrompu sur la même opération nemo-ai :
-    /// seules les étapes non validées sont rejouées. Aucune limite métier de
-    /// tentatives ne s'applique ; le nombre d'exécutions reste visible.
-    pub fn resume_digest_run_with_progress(
+    /// Retrouve le run à reprendre, vérifie qu'il l'est avec ce profil et verrouille son
+    /// dossier. Renvoie le contexte de reprise, la séance et le paquet d'origine.
+    pub(super) fn locate_digest_resume(
         &self,
         run_reference: &str,
         route: nemo_ai::AiRoute<'_>,
-        detail_level: DigestDetailLevel,
-        progress: &mut ProgressCallback<'_>,
-    ) -> Result<DigestRunOutcome, AppError> {
-        progress(ExecutionProgress::activity("Inspection du run à reprendre"));
+    ) -> Result<(DigestResumeContext, String, String), AppError> {
         let query = run_reference.trim();
         if query.is_empty() {
             return Err(CoreError::Conflict("référence de run digest vide".to_owned()).into());
@@ -463,6 +461,85 @@ impl NemoApp {
             ai_operation_id,
             _source_lock: source_lock,
         };
+        Ok((resume_context, session_id, packet_id))
+    }
+
+    /// Charge de la reprise d'un run, mesurée avec les limites actuelles du profil
+    /// sans appel fournisseur : plan entier, étapes déjà validées et charge consignée
+    /// quand le run a été accepté. Le verrou du run n'est tenu que le temps du calcul.
+    pub fn inspect_digest_resume_workload(
+        &self,
+        run_reference: &str,
+        route: nemo_ai::AiRoute<'_>,
+        detail_level: DigestDetailLevel,
+        thresholds: &crate::WorkloadThresholds,
+    ) -> Result<crate::DigestRunAssessment, AppError> {
+        let (context, session_id, packet_id) = self.locate_digest_resume(run_reference, route)?;
+        let options = &context.expected_options;
+        let detail_level = options
+            .get("digest_detail_level")
+            .and_then(serde_json::Value::as_str)
+            .and_then(DigestDetailLevel::parse)
+            .unwrap_or(detail_level);
+        let enrich =
+            options.get("digest_enrichment").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let stored = options
+            .get("workload")
+            .and_then(|value| serde_json::from_value::<crate::WorkloadRecord>(value.clone()).ok());
+        let validated_steps = match context.ai_operation_id.as_deref() {
+            Some(operation_id) => u64::try_from(
+                nemo_ai::AiCheckpointStore::open(&self.vault).list(operation_id)?.len(),
+            )
+            .unwrap_or(u64::MAX),
+            None => 0,
+        };
+        let mut no_progress = |_event: ExecutionProgress| {};
+        let prepared = self.prepare_digest_input(
+            &session_id,
+            Some(packet_id.as_str()),
+            super::digest_input::DigestInputSpec { detail_level, user_instructions: None, enrich },
+            Some(&context),
+            &mut no_progress,
+        )?;
+        let (_, _, workload) = self.plan_digest_workload(prepared, route, enrich)?;
+        let decision = crate::DigestRunPlanDecision::Resume {
+            run_reference: run_reference.trim().to_owned(),
+            validated_steps,
+            stored,
+        };
+        let assessment = workload.remaining(validated_steps).assess(thresholds);
+        Ok(crate::DigestRunAssessment {
+            decision,
+            workload: Some(workload),
+            assessment: Some(assessment),
+        })
+    }
+
+    /// Reprend un run Digest échoué ou interrompu sur la même opération nemo-ai :
+    /// seules les étapes non validées sont rejouées. Aucune limite métier de
+    /// tentatives ne s'applique ; le nombre d'exécutions reste visible.
+    pub fn resume_digest_run_with_progress(
+        &self,
+        run_reference: &str,
+        route: nemo_ai::AiRoute<'_>,
+        detail_level: DigestDetailLevel,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<DigestRunOutcome, AppError> {
+        self.resume_digest_run_recorded(run_reference, route, detail_level, None, progress)
+    }
+
+    /// Reprise d'un run Digest qui consigne en plus la charge acceptée par l'appelant.
+    pub(super) fn resume_digest_run_recorded(
+        &self,
+        run_reference: &str,
+        route: nemo_ai::AiRoute<'_>,
+        detail_level: DigestDetailLevel,
+        workload: Option<crate::WorkloadRecord>,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<DigestRunOutcome, AppError> {
+        progress(ExecutionProgress::activity("Inspection du run à reprendre"));
+        let (resume_context, session_id, packet_id) =
+            self.locate_digest_resume(run_reference, route)?;
         self.run_digest_internal(
             super::digest_run::DigestRunRequest {
                 session_reference: &session_id,
@@ -473,6 +550,7 @@ impl NemoApp {
                 resume: Some(resume_context),
                 policy: nemo_ai::AiRunPolicy::ReuseOrResume,
                 enrich: false,
+                workload,
             },
             progress,
         )

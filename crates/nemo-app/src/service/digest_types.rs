@@ -177,6 +177,80 @@ pub struct DigestPlanningReport {
     pub digest_input_fingerprint: String,
     /// Mode, budgets, unités Map et estimation Reduce, tels que l'exécution les appliquerait.
     pub plan: nemo_ai::AiExecutionPlan,
+    /// Plan de l'extraction des questions des sources, jouée à chaque `digest run` ;
+    /// absent si son calcul a échoué (le diagnostic `plan` ne doit pas échouer pour autant).
+    pub source_questions_plan: Option<nemo_ai::AiExecutionPlan>,
+    /// Appels et jetons annoncés par les deux plans.
+    pub workload: crate::AiWorkload,
+    /// Verdict de cette charge face aux seuils de l'entrée.
+    pub assessment: crate::WorkloadAssessment,
+}
+
+/// Ce que `digest run` ferait des runs existants, avant tout appel fournisseur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum DigestRunPlanDecision {
+    /// Nouveau run : tout le plan sera joué.
+    Generate,
+    /// Run terminé aux mêmes entrées renvoyé tel quel : aucun appel.
+    Reuse,
+    /// Reprise d'un run incomplet : seules les étapes non validées sont rejouées.
+    Resume {
+        run_reference: String,
+        validated_steps: u64,
+        /// Charge consignée par le run quand il a été accepté.
+        stored: Option<crate::WorkloadRecord>,
+    },
+}
+
+/// Charge d'un `digest run` ou d'une reprise, mesurée sans appel ni écriture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DigestRunAssessment {
+    pub decision: DigestRunPlanDecision,
+    /// Plan complet ; absent si la réutilisation n'appelle rien ou si le plan a échoué
+    /// (le vrai run rapportera lui-même cette erreur).
+    pub workload: Option<crate::AiWorkload>,
+    /// Verdict sur la charge restante (la charge entière hors reprise).
+    pub assessment: Option<crate::WorkloadAssessment>,
+}
+
+impl DigestRunAssessment {
+    /// Charge entière ou restante que ce run enverrait vraiment.
+    #[must_use]
+    pub fn effective_workload(&self) -> Option<crate::AiWorkload> {
+        let workload = self.workload.as_ref()?;
+        Some(match &self.decision {
+            DigestRunPlanDecision::Resume { validated_steps, .. } => {
+                workload.remaining(*validated_steps)
+            }
+            _ => workload.clone(),
+        })
+    }
+
+    /// Une reprise dont l'accord est déjà consigné et dont le plan n'a pas grandi
+    /// ne redemande rien.
+    #[must_use]
+    pub fn already_confirmed(&self) -> bool {
+        match (&self.decision, &self.workload) {
+            (DigestRunPlanDecision::Resume { stored: Some(stored), .. }, Some(workload)) => {
+                stored.confirmed && !stored.is_exceeded_by(workload)
+            }
+            _ => false,
+        }
+    }
+
+    /// Appels consignés à l'acceptation, quand le plan a grandi depuis.
+    #[must_use]
+    pub fn grown_from_calls(&self) -> Option<u64> {
+        match (&self.decision, &self.workload) {
+            (DigestRunPlanDecision::Resume { stored: Some(stored), .. }, Some(workload))
+                if stored.confirmed && stored.is_exceeded_by(workload) =>
+            {
+                Some(stored.total_calls)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Résumé d'un run Digest non abouti et de son opération nemo-ai.

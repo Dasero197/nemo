@@ -78,6 +78,10 @@ impl DefaultsRegistry {
         "notifications.backend",
         "notifications.focus_detection",
         "onboarding.postpone_hours",
+        "workload.warn_calls",
+        "workload.confirm_calls",
+        "workload.warn_amplification",
+        "workload.confirm_amplification",
     ];
 
     /// Clés retirées : le profil fournisseur d'une fonctionnalité est désormais
@@ -263,6 +267,21 @@ mod tests {
         assert!(defaults.set("digest.temperature", "2.1").is_err());
         assert!(defaults.set("digest.max_output_tokens", "0").is_err());
         assert!(defaults.set("digest.timeout_seconds", "601").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn workload_thresholds_are_bounded_and_zero_disables_them() -> Result<(), UserDefaultsError> {
+        let mut defaults = DefaultsRegistry::default();
+        defaults.set("workload.warn_calls", "40")?;
+        defaults.set("workload.confirm_calls", "0")?;
+        defaults.set("workload.warn_amplification", "1000")?;
+        defaults.set("workload.confirm_amplification", "0")?;
+        assert!(defaults.set("workload.warn_calls", "1000001").is_err());
+        assert!(defaults.set("workload.confirm_calls", "-1").is_err());
+        assert!(defaults.set("workload.warn_amplification", "1001").is_err());
+        assert!(defaults.set("workload.confirm_amplification", "beaucoup").is_err());
+        assert_eq!(defaults.values.get("workload.confirm_calls").map(String::as_str), Some("0"));
         Ok(())
     }
 

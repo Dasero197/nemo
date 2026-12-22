@@ -167,9 +167,10 @@ pub use digest_types::{
     DigestContextChunk, DigestEvidenceCountDelta, DigestExistingRun, DigestExportCatalog,
     DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPlanningReport,
     DigestPreparation, DigestPreparedPacket, DigestResumableRunSummary, DigestReviewDecision,
-    DigestReviewDraft, DigestReviewItem, DigestReviewOutcome, DigestRunDiffOutcome,
-    DigestRunDisposition, DigestRunMode, DigestRunOutcome, DigestRunPreflight, DigestRunSummary,
-    DigestSourceCoverageDiff, DigestSourceCoverageSnapshot,
+    DigestReviewDraft, DigestReviewItem, DigestReviewOutcome, DigestRunAssessment,
+    DigestRunDiffOutcome, DigestRunDisposition, DigestRunMode, DigestRunOutcome,
+    DigestRunPlanDecision, DigestRunPreflight, DigestRunSummary, DigestSourceCoverageDiff,
+    DigestSourceCoverageSnapshot,
 };
 use fs_guard::{read_regular_file_limited, verify_material_fingerprint};
 pub use ingest_types::{IngestOutcome, PdfExtractionOutcome};

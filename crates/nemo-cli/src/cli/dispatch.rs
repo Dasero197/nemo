@@ -17,6 +17,7 @@ mod quiz;
 mod resources;
 mod topics;
 mod transcript;
+mod workload;
 
 pub(super) fn run() -> Result<ExitCode> {
     // Les valeurs par défaut des options (`default_value_t`) lisent les defaults

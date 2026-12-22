@@ -44,7 +44,11 @@
     "notifications.when_focus_unknown": "notify",
     "notifications.backend": "auto",
     "notifications.focus_detection": "true",
-    "onboarding.postpone_hours": "24"
+    "onboarding.postpone_hours": "24",
+    "workload.warn_calls": "40",
+    "workload.confirm_calls": "500",
+    "workload.warn_amplification": "8",
+    "workload.confirm_amplification": "20"
   },
   "quiz": {
     "count": 5,

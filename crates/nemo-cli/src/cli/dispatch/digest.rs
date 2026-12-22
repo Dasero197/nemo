@@ -1,5 +1,7 @@
 //! Dispatch des commandes digest de Nemo.
+use super::workload;
 use super::*;
+use crate::cli::handlers::{WorkloadNoticeContext, WorkloadOperation, WorkloadResume};
 use std::io::Read;
 
 fn resolve_digest_user_instructions(
@@ -246,6 +248,46 @@ fn same_file_identity(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bo
     left.len() == right.len() && left.is_file() && right.is_file()
 }
 
+/// Reprise mesurée : étapes validées, appels restants et croissance du plan.
+fn digest_resume_notice(assessed: &nemo_app::DigestRunAssessment) -> Option<WorkloadResume> {
+    let nemo_app::DigestRunPlanDecision::Resume { validated_steps, .. } = &assessed.decision else {
+        return None;
+    };
+    Some(WorkloadResume {
+        validated_steps: *validated_steps,
+        remaining_calls: assessed.effective_workload()?.total_calls,
+        grown_from_calls: assessed.grown_from_calls(),
+    })
+}
+
+/// Garde de la charge d'un run ou d'une reprise. `Ok(None)` : l'utilisateur a refusé
+/// dans un terminal ; `Ok(Some(charge))` : lancer, en consignant la charge acceptée.
+fn guard_digest_workload(
+    cli: &DispatchOptions,
+    assessed: &nemo_app::DigestRunAssessment,
+    context: &WorkloadNoticeContext<'_>,
+) -> Result<Option<Option<nemo_app::WorkloadRecord>>> {
+    let (Some(full), Some(effective), Some(assessment)) =
+        (assessed.workload.as_ref(), assessed.effective_workload(), assessed.assessment.as_ref())
+    else {
+        // Rien à envoyer (réutilisation) ou plan impossible : le vrai run le dira.
+        return Ok(Some(None));
+    };
+    match workload::guard_workload(
+        cli,
+        &workload::WorkloadCheck {
+            full,
+            effective: &effective,
+            assessment,
+            already_confirmed: assessed.already_confirmed(),
+            context,
+        },
+    )? {
+        workload::WorkloadOutcome::Go(record) => Ok(Some(record)),
+        workload::WorkloadOutcome::Cancelled => Ok(None),
+    }
+}
+
 pub(super) fn dispatch(
     app: &NemoApp,
     cli: &DispatchOptions,
@@ -335,6 +377,7 @@ pub(super) fn dispatch(
                         (false, false, None) => nemo_app::DigestRunMode::Auto,
                     },
                     enrich,
+                    workload: None,
                 };
                 let mut route = match &input.mode {
                     nemo_app::DigestRunMode::Resume { run_reference } => {
@@ -371,6 +414,41 @@ pub(super) fn dispatch(
                         route = digest_resume_route(&defaults, &candidate, args.no_fallback)?;
                     }
                     input.mode = mode;
+                }
+                // Charge du run mesurée sans appel : avertit, demande l'accord ou refuse
+                // avant tout job, dossier de run ou appel fournisseur.
+                let thresholds = resolve_workload_thresholds(&defaults)?;
+                let assessed =
+                    app.assess_digest_run_use_case(&input, route.as_route(), &thresholds)?.data;
+                if let nemo_app::DigestRunPlanDecision::Resume { run_reference, .. } =
+                    &assessed.decision
+                {
+                    // Le run fait ce qui a été mesuré, même si la décision est automatique.
+                    input.mode =
+                        nemo_app::DigestRunMode::Resume { run_reference: run_reference.clone() };
+                }
+                let short_session = session.id.short_ref();
+                let accept_command = match &assessed.decision {
+                    nemo_app::DigestRunPlanDecision::Resume { run_reference, .. } => {
+                        hints::digest_resume_yes(run_reference).to_string()
+                    }
+                    _ => hints::digest_run_yes(&short_session).to_string(),
+                };
+                if let Some(workload) = guard_digest_workload(
+                    cli,
+                    &assessed,
+                    &workload::notice_context(
+                        WorkloadOperation::Digest,
+                        &short_session,
+                        accept_command,
+                        &route.profile,
+                        enrich,
+                        digest_resume_notice(&assessed),
+                    ),
+                )? {
+                    input.workload = workload;
+                } else {
+                    return Ok(None);
                 }
                 let profile = &route.profile;
                 let mut progress = DigestProgressReporter::new(cli.json)?;
@@ -460,11 +538,17 @@ pub(super) fn dispatch(
                             detail_level,
                             // Empreinte alignée sur `digest run` sans option explicite.
                             enrich: resolve_digest_enrichment(None, &defaults)?,
+                            thresholds: resolve_workload_thresholds(&defaults)?,
                         },
                         route.as_route(),
                     )?
                     .data;
-                emit_digest_plan(cli.json, &report, args.explain)?;
+                emit_digest_plan(
+                    cli.json,
+                    &report,
+                    args.explain,
+                    workload::is_ollama(&route.profile),
+                )?;
             };
             Ok(None)
         }
@@ -498,11 +582,12 @@ pub(super) fn dispatch(
                             detail_level,
                             // Empreinte alignée sur `digest run` sans option explicite.
                             enrich: resolve_digest_enrichment(None, &defaults)?,
+                            thresholds: resolve_workload_thresholds(&defaults)?,
                         },
                         route.as_route(),
                     )?
                     .data;
-                emit_digest_plan(cli.json, &report, false)?;
+                emit_digest_plan(cli.json, &report, false, workload::is_ollama(&route.profile))?;
             };
             Ok(None)
         }
@@ -556,6 +641,40 @@ pub(super) fn dispatch(
                 let defaults = load_defaults(&defaults_config_path()?)?;
                 let detail_level = resolve_digest_detail_level(None, &defaults)?;
                 let route = digest_resume_route(&defaults, &candidate, args.no_fallback)?;
+                // Une reprise déjà acceptée dont le plan n'a pas grandi ne redemande rien.
+                let thresholds = resolve_workload_thresholds(&defaults)?;
+                let assessed = app
+                    .assess_digest_run_use_case(
+                        &RunDigestInput {
+                            session_reference: candidate.session_id.clone(),
+                            packet_reference: None,
+                            detail_level,
+                            user_instructions: None,
+                            mode: nemo_app::DigestRunMode::Resume {
+                                run_reference: candidate.run_reference.clone(),
+                            },
+                            enrich: false,
+                            workload: None,
+                        },
+                        route.as_route(),
+                        &thresholds,
+                    )?
+                    .data;
+                let Some(workload) = guard_digest_workload(
+                    cli,
+                    &assessed,
+                    &workload::notice_context(
+                        WorkloadOperation::Digest,
+                        &candidate.session_id,
+                        hints::digest_resume_yes(&candidate.run_reference).to_string(),
+                        &route.profile,
+                        false,
+                        digest_resume_notice(&assessed),
+                    ),
+                )?
+                else {
+                    return Ok(None);
+                };
                 let profile = &route.profile;
                 let mut progress = DigestProgressReporter::new(cli.json)?;
                 progress.report(ExecutionProgress::activity(format!(
@@ -572,6 +691,7 @@ pub(super) fn dispatch(
                             &ResumeDigestRunInput {
                                 run_reference: candidate.run_reference.clone(),
                                 detail_level,
+                                workload: workload.clone(),
                             },
                             route.as_route(),
                             operation_progress,

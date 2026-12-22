@@ -419,6 +419,36 @@ fn the_postpone_delay_is_shipped_bounded_and_filled_into_older_files()
 }
 
 #[test]
+fn the_workload_thresholds_are_shipped_bounded_and_filled_into_older_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let keys = [
+        ("workload.warn_calls", "40", "1000001"),
+        ("workload.confirm_calls", "500", "1000001"),
+        ("workload.warn_amplification", "8", "1001"),
+        ("workload.confirm_amplification", "20", "1001"),
+    ];
+    let shipped = DefaultsFile::parse(EMBEDDED_DEFAULTS)?;
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    for (key, default, too_large) in keys {
+        assert_eq!(shipped.user_defaults.get(key).map(String::as_str), Some(default), "{key}");
+        // Un fichier écrit avant ces clés reçoit les valeurs livrées.
+        let mut older = value.clone();
+        older["user_defaults"].as_object_mut().ok_or("user_defaults")?.remove(key);
+        let older = DefaultsFile::parse(&older.to_string())?;
+        assert_eq!(older.user_defaults.get(key).map(String::as_str), Some(default), "{key}");
+        for invalid in [too_large, "-1", "beaucoup"] {
+            value["user_defaults"][key] = invalid.into();
+            assert!(DefaultsFile::parse(&value.to_string()).is_err(), "{key} = {invalid}");
+        }
+        // Zéro désactive un seuil : il reste accepté.
+        value["user_defaults"][key] = "0".into();
+        assert!(DefaultsFile::parse(&value.to_string()).is_ok(), "{key} = 0");
+        value["user_defaults"][key] = default.into();
+    }
+    Ok(())
+}
+
+#[test]
 fn load_from_path_names_the_file_and_speaks_french_on_a_syntax_error() {
     let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
     let path = directory.path().join("defaults.json");

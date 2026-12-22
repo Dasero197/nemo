@@ -32,6 +32,7 @@ pub(super) fn recompute_digest(
             user_instructions: None,
             mode: crate::DigestRunMode::Recompute,
             enrich: false,
+            workload: None,
         },
         route,
         &mut |_| {},

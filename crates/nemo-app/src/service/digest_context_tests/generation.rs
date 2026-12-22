@@ -428,6 +428,7 @@ fn digest_run_selects_map_reduce_for_large_packets_and_persists_all_stages()
             user_instructions: Some(instructions.to_owned()),
             detail_level: crate::DigestDetailLevel::Detailed,
             enrich: false,
+            thresholds: crate::WorkloadThresholds::default(),
         },
         digest_route(&profile, &provider),
     )?;
@@ -436,6 +437,24 @@ fn digest_run_selects_map_reduce_for_large_packets_and_persists_all_stages()
     assert!(
         provider.prompt_versions.lock().map_err(|_| "compteur de prompts empoisonné")?.is_empty(),
         "le plan ne doit appeler aucun fournisseur"
+    );
+    // La charge compte aussi l'extraction des questions des sources, jouée à chaque run.
+    let source_questions_plan =
+        report.source_questions_plan.as_ref().ok_or("le plan des questions des sources manque")?;
+    assert!(report.workload.source_questions_planned);
+    assert_eq!(report.workload.source_questions_calls, source_questions_plan.planned_calls());
+    assert_eq!(
+        report.workload.total_calls,
+        report.plan.planned_calls() + source_questions_plan.planned_calls()
+    );
+    assert_eq!(
+        report.workload.planned_input_tokens,
+        report.plan.planned_input_tokens() + source_questions_plan.planned_input_tokens()
+    );
+    assert_eq!(report.assessment, report.workload.assess(&crate::WorkloadThresholds::default()));
+    assert!(
+        report.plan.map_units.iter().all(|unit| unit.request.fixed_overhead_tokens > 0),
+        "chaque requête Map porte les consignes fixes de Nemo"
     );
     let outcome = app
         .run_digest_use_case(
@@ -446,6 +465,7 @@ fn digest_run_selects_map_reduce_for_large_packets_and_persists_all_stages()
                 user_instructions: Some(instructions.to_owned()),
                 mode: crate::DigestRunMode::Auto,
                 enrich: false,
+                workload: None,
             },
             digest_route(&profile, &provider),
             &mut |_| {},
@@ -576,6 +596,7 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
         user_instructions: Some("Priorise la distinction entre biais et variance.".to_owned()),
         mode: crate::DigestRunMode::Auto,
         enrich: false,
+        workload: None,
     };
     let mut progress_events = Vec::new();
     let first = app
@@ -989,6 +1010,7 @@ fn explicit_out_of_source_instruction_creates_linked_unprovenanced_enrichment()
                 user_instructions: Some(instructions.to_owned()),
                 mode: crate::DigestRunMode::Auto,
                 enrich: true,
+                workload: None,
             },
             digest_route(&profile, &provider),
             &mut |_| {},
@@ -1107,6 +1129,7 @@ fn failed_enrichment_keeps_source_questions_and_records_failed_run()
             ),
             mode: crate::DigestRunMode::Auto,
             enrich: true,
+            workload: None,
         },
         digest_route(&profile, &provider),
         &mut |_| {},
@@ -1317,6 +1340,7 @@ fn a_cancelled_generation_leaves_the_job_interrupted_and_resumable()
             user_instructions: None,
             mode: crate::DigestRunMode::Auto,
             enrich: false,
+            workload: None,
         },
         digest_route(&profile, &CancelledProvider),
         &mut |_| {},
@@ -1435,6 +1459,7 @@ fn a_cancelled_source_questions_stage_leaves_the_job_and_manifest_interrupted()
             user_instructions: None,
             mode: crate::DigestRunMode::Auto,
             enrich: false,
+            workload: None,
         },
         digest_route(&profile, &provider),
         &mut |_| {},
@@ -1554,6 +1579,7 @@ fn a_cancelled_question_generation_records_an_interrupted_manifest()
                 user_instructions: None,
                 mode: crate::DigestRunMode::Auto,
                 enrich: false,
+                workload: None,
             },
             digest_route(&profile, &digest_provider),
             &mut |_| {},
@@ -1596,6 +1622,18 @@ fn a_cancelled_question_generation_records_an_interrupted_manifest()
     )?;
     app.accept_topic_suggestion(&suggestion.id.to_string())?;
 
+    // La charge est mesurée avant la génération, sans appel ni écriture.
+    let measured = app
+        .inspect_question_drafts_workload(
+            &digest.run_reference,
+            &[],
+            5,
+            false,
+            digest_route(&profile, &CancelledProvider),
+        )?
+        .ok_or("aucun résultat à réutiliser avant la première génération")?;
+    assert!(measured.total_calls >= 1 && measured.source_tokens >= 1);
+    assert!(find_run_manifest(&vault_path, "question_draft_generation").is_none());
     let result = app.generate_question_drafts_for_digest(
         &digest.run_reference,
         &[],

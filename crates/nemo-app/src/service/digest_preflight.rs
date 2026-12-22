@@ -260,10 +260,11 @@ impl NemoApp {
                 progress(ExecutionProgress::activity(format!(
                     "Reprise du run incomplet {run_reference} : seules les étapes non validées sont rejouées"
                 )));
-                self.resume_digest_run_with_progress(
+                self.resume_digest_run_recorded(
                     &run_reference,
                     route,
                     input.detail_level,
+                    input.workload.clone(),
                     progress,
                 )?
             }
@@ -314,19 +315,115 @@ impl NemoApp {
             None,
             &mut no_progress,
         )?;
+        let session_id = prepared.session.id.to_string();
+        let packet_id = prepared.packet.packet_id.clone();
+        let packet_sha256 = prepared.packet_sha256.clone();
+        let digest_input_fingerprint = prepared.input_fingerprint.clone();
+        let (plan, source_questions_plan, workload) =
+            self.plan_digest_workload(prepared, route, input.enrich)?;
+        let assessment = workload.assess(&input.thresholds);
+        Ok(DigestPlanningReport {
+            session_id,
+            packet_id,
+            packet_sha256,
+            detail_level: input.detail_level.as_str().to_owned(),
+            digest_input_fingerprint,
+            plan,
+            source_questions_plan,
+            workload,
+            assessment,
+        })
+    }
+
+    /// Plans du digest et de l'extraction des questions des sources, jouée à chaque
+    /// `digest run`, avec la charge qu'ils annoncent. Un échec du second plan ne
+    /// doit pas empêcher le diagnostic : la charge le signale.
+    pub(super) fn plan_digest_workload(
+        &self,
+        prepared: super::digest_input::PreparedDigestInput,
+        route: AiRoute<'_>,
+        enrich: bool,
+    ) -> Result<
+        (nemo_ai::AiExecutionPlan, Option<nemo_ai::AiExecutionPlan>, crate::AiWorkload),
+        AppError,
+    > {
         let strategy = super::digest_strategy::DigestStrategy::new(
             prepared.operation_input,
             route.profile.temperature,
         )?;
         let plan = route.plan(&strategy, &prepared.input_value)?;
-        Ok(DigestPlanningReport {
-            session_id: prepared.session.id.to_string(),
-            packet_id: prepared.packet.packet_id,
-            packet_sha256: prepared.packet_sha256,
-            detail_level: input.detail_level.as_str().to_owned(),
-            digest_input_fingerprint: prepared.input_fingerprint,
-            plan,
-        })
+        let source_questions_plan = self
+            .source_questions_strategy(&prepared.packet, route.profile.temperature)
+            .and_then(|(strategy, input_value)| {
+                route.plan(&strategy, &input_value).map_err(AppError::from)
+            })
+            .ok();
+        let workload =
+            crate::AiWorkload::from_digest_plans(&plan, source_questions_plan.as_ref(), enrich);
+        Ok((plan, source_questions_plan, workload))
+    }
+
+    /// Mesure la charge de `digest run` pour la décision qu'il prendrait, sans appel
+    /// fournisseur ni écriture : un nouveau run, une reprise, ou une réutilisation
+    /// qui n'envoie rien. Une erreur de plan donne une charge absente : le vrai run
+    /// rapportera cette erreur lui-même.
+    #[tracing::instrument(skip_all, fields(operation = "digest.run.assess"))]
+    pub fn assess_digest_run_use_case(
+        &self,
+        input: &crate::RunDigestInput,
+        route: AiRoute<'_>,
+        thresholds: &crate::WorkloadThresholds,
+    ) -> Result<ApplicationResult<crate::DigestRunAssessment>, AppError> {
+        let decision = match &input.mode {
+            DigestRunMode::Resume { run_reference } => {
+                DigestRunDecision::Resume(run_reference.trim().to_owned())
+            }
+            mode => {
+                let preflight = self.preflight_digest_run(input, route.profile)?;
+                decide_digest_run(&preflight, mode)?
+            }
+        };
+        let unmeasured =
+            |decision| crate::DigestRunAssessment { decision, workload: None, assessment: None };
+        let assessed = match decision {
+            DigestRunDecision::Reuse(_) => unmeasured(crate::DigestRunPlanDecision::Reuse),
+            DigestRunDecision::Resume(run_reference) => self
+                .inspect_digest_resume_workload(
+                    &run_reference,
+                    route,
+                    input.detail_level,
+                    thresholds,
+                )
+                .unwrap_or_else(|_| {
+                    unmeasured(crate::DigestRunPlanDecision::Resume {
+                        run_reference,
+                        validated_steps: 0,
+                        stored: None,
+                    })
+                }),
+            DigestRunDecision::Generate { .. } => {
+                let planned = self.inspect_digest_plan(
+                    &crate::InspectDigestPlanInput {
+                        session_reference: input.session_reference.clone(),
+                        packet_reference: input.packet_reference.clone(),
+                        detail_level: input.detail_level,
+                        user_instructions: input.user_instructions.clone(),
+                        enrich: input.enrich,
+                        thresholds: *thresholds,
+                    },
+                    route,
+                );
+                match planned {
+                    Ok(report) => crate::DigestRunAssessment {
+                        decision: crate::DigestRunPlanDecision::Generate,
+                        workload: Some(report.workload),
+                        assessment: Some(report.assessment),
+                    },
+                    Err(_) => unmeasured(crate::DigestRunPlanDecision::Generate),
+                }
+            }
+        };
+        Ok(ApplicationResult::ok(assessed))
     }
 
     fn read_completed_digest_manifest(

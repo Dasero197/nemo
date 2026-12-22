@@ -84,6 +84,10 @@ pub struct RunDigestInput {
     /// Enrichissement pédagogique hors sources, activé explicitement.
     #[serde(default)]
     pub enrich: bool,
+    /// Charge acceptée par l'appelant, consignée dans les options du run pour
+    /// qu'une reprise ne redemande pas son accord.
+    #[serde(default)]
+    pub workload: Option<crate::WorkloadRecord>,
 }
 
 /// Entrée de reprise d'un run Digest avec son niveau de détail explicite.
@@ -92,6 +96,9 @@ pub struct RunDigestInput {
 pub struct ResumeDigestRunInput {
     pub run_reference: String,
     pub detail_level: DigestDetailLevel,
+    /// Charge acceptée par l'appelant, consignée dans les options du run repris.
+    #[serde(default)]
+    pub workload: Option<crate::WorkloadRecord>,
 }
 
 /// Entrée de préparation déterministe du contexte Digest.
@@ -129,6 +136,9 @@ pub struct InspectDigestPlanInput {
     /// Enrichissement activé : il entre dans l'empreinte métier du run.
     #[serde(default)]
     pub enrich: bool,
+    /// Seuils d'avertissement de la charge (`workload.*` de `nemo config defaults`).
+    #[serde(default)]
+    pub thresholds: crate::WorkloadThresholds,
 }
 
 /// Entrée de diagnostic des artefacts et budgets d'un run Digest.

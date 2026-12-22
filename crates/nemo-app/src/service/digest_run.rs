@@ -23,6 +23,8 @@ pub(super) struct DigestRunRequest<'a> {
     pub(super) policy: AiRunPolicy,
     /// Enrichissement pédagogique hors sources, activé explicitement.
     pub(super) enrich: bool,
+    /// Charge acceptée par l'appelant ; sans elle, une reprise garde celle du run source.
+    pub(super) workload: Option<crate::WorkloadRecord>,
 }
 
 const fn generation_mode_name(mode: AiExecutionMode) -> &'static str {
@@ -56,6 +58,7 @@ impl NemoApp {
             resume,
             policy,
             enrich,
+            workload,
         } = request;
         let resumed = resume.is_some();
         let provider_profile = route.profile;
@@ -138,6 +141,16 @@ impl NemoApp {
             "digest_enrichment": enrich,
             "source_ids": source_ids,
         });
+        let recorded_workload = match workload {
+            Some(record) => serde_json::to_value(record).ok(),
+            None => {
+                resume.as_ref().and_then(|resume| resume.expected_options.get("workload")).cloned()
+            }
+        };
+        let recorded_workload_value = recorded_workload;
+        if let Some(recorded_workload) = recorded_workload_value.as_ref() {
+            run_options["workload"] = recorded_workload.clone();
+        }
         if let Some(instructions_sha256) = user_instructions_sha256.as_deref() {
             run_options["user_instructions_sha256"] =
                 serde_json::Value::String(instructions_sha256.to_owned());
@@ -542,6 +555,9 @@ impl NemoApp {
                 serde_json::json!(report.calibrated_output_percent),
             );
             insert("elapsed_ms", serde_json::json!(report.elapsed_ms));
+            if let Some(workload) = recorded_workload_value.as_ref() {
+                insert("workload", workload.clone());
+            }
             insert("token_usage", serde_json::json!(report.usage));
             insert("digest_schema_version", serde_json::json!(draft.schema_version));
             insert("retry_stats", serde_json::json!(provider.retry_stats()));

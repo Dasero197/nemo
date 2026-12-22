@@ -169,8 +169,20 @@ impl AiExecutionEngine {
                         // Un élément déjà plus petit que le budget de contenu qui
                         // ne tient pas : ce sont les consignes fixes qui
                         // remplissent la fenêtre, pas la stratégie qui se trompe.
+                        // La taille en octets surestime les jetons : un élément plus
+                        // gros que le budget en octets peut être minuscule en jetons.
+                        // Si une fenêtre plus grande le contient, la fenêtre est la
+                        // cause, pas la stratégie.
                         if original_content_size
                             <= usize::try_from(input_budget).unwrap_or(usize::MAX)
+                            || suggest_for.is_some_and(|source| {
+                                self.smallest_workable_window(profile, strategy, source)
+                                    .is_some_and(|window| {
+                                        profile
+                                            .max_context_tokens
+                                            .is_none_or(|current| window > current)
+                                    })
+                            })
                         {
                             return Err(self.window_too_small(
                                 profile,

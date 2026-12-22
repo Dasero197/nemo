@@ -23,20 +23,14 @@ pub(super) struct SourceQuestionPersistenceSummary {
 const MAX_SOURCE_QUESTION_LINKS: usize = 16;
 
 impl NemoApp {
-    /// Extrait les questions déjà présentes dans les sources via le moteur
-    /// `nemo-ai`, puis les persiste en brouillons dédupliqués. `policy` suit
-    /// celle du run Digest : un `--recompute` recalcule aussi cette étape.
-    pub(super) fn extract_and_persist_source_questions(
+    /// Stratégie d'extraction et valeur d'entrée associée, telles que l'extraction
+    /// les passe au moteur. `digest run` et `digest plan` partagent ce calcul, pour
+    /// que le plan annonce exactement l'opération que le run exécutera.
+    pub(super) fn source_questions_strategy(
         &self,
         packet: &DigestPreparedPacket,
-        run_directory: &Path,
-        run_id: &str,
-        route: nemo_ai::AiRoute<'_>,
-        policy: nemo_ai::AiRunPolicy,
-        progress: &mut ProgressCallback<'_>,
-    ) -> Result<SourceQuestionPersistenceSummary, AppError> {
-        let artifact_directory = run_directory.join("source-questions");
-        self.vault.ensure_directory(&artifact_directory)?;
+        temperature: f32,
+    ) -> Result<(SourceQuestionsStrategy, serde_json::Value), AppError> {
         let topics =
             self.repository.list_topics(self.resolve_session(&packet.session_id)?.course_id)?;
         let authorized_topics = topics
@@ -51,7 +45,25 @@ impl NemoApp {
             chunks: packet.chunks.clone(),
         };
         let input_value = input.to_value()?;
-        let strategy = SourceQuestionsStrategy::new(input, route.profile.temperature);
+        Ok((SourceQuestionsStrategy::new(input, temperature), input_value))
+    }
+
+    /// Extrait les questions déjà présentes dans les sources via le moteur
+    /// `nemo-ai`, puis les persiste en brouillons dédupliqués. `policy` suit
+    /// celle du run Digest : un `--recompute` recalcule aussi cette étape.
+    pub(super) fn extract_and_persist_source_questions(
+        &self,
+        packet: &DigestPreparedPacket,
+        run_directory: &Path,
+        run_id: &str,
+        route: nemo_ai::AiRoute<'_>,
+        policy: nemo_ai::AiRunPolicy,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<SourceQuestionPersistenceSummary, AppError> {
+        let artifact_directory = run_directory.join("source-questions");
+        self.vault.ensure_directory(&artifact_directory)?;
+        let (strategy, input_value) =
+            self.source_questions_strategy(packet, route.profile.temperature)?;
         let (outcome, _) = super::ai_engine_call::execute_on_engine(
             super::ai_engine_call::EngineCall {
                 vault: &self.vault,

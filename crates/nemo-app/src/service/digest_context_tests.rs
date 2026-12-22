@@ -25,6 +25,7 @@ use nemo_domain::{
 };
 use nemo_vault::Vault;
 
+mod calibration;
 mod generation;
 mod preparation;
 mod reprise;

@@ -95,6 +95,7 @@ impl NemoApp {
                 user_instructions: None,
                 mode: crate::DigestRunMode::Auto,
                 enrich: false,
+                workload: None,
             },
             route,
             progress,
@@ -144,6 +145,7 @@ impl NemoApp {
                 resume: None,
                 policy,
                 enrich: input.enrich,
+                workload: input.workload.clone(),
             },
             progress,
         )

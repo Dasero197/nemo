@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod ai_contracts;
+mod ai_workload;
 mod backup;
 mod digest;
 mod error;
@@ -13,6 +14,11 @@ mod use_cases;
 pub mod voice_enhancement;
 pub use resource_lifecycle::{ResourceSimilarity, compare_resource_text};
 
+pub use ai_workload::{
+    AiWorkload, DEFAULT_CONFIRM_AMPLIFICATION, DEFAULT_CONFIRM_CALLS, DEFAULT_WARN_AMPLIFICATION,
+    DEFAULT_WARN_CALLS, MIN_CALLS_FOR_AMPLIFICATION, WorkloadAssessment, WorkloadLevel,
+    WorkloadReason, WorkloadRecord, WorkloadThresholds,
+};
 pub use backup::{
     BackupError, BackupListEntry, BackupManifestStatus, BackupOptions, BackupRestoreReport,
     BackupSummary, BackupVerification,
@@ -48,21 +54,21 @@ pub use service::{
     DigestEvidenceCountDelta, DigestExistingRun, DigestExportCatalog, DigestItemChange,
     DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPlanningReport, DigestPreparation,
     DigestPreparedPacket, DigestResumableRunSummary, DigestReviewDecision, DigestReviewDraft,
-    DigestReviewItem, DigestReviewOutcome, DigestRunDiffOutcome, DigestRunDisposition,
-    DigestRunMode, DigestRunOutcome, DigestRunPreflight, DigestRunSummary,
-    DigestSourceCoverageDiff, DigestSourceCoverageSnapshot, DoctorCheck, DoctorReport,
-    DocumentsExportFormat, ExchangeScope, ExistingTranscription, ExportCompression,
-    ExportDocumentsInput, ExportDocumentsReport, ExportPackageInput, ExportPackageReport,
-    ImportConflict, ImportOutcome, ImportPackageOptions, ImportPlanReport, ImportTargetInput,
-    IngestOutcome, NemoApp, PackageInspection, PackageOutlineNode, PdfExtractionOutcome,
-    PendingTranscriptionRemovals, PreviousImport, ProcessingJobDetails, QuestionDetails,
-    QuestionDraftGenerationOutcome, QuestionListEntry, QuizStatistics, SearchContext, SearchKind,
-    SearchResultItem, SearchResults, SearchSelection, SourceCompactionEntry,
-    SourceCompactionOutcome, SourceCompactionStatus, TodaySummary, TopicSuggestionRunOutcome,
-    TranscriptionAutomaticRepair, TranscriptionEditDraft, TranscriptionOutcome,
-    TranscriptionQuarantineReconciliationOutcome, TranscriptionRecoveryReport,
-    TranscriptionRevisionOutcome, TranscriptionSegmentEdit, check_export_output, default_timezone,
-    documents_by_folder, human_bytes,
+    DigestReviewItem, DigestReviewOutcome, DigestRunAssessment, DigestRunDiffOutcome,
+    DigestRunDisposition, DigestRunMode, DigestRunOutcome, DigestRunPlanDecision,
+    DigestRunPreflight, DigestRunSummary, DigestSourceCoverageDiff, DigestSourceCoverageSnapshot,
+    DoctorCheck, DoctorReport, DocumentsExportFormat, ExchangeScope, ExistingTranscription,
+    ExportCompression, ExportDocumentsInput, ExportDocumentsReport, ExportPackageInput,
+    ExportPackageReport, ImportConflict, ImportOutcome, ImportPackageOptions, ImportPlanReport,
+    ImportTargetInput, IngestOutcome, NemoApp, PackageInspection, PackageOutlineNode,
+    PdfExtractionOutcome, PendingTranscriptionRemovals, PreviousImport, ProcessingJobDetails,
+    QuestionDetails, QuestionDraftGenerationOutcome, QuestionListEntry, QuizStatistics,
+    SearchContext, SearchKind, SearchResultItem, SearchResults, SearchSelection,
+    SourceCompactionEntry, SourceCompactionOutcome, SourceCompactionStatus, TodaySummary,
+    TopicSuggestionRunOutcome, TranscriptionAutomaticRepair, TranscriptionEditDraft,
+    TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
+    TranscriptionRecoveryReport, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
+    check_export_output, default_timezone, documents_by_folder, human_bytes,
 };
 pub use use_cases::{
     // Quiz — mutations

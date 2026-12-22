@@ -44,6 +44,8 @@ et donne la même valeur à la sortie maximale, puisqu'un serveur local génère
 jusqu'à remplir sa fenêtre ; à la main, `set-model-limits` avec la même valeur
 pour `--max-context-tokens` et `--max-output-capacity-tokens`.
 
+Choisir la fenêtre pour le digest : un digest relit toutes les sources, et chaque appel renvoie les instructions fixes de Nemo (environ 3 800 jetons). Sur une fenêtre de 32 000 jetons ou moins, un cours de quelques dizaines de milliers de jetons demande des centaines d'appels, que `nemo digest plan` compte et que `nemo digest run` signale puis soumet à ton accord (voir [Budgets adaptatifs](./digest-adaptive-budget.md#charge-dun-digest)). Les petits modèles locaux conviennent mieux à la compaction et à la transcription qu'au digest : pour le digest, prends un profil à plus grande fenêtre (`--provider`) ou déclare la vraie fenêtre du modèle (`set-model-limits`).
+
 Un profil `openai-compatible` qui vise l'API `/v1` d'Ollama ne transmet pas
 `num_ctx` : cette API n'expose pas ce réglage, et Ollama applique
 `OLLAMA_CONTEXT_LENGTH` ou le `PARAMETER num_ctx` du Modelfile, souvent plus

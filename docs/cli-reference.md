@@ -28,7 +28,7 @@
 | --- | --- |
 | 0 | Succès, aide (`--help`) ou version (`--version`), accueil terminé, en pause (Échap) avec `nemo onboarding` seul, ou interrompu par Échap dans `nemo setup` (la section à reprendre est nommée) ; lancé depuis la proposition du premier lancement, l'accueil est suivi de la page « Ta commande » (voir 75). |
 | 1 | Les valeurs par défaut livrées avec Nemo ne se chargent pas (réinstalle Nemo). |
-| 2 | Commande en erreur (message `erreur: …`) ou arguments invalides. |
+| 2 | Commande en erreur (message `erreur: …`) ou arguments invalides, dont le refus, sans terminal ni `--yes`, d'un traitement IA très volumineux (`digest run`, `digest resume`, `topics suggest`, `questions generate`). |
 | 75 | Premier lancement : tu as suivi l'accueil, puis choisi « Pas maintenant » (ou Échap) à la page « Ta commande » : la commande que tu avais tapée n'a pas été lancée. Une chaîne de commandes avec `&&` s'arrête là. |
 | 129 | Fermeture du terminal (SIGHUP). |
 | 130 | Ctrl+C, ou commande interrompue (programme lancé par Nemo interrompu, saisie interrompue). |
@@ -123,6 +123,15 @@ Le délai de « Plus tard » de la proposition d'accueil se règle aussi par un 
 | Clé | Valeurs | Défaut |
 |---|---|---|
 | `onboarding.postpone_hours` | 1 à 720 (heures) | `24` |
+
+Les seuils qui décident quand un traitement IA est jugé volumineux se règlent aussi par des defaults (`0` désactive un seuil ; un seuil d'accord non nul ne peut pas être inférieur à son seuil d'avertissement) :
+
+| Clé | Valeurs | Défaut |
+|---|---|---|
+| `workload.warn_calls` | 0 à 1000000 (appels) | `40` |
+| `workload.confirm_calls` | 0 à 1000000 (appels) | `500` |
+| `workload.warn_amplification` | 0 à 1000 (× la taille des sources) | `8` |
+| `workload.confirm_amplification` | 0 à 1000 (× la taille des sources) | `20` |
 
 ## Organisation des commandes
 
@@ -2834,6 +2843,8 @@ Options:
       --instructions-file <FILE>     Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
 ```
 
+Le plan compte aussi la charge du run : appels IA (Map, Reduce par le modèle, questions des sources ; l'enrichissement n'est pas compté), jetons envoyés et rapport à la taille des sources. La ligne « Charge » porte la pastille `VOLUMINEUX` ou `ACCORD REQUIS` quand un seuil `workload.*` est atteint, suivie de l'avis qui nomme les moyens de réduire. Le code de sortie reste 0 ; `--json` ajoute `workload`, `assessment` et `source_questions_plan` à `data`.
+
 ## `nemo digest estimate`
 
 ```text
@@ -2852,6 +2863,8 @@ Options:
       --instructions <INSTRUCTIONS>  Consigne ponctuelle qui complète le prompt Nemo
       --instructions-file <FILE>     Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
 ```
+
+L'estimation affiche la même ligne « Charge » et le même avis que `nemo digest plan`.
 
 ## `nemo digest run`
 
@@ -2888,6 +2901,16 @@ Avant toute génération, `digest run` calcule sans appel IA l'empreinte métier
 - `--recompute` crée toujours un nouveau run. Il est refusé tant qu'un run incomplet attend une décision.
 - `--abandon` annule les runs incomplets de la séance, puis recalcule.
 - Les runs de l'ancien pipeline ne bloquent jamais une génération.
+
+**Charge et accord.** Avant tout job, dossier de run ou appel fournisseur, `digest run` mesure la charge du plan (voir `nemo digest plan`) :
+
+- à partir de `workload.warn_calls` appels ou `workload.warn_amplification` × la taille des sources, un avis « Digest volumineux » est écrit sur la sortie d'erreur (masqué par `--quiet`) et le digest se lance, avec ou sans terminal ;
+- à partir de `workload.confirm_calls` appels ou `workload.confirm_amplification` ×, un terminal pose la question (réponse par défaut « non » : un refus n'envoie rien et se termine par le code 0) ; sans terminal, avec `--json` ou `--no-interactive`, la commande s'arrête avec le code 2 tant que `--yes` manque, sans rien créer ni envoyer ;
+- une reprise (`--resume`, `digest resume` ou reprise automatique) mesure seulement les étapes qui restent, et ne redemande pas un accord déjà consigné tant que le plan n'a pas grandi ; un run terminé réutilisé n'envoie rien et n'est pas gardé ;
+- l'avis nomme les moyens de réduire (moins de documents avec `digest prepare --exclude`, sources condensées, profil à plus grande fenêtre avec `--provider`, fenêtre déclarée du profil) et rappelle que les petits modèles locaux conviennent mieux à la compaction et à la transcription qu'au digest ;
+- `0` désactive un seuil : `nemo config defaults set workload.confirm_calls 0` et `workload.confirm_amplification 0` rétablissent l'ancien comportement sans accord.
+
+`nemo topics suggest` et `nemo questions generate` appliquent la même règle à leur propre plan. `nemo compact run`, la transcription et le quiz ne sont pas gardés.
 
 ## `nemo digest resume`
 

@@ -3866,3 +3866,110 @@ fn export_refuses_an_existing_or_unreachable_destination_with_an_actionable_mess
     assert_eq!(fs::read_to_string(&packed)?, "déjà là");
     Ok(())
 }
+
+/// Texte français déterministe d'environ `bytes` octets, pour un cours que les
+/// budgets d'un modèle à petite fenêtre découpent en centaines d'appels.
+fn generated_course_text(seed: u64, bytes: usize) -> String {
+    const SYLLABLES: [&str; 12] =
+        ["ma", "ti", "ro", "ne", "ca", "lu", "vi", "so", "de", "pa", "ri", "mon"];
+    let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+    let mut text = String::with_capacity(bytes + 64);
+    while text.len() < bytes {
+        for index in 0..9 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let pick = usize::try_from(state >> 33).unwrap_or(0);
+            text.push_str(SYLLABLES[pick % 12]);
+            text.push_str(SYLLABLES[(pick / 12) % 12]);
+            text.push(if index == 8 { '.' } else { ' ' });
+        }
+        text.push(' ');
+    }
+    text
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_digest_of_hundreds_of_calls_asks_for_consent_and_refuses_without_a_terminal() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "setup",
+            "--timezone",
+            "UTC",
+            "--provider",
+            "ollama",
+            "--model",
+            "petit-modele",
+            "--default-provider",
+        ]),
+    )?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "config",
+            "providers",
+            "set-model-limits",
+            "ollama-main",
+            "--max-context-tokens",
+            "24576",
+            "--max-output-capacity-tokens",
+            "4096",
+        ]),
+    )?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Charge"]))?;
+    let course_id = required_string(&course, "id")?;
+    let session = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["session", "new", "--course", course_id, "--date", "2026-11-18"]),
+    )?;
+    let session_id = required_string(&session, "id")?;
+    for index in 0..2_u64 {
+        let source = workspace.path().join(format!("support-{index}.txt"));
+        fs::write(&source, generated_course_text(index + 1, 34_000))?;
+        let mut ingest = string_args(&["ingest", "add"]);
+        ingest.push(source.as_os_str().to_owned());
+        ingest.extend(string_args(&["--source", "professor_material", "--session", session_id]));
+        run_nemo(&vault, &config_home, ingest)?;
+    }
+
+    run_nemo(&vault, &config_home, string_args(&["digest", "prepare", session_id]))?;
+    // Le plan mesure la charge sans appel et la range dans le niveau d'accord.
+    let plan = run_nemo(&vault, &config_home, string_args(&["digest", "plan", session_id]))?;
+    assert_eq!(plan["assessment"]["level"], "confirmation_required", "{plan}");
+    assert!(plan["workload"]["total_calls"].as_u64().is_some_and(|calls| calls >= 200), "{plan}");
+    assert!(!plan["source_questions_plan"].is_null(), "{plan}");
+
+    // Sans terminal ni `--yes`, le digest ne part pas : code 2, aucune requête.
+    let refused = run_nemo_raw(
+        &config_home,
+        &["--vault", vault.to_str().context("chemin")?, "--json", "digest", "run", session_id],
+    )?;
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("très volumineux"), "{stderr}");
+    assert!(stderr.contains("--yes"), "{stderr}");
+    assert!(refused.stdout.is_empty(), "{}", String::from_utf8_lossy(&refused.stdout));
+    let runs = run_nemo(&vault, &config_home, string_args(&["digest", "runs", "list"]))?;
+    assert!(runs.to_string().contains("[]") || runs["runs"].as_array().is_some_and(Vec::is_empty));
+
+    // Désactiver le seuil d'accord ne laisse que l'avertissement, lisible dans le plan.
+    for key in ["workload.confirm_calls", "workload.confirm_amplification"] {
+        run_nemo(&vault, &config_home, string_args(&["config", "defaults", "set", key, "0"]))?;
+    }
+    let (human, _) =
+        run_nemo_human_streams(&vault, &config_home, string_args(&["digest", "plan", session_id]))?;
+    assert!(human.contains("VOLUMINEUX"), "{human}");
+    assert!(!human.contains("ACCORD REQUIS"), "{human}");
+    let warned = run_nemo(&vault, &config_home, string_args(&["digest", "plan", session_id]))?;
+    assert_eq!(warned["assessment"]["level"], "warning", "{warned}");
+    Ok(())
+}

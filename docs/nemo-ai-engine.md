@@ -310,22 +310,30 @@ Avant de planifier, le moteur refuse la fenêtre qui ne laisse pas de place util
 au contenu : la place restante d'une unité vide (budget d'entrée de l'unité
 moins les instructions fixes) doit atteindre au moins
 `max(budget d'entrée Map / 4, 128)` jetons. Sinon l'opération échoue avec
-« fenêtre trop petite », quelle que soit la taille des éléments, y compris
+« la fenêtre du modèle `X` est trop petite pour cette opération : les consignes
+fixes… », quelle que soit la taille des éléments, y compris
 quand toutes les sources sont courtes ; le message donne la taille des
 instructions fixes et, quand un regroupement d'essai en trouve une, une fenêtre
 vérifiée pour ce contenu (pas forcément la plus petite : le test n'est pas
 monotone en la fenêtre), sinon aucun nombre ; il nomme
-`nemo config providers set-model-limits` et l'option `--provider`.
+`nemo config providers set-model-limits` et l'option `--provider`. Le moteur ne
+construit aucune commande à l'exécution : le message garde un `N` à remplacer
+par la valeur qu'il annonce, et `<profil>` à remplacer par le profil cité. Un
+élément déjà au plus petit découpage qui ne tient pas reçoit le même message dès
+qu'une fenêtre plus grande le contient (fenêtres de 9 000 à 14 000 jetons), au
+lieu de « stratégie IA invalide ».
 
 Ce seuil ne borne pas le coût. Chaque unité repaie les instructions fixes (le
 prompt Digest compte environ 3 800 jetons) : une fenêtre qui passe le seuil de
 justesse peut encore produire beaucoup d'unités pour une source modeste, soit
-autant d'appels et de jetons d'entrée répétés. `nemo digest run` ne demande
-aucune confirmation et n'avertit pas avant de lancer ces appels : vérifie le
-nombre d'unités et le coût avec `nemo digest plan` ou `nemo digest estimate`
-avant de lancer.
-`nemo compact run` ne demande pas non plus de confirmation, et ces deux
-commandes ne s'appliquent pas à lui : il fait environ un appel par 300 jetons de
+autant d'appels et de jetons d'entrée répétés. C'est la charge, mesurée avant
+tout appel, qui le borne : `nemo digest plan` et `nemo digest estimate` la
+montrent (ligne « Charge »), `nemo digest run` et `nemo digest resume` avertissent
+à partir de 40 appels ou 8 × la taille des sources et demandent ton accord à
+partir de 500 appels ou 20 × (`--yes` hors terminal). Le tableau mesuré et les
+règles sont dans [Budgets adaptatifs](./digest-adaptive-budget.md#charge-dun-digest).
+`nemo compact run` ne demande pas de confirmation, et ces commandes ne
+s'appliquent pas à lui : il fait environ un appel par 300 jetons de
 source, quelle que soit la fenêtre (voir `docs/source-compaction.md`).
 
 ### Consolidation (Reduce)

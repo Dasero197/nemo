@@ -91,90 +91,8 @@ impl NemoApp {
         }
         ensure_nemo_ai_route(provider)?;
 
-        let location = self.resolve_digest_run_location(run_reference)?;
-        if location.course.status == CourseStatus::Archived
-            || location.session.status == SessionStatus::Archived
-        {
-            return Err(CoreError::Conflict(
-                "impossible de générer des questions dans un cours ou une séance archivé"
-                    .to_owned(),
-            )
-            .into());
-        }
-
-        let review = self.load_digest_review(run_reference)?;
-        if review.approved_count == 0 {
-            return Err(CoreError::Conflict(
-                "aucun élément approuvé dans ce digest ; termine d'abord sa revue avec `nemo iter start digest --run <run-ref>`"
-                    .to_owned(),
-            )
-            .into());
-        }
-        let approved_items = review
-            .items
-            .iter()
-            .filter(|item| {
-                item.review_state == "approved"
-                    && item.item.evidence.iter().any(|evidence| {
-                        evidence.page_number.is_some()
-                            || (evidence.start_ms.is_some() && evidence.end_ms.is_some())
-                    })
-            })
-            .map(|item| item.item.clone())
-            .collect::<Vec<_>>();
-        if approved_items.is_empty() {
-            return Err(CoreError::Conflict(
-                "les éléments approuvés ne possèdent pas de preuve paginée ou horodatée ; les questions de quiz exigent une référence de page ou de temps"
-                    .to_owned(),
-            )
-            .into());
-        }
-
-        let accepted_topics = self
-            .repository
-            .list_topic_suggestions(Some(location.course.id), Some(TopicSuggestionState::Accepted))?
-            .into_iter()
-            .filter(|suggestion| suggestion.target_session_id == location.session.id)
-            .filter_map(|suggestion| suggestion.suggested_topic_id)
-            .map(|topic_id| {
-                self.repository.get_topic(topic_id)?.ok_or_else(|| {
-                    CoreError::NotFound {
-                        entity: "topic accepté", reference: topic_id.to_string()
-                    }
-                    .into()
-                })
-            })
-            .collect::<Result<Vec<_>, AppError>>()?
-            .into_iter()
-            .map(|topic| (topic.id.to_string(), topic))
-            .collect::<BTreeMap<_, _>>();
-        let topics_by_id = if topic_references.is_empty() {
-            accepted_topics
-        } else {
-            let mut selected_topics = BTreeMap::new();
-            for reference in topic_references {
-                let topic = self.resolve_topic_for_course(location.course.id, reference)?;
-                let topic_id = topic.id.to_string();
-                if !accepted_topics.contains_key(&topic_id) {
-                    return Err(CoreError::Conflict(format!(
-                        "le topic `{reference}` n'est pas accepté pour cette séance ; accepte d'abord sa suggestion avec `nemo topics accept <suggestion-ref>`"
-                    ))
-                    .into());
-                }
-                selected_topics.insert(topic_id, topic);
-            }
-            selected_topics
-        };
-        if topics_by_id.is_empty() {
-            return Err(CoreError::Conflict(
-                "aucun topic accepté pour cette séance ; lance `nemo topics suggest <session-ref>`, accepte les propositions, puis réessaie"
-                    .to_owned(),
-            )
-            .into());
-        }
-
-        let (mut existing_prompt_keys, existing_prompts) =
-            self.load_question_prompt_history(location.course.id)?;
+        let QuestionDraftContext { location, input, input_value, mut existing_prompt_keys } =
+            self.prepare_question_draft_input(run_reference, topic_references, max_questions)?;
 
         let generation_id = Uuid::now_v7().to_string();
         let run_directory = PathBuf::from(QUESTION_DRAFT_RUNS_DIRECTORY).join(&generation_id);
@@ -186,25 +104,6 @@ impl NemoApp {
         let output_path = relative_path(&output_relative);
         let manifest_path = relative_path(&manifest_relative);
         let created_at = Utc::now().to_rfc3339();
-        let input = QuestionDraftsInput {
-            digest_run_reference: location.run_id.short_ref(),
-            session_id: location.session_id.clone(),
-            session_title: location.session.title.clone(),
-            course_id: location.course.id.to_string(),
-            topics: topics_by_id
-                .values()
-                .map(|topic| QuestionTopic {
-                    id: topic.id.to_string(),
-                    name: topic.name.clone(),
-                    description: topic.description.clone(),
-                    aliases: topic.aliases.clone(),
-                })
-                .collect(),
-            approved_digest_items: approved_items,
-            existing_questions: existing_prompts,
-            max_questions,
-        };
-        let input_value = input.to_value()?;
 
         let write_json = |path: &Path, value: &serde_json::Value| -> Result<(), AppError> {
             let bytes = serde_json::to_vec_pretty(value).map_err(|error| {
@@ -457,6 +356,151 @@ fn build_question_payloads(
         );
     }
     Ok((payloads, duplicate_count))
+}
+
+/// Entrées déterministes d'une génération de questions, communes au run et à la
+/// mesure de sa charge.
+struct QuestionDraftContext {
+    location: DigestRunLocation,
+    input: QuestionDraftsInput,
+    input_value: serde_json::Value,
+    existing_prompt_keys: HashSet<String>,
+}
+
+impl NemoApp {
+    fn prepare_question_draft_input(
+        &self,
+        run_reference: &str,
+        topic_references: &[String],
+        max_questions: usize,
+    ) -> Result<QuestionDraftContext, AppError> {
+        let location = self.resolve_digest_run_location(run_reference)?;
+        if location.course.status == CourseStatus::Archived
+            || location.session.status == SessionStatus::Archived
+        {
+            return Err(CoreError::Conflict(
+                "impossible de générer des questions dans un cours ou une séance archivé"
+                    .to_owned(),
+            )
+            .into());
+        }
+
+        let review = self.load_digest_review(run_reference)?;
+        if review.approved_count == 0 {
+            return Err(CoreError::Conflict(
+                "aucun élément approuvé dans ce digest ; termine d'abord sa revue avec `nemo iter start digest --run <run-ref>`"
+                    .to_owned(),
+            )
+            .into());
+        }
+        let approved_items = review
+            .items
+            .iter()
+            .filter(|item| {
+                item.review_state == "approved"
+                    && item.item.evidence.iter().any(|evidence| {
+                        evidence.page_number.is_some()
+                            || (evidence.start_ms.is_some() && evidence.end_ms.is_some())
+                    })
+            })
+            .map(|item| item.item.clone())
+            .collect::<Vec<_>>();
+        if approved_items.is_empty() {
+            return Err(CoreError::Conflict(
+                "les éléments approuvés ne possèdent pas de preuve paginée ou horodatée ; les questions de quiz exigent une référence de page ou de temps"
+                    .to_owned(),
+            )
+            .into());
+        }
+
+        let accepted_topics = self
+            .repository
+            .list_topic_suggestions(Some(location.course.id), Some(TopicSuggestionState::Accepted))?
+            .into_iter()
+            .filter(|suggestion| suggestion.target_session_id == location.session.id)
+            .filter_map(|suggestion| suggestion.suggested_topic_id)
+            .map(|topic_id| {
+                self.repository.get_topic(topic_id)?.ok_or_else(|| {
+                    CoreError::NotFound {
+                        entity: "topic accepté", reference: topic_id.to_string()
+                    }
+                    .into()
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?
+            .into_iter()
+            .map(|topic| (topic.id.to_string(), topic))
+            .collect::<BTreeMap<_, _>>();
+        let topics_by_id = if topic_references.is_empty() {
+            accepted_topics
+        } else {
+            let mut selected_topics = BTreeMap::new();
+            for reference in topic_references {
+                let topic = self.resolve_topic_for_course(location.course.id, reference)?;
+                let topic_id = topic.id.to_string();
+                if !accepted_topics.contains_key(&topic_id) {
+                    return Err(CoreError::Conflict(format!(
+                        "le topic `{reference}` n'est pas accepté pour cette séance ; accepte d'abord sa suggestion avec `nemo topics accept <suggestion-ref>`"
+                    ))
+                    .into());
+                }
+                selected_topics.insert(topic_id, topic);
+            }
+            selected_topics
+        };
+        if topics_by_id.is_empty() {
+            return Err(CoreError::Conflict(
+                "aucun topic accepté pour cette séance ; lance `nemo topics suggest <session-ref>`, accepte les propositions, puis réessaie"
+                    .to_owned(),
+            )
+            .into());
+        }
+
+        let (existing_prompt_keys, existing_prompts) =
+            self.load_question_prompt_history(location.course.id)?;
+
+        let input = QuestionDraftsInput {
+            digest_run_reference: location.run_id.short_ref(),
+            session_id: location.session_id.clone(),
+            session_title: location.session.title.clone(),
+            course_id: location.course.id.to_string(),
+            topics: topics_by_id
+                .values()
+                .map(|topic| QuestionTopic {
+                    id: topic.id.to_string(),
+                    name: topic.name.clone(),
+                    description: topic.description.clone(),
+                    aliases: topic.aliases.clone(),
+                })
+                .collect(),
+            approved_digest_items: approved_items,
+            existing_questions: existing_prompts,
+            max_questions,
+        };
+        let input_value = input.to_value()?;
+        Ok(QuestionDraftContext { location, input, input_value, existing_prompt_keys })
+    }
+
+    /// Charge d'une génération de questions, mesurée sans appel ni écriture. `None`
+    /// quand des entrées identiques seraient servies par un résultat déjà calculé.
+    pub fn inspect_question_drafts_workload(
+        &self,
+        run_reference: &str,
+        topic_references: &[String],
+        max_questions: usize,
+        recompute: bool,
+        route: nemo_ai::AiRoute<'_>,
+    ) -> Result<Option<crate::AiWorkload>, AppError> {
+        question_draft_generation_schema(max_questions)?;
+        let context =
+            self.prepare_question_draft_input(run_reference, topic_references, max_questions)?;
+        let strategy = QuestionDraftsStrategy::new(context.input, route.profile.temperature);
+        if !recompute && route.has_completed_result(&self.vault, &strategy, &context.input_value)? {
+            return Ok(None);
+        }
+        let plan = route.plan(&strategy, &context.input_value)?;
+        Ok(Some(crate::AiWorkload::from_plan(&plan)))
+    }
 }
 
 #[cfg(test)]

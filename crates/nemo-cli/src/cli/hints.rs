@@ -991,6 +991,69 @@ pub(crate) fn digest_plan(session: &str) -> NemoCommand {
     NemoCommand::new(&["digest", "plan"]).value("séance", session)
 }
 
+/// `nemo digest prepare --exclude <ressource>` : un digest avec moins de documents.
+pub(crate) fn digest_prepare_exclude(session: &str) -> NemoCommand {
+    NemoCommand::new(&["digest", "prepare"])
+        .value("séance", session)
+        .option("--exclude", Text::Placeholder("ressource"))
+}
+
+/// `nemo digest prepare --compaction <mode>` : sources condensées.
+pub(crate) fn digest_prepare_compaction(session: &str, mode: &str) -> NemoCommand {
+    NemoCommand::new(&["digest", "prepare"]).value("séance", session).option_value(
+        "--compaction",
+        "mode",
+        mode,
+    )
+}
+
+/// `nemo digest plan --provider <profil>` : le plan avec un autre profil.
+pub(crate) fn digest_plan_with_provider(session: &str) -> NemoCommand {
+    digest_plan(session).option("--provider", Text::Placeholder("profil"))
+}
+
+/// `nemo digest run --provider <profil>` : le digest avec un autre profil.
+pub(crate) fn digest_run_with_provider(session: &str) -> NemoCommand {
+    NemoCommand::new(&["digest", "run"])
+        .value("séance", session)
+        .option("--provider", Text::Placeholder("profil"))
+}
+
+/// `nemo digest run --yes` : accepte un digest volumineux.
+pub(crate) fn digest_run_yes(session: &str) -> NemoCommand {
+    NemoCommand::new(&["digest", "run"]).value("séance", session).flag("--yes")
+}
+
+/// `nemo digest resume --yes` : accepte la reprise d'un digest volumineux.
+pub(crate) fn digest_resume_yes(run: &str) -> NemoCommand {
+    digest_resume(run).flag("--yes")
+}
+
+/// `nemo topics suggest --yes` : accepte une suggestion volumineuse.
+pub(crate) fn topics_suggest_yes(session: &str) -> NemoCommand {
+    NemoCommand::new(&["topics", "suggest"]).value("séance", session).flag("--yes")
+}
+
+/// `nemo questions generate --run --yes` : accepte une génération volumineuse.
+pub(crate) fn questions_generate_yes(run: &str) -> NemoCommand {
+    NemoCommand::new(&["questions", "generate"]).option_value("--run", "run", run).flag("--yes")
+}
+
+/// `nemo config defaults set workload.… N` : un seuil de charge IA.
+pub(crate) fn config_defaults_set_workload(key: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "defaults", "set"]).value("clé", key).positional(Text::Number)
+}
+
+/// `nemo topics suggest --provider <profil>` : la suggestion avec un autre profil.
+pub(crate) fn topics_suggest_with_provider(session: &str) -> NemoCommand {
+    topics_suggest(session).option("--provider", Text::Placeholder("profil"))
+}
+
+/// `nemo questions generate --provider <profil>` : la génération avec un autre profil.
+pub(crate) fn questions_generate_with_provider(run: &str) -> NemoCommand {
+    questions_generate(run).option("--provider", Text::Placeholder("profil"))
+}
+
 /// `nemo jobs show`.
 pub(crate) fn jobs_show(job: &str) -> NemoCommand {
     NemoCommand::new(&["jobs", "show"]).value("traitement", job)
@@ -1174,6 +1237,17 @@ mod tests {
             transcript_reconcile("a1b2c3"),
             transcript_validate("a1b2c3"),
             digest_prepare("a1b2c3"),
+            digest_prepare_exclude("a1b2c3"),
+            digest_prepare_compaction("a1b2c3", "condensation"),
+            digest_plan_with_provider("a1b2c3"),
+            digest_run_with_provider("a1b2c3"),
+            digest_run_yes("a1b2c3"),
+            digest_resume_yes("r1"),
+            topics_suggest_yes("a1b2c3"),
+            questions_generate_yes("r1"),
+            topics_suggest_with_provider("a1b2c3"),
+            questions_generate_with_provider("r1"),
+            config_defaults_set_workload("workload.confirm_calls"),
             questions_generate("r1"),
             topics_suggest("a1b2c3"),
             digest_resume("r1"),

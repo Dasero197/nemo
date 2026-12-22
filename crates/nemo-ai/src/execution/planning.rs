@@ -28,6 +28,11 @@ pub struct AiPlannedRequest {
     pub output_budget: u32,
     /// Entrée et sortie maximale tiennent dans la fenêtre de contexte sûre.
     pub within_context: bool,
+    /// Part de l'entrée payée par les consignes fixes de l'étape (prompt système,
+    /// schéma, enveloppe), renvoyées à chaque requête quelle que soit la taille
+    /// du contenu. Zéro quand l'étape n'a pas de contenu séparable.
+    #[serde(default)]
+    pub fixed_overhead_tokens: u64,
 }
 
 impl AiPlannedRequest {
@@ -101,6 +106,7 @@ pub(super) fn plan_stage_request(
         expected_output_tokens,
         output_budget: request.max_output_tokens,
         within_context,
+        fixed_overhead_tokens: 0,
     })
 }
 
@@ -137,7 +143,25 @@ pub(super) fn plan_content_stage_request(
         .saturating_sub(request.max_output_tokens);
     let ceiling = one_shot.max(safe_window);
     let budget = u64::from(content_budget).saturating_add(fixed_overhead).min(u64::from(ceiling));
-    Ok(AiPlannedRequest { input_budget: u32::try_from(budget).unwrap_or(ceiling), ..planned })
+    Ok(AiPlannedRequest {
+        input_budget: u32::try_from(budget).unwrap_or(ceiling),
+        fixed_overhead_tokens: fixed_overhead,
+        ..planned
+    })
+}
+
+/// Appels Reduce minimaux pour consolider `units` résultats par groupes de
+/// `max_children` au plus : somme, sur chaque niveau, des groupes à former
+/// jusqu'à ce qu'il ne reste qu'un résultat. Zéro pour zéro ou une unité.
+fn minimum_reduce_calls(units: usize, max_children: u32) -> u64 {
+    let fan_in = usize::try_from(max_children.max(2)).unwrap_or(usize::MAX);
+    let mut remaining = units;
+    let mut calls = 0_u64;
+    while remaining > 1 {
+        remaining = remaining.div_ceil(fan_in);
+        calls = calls.saturating_add(u64::try_from(remaining).unwrap_or(u64::MAX));
+    }
+    calls
 }
 
 /// Niveaux Reduce minimaux pour consolider `units` résultats par groupes de
@@ -151,6 +175,77 @@ fn minimum_reduce_levels(units: usize, max_children: u32) -> u32 {
         levels = levels.saturating_add(1);
     }
     levels
+}
+
+impl AiExecutionPlan {
+    /// Nombre d'appels fournisseur planifiés : un en One-Shot ; en Map/Reduce,
+    /// une requête par unité Map plus, si la consolidation passe par le modèle,
+    /// le nombre minimal d'appels Reduce. Borne basse : les nouvelles tentatives
+    /// et les profils de secours ne sont pas comptés.
+    #[must_use]
+    pub fn planned_calls(&self) -> u64 {
+        let (map, reduce) = self.map_and_reduce_calls();
+        map.saturating_add(reduce).max(1)
+    }
+
+    /// Appels des unités Map et appels Reduce planifiés ; `(1, 0)` en One-Shot.
+    #[must_use]
+    pub fn map_and_reduce_calls(&self) -> (u64, u64) {
+        if self.mode == AiExecutionMode::OneShot {
+            return (1, 0);
+        }
+        let map = u64::try_from(self.map_units.len()).unwrap_or(u64::MAX);
+        let reduce = match &self.reduce {
+            Some(reduce) if reduce.reduction == AiReduction::Model => {
+                minimum_reduce_calls(self.map_units.len(), reduce.max_children)
+            }
+            _ => 0,
+        };
+        (map, reduce)
+    }
+
+    /// Jetons d'entrée planifiés (bornes hautes) : la requête One-Shot, ou les
+    /// unités Map plus, pour une consolidation par le modèle, la sortie Map
+    /// estimée renvoyée à chaque niveau Reduce.
+    #[must_use]
+    pub fn planned_input_tokens(&self) -> u64 {
+        if self.mode == AiExecutionMode::OneShot {
+            return self.one_shot.input_tokens_upper_bound;
+        }
+        let map = self
+            .map_units
+            .iter()
+            .fold(0_u64, |total, unit| total.saturating_add(unit.request.input_tokens_upper_bound));
+        let reduce = match &self.reduce {
+            Some(reduce) if reduce.reduction == AiReduction::Model => reduce
+                .estimated_input_tokens
+                .saturating_mul(u64::from(reduce.minimum_levels.max(1)))
+                .saturating_mul(u64::from(self.map_units.len() > 1)),
+            _ => 0,
+        };
+        map.saturating_add(reduce)
+    }
+
+    /// Part, en pourcents, des consignes fixes dans la plus grande requête Map ;
+    /// `None` en One-Shot. Une part élevée signifie que chaque appel renvoie
+    /// surtout les consignes de Nemo et peu de sources.
+    #[must_use]
+    pub fn fixed_instruction_percent(&self) -> Option<u8> {
+        let largest = self
+            .map_units
+            .iter()
+            .map(|unit| unit.request)
+            .max_by_key(|request| request.input_tokens_upper_bound)?;
+        if largest.input_tokens_upper_bound == 0 {
+            return None;
+        }
+        let percent = largest
+            .fixed_overhead_tokens
+            .saturating_mul(100)
+            .checked_div(largest.input_tokens_upper_bound)?
+            .min(100);
+        u8::try_from(percent).ok()
+    }
 }
 
 impl AiExecutionEngine {
@@ -291,7 +386,7 @@ impl AiRoute<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::minimum_reduce_levels;
+    use super::*;
 
     #[test]
     fn minimum_reduce_levels_follow_the_fan_in() {
@@ -303,5 +398,114 @@ mod tests {
         assert_eq!(minimum_reduce_levels(17, 4), 3);
         // Un fan-in inférieur à deux ne peut pas converger : il est relevé à deux.
         assert_eq!(minimum_reduce_levels(4, 1), 2);
+    }
+
+    #[test]
+    fn minimum_reduce_calls_sum_the_groups_of_every_level() {
+        assert_eq!(minimum_reduce_calls(0, 4), 0);
+        assert_eq!(minimum_reduce_calls(1, 4), 0);
+        assert_eq!(minimum_reduce_calls(2, 4), 1);
+        assert_eq!(minimum_reduce_calls(5, 4), 3);
+        // 17 résultats : 5 groupes, puis 2, puis 1.
+        assert_eq!(minimum_reduce_calls(17, 4), 8);
+        assert_eq!(minimum_reduce_calls(4, 1), minimum_reduce_calls(4, 2));
+    }
+
+    fn request(input: u64, fixed: u64) -> AiPlannedRequest {
+        AiPlannedRequest {
+            input_tokens_upper_bound: input,
+            input_budget: 1_000,
+            expected_output_tokens: 100,
+            output_budget: 400,
+            within_context: true,
+            fixed_overhead_tokens: fixed,
+        }
+    }
+
+    fn plan(units: usize, reduction: AiReduction) -> Result<AiExecutionPlan, AiError> {
+        let mut profile = ProviderProfile::new(
+            "plan".to_owned(),
+            crate::ProviderKind::Ollama,
+            "model".to_owned(),
+        );
+        profile.max_context_tokens = Some(32_768);
+        profile.max_supported_output_tokens = Some(4_096);
+        let budgets =
+            profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
+        let one_shot = request(5_000, 0);
+        Ok(AiExecutionPlan {
+            operation_type: "digest".to_owned(),
+            semantic_version: "v1".to_owned(),
+            provider_profile_id: "plan".to_owned(),
+            model: "model".to_owned(),
+            tokenizer_id: "t".to_owned(),
+            tokenizer_uncertainty_percent: 10,
+            mode: if units == 0 { AiExecutionMode::OneShot } else { AiExecutionMode::MapReduce },
+            decision: AiPlanDecision::InputExceedsOneShot,
+            budgets,
+            calibrated_output_percent: None,
+            one_shot,
+            map_units: (0..units)
+                .map(|index| AiPlannedMapUnit {
+                    unit_id: format!("map-{index}"),
+                    item_ids: vec![format!("item-{index}")],
+                    request: request(800, 300),
+                })
+                .collect(),
+            reduce: (units > 0).then_some(AiPlannedReduce {
+                reduction,
+                estimated_input_tokens: 2_000,
+                input_budget: 4_000,
+                max_children: 4,
+                minimum_levels: minimum_reduce_levels(units, 4),
+            }),
+        })
+    }
+
+    #[test]
+    fn a_one_shot_plan_is_one_call_over_its_request() -> Result<(), AiError> {
+        let plan = plan(0, AiReduction::Model)?;
+        assert_eq!(plan.planned_calls(), 1);
+        assert_eq!(plan.planned_input_tokens(), 5_000);
+        assert_eq!(plan.fixed_instruction_percent(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_model_reduction_adds_its_calls_and_input() -> Result<(), AiError> {
+        let plan = plan(17, AiReduction::Model)?;
+        assert_eq!(plan.map_and_reduce_calls(), (17, 8));
+        assert_eq!(plan.planned_calls(), 25);
+        // 17 unités de 800 jetons, puis 3 niveaux relisant 2 000 jetons.
+        assert_eq!(plan.planned_input_tokens(), 17 * 800 + 3 * 2_000);
+        Ok(())
+    }
+
+    #[test]
+    fn a_local_reduction_costs_no_call_and_no_input() -> Result<(), AiError> {
+        let plan = plan(17, AiReduction::Local)?;
+        assert_eq!(plan.map_and_reduce_calls(), (17, 0));
+        assert_eq!(plan.planned_input_tokens(), 17 * 800);
+        Ok(())
+    }
+
+    #[test]
+    fn a_single_map_unit_has_no_reduce_call() -> Result<(), AiError> {
+        let plan = plan(1, AiReduction::Model)?;
+        assert_eq!(plan.planned_calls(), 1);
+        assert_eq!(plan.planned_input_tokens(), 800);
+        Ok(())
+    }
+
+    #[test]
+    fn the_fixed_instruction_share_is_read_on_the_largest_request() -> Result<(), AiError> {
+        let mut plan = plan(3, AiReduction::Local)?;
+        // 300 jetons fixes sur 800 : 37 %.
+        assert_eq!(plan.fixed_instruction_percent(), Some(37));
+        plan.map_units[1].request = request(1_000, 510);
+        assert_eq!(plan.fixed_instruction_percent(), Some(51));
+        plan.map_units[1].request = request(1_000, 490);
+        assert_eq!(plan.fixed_instruction_percent(), Some(49));
+        Ok(())
     }
 }
