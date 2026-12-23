@@ -80,9 +80,7 @@ impl UploadedFile {
     #[must_use]
     pub fn retain(self) -> PathBuf {
         let Self { path, original_name, staging } = self;
-        let kept = tempfile::Builder::new()
-            .prefix("nemo-recu-")
-            .tempdir()
+        let kept = nemo_fs::private_tempdir("nemo-recu-")
             .map(tempfile::TempDir::keep)
             .ok()
             .and_then(|directory| {
@@ -462,8 +460,10 @@ async fn receive_upload(
         .map_err(|_| UploadApiError::conflict())?;
 
     let destination = state.staging_directory.join(&file_name);
+    // Le document reçu reste privé : le dossier de réception l'est déjà, et le
+    // fichier ne doit pas devenir lisible s'il est conservé ailleurs.
     let mut output =
-        match tokio_fs::OpenOptions::new().write(true).create_new(true).open(&destination).await {
+        match tokio_fs::OpenOptions::from(nemo_fs::private_create_new()).open(&destination).await {
             Ok(output) => output,
             Err(_) => {
                 state.upload_state.store(0, Ordering::Release);

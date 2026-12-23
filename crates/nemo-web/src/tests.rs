@@ -198,6 +198,14 @@ fn retaining_an_uploaded_file_keeps_it_after_the_upload_handle_is_dropped()
     let retained_directory = retained_path
         .parent()
         .ok_or_else(|| io::Error::other("le chemin conservé n'a pas de dossier parent"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path).map(|meta| meta.permissions().mode() & 0o777)
+        };
+        assert_eq!(mode(retained_directory)?, 0o700, "le dossier conservé n'est pas listable");
+    }
     std::fs::remove_dir_all(retained_directory)?;
     Ok(())
 }
@@ -277,6 +285,12 @@ async fn upload_api_requires_token_receives_one_file_and_stops_accepting_more()
     assert_eq!(response["filename"], "rapport TP.pdf");
     assert_eq!(response["size_bytes"], 11);
     assert_eq!(std::fs::read(directory.path().join("rapport TP.pdf"))?, b"contenu PDF");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(directory.path().join("rapport TP.pdf"))?.permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "le document reçu reste privé");
+    }
     assert_eq!(state.upload_state.load(Ordering::Acquire), 2);
     shutdown_receiver.changed().await?;
     assert!(*shutdown_receiver.borrow());

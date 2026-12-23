@@ -195,7 +195,7 @@ fn reports_native_whisper_progress_and_process_heartbeats() -> Result<(), Box<dy
     write_executable(
         &executable,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\nout=\nprint_progress=0\nno_prints=0\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --print-progress) print_progress=1; shift ;;\n    --no-prints) no_prints=1; shift ;;\n    *) shift ;;\n  esac\ndone\n[ \"$print_progress\" -eq 1 ] || exit 8\n[ \"$no_prints\" -eq 1 ] || exit 9\nprintf 'whisper_print_progress_callback: progress =  25%%\n' >&2\nsleep 2.5\nprintf 'whisper_print_progress_callback: progress =  75%%\n' >&2\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\nout=\nprint_progress=0\nno_prints=0\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --print-progress) print_progress=1; shift ;;\n    --no-prints) no_prints=1; shift ;;\n    *) shift ;;\n  esac\ndone\n[ \"$print_progress\" -eq 1 ] || exit 8\n[ \"$no_prints\" -eq 1 ] || exit 9\nprintf 'whisper_print_progress_callback: progress =  25%%\n' >&2\nsleep 2.5\nprintf 'whisper_print_progress_callback: progress =  75%%\n' >&2\numask 022\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
         ),
     )?;
     let engine =
@@ -361,6 +361,7 @@ fn invokes_whisper_without_a_shell_and_persists_raw_json() -> Result<(), Box<dyn
     )?;
     assert_eq!(output.segments.len(), 2);
     assert!(output_json.is_file());
+    assert_eq!(fs::metadata(&output_json)?.permissions().mode() & 0o077, 0);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(output_json)?)?["result"]["language"],
         "fr"

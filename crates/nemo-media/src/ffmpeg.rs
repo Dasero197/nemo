@@ -754,13 +754,8 @@ impl AudioEngine for FfmpegAudioEngine {
                 ),
             )?;
         }
-        let group = nemo_fs::scratch::ScratchGroup::create(&work_root).map_err(|error| {
-            external_error(
-                "ffmpeg",
-                "prepare_output",
-                format!("création du dossier de travail dans {} : {error}", work_root.readable()),
-            )
-        })?;
+        let group = nemo_fs::scratch::ScratchGroup::create(&work_root)
+            .map_err(|error| work_directory_error(&work_root, &error))?;
         let temporary_output = group.path().join("output.partial.wav");
         nemo_fs::private_create_new().open(&temporary_output).map_err(|error| {
             external_error(
@@ -1515,6 +1510,16 @@ fn join_reader(
         .map_err(|error| {
             external_error(component, operation, format!("lecture du processus : {error}"))
         })
+}
+
+/// Message de l'échec de création du dossier de travail audio : il nomme le
+/// dossier, la cause en français et la correction, sans nom d'étape interne.
+fn work_directory_error(work_root: &Path, error: &io::Error) -> CoreError {
+    let cause = nemo_fs::io_cause(error);
+    CoreError::Conflict(format!(
+        "le dossier de travail audio {} n'est pas utilisable ({cause}) ; rends-le accessible en écriture à ton compte (`chmod u+rwx <dossier>`), puis relance la normalisation ; `nemo doctor` vérifie ce dossier",
+        work_root.readable()
+    ))
 }
 
 fn external_error(
@@ -3150,5 +3155,24 @@ mod tests {
         let engine = FfmpegAudioEngine::new();
         assert!(engine.inspect(&link).is_err());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod work_directory_tests {
+    use std::{io, path::Path};
+
+    use super::work_directory_error;
+
+    #[test]
+    fn an_unusable_work_directory_is_explained_in_french_with_its_fix() {
+        let error = io::Error::from(io::ErrorKind::PermissionDenied);
+        let message =
+            work_directory_error(Path::new("/vault/.nemo/work/audio"), &error).to_string();
+        assert!(message.contains("/vault/.nemo/work/audio"), "{message}");
+        assert!(message.contains("droits insuffisants") && message.contains("chmod"), "{message}");
+        for internal in ["prepare_output", "os error", "composant externe"] {
+            assert!(!message.contains(internal), "{message}");
+        }
     }
 }

@@ -51,6 +51,41 @@ impl Vault {
         self.root.join(SCRATCH_RELATIVE).join(kind)
     }
 
+    /// Vérifie que Nemo peut écrire dans les dossiers de travail qui existent
+    /// (`.nemo/work` et chacun de ses genres, dont `audio`) : un fichier d'essai y
+    /// est créé puis retiré. Un dossier absent n'est pas une anomalie, le premier
+    /// traitement le crée.
+    ///
+    /// # Errors
+    /// Le premier dossier inutilisable avec l'erreur du système.
+    pub fn work_directories_probe(&self) -> Result<(), (PathBuf, std::io::Error)> {
+        let work = self.root.join(SCRATCH_RELATIVE);
+        match fs::symlink_metadata(&work) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err((work, error)),
+        }
+        let mut directories = vec![work.clone()];
+        match fs::read_dir(&work) {
+            Ok(entries) => directories.extend(
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())),
+            ),
+            Err(error) => return Err((work, error)),
+        }
+        directories.sort();
+        for directory in directories {
+            let probe = directory.join(format!(".doctor-{}.tmp", Uuid::now_v7()));
+            let created = nemo_fs::private_create_new().open(&probe).map(drop);
+            created.map_err(|error| (directory.clone(), error))?;
+            fs::remove_file(&probe).map_err(|error| (directory.clone(), error))?;
+        }
+        Ok(())
+    }
+
     /// Retire ce qu'un arrêt brutal a laissé dans le vault : les dossiers de travail
     /// de `.nemo/work` dont le propriétaire est mort (audio, réception depuis un
     /// appareil) et les fichiers partiels (`.nemo-*.partial`) de `academic-years`

@@ -25,6 +25,7 @@
 #![warn(missing_docs)]
 
 mod atomic;
+mod cause;
 pub mod lock;
 mod private;
 mod read;
@@ -35,9 +36,11 @@ pub mod sqlite;
 mod verbatim;
 
 pub use atomic::{Mode, is_transient_rename_error, rename_retrying, replace_file, write_atomic};
+pub use cause::io_cause;
 pub use private::{
     ExposedEntry, Exposure, create_dir_all_private, create_dir_private, ensure_private_file,
-    find_exposed, private_append, private_create_new,
+    find_exposed, private_append, private_create_new, private_lock_file, private_tempdir,
+    restrict_existing_file,
 };
 pub use read::{read_bounded, read_bounded_required, read_bounded_to_string};
 pub use rename::{rename_dir_no_replace, rename_no_replace};

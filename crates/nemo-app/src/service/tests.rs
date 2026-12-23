@@ -4835,8 +4835,42 @@ fn doctor_reports_orphan_audio_scratch_without_removing_it()
     let warning = check(&app)?;
     assert_eq!(warning.status, crate::CheckStatus::Warning);
     assert!(warning.detail.contains("1 dossier(s)") && warning.detail.contains("6 o"));
-    assert!(warning.detail.contains("`nemo audio normalize`"), "{}", warning.detail);
+    assert!(warning.detail.contains("prochaine commande"), "{}", warning.detail);
+    assert!(!warning.detail.contains("nemo audio normalize"), "{}", warning.detail);
     assert!(orphan.join("output.partial.wav").exists(), "le diagnostic ne retire rien");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_reports_an_unusable_work_directory_and_names_the_fix()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let audio = app.vault().scratch_root("audio");
+    std::fs::create_dir_all(&audio)?;
+    let check = |app: &NemoApp| -> Result<crate::DoctorCheck, Box<dyn std::error::Error>> {
+        app.doctor(false)
+            .checks
+            .into_iter()
+            .find(|check| check.name == "audio_scratch")
+            .ok_or_else(|| "contrôle audio_scratch absent".into())
+    };
+    assert_eq!(check(&app)?.status, crate::CheckStatus::Ok);
+
+    std::fs::set_permissions(&audio, std::fs::Permissions::from_mode(0o500))?;
+    let blocked = check(&app);
+    // Un compte root ignore les droits : le diagnostic ne peut alors rien détecter.
+    let ignores_rights = std::fs::File::create(audio.join(".root-probe")).is_ok();
+    std::fs::set_permissions(&audio, std::fs::Permissions::from_mode(0o700))?;
+    let blocked = blocked?;
+    if ignores_rights {
+        return Ok(());
+    }
+    assert_eq!(blocked.status, crate::CheckStatus::Error);
+    assert!(blocked.detail.contains("droits insuffisants"), "{}", blocked.detail);
+    assert!(blocked.detail.contains("chmod"), "{}", blocked.detail);
     Ok(())
 }
 

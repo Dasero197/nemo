@@ -469,7 +469,7 @@ fn write_folder(
         }
         let target = root.join(&file.relative);
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|error| io_error(parent, &error))?;
+            nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, &error))?;
         }
         let mut partial = target.as_os_str().to_owned();
         partial.push(".partial");
@@ -494,11 +494,7 @@ fn create_partial(partial: &Path) -> Result<File, AppError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(io_error(partial, &error)),
     }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(partial)
-        .map_err(|error| io_error(partial, &error))
+    nemo_fs::private_create_new().open(partial).map_err(|error| io_error(partial, &error))
 }
 
 /// Copie un document du vault ; les permissions du vault ne sont pas reprises.
@@ -748,6 +744,21 @@ mod tests {
         let mut content = String::new();
         std::io::Read::read_to_string(&mut entry, &mut content)?;
         assert_eq!(content, "Support commun.");
+        // Une seule règle pour toutes les sorties : tout ce que Nemo écrit est privé.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| {
+                std::fs::metadata(path).map(|metadata| metadata.permissions().mode() & 0o777)
+            };
+            assert_eq!(mode(Path::new(&zipped.path))?, 0o600);
+            assert_eq!(mode(&folder)?, 0o700);
+            assert_eq!(mode(&folder.join("2026-2027"))?, 0o700);
+            assert_eq!(
+                mode(&folder.join(format!("{base}/Documents du cours/lexique.txt")))?,
+                0o600
+            );
+        }
         Ok(())
     }
 

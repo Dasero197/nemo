@@ -724,10 +724,7 @@ fn accept_existing_directory(path: &Path) -> Result<()> {
 }
 
 fn open_lock_file(path: &Path) -> Result<File> {
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
+    nemo_fs::private_lock_file()
         .open(path)
         .map_err(|error| DepsError::io(format!("ouverture de {}", path.readable()), &error))
 }
@@ -754,6 +751,19 @@ mod tests {
     fn published(store: &ResourceStore, key: &ResourceKey) -> TestResult {
         let lock = store.lock(key)?;
         store.publish(&lock, stage(store, &lock, b"v1")?, "v1", "t", source(), Some("bin/tool"))?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_resource_lock_file_is_private() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path().join("resources"));
+        let key = ResourceKey::new("typst")?;
+        let lock = store.lock(&key)?;
+        let mode = std::fs::metadata(lock.directory.join(LOCK_FILE))?.permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         Ok(())
     }
 

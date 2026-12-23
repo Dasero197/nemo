@@ -116,7 +116,13 @@ impl WhisperCliEngine {
         }
         // Le résultat peut être partiel mais récupérable par nemo-app.
         // L'adaptateur ne décide jamais de sa suppression.
-        run_command_with_progress(command, self.timeout, "transcribe", progress.as_deref_mut())?;
+        let run =
+            run_command_with_progress(command, self.timeout, "transcribe", progress.as_deref_mut());
+        // whisper-cli crée son JSON selon l'umask, y compris partiel : il devient privé.
+        nemo_fs::restrict_existing_file(output_json).map_err(|error| {
+            external_error("read_output", format!("droits de {} : {error}", output_json.readable()))
+        })?;
+        run?;
         if let Some(callback) = progress.as_mut() {
             callback(ExecutionProgress::activity(
                 "Whisper a terminé ; lecture et validation du résultat JSON",

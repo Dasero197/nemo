@@ -248,7 +248,7 @@ pub(super) struct Publication<'a> {
 }
 
 pub(super) fn create_dir(path: &Path) -> Result<()> {
-    std::fs::create_dir_all(path)
+    nemo_fs::create_dir_all_private(path)
         .map_err(|error| DepsError::io(format!("création de {}", path.readable()), &error))
 }
 

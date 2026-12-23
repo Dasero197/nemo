@@ -286,7 +286,9 @@
   DeepFilterNet3) vivent sous `.nemo/work/audio/`, dans un dossier verrouillé
   par exécution : une exécution tuée en laisse un, que la normalisation
   suivante retire, et `nemo doctor` signale les dossiers orphelins sans y
-  toucher. Ils n'apparaissent jamais dans une sauvegarde ni dans un export
+  toucher, ainsi qu'un dossier de travail que Nemo ne peut pas utiliser
+  (droits insuffisants, volume en lecture seule), avec le correctif. Ils
+  n'apparaissent jamais dans une sauvegarde ni dans un export
   `.nemo-pack`.
   Avant de commencer, Nemo vérifie l'espace libre du volume de ce dossier
   (environ 0,8 Go par heure d'audio mono) et refuse la commande s'il manque,
@@ -1330,8 +1332,11 @@
   dossiers de travail et ses caches est maintenant privé sous Unix (dossiers en
   0700, fichiers en 0600), par un seul mécanisme de `nemo-fs` ; les modèles et
   outils téléchargés ou dépaquetés gardent les droits de leur archive, mais
-  leurs dossiers sont en 0700, ce qui les protège. Seuls les fichiers écrits à
-  un chemin que tu choisis hors du vault suivent ton umask.
+  leurs dossiers sont en 0700, ce qui les protège. Une seule règle vaut aussi
+  pour les sorties dont tu choisis le chemin (export en `.nemo-pack`, en ZIP
+  ou en dossier, PDF, extraction, transcription) : Nemo les écrit en privé
+  (fichiers en 0600, dossiers qu'il crée en 0700), sans suivre ton umask ;
+  pour les partager avec un autre compte, change leurs droits toi-même.
   Un vault existant n'est pas modifié en silence : `nemo doctor` signale
   les dossiers et fichiers lisibles par d'autres comptes (examen borné, avec la
   mention d'une vérification partielle sur un très gros vault) et donne la
@@ -2370,6 +2375,15 @@
   ligatures de PDF (`ofﬁce`, `workﬂow`), et la normalisation d'une page PDF
   reconnaît une césure (`of-` puis `fice`) quand le mot recollé apparaît
   ailleurs avec une ligature.
+- Des fichiers et dossiers que Nemo crée restaient lisibles par d'autres
+  comptes : la sortie brute et le verrou de reprise de la transcription
+  distante, les verrous et les métadonnées de reprise des téléchargements de
+  `nemo deps`, les dossiers de `resources`, le dossier des pages rendues par
+  l'OCR (`nemo extract --ocr`), le document reçu depuis un téléphone et son
+  dossier conservé après un import échoué, le dossier de l'installateur
+  téléchargé par `nemo update`, et les fichiers d'un export en ZIP ou en
+  dossier. Tout est maintenant privé sous Unix (dossiers en 0700, fichiers en
+  0600) dès la création.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

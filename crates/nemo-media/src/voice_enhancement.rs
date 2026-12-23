@@ -439,14 +439,14 @@ fn install_models_from(
         return Ok(report(resources_root, pins, "already_installed"));
     }
 
-    fs::create_dir_all(resources_root).map_err(|error| {
+    nemo_fs::create_dir_all_private(resources_root).map_err(|error| {
         CoreError::Persistence(format!("création de {} : {error}", resources_root.readable()))
     })?;
     let store = ResourceStore::new(resources_root);
     let key = ResourceKey::new(RNNOISE_STORE_KEY).map_err(deps_error)?;
     let lock = store.lock(&key).map_err(deps_error)?;
     let downloads = store.downloads(&lock).map_err(deps_error)?.join(RNNOISE_MODELS_REVISION);
-    fs::create_dir_all(&downloads).map_err(|error| {
+    nemo_fs::create_dir_all_private(&downloads).map_err(|error| {
         CoreError::Persistence(format!("création de {} : {error}", downloads.readable()))
     })?;
 

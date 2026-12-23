@@ -330,3 +330,55 @@ fn a_cancelled_job_asks_for_no_further_piece_and_keeps_the_received_ones() -> Te
     assert!(!directory.path().join("out.json").exists());
     Ok(())
 }
+
+#[cfg(unix)]
+fn assert_private_tree(root: &Path) -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let metadata = fs::symlink_metadata(&path)?;
+        assert_eq!(
+            metadata.permissions().mode() & 0o077,
+            0,
+            "{} est lisible par d'autres comptes",
+            path.display()
+        );
+        if metadata.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                pending.push(entry?.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_raw_output_and_the_resume_lock_are_private() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let audio = directory.path().join("audio.wav");
+    numbered_wav(&audio, 150)?;
+    let work = directory.path().join("work");
+
+    // Une reprise interrompue laisse le dossier de reprise et son verrou.
+    let interrupted =
+        RemoteAsrEngine::new(Arc::new(NumberedService::new(Some(2))), 60, work.clone());
+    assert!(
+        interrupted
+            .transcribe(&audio, Path::new(""), &directory.path().join("first.json"), options())
+            .is_err()
+    );
+    assert!(
+        fs::read_dir(&work)?
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|e| e == "lock")),
+        "le verrou de reprise existe"
+    );
+    assert_private_tree(&work)?;
+
+    let engine = RemoteAsrEngine::new(Arc::new(NumberedService::new(None)), 60, work);
+    let output = directory.path().join("whisper-output.json");
+    engine.transcribe(&audio, Path::new(""), &output, options())?;
+    assert_private_tree(&output)?;
+    Ok(())
+}

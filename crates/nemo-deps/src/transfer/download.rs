@@ -209,7 +209,7 @@ pub(super) fn write_meta(meta_path: &Path, meta: &PartialMeta) -> Result<()> {
     let bytes = serde_json::to_vec(meta).map_err(|error| {
         DepsError::new(ErrorKind::Io, format!("métadonnées de reprise : {error}"))
     })?;
-    std::fs::write(meta_path, bytes)
+    nemo_fs::write_atomic(meta_path, &bytes, nemo_fs::Mode::Private)
         .map_err(|error| DepsError::io(format!("écriture de {}", meta_path.readable()), &error))
 }
 

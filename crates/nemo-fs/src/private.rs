@@ -84,6 +84,38 @@ pub fn private_append() -> OpenOptions {
     options
 }
 
+/// Options pour ouvrir un fichier de verrou qui peut déjà exister (sans jamais
+/// le tronquer), créé privé s'il est absent.
+#[must_use]
+pub fn private_lock_file() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(PRIVATE_FILE_MODE);
+    }
+    options
+}
+
+/// Crée un dossier temporaire neuf, nommé `<prefix>XXXXXX`, privé pour son seul
+/// propriétaire (0700 sous Unix) dès sa création, dans le dossier temporaire du
+/// système. `tempfile` suit sinon l'umask pour les dossiers : un dossier de
+/// pages rendues ou un document reçu y serait listable par les autres comptes.
+///
+/// # Errors
+/// L'erreur du système si le dossier ne peut être créé.
+pub fn private_tempdir(prefix: &str) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE));
+    }
+    builder.tempdir()
+}
+
 /// Crée un fichier vide privé s'il est absent, sans toucher à son contenu s'il
 /// existe. Sert à poser les droits d'un fichier qu'une bibliothèque ouvrira
 /// ensuite (la base SQLite et ses fichiers annexes en héritent).
@@ -95,6 +127,31 @@ pub fn ensure_private_file(path: &Path) -> io::Result<()> {
         Ok(_file) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
+    }
+}
+
+/// Rend privé (0600) un fichier existant qu'un outil externe a créé selon
+/// l'umask. Sans effet si le fichier n'existe pas ; sans effet hors Unix.
+///
+/// # Errors
+/// L'erreur du système si les droits ne peuvent être changés.
+pub fn restrict_existing_file(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            }
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
     }
 }
 
@@ -215,6 +272,23 @@ mod tests {
         ensure_private_file(&database)?;
         ensure_private_file(&database)?;
         assert_eq!(mode(&database)?, 0o600);
+        Ok(())
+    }
+
+    #[test]
+    fn lock_files_and_temporary_directories_are_private_whatever_the_umask() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let lock = root.path().join("a.lock");
+        private_lock_file().open(&lock)?;
+        assert_eq!(mode(&lock)?, 0o600);
+        fs::write(&lock, b"kept")?;
+        private_lock_file().open(&lock)?;
+        assert_eq!(fs::read(&lock)?, b"kept", "un verrou existant n'est jamais tronqué");
+
+        let directory = private_tempdir("nemo-test-")?;
+        assert_eq!(mode(directory.path())?, 0o700);
+        let name = directory.path().file_name().map(|name| name.to_string_lossy().into_owned());
+        assert!(name.is_some_and(|name| name.starts_with("nemo-test-")));
         Ok(())
     }
 

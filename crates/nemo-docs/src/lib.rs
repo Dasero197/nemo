@@ -260,7 +260,7 @@ impl PdfExtractor {
 
         let temp = if options.ocr {
             Some(
-                TempDir::new()
+                nemo_fs::private_tempdir("nemo-ocr-")
                     .map_err(|source| DocumentError::Io { path: std::env::temp_dir(), source })?,
             )
         } else {

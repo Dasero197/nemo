@@ -277,8 +277,8 @@ fn fetch_release_installer(api: &GithubApi, http: &HttpClient) -> Result<Release
         .context("recherche de l'installateur de la dernière release Nemo")?;
     let version = parse_version_tag(&asset.tag)
         .with_context(|| format!("tag de release Nemo invalide : {}", asset.tag))?;
-    let directory =
-        tempfile::tempdir().context("création du répertoire temporaire d'installation")?;
+    let directory = nemo_fs::private_tempdir("nemo-installateur-")
+        .context("création du répertoire temporaire d'installation")?;
     let path = directory.path().join(INSTALLER_NAME);
     http.download(
         &DownloadRequest {

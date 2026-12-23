@@ -82,10 +82,7 @@ impl RemoteAsrEngine {
         // Deux transcriptions du même audio partageraient ce dossier : la
         // première terminée le supprimerait sous l'autre.
         let lock_path = work_directory.with_extension("lock");
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
+        let lock = nemo_fs::private_lock_file()
             .open(&lock_path)
             .map_err(|error| remote_error("lock", format!("verrou de reprise : {error}")))?;
         let acquired = nemo_fs::lock::try_lock_file(&lock)
@@ -190,15 +187,12 @@ impl RemoteAsrEngine {
         });
         let bytes = serde_json::to_vec_pretty(&raw)
             .map_err(|error| remote_error("write_output", format!("sérialisation : {error}")))?;
-        let mut file =
-            fs::OpenOptions::new().write(true).create_new(true).open(output_json).map_err(
-                |error| {
-                    remote_error(
-                        "write_output",
-                        format!("création de {} : {error}", output_json.readable()),
-                    )
-                },
-            )?;
+        let mut file = nemo_fs::private_create_new().open(output_json).map_err(|error| {
+            remote_error(
+                "write_output",
+                format!("création de {} : {error}", output_json.readable()),
+            )
+        })?;
         file.write_all(&bytes).and_then(|()| file.sync_all()).map_err(|error| {
             remote_error("write_output", format!("écriture de la sortie : {error}"))
         })?;

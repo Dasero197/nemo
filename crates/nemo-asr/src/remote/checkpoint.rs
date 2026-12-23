@@ -143,10 +143,7 @@ pub(super) fn purge_stale_work_directories(work_root: &Path, current: &Path) {
         }
         // Un dossier verrouillé appartient à une transcription en cours.
         let lock_path = path.with_extension("lock");
-        let free = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
+        let free = nemo_fs::private_lock_file()
             .open(&lock_path)
             .is_ok_and(|lock| fs2::FileExt::try_lock_exclusive(&lock).is_ok());
         if free {

@@ -168,14 +168,24 @@ impl NemoApp {
         }
         checks.push(vault_privacy_check(self.vault.root()));
         let orphans = self.vault.audio_scratch_inventory(super::audio::legacy_scratch_min_age());
-        if orphans.removed == 0 {
+        if let Err((directory, error)) = self.vault.work_directories_probe() {
+            checks.push(DoctorCheck {
+                name: "audio_scratch".to_owned(),
+                status: CheckStatus::Error,
+                detail: format!(
+                    "le dossier de travail {} n'est pas utilisable ({}) ; rends-le accessible en écriture à ton compte (`chmod -R u+rwX <dossier>`), puis relance `nemo doctor`",
+                    directory.readable(),
+                    nemo_fs::io_cause(&error)
+                ),
+            });
+        } else if orphans.removed == 0 {
             checks.push(ok_check("audio_scratch", "aucun dossier de travail audio orphelin"));
         } else {
             checks.push(DoctorCheck {
                 name: "audio_scratch".to_owned(),
                 status: CheckStatus::Warning,
                 detail: format!(
-                    "{} dossier(s) de travail audio orphelin(s) ({}) ; ils sont retirés à la prochaine normalisation (`nemo audio normalize`)",
+                    "{} dossier(s) de travail audio orphelin(s) ({}) ; ils sont retirés automatiquement par une prochaine commande, dès qu'ils sont assez anciens pour ne plus appartenir à une exécution en cours",
                     orphans.removed, nemo_core::format_size_bytes(orphans.bytes)
                 ),
             });

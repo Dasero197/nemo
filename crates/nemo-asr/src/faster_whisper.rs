@@ -132,11 +132,16 @@ impl FasterWhisperEngine {
             Ok(run) => run,
             Err(error) => {
                 // La sortie peut contenir un préfixe JSON exploitable ; Nemo décide
-                // de la récupérer ou non. L'adaptateur préserve donc l'artefact.
+                // de la récupérer ou non. L'adaptateur préserve donc l'artefact,
+                // en le rendant privé.
+                let _ = nemo_fs::restrict_existing_file(output_json);
                 return Err(error);
             }
         };
 
+        nemo_fs::restrict_existing_file(output_json).map_err(|error| {
+            external_error("read_output", format!("droits de {} : {error}", output_json.readable()))
+        })?;
         let metadata = fs::symlink_metadata(output_json).map_err(|error| {
             external_error(
                 "read_output",
@@ -1066,6 +1071,7 @@ mod tests {
     fn preserves_partial_json_when_worker_exits_with_an_error()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::fs;
+        use std::os::unix::fs::PermissionsExt;
         use std::time::Duration;
 
         let directory = tempfile::tempdir()?;
@@ -1078,7 +1084,7 @@ mod tests {
         fs::write(model.join("model.bin"), b"model")?;
         let output_path = output.display().to_string();
         let body = format!(
-            "cat >/dev/null\nprintf '%s' '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":1000}},\"text\":\"Bonjour\"}},{{' > '{output_path}'\nexit 17"
+            "cat >/dev/null\numask 022\nprintf '%s' '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":1000}},\"text\":\"Bonjour\"}},{{' > '{output_path}'\nexit 17"
         );
         let (_worker_directory, worker) = executable_script(&body)?;
         let engine =
@@ -1088,6 +1094,8 @@ mod tests {
             engine.transcribe(&input, &model, &output, nemo_core::TranscriptionOptions::default());
 
         assert!(result.is_err());
+        // Le worker écrit sous l'umask 022 : le JSON gardé devient tout de même privé.
+        assert_eq!(fs::metadata(&output)?.permissions().mode() & 0o077, 0);
         let preserved = fs::read_to_string(output)?;
         assert!(preserved.contains("Bonjour"));
         assert!(preserved.ends_with("{"));
