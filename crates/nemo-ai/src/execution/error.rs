@@ -1,5 +1,6 @@
 //! Erreur du moteur d'exécution et codes d'échec sûrs à journaliser.
 use super::*;
+use crate::ProviderConfigError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AiError {
@@ -9,6 +10,10 @@ pub enum AiError {
     Provider(#[from] LlmError),
     #[error("configuration IA invalide : {0}")]
     Configuration(String),
+    /// Le profil nommé n'existe pas : ce n'est pas une configuration invalide, c'est une
+    /// référence à corriger, et le message dit quelle commande liste les profils.
+    #[error("{}", crate::ProviderConfigError::NotFound(.0.clone()))]
+    UnknownProfile(String),
     #[error("stratégie IA invalide : {0}")]
     Strategy(String),
     #[error("le traitement Map/Reduce ne peut pas réduire davantage : {0}")]
@@ -27,6 +32,17 @@ pub enum AiError {
     OperationInProgress(String),
 }
 
+impl From<ProviderConfigError> for AiError {
+    /// Un profil inconnu reste un profil inconnu ; toute autre erreur de registre est une
+    /// configuration invalide.
+    fn from(error: ProviderConfigError) -> Self {
+        match error {
+            ProviderConfigError::NotFound(id) => Self::UnknownProfile(id),
+            other => Self::Configuration(other.to_string()),
+        }
+    }
+}
+
 impl AiError {
     /// Code stable et sans contenu potentiellement sensible pour les événements.
     pub(super) fn safe_failure_code(&self) -> &'static str {
@@ -35,7 +51,7 @@ impl AiError {
             Self::Storage(AiStorageError::Conflict(_)) => "storage_conflict",
             Self::Storage(AiStorageError::Persistence(_)) => "storage_failure",
             Self::Provider(error) => error.safe_failure_code(),
-            Self::Configuration(_) => "invalid_configuration",
+            Self::Configuration(_) | Self::UnknownProfile(_) => "invalid_configuration",
             Self::Strategy(_) => "invalid_strategy",
             Self::CannotReduce(_) => "cannot_reduce",
             Self::InvalidResult(_) => "invalid_result",

@@ -46,7 +46,15 @@ impl NemoApp {
     ) -> Result<CollectedDigestSources, AppError> {
         let _activity = nemo_shutdown::activity("préparation du digest");
         let session = self.resolve_session(session_reference)?;
-        // Préparer un paquet écrit dans le vault : interdit sur un cours archivé.
+        // Préparer un paquet écrit dans le vault : interdit sur une séance archivée,
+        // comme `digest plan`, même quand un paquet identique existe déjà.
+        if session.status == SessionStatus::Archived {
+            return Err(super::resource_helpers::archived_session_refusal(
+                &session,
+                "impossible d'y préparer un digest",
+            ));
+        }
+        // Idem sur un cours archivé.
         self.ensure_operations_allowed(session.course_id)?;
         let materials = self.repository.list_session_materials(session.id)?;
         let session_material_ids =

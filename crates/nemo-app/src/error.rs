@@ -59,6 +59,7 @@ impl From<nemo_ai::AiError> for AppError {
             }
             nemo_ai::AiError::Cancelled => Self::Llm(nemo_ai::LlmError::Cancelled),
             error @ (nemo_ai::AiError::Configuration(_)
+            | nemo_ai::AiError::UnknownProfile(_)
             | nemo_ai::AiError::Strategy(_)
             | nemo_ai::AiError::CannotReduce(_)
             | nemo_ai::AiError::OperationInProgress(_)) => {

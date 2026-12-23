@@ -159,9 +159,7 @@ pub(crate) fn run_provider_connections(
                 registry.connection(&id).with_context(|| connection_not_found(&id))?.clone();
             let source = match from_profile {
                 Some(profile_id) => {
-                    let profile = registry.get(&profile_id).with_context(|| {
-                        format!("profil fournisseur `{profile_id}` introuvable")
-                    })?;
+                    let profile = registry.require(&profile_id)?;
                     if profile.kind != connection.kind {
                         bail!(
                             "le profil `{profile_id}` ({}) ne peut pas fournir la clé d'une connexion {}",
@@ -253,21 +251,15 @@ pub(crate) fn run_provider_connections(
             )
         }
         ProviderConnectionCommand::Attach { id, profiles } => {
-            let (target_changes, dropped) = update_provider_registry(
-                store,
-                registry,
-                |registry| {
+            let (target_changes, dropped) =
+                update_provider_registry(store, registry, |registry| {
                     if registry.connection(&id).is_none() {
                         bail!(connection_not_found(&id));
                     }
                     let mut changes = Vec::new();
                     let mut dropped = Vec::new();
                     for profile_id in &profiles {
-                        if registry.get(profile_id).is_none() {
-                            bail!(
-                                "profil fournisseur `{profile_id}` introuvable ; liste les profils avec `nemo config providers list`"
-                            );
-                        }
+                        registry.require(profile_id)?;
                         let before = registry.get(profile_id).map(Transport::of_profile);
                         changes.extend(
                             registry
@@ -284,8 +276,7 @@ pub(crate) fn run_provider_connections(
                         }
                     }
                     Ok((changes, dropped))
-                },
-            )?;
+                })?;
             report_target_changes(&target_changes);
             for line in &dropped {
                 crate::nemo_eprintln!("{line}");
@@ -333,14 +324,9 @@ fn detach_profiles(
     // 1. Un choix par profil, avant toute écriture.
     let mut plans = Vec::with_capacity(profiles.len());
     for profile_id in profiles {
-        let connection = registry
-            .get(profile_id)
-            .with_context(|| format!("profil fournisseur `{profile_id}` introuvable"))?
-            .connection
-            .clone()
-            .with_context(|| {
-                format!("le profil `{profile_id}` n'est rattaché à aucune connexion")
-            })?;
+        let connection = registry.require(profile_id)?.connection.clone().with_context(|| {
+            format!("le profil `{profile_id}` n'est rattaché à aucune connexion")
+        })?;
         let preview = store
             .detached_credential_preview(profile_id, choice)
             .map_err(|error| detach_key_failure(profile_id, &error))?;

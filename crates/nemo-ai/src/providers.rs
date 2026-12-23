@@ -51,7 +51,9 @@ pub enum ProviderConfigError {
         "configuration fournisseur invalide : un serveur distant doit utiliser HTTPS ; HTTP ne chiffre ni la clé ni les textes envoyés et n'est accepté sans autorisation explicite que vers cette machine"
     )]
     InsecureHttp,
-    #[error("profil fournisseur `{0}` introuvable")]
+    #[error(
+        "profil fournisseur `{0}` introuvable ; `nemo config providers list` montre les profils"
+    )]
     NotFound(String),
     #[error("connexion `{0}` introuvable ; crée-la avec `nemo config providers connections add`")]
     ConnectionNotFound(String),

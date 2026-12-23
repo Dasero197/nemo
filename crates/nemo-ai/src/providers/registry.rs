@@ -512,6 +512,20 @@ impl ProviderRegistry {
         self.providers.iter().find(|profile| profile.id == id)
     }
 
+    /// Le profil `id`, ou l'erreur partagée « profil introuvable » qui nomme la commande
+    /// qui liste les profils.
+    pub fn require(&self, id: &str) -> Result<&ProviderProfile, ProviderConfigError> {
+        self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.to_owned()))
+    }
+
+    /// Variante mutable de [`Self::require`].
+    pub fn require_mut(&mut self, id: &str) -> Result<&mut ProviderProfile, ProviderConfigError> {
+        self.providers
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| ProviderConfigError::NotFound(id.to_owned()))
+    }
+
     pub fn resolve_for(
         &self,
         capability: AiCapability,

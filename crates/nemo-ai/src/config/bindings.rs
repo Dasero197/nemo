@@ -170,14 +170,20 @@ impl CredentialBindings {
     /// la modification (registre édité à la main, ancienne version) n'est jamais
     /// retirée d'office : elle reste refusée et `doctor` la signale.
     ///
+    /// Une entrée que le trousseau déclare sans clé n'est pas liée : une liaison
+    /// sans clé ne garde rien. Un trousseau injoignable ne déclare rien : l'entrée
+    /// est liée, et la liaison se lève à la première modification faite depuis une
+    /// session où il répond.
+    ///
     /// Rend les entrées marquées par cette modification.
     pub(super) fn prepare(
         &mut self,
+        secrets: &dyn SecretStore,
         before: &BTreeMap<String, KeyTarget>,
         after: &BTreeMap<String, KeyTarget>,
     ) -> Vec<String> {
         for (slot, target) in before {
-            if !self.slots.contains_key(slot) {
+            if !self.slots.contains_key(slot) && may_hold_key(secrets, slot) {
                 self.bind(slot, target);
             }
         }
@@ -248,6 +254,18 @@ impl CredentialBindings {
             }
         }
         cleanup
+    }
+}
+
+/// Le trousseau garde-t-il peut-être une clé pour `slot` ? Non seulement s'il
+/// répond qu'il n'en a pas. Un trousseau injoignable depuis cette session (SSH,
+/// conteneur, console sans bureau) n'est pas un trousseau vide : une clé saisie
+/// depuis une autre session peut s'y trouver, et sans liaison elle partirait vers
+/// la nouvelle adresse. On suppose donc qu'elle existe.
+fn may_hold_key(secrets: &dyn SecretStore, slot: &str) -> bool {
+    match secrets.get(slot) {
+        Ok(value) => value.is_some_and(|value| !value.trim().is_empty()),
+        Err(_) => true,
     }
 }
 

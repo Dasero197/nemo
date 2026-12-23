@@ -695,6 +695,9 @@ nemo config providers set-tokenizer <profile-id> \
   --backend provider-estimate|tiktoken|hugging-face|sentencepiece|provider-reported \
   --counting-scope text-only|chat-messages|chat-messages-and-tools|provider-specific
 
+# Avec --tokenizer-file (relatif au dossier `ai/` de la configuration de Nemo) et --sha256, le
+# fichier doit exister et porter cette empreinte : sinon l'enregistrement est refusé.
+
 # Surcoûts de requête
 nemo config providers set-request-accounting <profile-id> \
   --fixed-overhead-tokens <tokens> \

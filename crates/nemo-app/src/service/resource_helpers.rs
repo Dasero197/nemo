@@ -55,12 +55,35 @@ pub(super) fn ensure_course_accepts_sources(course: &Course) -> Result<(), AppEr
             course_ref = course.id.short_ref()
         ))
         .into()),
-        CourseStatus::Archived => Err(CoreError::Conflict(format!(
-            "le cours `{}` est archivé : il est en lecture seule",
-            course.name
-        ))
-        .into()),
+        CourseStatus::Archived => Err(archived_course_refusal(
+            course,
+            "il est en lecture seule, ses sources ne changent plus",
+        )),
     }
+}
+
+/// Le refus d'une action dans un cours archivé : il dit pourquoi, puis la commande qui
+/// rouvre le cours. Toutes les gardes d'un cours archivé passent par ici, pour qu'aucune
+/// n'oublie le remède.
+pub(super) fn archived_course_refusal(course: &Course, refused: &str) -> AppError {
+    CoreError::Conflict(format!(
+        "le cours `{}` est archivé : {refused} ; rouvre-le avec `nemo course reopen {course_ref}`",
+        course.name,
+        course_ref = course.id.short_ref()
+    ))
+    .into()
+}
+
+/// Le refus d'une action dans une séance archivée : il dit pourquoi, puis la commande qui
+/// la désarchive. Toutes les gardes d'une séance archivée passent par ici, pour qu'aucune
+/// n'oublie le remède.
+pub(super) fn archived_session_refusal(session: &Session, refused: &str) -> AppError {
+    CoreError::Conflict(format!(
+        "la séance `{}` est archivée : {refused} ; désarchive-la avec `nemo session unarchive {session_ref}`",
+        session.title,
+        session_ref = session.id.short_ref()
+    ))
+    .into()
 }
 
 /// Refuse toute création ou tout archivage de séance hors d'un cours en cours.
@@ -83,12 +106,7 @@ pub(super) fn ensure_course_accepts_operations(course: &Course) -> Result<(), Ap
     if course.status.accepts_operations() {
         return Ok(());
     }
-    Err(CoreError::Conflict(format!(
-        "le cours `{}` est archivé : il est en lecture seule, aucun traitement n'est possible ; \
-         rouvre-le avec `nemo course reopen <cours>`",
-        course.name
-    ))
-    .into())
+    Err(archived_course_refusal(course, "il est en lecture seule, aucun traitement n'est possible"))
 }
 
 /// Refuse une portion qui dépasse la dernière page du document.

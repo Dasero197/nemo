@@ -2113,6 +2113,19 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
 }
 
 #[test]
+fn a_missing_lexicon_file_is_named_in_french_and_says_what_the_option_expects()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let error = super::read_lexicon_file(&directory.path().join("absent.txt"))
+        .err()
+        .map(|error| crate::cli::support::error_text(&error))
+        .ok_or("erreur attendue")?;
+    assert!(error.contains("n'existe pas") && error.contains("--lexicon"), "{error}");
+    assert!(!error.contains("os error") && !error.contains("No such file"), "{error}");
+    Ok(())
+}
+
+#[test]
 fn lexicon_parser_trims_empty_lines_and_deduplicates_case_insensitively()
 -> Result<(), Box<dyn std::error::Error>> {
     let terms = super::parse_lexicon_contents("\n  QoS  \nVoIP\nqos\nMikroTik\n")?;

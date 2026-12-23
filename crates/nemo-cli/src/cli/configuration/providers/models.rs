@@ -58,10 +58,7 @@ pub(crate) fn resolve_discovery_target(
     no_interactive: bool,
 ) -> Result<ResolvedTarget> {
     if let Some(id) = profile_id.or(args.profile.as_deref()) {
-        let profile = registry
-            .get(id)
-            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?
-            .clone();
+        let profile = registry.require(id)?.clone();
         let target = DiscoveryTarget::from_profile(&profile, resolver)
             .map_err(|error| discovery_error(error, KeyOwner::Profile(registry, &profile)))?;
         return Ok(ResolvedTarget {

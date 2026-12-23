@@ -176,7 +176,7 @@ pub(crate) fn credential_inspection(
         }
         KeyringRead::Failed(error) => {
             inspection.keyring = CredentialKeyringStatus::Unavailable;
-            inspection.keyring_error = Some(error.to_string());
+            inspection.keyring_error = Some(nemo_fs::localize_os_errors(&error.to_string()));
             inspection.keyring_failure = Some(error.failure());
         }
     }

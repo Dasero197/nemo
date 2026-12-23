@@ -133,11 +133,13 @@ impl NemoApp {
             }
         };
         ensure_course_accepts_sources(&course)?;
-        if session.as_ref().is_some_and(|value| value.status == SessionStatus::Archived) {
-            return Err(CoreError::Conflict(
-                "impossible de lier une ressource à une séance archivée".to_owned(),
-            )
-            .into());
+        if let Some(archived) =
+            session.as_ref().filter(|value| value.status == SessionStatus::Archived)
+        {
+            return Err(super::resource_helpers::archived_session_refusal(
+                archived,
+                "impossible d'y lier une ressource",
+            ));
         }
 
         let inspection = Vault::inspect_file(source_path)?;

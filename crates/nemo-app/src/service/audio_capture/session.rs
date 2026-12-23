@@ -89,10 +89,10 @@ impl NemoApp {
         let source_kind = SourceKind::from_str(source_kind.trim())?;
         let session = self.resolve_session(session_reference)?;
         if session.status == SessionStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible d'enregistrer dans une séance archivée".to_owned(),
-            )
-            .into());
+            return Err(super::super::resource_helpers::archived_session_refusal(
+                &session,
+                "impossible d'y enregistrer",
+            ));
         }
         let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
             CoreError::NotFound { entity: "cours", reference: session.course_id.to_string() }

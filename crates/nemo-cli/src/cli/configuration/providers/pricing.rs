@@ -28,11 +28,7 @@ pub(crate) fn set_provider_pricing(
         output_per_million: request.output_per_million,
     });
     update_provider_registry(store, registry, |registry| {
-        let profile = registry
-            .providers
-            .iter_mut()
-            .find(|profile| profile.id == id)
-            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        let profile = registry.require_mut(&id)?;
         if let Some(pricing) = &pricing {
             // Un tarif demandé en ligne de commande n'a rien écrit : la correction est
             // sur la commande, pas dans le fichier (réservé au chargement d'un fichier

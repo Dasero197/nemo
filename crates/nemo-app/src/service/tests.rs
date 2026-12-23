@@ -4669,6 +4669,39 @@ fn archived_session_is_unarchived_with_its_state_recomputed_from_its_sources()
 }
 
 #[test]
+fn every_archived_session_refusal_names_the_unarchive_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Réseaux", None)?;
+    let course_ref = course.id.short_ref();
+    let session = app.create_session(&course_ref, None, Some("Séance 1".to_owned()))?;
+    let session_ref = session.id.short_ref();
+    let source = dir.path().join("support.txt");
+    std::fs::write(&source, "Définition du débit.")?;
+    app.ingest_add(&source, "professor_material", None, Some(&session_ref))?;
+    // Un paquet préparé avant l'archivage ne rend pas `digest prepare` permis ensuite.
+    app.prepare_digest_context(&session_ref, false, "fra", &[])?;
+    app.archive_session(&session_ref)?;
+
+    let expected = format!("nemo session unarchive {session_ref}");
+    let other = dir.path().join("autre.txt");
+    std::fs::write(&other, "Autre contenu.")?;
+    let refusals = [
+        app.prepare_digest_context(&session_ref, false, "fra", &[]).err(),
+        app.ingest_add(&other, "professor_material", None, Some(&session_ref)).err(),
+    ];
+    for refusal in refusals {
+        let message = refusal.ok_or("refus attendu")?.to_string();
+        assert!(message.contains(&expected) && message.contains("archivée"), "{message}");
+        assert!(!message.contains("topics"), "{message}");
+    }
+    Ok(())
+}
+
+#[test]
 fn archived_course_stays_quizzable_but_refuses_every_write()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
@@ -4742,8 +4775,11 @@ fn archived_course_stays_quizzable_but_refuses_every_write()
         app.create_question_draft(payload, Some(&course_ref)).map(drop),
     ] {
         assert!(
-            refused.is_err_and(|error| error.to_string().contains("archivé")),
-            "écriture acceptée dans un cours archivé"
+            refused.is_err_and(|error| {
+                let text = error.to_string();
+                text.contains("archivé") && text.contains("nemo course reopen")
+            }),
+            "écriture acceptée dans un cours archivé, ou refus sans la commande qui le rouvre"
         );
     }
 

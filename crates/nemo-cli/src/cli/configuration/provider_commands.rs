@@ -306,11 +306,7 @@ pub(crate) fn run_provider_config(
                 bail!("indique au moins une capacité ou politique à modifier");
             }
             update_provider_registry(&store, &mut registry, |registry| {
-                let profile = registry
-                    .providers
-                    .iter_mut()
-                    .find(|profile| profile.id == id)
-                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                let profile = registry.require_mut(&id)?;
                 if let Some(context) = max_context_tokens {
                     profile.max_context_tokens = Some(context);
                     nemo_ai::RefreshField::MaxContextTokens.forget(profile);
@@ -410,11 +406,7 @@ pub(crate) fn run_provider_config(
                 bail!("indique au moins un paramètre de tokenizer à modifier");
             }
             update_provider_registry(&store, &mut registry, |registry| {
-                let profile = registry
-                    .providers
-                    .iter_mut()
-                    .find(|profile| profile.id == id)
-                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                let profile = registry.require_mut(&id)?;
                 let tokenizer = &mut profile.model_contract.tokenizer;
                 if let Some(value) = backend {
                     tokenizer.backend = ProviderTokenizerBackend::from_str(&value)
@@ -443,6 +435,19 @@ pub(crate) fn run_provider_config(
                     tokenizer.uncertainty_percent = value;
                 }
                 profile.validate().context("validation de la configuration tokenizer")?;
+                // Un fichier absent ou modifié se découvre ici, pas à la première opération IA.
+                let ai_directory =
+                    store.path().parent().unwrap_or_else(|| std::path::Path::new("."));
+                nemo_ai::adaptive::check_local_tokenizer_file(
+                    &profile.model_contract.tokenizer,
+                    ai_directory,
+                )
+                .map_err(|reason| {
+                        anyhow::anyhow!(
+                            "{reason} ; donne un fichier existant avec --tokenizer-file et son empreinte avec --sha256, ou reviens à l'estimation avec `{}`",
+                            crate::cli::hints::provider_tokenizer_estimate(&id)
+                        )
+                    })?;
                 registry.validate().context("validation du registre fournisseurs")?;
                 Ok(())
             })?;
@@ -527,11 +532,7 @@ pub(crate) fn run_provider_config(
                 bail!("indique au moins un ratio de budget à modifier");
             }
             update_provider_registry(&store, &mut registry, |registry| {
-                let profile = registry
-                    .providers
-                    .iter_mut()
-                    .find(|profile| profile.id == id)
-                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                let profile = registry.require_mut(&id)?;
                 let ratios = &mut profile.token_budget_ratios;
                 if let Some(value) = context_overhead_divisor {
                     ratios.context_overhead_divisor = value;
@@ -638,11 +639,7 @@ pub(crate) fn run_provider_config(
                 bail!("une limite ne peut pas être définie et effacée dans la même commande");
             }
             let runtime = update_provider_registry(&store, &mut registry, |registry| {
-                let profile = registry
-                    .providers
-                    .iter_mut()
-                    .find(|profile| profile.id == id)
-                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                let profile = registry.require_mut(&id)?;
                 let mut runtime = profile.runtime.clone();
                 if clear_rpm {
                     runtime.max_requests_per_minute = None;
@@ -745,11 +742,7 @@ pub(crate) fn run_provider_config(
                 bail!("indique au moins un paramètre de nouvelle tentative à modifier");
             }
             let policy = update_provider_registry(&store, &mut registry, |registry| {
-                let profile = registry
-                    .providers
-                    .iter_mut()
-                    .find(|profile| profile.id == id)
-                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+                let profile = registry.require_mut(&id)?;
                 let mut policy =
                     if reset { nemo_ai::RetryPolicy::default() } else { profile.retry_policy };
                 if let Some(value) = max_attempts {
@@ -802,7 +795,7 @@ pub(crate) fn run_provider_config(
             show_provider_credential_status(&store, &registry, json, id)?;
         }
         ProviderConfigCommand::RemoveCredential { id } => {
-            remove_provider_credential(&store, json, id)?;
+            remove_provider_credential(&store, &registry, json, id)?;
         }
         ProviderConfigCommand::RebindCredential { id } => {
             let interaction = KeyInteraction { json, no_interactive, yes };

@@ -36,7 +36,7 @@ pub mod sqlite;
 mod verbatim;
 
 pub use atomic::{Mode, is_transient_rename_error, rename_retrying, replace_file, write_atomic};
-pub use cause::io_cause;
+pub use cause::{io_cause, localize_os_errors};
 pub use private::{
     ExposedEntry, Exposure, create_dir_all_private, create_dir_private, ensure_private_file,
     find_exposed, private_append, private_create_new, private_lock_file, private_tempdir,

@@ -99,10 +99,7 @@ pub(crate) fn set_provider_capabilities(
     }
     let remote_was_served = crate::cli::configuration::remote_is_served();
     update_provider_registry(store, registry, |registry| {
-        let mut profile = registry
-            .get(&id)
-            .cloned()
-            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        let mut profile = registry.require(&id).cloned()?;
         if let Some(lost) =
             registry.default_capabilities_of(&id).into_iter().find(|cap| !declared.contains(cap))
         {
@@ -182,8 +179,7 @@ pub(crate) fn set_capability_default(
     id: &str,
 ) -> Result<()> {
     update_provider_registry(store, registry, |registry| {
-        let profile =
-            registry.get(id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        let profile = registry.require(id)?;
         if !profile.supports(capability) {
             // `set-capabilities` remplace la liste : la commande proposée garde celles du profil.
             let declared: Vec<&str> = profile

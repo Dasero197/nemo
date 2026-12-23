@@ -74,10 +74,7 @@ pub(crate) fn set_provider_context_limit(
         }
     }
     let lowered = update_provider_registry(store, registry, |registry| {
-        let mut profile = registry
-            .get(&id)
-            .cloned()
-            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        let mut profile = registry.require(&id).cloned()?;
         profile.max_context_tokens = tokens;
         // Une sortie ou une entrée au-delà de la nouvelle fenêtre ne tiendrait plus
         // dans le contrat du modèle : elles suivent la fenêtre.
@@ -155,11 +152,7 @@ pub(crate) fn set_provider_request_accounting(
         bail!("indique au moins un paramètre de comptabilisation à modifier");
     }
     update_provider_registry(store, registry, |registry| {
-        let profile = registry
-            .providers
-            .iter_mut()
-            .find(|profile| profile.id == id)
-            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        let profile = registry.require_mut(&id)?;
         let accounting = &mut profile.model_contract.request_accounting;
         if let Some(value) = fixed_overhead_tokens {
             accounting.fixed_overhead_tokens = value;

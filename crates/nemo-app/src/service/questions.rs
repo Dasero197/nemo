@@ -17,10 +17,10 @@ impl NemoApp {
         payload.validate_new()?;
         let course = self.resolve_course_for_context(course_reference)?;
         if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de créer une question dans un cours archivé".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_course_refusal(
+                &course,
+                "on ne peut pas y créer de question",
+            ));
         }
         Ok(self.repository.create_question_draft(course.id, &payload)?)
     }
@@ -300,10 +300,10 @@ impl NemoApp {
         payload.validate_new()?;
         let course = self.resolve_course_for_context(course_reference)?;
         if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de réviser une question dans un cours archivé".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_course_refusal(
+                &course,
+                "on ne peut pas y réviser de question",
+            ));
         }
         let question = self.resolve_question_for_course(course.id, reference)?;
         Ok(self.repository.create_question_revision(question.id, &payload)?)
@@ -404,10 +404,10 @@ impl NemoApp {
 
         let course = self.resolve_course_for_context(course_reference)?;
         if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de revoir ou d'activer des questions dans un cours archivé".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_course_refusal(
+                &course,
+                "on ne peut pas y revoir ni y activer de questions",
+            ));
         }
         let options = vec![
             ReviewOption::new(

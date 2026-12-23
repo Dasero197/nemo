@@ -1805,7 +1805,7 @@ Options :
       --encoding <ENCODING>
           Nom de l'encodage tiktoken ; obligatoire avec le backend tiktoken
       --tokenizer-file <TOKENIZER_FILE>
-          Fichier local de découpage en jetons, relatif au répertoire de configuration ; requis par hugging-face et sentencepiece
+          Fichier local de découpage en jetons, relatif au dossier `ai/` de la configuration de Nemo ; requis par hugging-face et sentencepiece
       --revision <REVISION>
           Révision déclarée du découpage en jetons, conservée comme métadonnée
       --sha256 <SHA256>

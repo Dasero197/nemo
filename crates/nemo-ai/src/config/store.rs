@@ -173,7 +173,7 @@ impl AiConfigStore {
         let mut bindings = CredentialBindings::load(&bindings_path)?;
         let read = bindings.clone();
         let live = slots_in_use(&config.providers);
-        let marked = bindings.prepare(&slots_in_use(&before.providers), &live);
+        let marked = bindings.prepare(&*self.secrets, &slots_in_use(&before.providers), &live);
         if bindings != read {
             bindings.save(&bindings_path)?;
         }

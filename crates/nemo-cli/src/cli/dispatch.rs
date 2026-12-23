@@ -195,6 +195,12 @@ pub(super) fn run() -> Result<ExitCode> {
                 backup_path = NemoApp::resolve_backup_path_at(root, reference)
                     .map_err(|error| open_vault_error(root, error))?;
             }
+            if !backup_path.exists() {
+                bail!(
+                    "`{}` n'est ni un dossier de sauvegarde ni une référence connue ; `nemo backup list` montre les sauvegardes du vault",
+                    args.backup_path.readable()
+                );
+            }
             let restore_input = RestoreBackupInput {
                 backup_path,
                 destination: args.destination.clone(),

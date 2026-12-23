@@ -30,7 +30,10 @@ pub(crate) fn provider_doctor_checks() -> Vec<DoctorCheck> {
                 |connection| resolver.inspect_connection(connection),
             );
             match store.ledger_report() {
-                Ok(report) => checks.extend(ledger_check(&report, &registry)),
+                Ok(report) => {
+                    let keyring_unavailable = pending_keys_unreachable(&store, &report);
+                    checks.extend(ledger_check(&report, &registry, keyring_unavailable));
+                }
                 Err(error) => checks.push(check(
                     "ai_credential_bindings",
                     CheckStatus::Warning,
@@ -82,11 +85,38 @@ pub(super) fn diagnose_providers(
     checks
 }
 
+/// Aucun service de secrets ne répond pour les retraits en attente : `remove-credential` et
+/// `rebind-credential` échoueraient de la même façon, les proposer n'aiderait pas. Le trousseau
+/// n'est interrogé que s'il y a un retrait en attente ; une réponse illisible compte comme
+/// « il répond » pour ne rien cacher.
+fn pending_keys_unreachable(store: &AiConfigStore, report: &nemo_ai::LedgerReport) -> bool {
+    if report.pending.is_empty() {
+        return false;
+    }
+    let Ok(inventory) = store.key_inventory() else { return false };
+    report.pending.iter().all(|pending| {
+        inventory.keys.iter().any(|key| {
+            key.slot == pending.slot
+                && matches!(
+                    key.state,
+                    nemo_ai::StoredKeyState::Unreadable {
+                        failure: nemo_ai::SecretStoreFailure::Unavailable,
+                        ..
+                    }
+                )
+        })
+    })
+}
+
 /// Clés que le registre des liaisons garde sans propriétaire, ou qui attendent
-/// d'être retirées : lu sans interroger le trousseau.
+/// d'être retirées : lu sans interroger le trousseau. Quand `keyring_unavailable`, aucun
+/// service de secrets ne répond : les retraits en attente ne demandent rien à l'utilisateur
+/// (ils se lèvent à la prochaine modification faite depuis une session où le trousseau
+/// répond), et ne sont donc pas un avertissement.
 fn ledger_check(
     report: &nemo_ai::LedgerReport,
     registry: &ProviderRegistry,
+    keyring_unavailable: bool,
 ) -> Option<DoctorCheck> {
     if report.orphans.is_empty() && report.pending.is_empty() {
         return None;
@@ -103,7 +133,17 @@ fn ledger_check(
             keys.join(", ")
         ));
     }
-    if !report.pending.is_empty() {
+    if !report.pending.is_empty() && keyring_unavailable {
+        let slots = report
+            .pending
+            .iter()
+            .map(|key| format!("`{}` (saisie pour {})", key.slot, key.base_url))
+            .collect::<Vec<_>>();
+        details.push(format!(
+            "clés liées à une ancienne adresse, sans service de secrets joignable ici : {} ; Nemo ne les envoie plus, et la liaison se lèvera d'elle-même à la prochaine modification des profils faite depuis une session où le trousseau répond",
+            slots.join(", ")
+        ));
+    } else if !report.pending.is_empty() {
         let keys = report
             .pending
             .iter()
@@ -138,7 +178,12 @@ fn ledger_check(
             keys.join(", ")
         ));
     }
-    Some(check("ai_credential_bindings", CheckStatus::Warning, details.join(" ; ")))
+    let status = if report.orphans.is_empty() && keyring_unavailable {
+        CheckStatus::Ok
+    } else {
+        CheckStatus::Warning
+    };
+    Some(check("ai_credential_bindings", status, details.join(" ; ")))
 }
 
 /// Commande qui retire la clé de `slot`, profil ou connexion.
@@ -455,9 +500,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pending_removal_without_a_reachable_keyring_is_not_a_warning_and_names_no_keyring_command()
+    -> TestResult {
+        let report = nemo_ai::LedgerReport {
+            orphans: Vec::new(),
+            pending: vec![nemo_ai::RemovedKey {
+                slot: "provider:p9".to_owned(),
+                base_url: "http://a.example".to_owned(),
+            }],
+        };
+        let mut registry = ProviderRegistry::default();
+        registry.upsert(ready("p9", ProviderKind::OpenAiCompatible))?;
+        let check = ledger_check(&report, &registry, true).ok_or("contrôle attendu")?;
+        assert_eq!(check.status, CheckStatus::Ok);
+        assert!(!check.detail.contains("remove-credential"), "{}", check.detail);
+        assert!(!check.detail.contains("rebind-credential"), "{}", check.detail);
+        assert!(check.detail.contains("session où le trousseau répond"), "{}", check.detail);
+        Ok(())
+    }
+
+    #[test]
     fn the_ledger_names_leftover_keys_and_pending_removals_with_their_command() -> TestResult {
         assert!(
-            ledger_check(&nemo_ai::LedgerReport::default(), &ProviderRegistry::default()).is_none()
+            ledger_check(&nemo_ai::LedgerReport::default(), &ProviderRegistry::default(), false)
+                .is_none()
         );
         let report = nemo_ai::LedgerReport {
             orphans: vec![nemo_ai::LeftKey {
@@ -477,7 +543,7 @@ mod tests {
         };
         let mut registry = ProviderRegistry::default();
         registry.upsert(ready("cloud", ProviderKind::OpenAiCompatible))?;
-        let check = ledger_check(&report, &registry).ok_or("contrôle attendu")?;
+        let check = ledger_check(&report, &registry, false).ok_or("contrôle attendu")?;
         assert_eq!(check.status, CheckStatus::Warning);
         assert!(
             check.detail.contains(

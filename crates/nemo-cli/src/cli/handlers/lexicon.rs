@@ -7,11 +7,24 @@ use nemo_domain::MAX_LEXICON_TERM_CHARS;
 
 /// Charge un lexique UTF-8 sans suivre les liens symboliques et avec des bornes strictes.
 pub(crate) fn read_lexicon_file(path: &Path) -> Result<Vec<String>> {
-    let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("lecture des métadonnées du lexique {}", path.readable()))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
+            "le fichier de lexique `{}` n'existe pas ; --lexicon attend un fichier texte, un terme par ligne",
+            path.readable()
+        ),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("lecture des métadonnées du lexique {}", path.readable())
+            });
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        bail!("le lexique ne peut pas être un lien symbolique : {}", path.readable());
+    }
+    if !metadata.is_file() {
         bail!(
-            "le lexique doit être un fichier régulier, pas un lien symbolique : {}",
+            "`{}` n'est pas un fichier ; --lexicon attend un fichier texte, un terme par ligne",
             path.readable()
         );
     }
@@ -59,4 +72,17 @@ pub(crate) fn parse_lexicon_contents(content: &str) -> Result<Vec<String>> {
         bail!("le lexique ne contient aucun terme");
     }
     Ok(terms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_lexicon_file;
+
+    #[test]
+    fn a_directory_is_not_called_a_symbolic_link() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let error = read_lexicon_file(directory.path()).err().ok_or("refus attendu")?.to_string();
+        assert!(error.contains("n'est pas un fichier") && !error.contains("lien"), "{error}");
+        Ok(())
+    }
 }

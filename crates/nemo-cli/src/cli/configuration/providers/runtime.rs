@@ -10,11 +10,7 @@ pub(crate) fn set_provider_fallbacks(
     fallback_profiles: Vec<String>,
 ) -> Result<()> {
     update_provider_registry(store, registry, |registry| {
-        let profile = registry
-            .providers
-            .iter_mut()
-            .find(|profile| profile.id == id)
-            .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+        let profile = registry.require_mut(&id)?;
         profile.fallback_profiles = fallback_profiles;
         registry.validate().context("validation de la chaîne fallback")?;
         Ok(())

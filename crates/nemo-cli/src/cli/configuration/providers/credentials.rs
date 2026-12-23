@@ -12,9 +12,7 @@ pub(crate) fn set_provider_credential(
     no_interactive: bool,
     id: String,
 ) -> Result<()> {
-    let Some(profile) = registry.get(&id) else {
-        bail!("profil fournisseur `{id}` introuvable ; ajoute-le avec `nemo config providers add`");
-    };
+    let profile = registry.require(&id)?;
     refuse_for_connection_profile(profile, "enregistre")?;
     if no_interactive {
         bail!(
@@ -38,8 +36,7 @@ pub(crate) fn show_provider_credential_status(
     json: bool,
     id: String,
 ) -> Result<()> {
-    let profile =
-        registry.get(&id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+    let profile = registry.require(&id)?;
     let inspection = store.credential_resolver().inspect_profile(profile);
     if json {
         emit(true, &inspection)?;
@@ -271,12 +268,29 @@ fn variable_advice(variable: &str, declare: Option<NemoCommand>) -> String {
 /// Retire l'identifiant d'un profil du trousseau.
 pub(crate) fn remove_provider_credential(
     store: &AiConfigStore,
+    registry: &ProviderRegistry,
     json: bool,
     id: String,
 ) -> Result<()> {
     // Rattaché, un profil ne lit pas son entrée propre : la retirer est sans
-    // effet sur la clé de la connexion, et c'est le seul moyen de la nettoyer.
-    let removed = store.delete_profile_credential(&id)?;
+    // effet sur la clé de la connexion, et c'est le seul moyen de la nettoyer. Le profil
+    // peut avoir disparu en laissant sa clé (c'est le cas à nettoyer) : on ne l'exige donc
+    // pas, mais un trousseau injoignable ne doit pas cacher qu'un nom est simplement faux.
+    let removed = match store.delete_profile_credential(&id) {
+        Ok(removed) => removed,
+        Err(error) => {
+            // Un profil retiré dont la clé reste liée a bien un trousseau à
+            // joindre : on rend l'erreur du trousseau, pas « introuvable ».
+            let slot = format!("provider:{id}");
+            let left_behind = store
+                .ledger_report()
+                .is_ok_and(|ledger| ledger.orphans.iter().any(|orphan| orphan.slot == slot));
+            if !left_behind {
+                registry.require(&id)?;
+            }
+            return Err(error.into());
+        }
+    };
     emit(
         json,
         &serde_json::json!({
@@ -495,8 +509,7 @@ pub(crate) fn rebind_provider_credential(
     interaction: KeyInteraction,
     id: String,
 ) -> Result<()> {
-    let profile =
-        registry.get(&id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+    let profile = registry.require(&id)?;
     refuse_for_connection_profile(profile, "lie")?;
     let rebinding = store.profile_rebinding(&id)?;
     let inspection = store.credential_resolver().inspect_profile(profile);
@@ -720,8 +733,31 @@ mod tests {
         })?;
         nemo_ai::SecretStore::set(secrets.as_ref(), "provider:p1", "own")?;
         nemo_ai::SecretStore::set(secrets.as_ref(), "connection:g", "shared")?;
-        remove_provider_credential(&store, true, "p1".to_owned())?;
+        remove_provider_credential(&store, &registry, true, "p1".to_owned())?;
         assert_eq!(secrets.accounts(), ["connection:g"]);
+        Ok(())
+    }
+
+    /// Un nom de profil faux est dit tel quel, même quand le trousseau ne répond pas ; un profil
+    /// disparu qui a laissé sa clé reste nettoyable.
+    #[test]
+    fn removing_a_credential_of_an_unknown_profile_names_the_listing_command() -> anyhow::Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let store = provider_config_store_in(directory.path());
+        let secrets = test_secret_store(directory.path());
+        let registry = ProviderRegistry::default();
+        secrets.fail_on("provider:zz");
+        let error = remove_provider_credential(&store, &registry, true, "zz".to_owned())
+            .err()
+            .context("un profil inconnu doit être refusé")?;
+        let text = crate::cli::support::error_text(&error);
+        assert!(text.contains("profil fournisseur `zz` introuvable"), "{text}");
+        assert!(text.contains("`nemo config providers list`"), "{text}");
+        secrets.heal("provider:zz");
+        nemo_ai::SecretStore::set(secrets.as_ref(), "provider:zz", "left")?;
+        remove_provider_credential(&store, &registry, true, "zz".to_owned())?;
+        assert!(secrets.accounts().is_empty());
         Ok(())
     }
 

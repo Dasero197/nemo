@@ -84,8 +84,7 @@ pub(super) fn run_asr_remote_command(command: AsrRemoteCommand, json: bool) -> R
 pub(crate) fn apply_remote_provider(id: &str) -> Result<serde_json::Value> {
     let store = provider_config_store()?;
     let mut registry = load_provider_registry(&store)?;
-    let profile =
-        registry.get(id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+    let profile = registry.require(id)?;
     if !profile.kind.supports_audio_transcription() {
         bail!("{}", TranscriptionKinds::current().refusal(id, profile.kind));
     }

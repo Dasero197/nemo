@@ -725,7 +725,8 @@ fn an_unknown_profile_or_connection_is_named_for_what_it_is() {
     let mut registry = ProviderRegistry::default();
     assert_eq!(
         registry.remove("x").map_err(|error| error.to_string()),
-        Err("profil fournisseur `x` introuvable".to_owned())
+        Err("profil fournisseur `x` introuvable ; `nemo config providers list` montre les profils"
+            .to_owned())
     );
     let message = registry.remove_connection("x").err().map(|error| error.to_string());
     assert_eq!(
@@ -734,6 +735,19 @@ fn an_unknown_profile_or_connection_is_named_for_what_it_is() {
     );
     let message = registry.attach_connection("p", "x").err().map(|error| error.to_string());
     assert!(message.is_some_and(|message| message.starts_with("connexion `x` introuvable")));
+}
+
+#[test]
+fn requiring_an_unknown_profile_names_the_listing_command() {
+    let mut registry = ProviderRegistry::default();
+    let message = registry.require("zz").err().map(|error| error.to_string());
+    assert_eq!(
+        message.as_deref(),
+        Some(
+            "profil fournisseur `zz` introuvable ; `nemo config providers list` montre les profils"
+        )
+    );
+    assert!(registry.require_mut("zz").is_err());
 }
 
 #[test]

@@ -98,9 +98,7 @@ impl AiEngine {
                 self.registry
                     .get(id)
                     .map(|profile| profile.runtime.quota_key(&profile.id).to_owned())
-                    .ok_or_else(|| {
-                        AiError::Configuration(format!("profil fournisseur `{id}` introuvable"))
-                    })?,
+                    .ok_or_else(|| AiError::UnknownProfile(id.to_owned()))?,
             ),
             None => None,
         };
@@ -117,9 +115,7 @@ impl AiEngine {
         capability: AiCapability,
         explicit_profile: Option<&str>,
     ) -> Result<crate::ResolvedProvider<'_>, AiError> {
-        self.registry
-            .resolve_for(capability, explicit_profile)
-            .map_err(|error| AiError::Configuration(error.to_string()))
+        self.registry.resolve_for(capability, explicit_profile).map_err(AiError::from)
     }
 
     /// Résout le profil primaire demandé pour une capacité, puis applique les
@@ -158,9 +154,7 @@ impl AiEngine {
             )));
         }
         let chain = if use_fallbacks {
-            self.registry
-                .fallback_chain_for(&primary.id, capability)
-                .map_err(|error| AiError::Configuration(error.to_string()))?
+            self.registry.fallback_chain_for(&primary.id, capability).map_err(AiError::from)?
         } else {
             vec![primary.clone()]
         };
@@ -748,7 +742,14 @@ mod tests {
             AiProfileSelection::Named("absent".to_owned()),
             AiProfileAdjustment::default(),
         );
-        assert!(matches!(unknown, Err(AiError::Configuration(_))));
+        match unknown {
+            Err(error @ AiError::UnknownProfile(_)) => {
+                let text = error.to_string();
+                assert!(!text.contains("configuration IA invalide"), "{text}");
+                assert!(text.contains("`nemo config providers list`"), "{text}");
+            }
+            other => panic!("profil inconnu attendu : {other:?}"),
+        }
         let transcription = run(
             &engine,
             &vault,

@@ -380,14 +380,17 @@ impl NemoApp {
         max_questions: usize,
     ) -> Result<QuestionDraftContext, AppError> {
         let location = self.resolve_digest_run_location(run_reference)?;
-        if location.course.status == CourseStatus::Archived
-            || location.session.status == SessionStatus::Archived
-        {
-            return Err(CoreError::Conflict(
-                "impossible de générer des questions dans un cours ou une séance archivé"
-                    .to_owned(),
-            )
-            .into());
+        if location.course.status == CourseStatus::Archived {
+            return Err(super::resource_helpers::archived_course_refusal(
+                &location.course,
+                "impossible d'y générer des questions",
+            ));
+        }
+        if location.session.status == SessionStatus::Archived {
+            return Err(super::resource_helpers::archived_session_refusal(
+                &location.session,
+                "impossible d'y générer des questions",
+            ));
         }
 
         let review = self.load_digest_review(run_reference)?;

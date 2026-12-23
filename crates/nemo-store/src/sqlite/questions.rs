@@ -325,7 +325,7 @@ impl QuestionRepository for SqliteStore {
                 .map_err(map_sql_error)?;
             if course_status == CourseStatus::Archived.as_str() {
                 return Err(CoreError::Conflict(
-                    "un cours archivé ne peut plus recevoir de questions approuvées".to_owned(),
+                    "un cours archivé ne peut plus recevoir de questions approuvées ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
                 ));
             }
 

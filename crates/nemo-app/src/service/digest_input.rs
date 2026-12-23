@@ -55,19 +55,19 @@ impl NemoApp {
         let DigestInputSpec { detail_level, user_instructions, enrich } = spec;
         let session = self.resolve_session(session_reference)?;
         if session.status == SessionStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de générer un digest pour une séance archivée".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_session_refusal(
+                &session,
+                "impossible d'y générer un digest",
+            ));
         }
         let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
             CoreError::NotFound { entity: "cours", reference: session.course_id.to_string() }
         })?;
         if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de générer un digest pour un cours archivé".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_course_refusal(
+                &course,
+                "impossible d'y générer un digest",
+            ));
         }
 
         progress(ExecutionProgress::activity("Chargement du paquet préparé"));

@@ -747,19 +747,19 @@ impl NemoApp {
     ) -> Result<TopicSuggestionContext, AppError> {
         let session = self.resolve_session(session_reference)?;
         if session.status == SessionStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de suggérer des topics pour une séance archivée".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_session_refusal(
+                &session,
+                "impossible d'y suggérer des notions",
+            ));
         }
         let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
             CoreError::NotFound { entity: "cours", reference: session.course_id.to_string() }
         })?;
         if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de suggérer des topics dans un cours archivé".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_course_refusal(
+                &course,
+                "on ne peut pas y suggérer de topics",
+            ));
         }
 
         // Même préparation déterministe que le digest (sources et bornes

@@ -797,7 +797,7 @@ pub(crate) enum ProviderConfigCommand {
         /// Nom de l'encodage tiktoken ; obligatoire avec le backend tiktoken
         #[arg(long)]
         encoding: Option<String>,
-        /// Fichier local de découpage en jetons, relatif au répertoire de configuration ; requis par hugging-face et sentencepiece
+        /// Fichier local de découpage en jetons, relatif au dossier `ai/` de la configuration de Nemo ; requis par hugging-face et sentencepiece
         #[arg(long)]
         tokenizer_file: Option<String>,
         /// Révision déclarée du découpage en jetons, conservée comme métadonnée

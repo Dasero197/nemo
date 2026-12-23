@@ -492,7 +492,7 @@ fn a_profile_recreated_at_the_same_address_keeps_its_key() -> Result<(), Box<dyn
 /// pour quelle adresse sa clé, si elle existe, a été saisie.
 #[test]
 fn the_own_slot_of_an_attached_profile_is_not_bound() -> Result<(), Box<dyn Error>> {
-    let Fixture { store, .. } = &fixture()?;
+    let Fixture { store, secrets, .. } = &fixture()?;
     store.update(|config| {
         config.providers.upsert_connection(ProviderConnection::new(
             "google".to_owned(),
@@ -501,6 +501,8 @@ fn the_own_slot_of_an_attached_profile_is_not_bound() -> Result<(), Box<dyn Erro
         config.providers.upsert(gemini("attached"))?;
         config.providers.attach_connection("attached", "google")
     })?;
+    secrets.set("connection:google", "shared")?;
+    secrets.set("provider:attached", "own")?;
     store.update(|_| Ok::<_, ProviderConfigError>(()))?;
     let ledger = fs::read_to_string(store.bindings_path())?;
     assert!(ledger.contains("connection:google"), "{ledger}");
@@ -726,6 +728,7 @@ fn removing_an_attached_profile_reports_its_own_leftover_key() -> Result<(), Box
 fn without_a_keyring_a_removed_owner_stays_in_the_ledger() -> Result<(), Box<dyn Error>> {
     let Fixture { store, secrets, .. } = &fixture()?;
     set_profile(store, gemini("keyed"))?;
+    store.store_profile_credential("keyed", "key")?;
     store.update(|_| Ok::<_, ProviderConfigError>(()))?;
     secrets.fail_on("provider:keyed");
     let ((), UpdateReport { credentials: cleanup, .. }) =
@@ -821,4 +824,82 @@ fn a_bindings_write_failing_after_the_registry_is_published_is_a_warning()
         Some(NEW)
     );
     Ok(())
+}
+
+/// Sans clé au trousseau (il répond qu'il n'en a pas), aucune liaison n'est créée :
+/// elle ne garderait rien.
+#[test]
+fn a_profile_that_never_had_a_key_leaves_no_binding() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, .. } = &fixture()?;
+    set_profile(store, openai(OLD))?;
+    let cleanup = set_profile(store, openai(NEW))?;
+    assert!(cleanup.is_empty(), "{cleanup:?}");
+    let report = store.ledger_report()?;
+    assert!(report.pending.is_empty() && report.orphans.is_empty(), "{report:?}");
+    store.update(|config| config.providers.remove("openai-main"))?;
+    let report = store.ledger_report()?;
+    assert!(report.pending.is_empty() && report.orphans.is_empty(), "{report:?}");
+    assert!(
+        !store.bindings_path().exists()
+            || !fs::read_to_string(store.bindings_path())?.contains(SLOT)
+    );
+    Ok(())
+}
+
+/// Une clé antérieure au registre des liaisons, un profil réorienté depuis une
+/// session où le trousseau ne répond pas (SSH, conteneur) : la clé reste liée à
+/// l'ancienne adresse et n'est jamais envoyée à la nouvelle.
+#[test]
+fn a_legacy_key_is_not_sent_to_a_new_address_retargeted_from_an_unreachable_keyring()
+-> Result<(), Box<dyn Error>> {
+    let Fixture { store, secrets, .. } = &fixture()?;
+    set_profile(store, openai(OLD))?;
+    secrets.set(SLOT, "sk-old")?;
+    assert!(!store.bindings_path().exists(), "clé sans liaison : antérieure au registre");
+    secrets.fail_on(SLOT);
+    set_profile(store, openai(NEW))?;
+    // Retour à une session où le trousseau répond.
+    secrets.heal(SLOT);
+    assert_eq!(resolve(store, "openai-main"), Err(bound_elsewhere(OLD, NEW)));
+    assert_eq!(secrets.secret(SLOT).as_deref(), Some("sk-old"));
+    Ok(())
+}
+
+/// Un profil sans clé réorienté sans trousseau garde une liaison inoffensive : elle
+/// ne bloque rien et se lève dès que le trousseau répond qu'il n'a pas de clé.
+#[test]
+fn a_binding_made_without_a_keyring_lifts_itself_when_it_answers() -> Result<(), Box<dyn Error>> {
+    let Fixture { store, secrets, .. } = &fixture()?;
+    set_profile(store, openai(OLD))?;
+    secrets.fail_on(SLOT);
+    set_profile(store, openai(NEW))?;
+    secrets.heal(SLOT);
+    let cleanup = set_profile(store, openai(NEW))?;
+    assert!(cleanup.is_empty(), "{cleanup:?}");
+    let report = store.ledger_report()?;
+    assert!(report.pending.is_empty() && report.orphans.is_empty(), "{report:?}");
+    Ok(())
+}
+
+/// Le registre des liaisons n'existe qu'avec une clé, et il est privé.
+#[cfg(unix)]
+#[test]
+fn the_binding_ledger_exists_only_with_a_key_and_is_private() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let Fixture { store, .. } = &fixture()?;
+    let ledger = store.path().with_file_name("credential-bindings.toml");
+    set_profile(store, openai(OLD))?;
+    assert!(!ledger.exists(), "aucun registre sans clé");
+    store.store_profile_credential("openai-main", "sk-old")?;
+    assert!(ledger.exists());
+    assert_eq!(std::fs::metadata(&ledger)?.permissions().mode() & 0o777, 0o600);
+    Ok(())
+}
+
+/// Le diagnostic du trousseau n'affiche pas le texte système anglais.
+#[test]
+fn the_keyring_diagnosis_is_localized() {
+    let text =
+        nemo_fs::localize_os_errors("Failed to connect: No such file or directory (os error 2)");
+    assert!(!text.contains("os error"), "{text}");
 }

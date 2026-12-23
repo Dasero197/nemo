@@ -3035,14 +3035,15 @@ fn argument_errors_are_french_for_values_numbers_and_negatives() -> Result<()> {
 }
 
 #[test]
-fn an_error_names_its_system_cause_once() -> Result<()> {
+fn a_missing_backup_names_the_listing_command_and_no_system_text() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let config_home = workspace.path().join("config");
     let output = run_nemo_raw(&config_home, &["restore", "absente", "--to", "ailleurs"])?;
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("erreur de fichier `absente`"), "{stderr}");
-    assert_eq!(stderr.matches("(os error").count(), 1, "cause répétée : {stderr}");
+    assert!(stderr.contains("`absente` n'est ni un dossier de sauvegarde"), "{stderr}");
+    assert!(stderr.contains("nemo backup list"), "{stderr}");
+    assert!(!stderr.contains("os error") && !stderr.contains("No such file"), "{stderr}");
     Ok(())
 }
 
@@ -4202,14 +4203,16 @@ fn a_refresh_retiring_the_only_transcription_profile_warns_that_remote_is_unreso
     Ok(())
 }
 
-/// Sans trousseau, changer l'adresse d'un profil n'invente pas de clé : aucun
-/// avertissement, l'état dit « trousseau indisponible », et le registre des
-/// liaisons, privé, note l'adresse pour laquelle une clé aurait été saisie.
+/// Sans trousseau joignable, changer l'adresse d'un profil reste silencieux : aucun
+/// avertissement et l'état dit « trousseau indisponible ». Une clé rangée depuis une
+/// autre session pourrait s'y trouver : l'ancienne adresse reste donc notée, pour que
+/// cette clé ne parte jamais vers la nouvelle (le mode privé du registre est vérifié
+/// dans nemo-ai).
 // Seul Linux coupe le trousseau (bus D-Bus introuvable) : ailleurs, celui de la
 // machine répondrait et l'état ne serait pas « indisponible ».
 #[cfg(target_os = "linux")]
 #[test]
-fn retargeting_without_a_keyring_stays_quiet_and_keeps_the_ledger_private() -> Result<()> {
+fn retargeting_without_a_keyring_stays_quiet_and_keeps_the_old_binding() -> Result<()> {
     let config_home = tempfile::tempdir()?;
     for url in ["https://a.example/v1", "https://b.example/v1"] {
         let args = [
@@ -4229,17 +4232,11 @@ fn retargeting_without_a_keyring_stays_quiet_and_keeps_the_ledger_private() -> R
         assert!(output.status.success(), "{stderr}");
         assert!(!stderr.contains("Avertissement"), "{stderr}");
     }
+    // Le trousseau ne répond pas : on ne sait pas s'il garde une clé, la liaison
+    // à l'ancienne adresse est conservée.
     let ledger = config_home.path().join("nemo").join("ai").join("credential-bindings.toml");
-    let content = fs::read_to_string(&ledger)?;
-    assert!(
-        content.contains("provider:cloud") && content.contains("https://a.example/v1"),
-        "{content}"
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&ledger)?.permissions().mode() & 0o777, 0o600);
-    }
+    let ledger = fs::read_to_string(&ledger)?;
+    assert!(ledger.contains("a.example") && !ledger.contains("b.example"), "{ledger}");
 
     let status = run_nemo_raw(
         config_home.path(),
@@ -6891,10 +6888,114 @@ fn non_latin_courses_coexist_and_an_ambiguous_context_names_its_fix() -> Result<
     assert!(error.contains("référence ambiguë `cours courant`"), "{error}");
     assert!(error.contains("\n  - 日本語 ("), "{error}");
     assert!(
-        error.contains("nemo context use <cours>") && error.contains("--course <réf>"),
+        error.contains("nemo context use <cours>") && !error.contains("passe `--course"),
         "{error}"
     );
     assert!(!error.contains("[\""), "{error}");
+    Ok(())
+}
+
+/// Chaque refus nomme une commande qui existe et répare : séance ambiguë, profil inconnu,
+/// cours archivé, fichier de découpage en jetons absent, lexique absent, vault absent.
+#[cfg(target_os = "linux")]
+#[test]
+fn refusals_name_a_repair_command_that_exists_and_no_system_text() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    let fails = |args: &[&str]| -> Result<String> {
+        let (code, _stdout, stderr) = run_nemo_raw_human(&vault, &config_home, args)?;
+        assert_ne!(code, Some(0), "{args:?} aurait dû échouer");
+        Ok(stderr)
+    };
+    nemo(&["init", "--timezone", "UTC"])?;
+    nemo(&["year", "new", "2030"])?;
+    nemo(&["year", "use", "2030"])?;
+    let course = nemo(&["course", "new", "Maths", "--year", "2030"])?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    for (title, date) in [("S1", "2030-01-01"), ("S2", "2030-01-02")] {
+        nemo(&["session", "new", "--course", &course_id, "--title", title, "--date", date])?;
+    }
+    nemo(&["context", "clear"])?;
+
+    // Séance ambiguë : le conseil ne propose pas une option que ces commandes n'ont pas.
+    let ambiguous = fails(&["compact", "show"])?;
+    assert!(ambiguous.contains("nemo context use <séance>"), "{ambiguous}");
+    assert!(!ambiguous.contains("passe `--session"), "{ambiguous}");
+    let session_ref = ambiguous
+        .lines()
+        .find_map(|line| line.strip_prefix("  - ").map(|rest| rest.split_whitespace().next()))
+        .flatten()
+        .context("candidat attendu")?
+        .to_owned();
+    let (_code, _out, err) =
+        run_nemo_raw_human(&vault, &config_home, &["compact", "show", &session_ref])?;
+    assert!(!err.contains("argument inattendu"), "{err}");
+
+    // Profil inconnu : un seul message, qui nomme la liste des profils.
+    for args in [
+        vec!["config", "providers", "inspect", "zz"],
+        vec!["config", "providers", "remove-credential", "zz"],
+        vec!["ai", "cooldowns", "clear", "zz"],
+        vec!["config", "providers", "set-pricing", "zz", "--clear"],
+    ] {
+        let message = fails(&args)?;
+        assert!(message.contains("profil fournisseur `zz` introuvable"), "{args:?} : {message}");
+        assert!(message.contains("`nemo config providers list`"), "{args:?} : {message}");
+        assert!(!message.contains("configuration IA invalide"), "{args:?} : {message}");
+        assert!(!message.contains("trousseau"), "{args:?} : {message}");
+    }
+
+    // Fichier de découpage en jetons absent : refusé à l'enregistrement.
+    nemo(&["config", "providers", "add", "loc", "--kind", "ollama", "--model", "m"])?;
+    let hash = "a".repeat(64);
+    let message = fails(&[
+        "config",
+        "providers",
+        "set-tokenizer",
+        "loc",
+        "--backend",
+        "hugging-face",
+        "--tokenizer-file",
+        "absent.json",
+        "--sha256",
+        &hash,
+    ])?;
+    assert!(message.contains("n'existe pas"), "{message}");
+    assert!(
+        message.contains("`nemo config providers set-tokenizer loc --backend provider-estimate`"),
+        "{message}"
+    );
+    assert!(!message.contains("os error"), "{message}");
+
+    // Lexique absent : une phrase française qui dit ce qu'attend l'option.
+    let message = fails(&["config", "asr", "course-profile", "set", "--lexicon", "absent.txt"])?;
+    assert!(message.contains("n'existe pas") && message.contains("--lexicon"), "{message}");
+    assert!(!message.contains("os error"), "{message}");
+
+    // Cours archivé : chaque refus nomme la commande qui rouvre le cours.
+    let source = workspace.path().join("source.txt");
+    fs::write(&source, "contenu")?;
+    let source = source.to_string_lossy().into_owned();
+    nemo(&["doc", "add", &source, "--source", "other", "--course", "Maths"])?;
+    nemo(&["course", "archive", "Maths"])?;
+    for args in [
+        vec!["digest", "prepare", &session_ref],
+        vec!["doc", "link", "source.txt", "--session", &session_ref],
+        vec!["ingest", "add", &source, "--source", "other", "--course", "Maths"],
+        vec!["doc", "add", &source, "--source", "other", "--course", "Maths"],
+    ] {
+        let message = fails(&args)?;
+        assert!(message.contains("archivé"), "{args:?} : {message}");
+        assert!(message.contains("nemo course reopen "), "{args:?} : {message}");
+    }
+
+    // Vault absent : la cause est en français.
+    let missing = workspace.path().join("absent");
+    let (_code, _out, err) = run_nemo_raw_human(&missing, &config_home, &["today"])?;
+    assert!(err.contains("nemo init --vault"), "{err}");
+    assert!(!err.contains("os error") && !err.contains("No such file"), "{err}");
     Ok(())
 }
 

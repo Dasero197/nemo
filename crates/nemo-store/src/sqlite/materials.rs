@@ -177,12 +177,12 @@ impl MaterialRepository for SqliteStore {
             Some("active") => {}
             Some("ended") => {
                 return Err(CoreError::Conflict(
-                    "le cours est terminé : sa liste de documents est figée".to_owned(),
+                    "le cours est terminé : sa liste de documents est figée ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
                 ));
             }
             Some(_) => {
                 return Err(CoreError::Conflict(
-                    "impossible d'importer dans un cours archivé".to_owned(),
+                    "le cours est archivé : on ne peut pas y importer ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
                 ));
             }
             None => {
@@ -559,7 +559,7 @@ fn link_material_in_transaction(
         }
         _ => {
             return Err(CoreError::Conflict(
-                "impossible de lier une ressource appartenant à un cours archivé".to_owned(),
+                "impossible de lier une ressource appartenant à un cours archivé ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
             ));
         }
     }

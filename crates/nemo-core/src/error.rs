@@ -130,10 +130,10 @@ fn ambiguity_message(reference: &str, matches: &[String]) -> String {
         matches.iter().map(|candidate| format!("\n  - {candidate}")).collect::<String>();
     let fix = match reference {
         CURRENT_COURSE_REFERENCE => {
-            "choisis le cours avec `nemo context use <cours>` ou passe `--course <réf>`"
+            "choisis le cours avec `nemo context use <cours>` ou donne sa référence à la commande (argument ou option --course, selon la commande)"
         }
         CURRENT_SESSION_REFERENCE => {
-            "choisis la séance avec `nemo context use <séance>` ou passe `--session <réf>`"
+            "choisis la séance avec `nemo context use <séance>` ou donne sa référence à la commande (argument ou option --session, selon la commande)"
         }
         _ => "reprends la référence courte d'un des candidats, ou allonge la référence saisie",
     };
@@ -153,8 +153,21 @@ mod tests {
         .to_string();
         assert!(message.contains("\n  - Algèbre (01a2)\n  - Analyse (01a3)\n"), "{message}");
         assert!(message.contains("nemo context use <cours>"), "{message}");
-        assert!(message.contains("--course <réf>"), "{message}");
+        assert!(!message.contains("<réf>"), "{message}");
+        assert!(message.contains("donne sa référence à la commande"), "{message}");
         assert!(!message.contains('"') && !message.contains('['), "{message}");
+    }
+
+    #[test]
+    fn an_ambiguous_context_session_does_not_advise_an_option_most_commands_lack() {
+        let message = CoreError::AmbiguousReference {
+            reference: CURRENT_SESSION_REFERENCE.to_owned(),
+            matches: vec!["Séance 1 (01a2)".to_owned(), "Séance 2 (01a3)".to_owned()],
+        }
+        .to_string();
+        assert!(message.contains("nemo context use <séance>"), "{message}");
+        assert!(!message.contains("passe `--session"), "{message}");
+        assert!(message.contains("argument ou option --session"), "{message}");
     }
 
     #[test]

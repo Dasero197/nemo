@@ -505,12 +505,7 @@ fn select_profiles(
         }
         return ids
             .into_iter()
-            .map(|id| {
-                registry
-                    .get(id)
-                    .cloned()
-                    .with_context(|| format!("profil fournisseur `{id}` introuvable"))
-            })
+            .map(|id| registry.require(id).cloned().map_err(anyhow::Error::from))
             .collect();
     }
     Ok(registry.providers.clone())

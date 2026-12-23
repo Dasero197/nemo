@@ -7,6 +7,9 @@
 /// (« file is not a database », puis « Error code 26: file is not a database »). Une cause
 /// n'est ajoutée que si elle apporte du texte nouveau : elle est omise quand un message déjà
 /// écrit la contient, ou quand sa partie après le premier « : » termine un message déjà écrit.
+///
+/// Le texte anglais d'une erreur du système (« No such file or directory (os error 2) ») est
+/// remplacé par sa cause en français, où que les messages l'aient recopié.
 pub(crate) fn error_text(error: &anyhow::Error) -> String {
     join_causes(error.chain().map(ToString::to_string))
 }
@@ -24,7 +27,7 @@ fn join_causes(causes: impl Iterator<Item = String>) -> String {
         }
         parts.push(text);
     }
-    parts.join(": ")
+    nemo_fs::localize_os_errors(&parts.join(": "))
 }
 
 fn is_already_said(parts: &[String], text: &str) -> bool {
@@ -82,7 +85,22 @@ mod tests {
         let io = std::io::Error::from_raw_os_error(2);
         let text = io.to_string();
         let error = anyhow::Error::new(io).context(format!("erreur de fichier `x` : {text}"));
-        assert_eq!(error_text(&error), format!("erreur de fichier `x` : {text}"));
+        assert_eq!(error_text(&error), "erreur de fichier `x` : introuvable");
+        assert!(!text.is_empty());
+    }
+
+    #[test]
+    fn system_texts_are_written_in_french_wherever_a_message_copied_them() {
+        for code in [2, 13, 20, 28, 112] {
+            let io = std::io::Error::from_raw_os_error(code);
+            let copied = format!("ouverture du vault `x`: système de fichiers (`x`): {io}");
+            let error = anyhow::Error::new(io).context(copied);
+            let text = error_text(&error);
+            assert!(!text.contains("os error"), "{code} : {text}");
+            assert!(text.starts_with("ouverture du vault `x`: système de fichiers (`x`): "));
+        }
+        let missing = std::io::Error::from_raw_os_error(2);
+        assert!(error_text(&anyhow!("a: {missing}")).ends_with(": introuvable"));
     }
 
     #[test]

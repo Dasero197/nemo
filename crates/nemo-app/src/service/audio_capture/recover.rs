@@ -122,13 +122,17 @@ impl NemoApp {
         }
         SourceKind::from_str(&manifest.source_kind)?;
         let session = self.resolve_session(&manifest.session_id)?;
-        if session.course_id.to_string() != manifest.course_id
-            || session.status == SessionStatus::Archived
-        {
+        if session.course_id.to_string() != manifest.course_id {
             return Err(CoreError::Conflict(
-                "la séance du manifeste ne correspond plus au cours ou est archivée".to_owned(),
+                "la séance du manifeste ne correspond plus au cours".to_owned(),
             )
             .into());
+        }
+        if session.status == SessionStatus::Archived {
+            return Err(super::super::resource_helpers::archived_session_refusal(
+                &session,
+                "la reprise de l'enregistrement y est impossible",
+            ));
         }
         let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
             CoreError::NotFound { entity: "cours", reference: manifest.course_id.clone() }

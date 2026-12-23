@@ -94,7 +94,7 @@ fn detaching_a_topic_stays_possible_in_an_archived_course() -> TestResult {
         .err()
         .ok_or("refus attendu")?
         .to_string();
-    assert!(message.contains("nemo course reopen <cours>"), "{message}");
+    assert!(message.contains("nemo course reopen ") && !message.contains("<cours>"), "{message}");
     Ok(())
 }
 

@@ -111,7 +111,8 @@ impl LocalTokenizer {
                     .tokenizer_file
                     .as_deref()
                     .ok_or_else(|| "fichier de découpage en jetons absent".to_owned())?;
-                let resolved_file = resolve_tokenizer_file(configured_file)?;
+                let repair = |cause: String| format!("{cause} ; {}", tokenizer_repair_sentence());
+                let resolved_file = resolve_tokenizer_file(configured_file).map_err(repair)?;
                 let file = resolved_file.to_string_lossy().into_owned();
                 let expected_hash = tokenizer.sha256.as_deref().ok_or_else(|| {
                     "empreinte SHA-256 du fichier de découpage en jetons absente".to_owned()
@@ -124,7 +125,7 @@ impl LocalTokenizer {
                 let cache_key = format!("{backend_name}:{file}:{expected_hash}");
                 if !self.backends.contains_key(&cache_key) {
                     // Les octets chargés sont exactement ceux dont l'empreinte est vérifiée.
-                    let bytes = Self::verified_vocab(&file, expected_hash)?;
+                    let bytes = Self::verified_vocab(&file, expected_hash).map_err(repair)?;
                     let backend = if tokenizer.backend == ProviderTokenizerBackend::HuggingFace {
                         LocalTokenizerBackend::HuggingFace(Box::new(
                             Tokenizer::from_bytes(&bytes).map_err(|error| {
@@ -181,21 +182,63 @@ impl LocalTokenizer {
     fn verified_vocab(file: &str, expected: &str) -> Result<Vec<u8>, String> {
         /// Un vocabulaire réel pèse quelques Mio ; la borne évite une lecture démesurée.
         const MAX_VOCAB_BYTES: u64 = 256 * 1024 * 1024;
-        let size = fs::metadata(Path::new(file))
-            .map_err(|error| format!("impossible de lire le vocabulaire local `{file}`: {error}"))?
-            .len();
+        let unreadable = |error: std::io::Error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                format!("le fichier de découpage en jetons `{file}` n'existe pas")
+            } else {
+                format!(
+                    "impossible de lire le fichier de découpage en jetons `{file}` : {}",
+                    nemo_fs::io_cause(&error)
+                )
+            }
+        };
+        let size = fs::metadata(Path::new(file)).map_err(unreadable)?.len();
         if size > MAX_VOCAB_BYTES {
             return Err(format!("vocabulaire local `{file}` trop volumineux"));
         }
-        let bytes = fs::read(Path::new(file)).map_err(|error| {
-            format!("impossible de lire le vocabulaire local `{file}`: {error}")
-        })?;
+        let bytes = fs::read(Path::new(file)).map_err(unreadable)?;
         let hash = hex::encode(Sha256::digest(&bytes));
         if !hash.eq_ignore_ascii_case(expected) {
-            return Err("empreinte SHA-256 du vocabulaire incompatible".to_owned());
+            return Err(format!(
+                "l'empreinte SHA-256 de `{file}` ({hash}) ne correspond pas à celle qui est enregistrée"
+            ));
         }
         Ok(bytes)
     }
+}
+
+/// Ce qui répare un fichier de découpage en jetons absent, illisible ou modifié.
+fn tokenizer_repair_sentence() -> &'static str {
+    "corrige-le avec `nemo config providers set-tokenizer <profil> --tokenizer-file <fichier> --sha256 <empreinte>`, ou reviens à l'estimation avec `nemo config providers set-tokenizer <profil> --backend provider-estimate`"
+}
+
+/// Vérifie, au moment de l'enregistrer, qu'un fichier de découpage en jetons local existe, se
+/// lit et porte l'empreinte annoncée : un fichier introuvable ne doit pas attendre la
+/// première opération IA pour se découvrir. Un chemin relatif se lit sous
+/// `ai_config_directory`, comme au chargement de la configuration.
+///
+/// # Errors
+/// Retourne la raison, en français, quand le fichier ne convient pas. Les autres moteurs de
+/// découpage n'ont pas de fichier à vérifier.
+pub fn check_local_tokenizer_file(
+    tokenizer: &crate::ProviderTokenizerConfig,
+    ai_config_directory: &Path,
+) -> Result<(), String> {
+    if !matches!(
+        tokenizer.backend,
+        ProviderTokenizerBackend::HuggingFace | ProviderTokenizerBackend::SentencePiece
+    ) {
+        return Ok(());
+    }
+    let (Some(file), Some(expected)) = (tokenizer.tokenizer_file.as_deref(), &tokenizer.sha256)
+    else {
+        return Ok(());
+    };
+    // Même base que le chargement de la configuration : le dossier de configuration IA.
+    let path = Path::new(file);
+    let resolved =
+        if path.is_absolute() { path.to_path_buf() } else { ai_config_directory.join(path) };
+    LocalTokenizer::verified_vocab(&resolved.to_string_lossy(), expected).map(|_| ())
 }
 
 fn resolve_tokenizer_file(file: &str) -> Result<PathBuf, String> {
@@ -519,6 +562,41 @@ mod tests {
         let root = nemo_config::user_config_directory()?;
         let resolved = super::resolve_tokenizer_file("models/tokenizer.json")?;
         assert_eq!(resolved, root.join("models").join("tokenizer.json"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_or_altered_tokenizer_file_is_refused_in_french_with_the_repair()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut tokenizer = crate::ProviderTokenizerConfig {
+            backend: ProviderTokenizerBackend::HuggingFace,
+            tokenizer_file: Some(directory.path().join("absent.json").display().to_string()),
+            sha256: Some("a".repeat(64)),
+            ..crate::ProviderTokenizerConfig::default()
+        };
+        let missing = super::check_local_tokenizer_file(&tokenizer, directory.path())
+            .err()
+            .ok_or("refus attendu")?;
+        assert!(missing.contains("n'existe pas") && !missing.contains("os error"), "{missing}");
+        let present = directory.path().join("vocab.json");
+        std::fs::write(&present, b"{}")?;
+        tokenizer.tokenizer_file = Some(present.display().to_string());
+        let altered = super::check_local_tokenizer_file(&tokenizer, directory.path())
+            .err()
+            .ok_or("refus attendu")?;
+        assert!(altered.contains("ne correspond pas"), "{altered}");
+        tokenizer.sha256 = Some(hex::encode(Sha256::digest(b"{}")));
+        assert!(super::check_local_tokenizer_file(&tokenizer, directory.path()).is_ok());
+        // Un chemin relatif se lit sous le dossier de configuration IA, comme au chargement.
+        tokenizer.tokenizer_file = Some("vocab.json".to_owned());
+        assert!(super::check_local_tokenizer_file(&tokenizer, directory.path()).is_ok());
+        tokenizer.tokenizer_file = Some("ai/vocab.json".to_owned());
+        assert!(super::check_local_tokenizer_file(&tokenizer, directory.path()).is_err());
+        // Les autres moteurs n'ont aucun fichier à vérifier.
+        tokenizer.backend = ProviderTokenizerBackend::ProviderEstimate;
+        tokenizer.tokenizer_file = Some("absent.json".to_owned());
+        assert!(super::check_local_tokenizer_file(&tokenizer, directory.path()).is_ok());
         Ok(())
     }
 

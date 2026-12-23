@@ -356,11 +356,7 @@ pub(crate) fn inspect_provider(
     json: bool,
     provider: &str,
 ) -> Result<()> {
-    let profile = registry
-        .providers
-        .iter()
-        .find(|profile| profile.id == provider)
-        .ok_or_else(|| anyhow::anyhow!("profil fournisseur `{provider}` introuvable"))?;
+    let profile = registry.require(provider)?;
     profile.validate().context("contrat fournisseur invalide")?;
     // Les limites sont facultatives (un profil de transcription n'en a pas besoin) :
     // leur absence est rapportée au lieu de faire échouer l'inspection.

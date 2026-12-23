@@ -390,6 +390,14 @@ pub(crate) fn provider_set_timeout(profile: &str) -> NemoCommand {
         .option("--timeout-seconds", Text::Number)
 }
 
+/// `nemo config providers set-tokenizer <profil> --backend provider-estimate` : retour à
+/// l'estimation, qui n'a besoin d'aucun fichier.
+pub(crate) fn provider_tokenizer_estimate(profile: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "set-tokenizer"])
+        .value("profil", profile)
+        .option_value("--backend", "moteur", "provider-estimate")
+}
+
 /// `nemo config providers models` : modèles visibles, sans rien générer.
 pub(crate) fn provider_models(target: ProviderTarget<'_>, capability: Option<&str>) -> NemoCommand {
     NemoCommand::new(&["config", "providers", "models"]).provider_target(target).option_if(
@@ -1306,6 +1314,7 @@ mod tests {
             digest_runs_show("r1"),
             provider_test_profile("gemini-main"),
             provider_set_timeout("gemini-main"),
+            provider_tokenizer_estimate("gemini-main"),
             review("r1", ReviewStep::Approve),
             review("r1", ReviewStep::Reject),
             review("r1", ReviewStep::Edit),

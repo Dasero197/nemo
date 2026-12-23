@@ -2449,6 +2449,26 @@
 - Quand plusieurs commandes ou options ressemblaient à une faute de frappe
   (`nemo stat`), l'astuce de clap restait en anglais (« some similar
   subcommands exist ») ; elle est traduite au singulier comme au pluriel.
+- « profil fournisseur `x` introuvable » ne disait pas où trouver les profils :
+  la plupart des commandes de `nemo config providers` et des commandes IA
+  (`--provider`, `nemo ai cooldowns clear`) s'arrêtaient là, certaines après
+  « configuration IA invalide », et `remove-credential` d'un nom faux se plaignait
+  du trousseau. Toutes disent maintenant, dans un seul message, que
+  `nemo config providers list` montre les profils.
+- Les erreurs du système (fichier absent, droits refusés, dossier attendu)
+  s'affichaient en anglais avec un numéro (« No such file or directory (os error
+  2) »), par exemple en ouvrant un vault qui n'existe pas, en important un
+  fichier illisible ou avec un lexique introuvable. Nemo les dit en français où
+  qu'elles apparaissent. `nemo config asr course-profile set --lexicon` d'un
+  fichier absent explique que l'option attend un fichier texte, et
+  `nemo restore` d'une référence inconnue renvoie à `nemo backup list`.
+- Les refus sur une séance archivée (`nemo digest plan`, `nemo ingest add
+  --session`, `nemo doc link --session`, `nemo topics suggest`, génération de
+  questions, enregistrement audio) ne disaient pas comment s'en sortir, et l'un
+  parlait de « topics » en français. Tous passent par un seul message qui nomme
+  la séance et indique `nemo session unarchive <séance>`. `nemo digest prepare`
+  d'une séance archivée réutilisait un paquet déjà préparé et réussissait alors
+  que `nemo digest plan` refusait : il refuse comme lui.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié
