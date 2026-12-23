@@ -364,6 +364,7 @@ impl NemoApp {
         };
         descriptor.validate_path(&path).map_err(|error| {
             let download = format!("nemo deps asr-models download {model}");
+            let remove = format!("nemo deps asr-models remove {model}");
             if std::fs::symlink_metadata(&path)
                 .is_err_and(|io| io.kind() == std::io::ErrorKind::NotFound)
             {
@@ -377,7 +378,7 @@ impl NemoApp {
                 other => other.to_string(),
             };
             CoreError::Conflict(format!(
-                "{detail} ; le modèle `{model}` est incomplet ou altéré : relance `{download}`."
+                "{detail} ; le modèle `{model}` est incomplet ou altéré : retire-le avec `{remove}`, puis télécharge-le de nouveau avec `{download}`."
             ))
         })?;
         Ok(path)

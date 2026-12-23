@@ -343,7 +343,10 @@ impl LlmProvider for FallbackProvider {
                         }
                         _ => self
                             .runtime_manager
-                            .cooldown_remaining(route.profile.runtime.quota_key(&route.profile.id))
+                            .cooldown_remaining(
+                                route.profile.runtime.quota_key(&route.profile.id),
+                                &route.profile.runtime,
+                            )
                             .map(|pause| u64::try_from(pause.as_millis()).unwrap_or(u64::MAX)),
                     };
                     observer.fallback_switched(&crate::FallbackNotice {
@@ -1113,7 +1116,10 @@ mod tests {
         assert_eq!(codes, [Some("HTTP 429"), None]);
         // Une réservation par tentative HTTP, toutes libérées ; succès = pas de cooldown.
         assert_eq!(manager.reservation_counts("primary")?, (2, 0));
-        assert_eq!(manager.cooldown_remaining("primary"), None);
+        assert_eq!(
+            manager.cooldown_remaining("primary", &crate::ProviderRuntimeConfig::default()),
+            None
+        );
         Ok(())
     }
 
@@ -1161,7 +1167,9 @@ mod tests {
         assert_eq!(fallbacks[0].from_profile_id, "primary");
         assert_eq!(fallbacks[0].to_profile_id, "secondary");
         assert_eq!(fallbacks[0].failure_code, "HTTP 429");
-        let cooldown = manager.cooldown_remaining("primary").ok_or("cooldown absent")?;
+        let cooldown = manager
+            .cooldown_remaining("primary", &crate::ProviderRuntimeConfig::default())
+            .ok_or("cooldown absent")?;
         assert!(
             cooldown > std::time::Duration::from_secs(590),
             "Retry-After ignoré : {cooldown:?}"

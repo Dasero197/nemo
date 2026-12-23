@@ -201,6 +201,9 @@ impl NemoApp {
             let run = self.start_processing_attempt(&job_reference, metadata)?;
             (job_reference, run, job)
         };
+        // `nemo jobs cancel` arrête l'opération IA aussitôt : l'appel déjà parti est
+        // abandonné (le fournisseur peut tout de même le facturer).
+        let _cancel_watch = self.watch_job_cancellation(&job_reference)?;
         super::processing::report_processing_run_started(&run, progress);
         let run_id = run.id.to_string();
         let run_reference = run.id.short_ref();
@@ -286,6 +289,11 @@ impl NemoApp {
             &run_id,
             progress,
             |cancelled_operation_id| {
+                // Annulé par `nemo jobs cancel` : le job l'est déjà, il n'y a ni
+                // manifeste d'interruption ni transition à enregistrer.
+                if self.processing_job_is_cancelled(&job_reference) {
+                    return;
+                }
                 // Le manifeste et le job passent à `interrupted` avant que l'activité
                 // d'arrêt ne se termine : après, un arrêt confirmé quitte le processus.
                 if let Ok(bytes) = serde_json::to_vec_pretty(&generation_manifest(
@@ -343,6 +351,10 @@ impl NemoApp {
         let (mut draft, report) = match generation {
             Ok(result) => result,
             Err(error) => {
+                // Annulé par `nemo jobs cancel` : le job l'est déjà, l'erreur le dit.
+                if self.processing_job_is_cancelled(&job_reference) {
+                    return Err(Self::cancelled_processing_error());
+                }
                 // Une interruption a déjà son manifeste, écrit sous protection.
                 if !interrupted_by_cancellation.get() {
                     let failure_manifest = generation_manifest(

@@ -34,6 +34,9 @@ pub struct RetryPolicy {
     pub jitter_percent: u8,
 }
 
+/// Plus grande valeur qu'un entier TOML peut porter.
+const MAX_RETRY_LIMIT: u64 = i64::MAX as u64;
+
 /// Tranche d'attente entre deux contrôles d'annulation pendant un retry.
 const RETRY_SLEEP_SLICE: Duration = Duration::from_secs(1);
 
@@ -69,6 +72,19 @@ impl RetryPolicy {
                 "--base-delay-ms (retry.base_delay_ms) ne peut pas dépasser --max-delay-ms (retry.max_delay_ms) : reçu {} ms et {} ms",
                 self.base_delay_ms, self.max_delay_ms
             ));
+        }
+        // TOML ne lit pas d'entier au-delà de `i64::MAX` : une valeur plus grande
+        // écrirait un fichier que plus aucune commande ne peut relire.
+        for (option, name, value) in [
+            ("--base-delay-ms", "base_delay_ms", self.base_delay_ms),
+            ("--max-delay-ms", "max_delay_ms", self.max_delay_ms),
+            ("--max-retry-after-seconds", "max_retry_after_seconds", self.max_retry_after_seconds),
+        ] {
+            if value > MAX_RETRY_LIMIT {
+                return Err(format!(
+                    "{option} (retry.{name}) ne peut pas dépasser {MAX_RETRY_LIMIT}, reçu {value}"
+                ));
+            }
         }
         if self.jitter_percent > 50 {
             return Err(format!(
@@ -550,5 +566,27 @@ mod tests {
         assert!(RetryPolicy { base_delay_ms: 9_000, ..RetryPolicy::default() }.validate().is_err());
         assert!(RetryPolicy { jitter_percent: 80, ..RetryPolicy::default() }.validate().is_err());
         assert!(RetryPolicy::default().validate().is_ok());
+    }
+
+    #[test]
+    fn retry_values_above_the_toml_integer_range_are_refused_with_their_option() {
+        let base = RetryPolicy::default();
+        let too_big = i64::MAX as u64 + 1;
+        for (policy, option) in [
+            (RetryPolicy { max_retry_after_seconds: too_big, ..base }, "--max-retry-after-seconds"),
+            (RetryPolicy { max_delay_ms: too_big, ..base }, "--max-delay-ms"),
+            (
+                RetryPolicy { base_delay_ms: too_big, max_delay_ms: u64::MAX, ..base },
+                "--base-delay-ms",
+            ),
+        ] {
+            let message = policy.validate().err().unwrap_or_default();
+            assert!(message.starts_with(option), "{message}");
+        }
+        let largest = i64::MAX as u64;
+        assert!(RetryPolicy { max_retry_after_seconds: largest, ..base }.validate().is_ok());
+        // Une valeur acceptée doit se relire : le fichier reste lisible.
+        let text = toml::to_string(&RetryPolicy { max_retry_after_seconds: largest, ..base });
+        assert!(text.is_ok_and(|text| toml::from_str::<RetryPolicy>(&text).is_ok()));
     }
 }

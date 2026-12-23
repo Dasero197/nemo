@@ -275,7 +275,7 @@ fn authentication_failures_do_not_put_a_profile_in_cooldown() {
             &LlmError::ProviderHttpStatus { status, retry_after: None, message: String::new() },
         );
     }
-    assert_eq!(manager.cooldown_remaining("profile-auth"), None);
+    assert_eq!(manager.cooldown_remaining("profile-auth", &config), None);
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn cooldown_blocks_a_profile_and_survives_a_reopen() -> TestResult {
         },
     );
     let reopened = ProviderRuntimeManager::open(&path)?;
-    assert!(reopened.cooldown_remaining("profile-cooldown").is_some());
+    assert!(reopened.cooldown_remaining("profile-cooldown", &config).is_some());
     let provider = ScriptedProvider::new([Ok(response())]);
     let limited =
         QuotaManagedProvider::new(&provider, "profile-cooldown", config.clone(), reopened.clone())?;
@@ -303,7 +303,7 @@ fn cooldown_blocks_a_profile_and_survives_a_reopen() -> TestResult {
     ));
     assert_eq!(provider.calls(), 0);
     reopened.record_success("profile-cooldown", &config);
-    assert!(reopened.cooldown_remaining("profile-cooldown").is_none());
+    assert!(reopened.cooldown_remaining("profile-cooldown", &config).is_none());
     Ok(())
 }
 
@@ -317,16 +317,36 @@ fn cooldowns_are_listed_and_cleared_without_touching_quotas() -> TestResult {
     manager.record_failure("profile-a", &config, &overloaded);
     manager.record_failure("profile-a", &config, &overloaded);
     manager.record_failure("profile-b", &config, &overloaded);
-    let active = manager.active_cooldowns()?;
+    let active = manager.active_cooldowns(&|_| config.cooldown_max_seconds)?;
     assert_eq!(active.len(), 2);
     assert_eq!(active[0].quota_key, "profile-a");
     assert_eq!(active[0].consecutive_failures, 2);
     assert!(active[0].remaining_ms > active[1].remaining_ms);
     assert_eq!(manager.clear_cooldowns(Some("profile-a"))?, 1);
-    assert!(manager.cooldown_remaining("profile-a").is_none());
-    assert!(manager.cooldown_remaining("profile-b").is_some());
+    assert!(manager.cooldown_remaining("profile-a", &config).is_none());
+    assert!(manager.cooldown_remaining("profile-b", &config).is_some());
     assert_eq!(manager.clear_cooldowns(None)?, 1);
-    assert!(manager.active_cooldowns()?.is_empty());
+    assert!(manager.active_cooldowns(&|_| config.cooldown_max_seconds)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn future_dated_cooldowns_are_bounded_when_read() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("runtime.sqlite3");
+    let manager = ProviderRuntimeManager::open(&path)?;
+    let config = ProviderRuntimeConfig::default();
+    let overloaded =
+        LlmError::ProviderHttpStatus { status: 503, retry_after: None, message: String::new() };
+    manager.record_failure("profile-far", &config, &overloaded);
+    let far = rusqlite::Connection::open(&path)?;
+    far.execute("UPDATE ai_runtime_cooldowns SET until_ms = until_ms + 400 * 86400000", [])?;
+    let longest = std::time::Duration::from_secs(config.cooldown_max_seconds.max(86_400));
+    let remaining = manager.cooldown_remaining("profile-far", &config).ok_or("absent")?;
+    assert!(remaining <= longest, "{remaining:?}");
+    let active = manager.active_cooldowns(&|_| config.cooldown_max_seconds)?;
+    assert_eq!(active.len(), 1);
+    assert!(u128::from(active[0].remaining_ms) <= longest.as_millis());
     Ok(())
 }
 
@@ -875,7 +895,9 @@ fn cooldown_recorded_by_one_process_blocks_another() -> TestResult {
             message: "rate limited".to_owned(),
         },
     );
-    assert!(manager.cooldown_remaining("profile-mp-cool").is_some());
+    assert!(
+        manager.cooldown_remaining("profile-mp-cool", &ProviderRuntimeConfig::default()).is_some()
+    );
     drop(manager);
     let outputs = run_children("cooldown", &database, 2)?;
     assert_eq!(child_results(&outputs), ["COOLING", "COOLING"], "sorties : {outputs:?}");

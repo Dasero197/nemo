@@ -322,7 +322,7 @@ fn asr_model_diagnosis(
     model: &str,
     path: &Path,
 ) -> (nemo_app::CheckStatus, String) {
-    use crate::cli::hints::{asr_model_download, asr_model_remove, asr_model_verify};
+    use crate::cli::hints::{asr_model_remove, asr_model_verify};
     use nemo_app::CheckStatus;
     use nemo_asr::InstalledModelState;
     match state {
@@ -354,13 +354,17 @@ fn asr_model_diagnosis(
                 asr_model_remove(model, None)
             ),
         ),
-        Ok(InstalledModelState::Missing { reason }) => (
-            CheckStatus::Warning,
-            format!(
-                "modèle par défaut {label} absent ou invalide : {reason} ; télécharge-le avec `{}`",
-                asr_model_download(model, None, false)
-            ),
-        ),
+        Ok(InstalledModelState::Missing { reason }) => {
+            // Un dossier présent mais invalide se retire avant de se retélécharger.
+            let incomplete = std::fs::symlink_metadata(path).is_ok();
+            (
+                CheckStatus::Warning,
+                format!(
+                    "modèle par défaut {label} absent ou invalide : {reason} ; {}",
+                    crate::cli::configuration::model_repair_advice(model, None, incomplete)
+                ),
+            )
+        }
         Err(error) => (CheckStatus::Warning, format!("état du modèle {label} illisible : {error}")),
     }
 }
@@ -587,5 +591,22 @@ mod tests {
             Path::new("/modeles"),
         );
         assert_eq!(status, CheckStatus::Warning);
+    }
+
+    #[test]
+    fn an_existing_but_invalid_model_folder_is_removed_before_it_is_downloaded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let (status, detail) = asr_model_diagnosis(
+            Ok(InstalledModelState::Missing { reason: "model.bin vide".to_owned() }),
+            "faster-whisper / medium",
+            "medium",
+            directory.path(),
+        );
+        assert_eq!(status, CheckStatus::Warning);
+        let remove = detail.find("asr-models remove medium").ok_or(detail.clone())?;
+        let download = detail.find("asr-models download medium").ok_or(detail.clone())?;
+        assert!(remove < download, "{detail}");
+        Ok(())
     }
 }

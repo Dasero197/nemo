@@ -139,6 +139,9 @@ fn local_groups(state: &Value) -> Vec<KeyValueGroup> {
             group.add("Installé", "illisible : dossier des modèles refusé");
         } else {
             group.add("Installé", yes_no(engine, "installed"));
+            if let Some(repair) = text(engine, "repair") {
+                group.add("Dossier du modèle", format!("incomplet : {repair}"));
+            }
         }
         group.add("Qualification", qualification_name(&text_or_dash(engine, "qualification")));
         group.add("Chemin", text_or_dash(engine, "path"));

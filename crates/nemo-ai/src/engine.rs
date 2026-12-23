@@ -77,7 +77,17 @@ impl AiEngine {
 
     /// Cooldowns actifs, chacun avec les profils configurés qui partagent son compte.
     pub fn active_cooldowns(&self) -> Result<Vec<crate::CooldownEntry>, AiError> {
-        let mut entries = self.runtime_manager.active_cooldowns().map_err(AiError::Provider)?;
+        let max_seconds_for = |quota_key: &str| {
+            self.registry
+                .providers
+                .iter()
+                .filter(|profile| profile.runtime.quota_key(&profile.id) == quota_key)
+                .map(|profile| profile.runtime.cooldown_max_seconds)
+                .max()
+                .unwrap_or(0)
+        };
+        let mut entries =
+            self.runtime_manager.active_cooldowns(&max_seconds_for).map_err(AiError::Provider)?;
         for entry in &mut entries {
             entry.profile_ids = self
                 .registry

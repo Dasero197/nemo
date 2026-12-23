@@ -2397,6 +2397,7 @@ fn a_half_installed_model_is_reported_incomplete_with_its_repair() -> Result<()>
     let shown: Value = serde_json::from_str(&shown)?;
     assert_eq!(shown["data"]["integrity"], "missing", "{shown}");
     let path = PathBuf::from(required_string(&shown["data"], "path")?);
+    run(&["config", "asr", "local", "set-model", "base"])?;
     fs::create_dir_all(&path)?;
     fs::write(path.join("config.json"), b"{}")?;
     fs::write(path.join("model.bin"), b"")?;
@@ -2411,6 +2412,18 @@ fn a_half_installed_model_is_reported_incomplete_with_its_repair() -> Result<()>
         shown.contains("nemo deps asr-models download base --engine faster-whisper"),
         "{shown}"
     );
+    // Les autres lecteurs disent la même chose : « incomplet », et retirer avant
+    // de télécharger (le téléchargement refuse un dossier existant).
+    let (overview, _) = run(&["deps", "list"])?;
+    let line = overview.lines().find(|line| line.contains("base")).context("ligne base")?;
+    assert!(line.contains("incomplet"), "{overview}");
+    let (local, _) = run(&["config", "asr", "local", "show"])?;
+    assert!(local.contains("incomplet"), "{local}");
+    assert!(local.contains("nemo deps asr-models remove base"), "{local}");
+    let (chosen, chosen_err) = run(&["config", "asr", "local", "set-model", "base"])?;
+    let chosen = format!("{chosen}{chosen_err}");
+    assert!(chosen.contains("incomplet"), "{chosen}");
+    assert!(chosen.contains("nemo deps asr-models remove base"), "{chosen}");
     Ok(())
 }
 

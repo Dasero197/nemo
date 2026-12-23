@@ -255,9 +255,13 @@ fn oversized_split_must_make_strict_content_progress() -> Result<(), AiError> {
     let strategy =
         PackingStrategy { split_behavior: Some(SplitBehavior::NoProgress), fixed_instructions: 0 };
     let result = engine.pack_map_items(&profile, &strategy, &[oversized_item("large")], 1_024, 256);
-    assert!(
-        matches!(result, Err(AiError::Strategy(message)) if message.contains("ne réduit pas strictement"))
-    );
+    let Err(AiError::Strategy(message)) = result else {
+        return Err(AiError::Strategy("une erreur de stratégie était attendue".to_owned()));
+    };
+    assert!(message.contains("ne réduit pas strictement"), "{message}");
+    // L'utilisateur lit les limites déclarées et une action possible.
+    assert!(message.contains("fenêtre :") && message.contains("capacité de sortie :"), "{message}");
+    assert!(message.contains("--provider"), "{message}");
     Ok(())
 }
 

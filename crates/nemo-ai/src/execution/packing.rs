@@ -215,9 +215,21 @@ impl AiExecutionEngine {
                         ) {
                             return Err(error);
                         }
+                        // Ni la fenêtre ni la capacité de sortie ne sont en cause : le
+                        // découpage lui-même ne progresse pas. L'erreur le dit avec
+                        // les limites déclarées et ce que l'utilisateur peut essayer.
+                        let declared = |limit: Option<u32>| {
+                            limit.map_or_else(
+                                || "non déclaré".to_owned(),
+                                |tokens| tokens.to_string(),
+                            )
+                        };
                         return Err(AiError::Strategy(format!(
-                            "le découpage métier de `{}` ne réduit pas strictement la taille du contenu ; la subdivision doit progresser à chaque niveau",
-                            item.id
+                            "le découpage métier de `{}` ne réduit pas strictement la taille du contenu ; la subdivision doit progresser à chaque niveau. Les limites déclarées du profil `{}` (fenêtre : {} jetons, capacité de sortie : {} jetons) ne sont pas en cause : un agrandissement de la fenêtre ne l'aide pas. Choisis un autre profil avec `--provider`, ou retire ce contenu de la sélection, puis relance",
+                            item.id,
+                            profile.id,
+                            declared(profile.max_context_tokens),
+                            declared(profile.max_supported_output_tokens),
                         )));
                     }
                     // Deux éléments aux plages qui se chevauchent peuvent se

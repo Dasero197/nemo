@@ -166,23 +166,64 @@ pub(super) fn run_command_within(
 const DAMAGED_PDF_MARKERS: [&str; 4] =
     ["Syntax Error", "May not be a PDF file", "Couldn't read xref", "Document stream is empty"];
 
-/// Cause, en français, d'un échec de poppler d'après son stderr ; `None` quand il ne
-/// décrit pas un PDF inutilisable.
-pub(super) fn pdf_failure_cause(stderr: &str) -> Option<&'static str> {
+/// Ce qui rend un PDF inutilisable, et ce qui y remédie : aucune nouvelle
+/// tentative sur le même fichier n'y change rien.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfProblem {
+    PasswordProtected,
+    NoPages,
+    Damaged,
+}
+
+impl PdfProblem {
+    /// Cause, en français, telle qu'elle se lit dans un message.
+    #[must_use]
+    pub const fn cause(self) -> &'static str {
+        match self {
+            Self::PasswordProtected => "le PDF est protégé par un mot de passe",
+            Self::NoPages => "le PDF ne contient aucune page",
+            Self::Damaged => "le PDF est illisible ou endommagé",
+        }
+    }
+
+    /// Ce qu'il faut faire du fichier lui-même avant de le réimporter : réimporter
+    /// le même fichier échouerait de nouveau.
+    #[must_use]
+    pub const fn file_advice(self) -> &'static str {
+        match self {
+            Self::PasswordProtected => {
+                "enregistre une copie du PDF sans mot de passe (retire la protection avec le lecteur PDF qui l'a ouvert)"
+            }
+            Self::NoPages | Self::Damaged => {
+                "procure-toi une copie saine du PDF (exporte-le de nouveau depuis sa source)"
+            }
+        }
+    }
+}
+
+/// Problème d'un PDF d'après le stderr de poppler (qui répète souvent ses
+/// lignes) ; `None` quand il ne décrit pas un PDF inutilisable.
+pub(super) fn pdf_failure_problem(stderr: &str) -> Option<PdfProblem> {
     if stderr.contains("Incorrect password") {
-        Some("le PDF est protégé par un mot de passe")
+        Some(PdfProblem::PasswordProtected)
     } else if stderr.contains("Wrong page range given") {
-        Some("le PDF ne contient aucune page")
+        Some(PdfProblem::NoPages)
     } else if DAMAGED_PDF_MARKERS.iter().any(|marker| stderr.contains(marker)) {
-        Some("le PDF est illisible ou endommagé")
+        Some(PdfProblem::Damaged)
     } else {
         None
     }
 }
 
+/// Cause, en français, d'un échec de poppler d'après son stderr ; `None` quand il ne
+/// décrit pas un PDF inutilisable.
+pub(super) fn pdf_failure_cause(stderr: &str) -> Option<&'static str> {
+    pdf_failure_problem(stderr).map(PdfProblem::cause)
+}
+
 /// Message d'échec d'un outil : son nom, sa fin, son stderr débarrassé des lignes
 /// consécutives identiques, et, quand il décrit un PDF inutilisable, la cause en clair
-/// avec la sortie qui convient.
+/// en clair.
 fn tool_failure_message(
     tool: &str,
     status: std::process::ExitStatus,
@@ -201,11 +242,10 @@ fn tool_failure_message(
     } else {
         format!("l'outil {tool} {phrase} : {}", lines.join("\n"))
     };
+    // Le remède dépend de la cause et nomme la ressource : il est ajouté par
+    // l'appelant, qui la connaît (`PdfProblem::file_advice`).
     if let Some(cause) = pdf_failure_cause(&detail) {
-        message.push_str(&format!(
-            "\n{cause} ; réimporte une copie saine : retire celui-ci avec `nemo doc remove \
-             <référence> --yes`, puis lance `nemo ingest add <fichier> --source <type>`"
-        ));
+        message.push_str(&format!("\n{cause}"));
     }
     message
 }
@@ -292,7 +332,9 @@ mod tests {
         assert_eq!(message.matches("find trailer dictionary").count(), 1, "{message}");
         assert!(message.contains("read xref table"), "{message}");
         assert!(message.contains("le PDF est illisible ou endommagé"), "{message}");
-        assert!(message.contains("`nemo doc remove <référence> --yes`"), "{message}");
+        // Le remède, qui nomme la ressource, est ajouté par l'appelant : jamais de
+        // commande à trous ici.
+        assert!(!message.contains("<référence>"), "{message}");
         Ok(())
     }
 

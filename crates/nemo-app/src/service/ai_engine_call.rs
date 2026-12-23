@@ -63,6 +63,10 @@ pub(super) fn execute_on_engine_noting_cancellation(
     let cancellation = AiCancellation::new();
     let cancel_on_shutdown = cancellation.clone();
     let _subscription = nemo_shutdown::token().on_request(move || cancel_on_shutdown.cancel());
+    // `nemo jobs cancel` : la surveillance du job (ouverte par l'appelant) arrête
+    // l'opération aussitôt, y compris l'appel en cours au fournisseur.
+    let cancel_on_task = cancellation.clone();
+    let _task_subscription = nemo_shutdown::task::on_cancel(move || cancel_on_task.cancel());
     let cancellation = &cancellation;
     let joined = std::thread::scope(|scope| {
         let worker = scope.spawn(move || {
@@ -389,5 +393,159 @@ mod progress_relay_tests {
         assert_eq!(human_wait(12_000), "12 s");
         assert_eq!(human_wait(125_000), "2 min 05 s");
         assert_eq!(human_wait(15 * 3_600_000 + 12 * 60_000), "15 h 12 min");
+    }
+}
+
+#[cfg(test)]
+mod job_cancellation_tests {
+    use super::{EngineCall, execute_on_engine_noting_cancellation};
+    use nemo_ai::{
+        AiCapability, AiError, AiExecutionEngine, AiOperationStrategy, AiPromptTemplate, AiRoute,
+        AiRunPolicy, AiStageResult, AiWorkItem, LlmError, LlmProvider, ProviderCapabilities,
+        ProviderKind, ProviderProfile, ProviderStructuredOutputMode, StructuredRequest,
+        StructuredResponse,
+    };
+    use serde_json::Value;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// Fournisseur lent : le premier appel signale qu'il est parti, puis dure.
+    struct SlowProvider {
+        calls: Arc<AtomicUsize>,
+        started: Arc<AtomicBool>,
+    }
+
+    impl LlmProvider for SlowProvider {
+        fn id(&self) -> &'static str {
+            "slow-test-provider"
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: true,
+                json_schema: false,
+                streaming: false,
+                max_context_tokens: Some(16_384),
+            }
+        }
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(600));
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: Some("slow-profile".to_owned()),
+                model: request.model.clone(),
+                output_text: r#"{"leaves":1}"#.to_owned(),
+                raw_response: None,
+                usage: None,
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+        fn manages_retry_policy(&self) -> bool {
+            true
+        }
+    }
+
+    /// Contenu trop gros pour un seul appel : plusieurs appels Map seraient faits.
+    struct ManyCalls;
+
+    fn template(version: &str, user_prompt: String) -> AiPromptTemplate {
+        AiPromptTemplate {
+            prompt_version: version.to_owned(),
+            system_prompt: "Return JSON.".to_owned(),
+            user_prompt,
+            response_schema: serde_json::json!({"type": "object"}),
+            output_estimation_input: None,
+            temperature: 0.0,
+        }
+    }
+
+    impl AiOperationStrategy for ManyCalls {
+        fn operation_type(&self) -> &'static str {
+            "job_cancellation_test"
+        }
+        fn capability(&self) -> AiCapability {
+            AiCapability::TextGeneration
+        }
+        fn semantic_version(&self) -> &'static str {
+            "job-cancellation-v1"
+        }
+        fn build_one_shot(&self, _input: &Value) -> Result<AiPromptTemplate, AiError> {
+            Ok(template("one-shot-v1", "source ".repeat(20_000)))
+        }
+        fn map_items(&self, _input: &Value) -> Result<Vec<AiWorkItem>, AiError> {
+            Ok((0..4)
+                .map(|index| AiWorkItem {
+                    id: format!("source-{index:02}"),
+                    payload: serde_json::json!({"content": "x".repeat(7_000)}),
+                    provenance: Value::Null,
+                })
+                .collect())
+        }
+        fn build_map(&self, items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> {
+            serde_json::to_string(items)
+                .map(|text| template("map-v1", text))
+                .map_err(|error| AiError::Strategy(error.to_string()))
+        }
+        fn build_reduce(&self, children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
+            serde_json::to_string(children)
+                .map(|text| template("reduce-v1", text))
+                .map_err(|error| AiError::Strategy(error.to_string()))
+        }
+        fn finalize(&self, root: AiStageResult) -> Result<Value, AiError> {
+            Ok(root.value)
+        }
+    }
+
+    #[test]
+    fn a_cancelled_job_stops_the_engine_before_the_next_provider_call()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = nemo_vault::Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let mut profile = ProviderProfile::new(
+            "slow-profile".to_owned(),
+            ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_input_tokens = Some(4_096);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.structured_output_mode = ProviderStructuredOutputMode::JsonObject;
+        profile.token_budget_ratios.map_input_context_divisor = 1;
+        profile.token_budget_ratios.map_output_capacity_divisor = 4;
+        profile.token_budget_ratios.reduce_input_context_divisor = 4;
+        profile.model_contract.output_estimation.expected_output_percent_of_input = 15;
+        profile.validate()?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicBool::new(false));
+        let provider = SlowProvider { calls: Arc::clone(&calls), started: Arc::clone(&started) };
+        let execution = AiExecutionEngine::in_memory();
+        let input = serde_json::json!({});
+        let call = EngineCall {
+            vault: &vault,
+            route: AiRoute { profile: &profile, provider: &provider, execution: &execution },
+            strategy: &ManyCalls,
+            input: &input,
+            operation_id: None,
+            policy: AiRunPolicy::default(),
+            label: "Test",
+        };
+        // `nemo jobs cancel` est constaté pendant le premier appel au fournisseur.
+        let probe_started = Arc::clone(&started);
+        let _watch = nemo_shutdown::task::watch(Duration::from_millis(10), move || {
+            probe_started.load(Ordering::SeqCst)
+        });
+        let noted = AtomicBool::new(false);
+        let (outcome, _) = execute_on_engine_noting_cancellation(call, "run", &mut |_| {}, |_| {
+            noted.store(true, Ordering::SeqCst);
+        });
+        assert!(matches!(outcome, Err(AiError::Cancelled)), "{outcome:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "aucun second appel au fournisseur");
+        assert!(noted.load(Ordering::SeqCst));
+        Ok(())
     }
 }

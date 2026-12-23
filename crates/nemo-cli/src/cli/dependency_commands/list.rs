@@ -53,11 +53,13 @@ pub(super) fn list_overview(json: bool) -> Result<()> {
             entry.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
         };
         let flag = |key: &str| entry.get(key).and_then(serde_json::Value::as_bool) == Some(true);
-        let status = match (flag("installed"), flag("default")) {
+        let status = match (flag("installed"), flag("incomplete"), flag("default")) {
             _ if models_refusal.is_some() => "dossier refusé",
-            (true, true) => "installé (par défaut)",
-            (true, false) => "installé",
-            (false, _) => "absent (par défaut)",
+            (true, _, true) => "installé (par défaut)",
+            (true, _, false) => "installé",
+            (false, true, true) => "incomplet (par défaut)",
+            (false, true, false) => "incomplet",
+            (false, false, _) => "absent (par défaut)",
         };
         table.add_row([text("model"), text("engine"), status.to_owned()]);
     }

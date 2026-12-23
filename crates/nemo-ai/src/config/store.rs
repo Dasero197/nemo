@@ -104,8 +104,9 @@ impl AiConfigStore {
     pub(super) fn parse_current_config(&self, raw: &str) -> Result<AiConfig, ProviderConfigError> {
         let mut value: toml::Value = toml::from_str(raw).map_err(|error| {
             ProviderConfigError::Invalid(format!(
-                "configuration IA illisible ({})",
-                nemo_config::describe_toml_error(raw, &error)
+                "configuration IA illisible ({}) ; corrige la ligne indiquée dans {} avec un éditeur de texte (aucune commande de configuration des fournisseurs ne peut la réparer tant qu'elle est illisible), ou renomme ce fichier (par exemple avec le suffixe .bak) pour repartir d'une configuration vide en gardant l'ancienne de côté",
+                nemo_config::describe_toml_error(raw, &error),
+                self.path.readable()
             ))
         })?;
         let legacy_output_tokens =

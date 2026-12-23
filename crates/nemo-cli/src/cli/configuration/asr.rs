@@ -56,7 +56,9 @@ pub(crate) use engine::apply_asr_engine;
 use engine::*;
 use local::*;
 use models::*;
-pub(crate) use models::{apply_default_model, asr_models_overview, run_asr_model_command};
+pub(crate) use models::{
+    apply_default_model, asr_models_overview, model_repair_advice, run_asr_model_command,
+};
 pub(crate) use remote::apply_remote_provider;
 use remote::*;
 use transcribe_sets::*;

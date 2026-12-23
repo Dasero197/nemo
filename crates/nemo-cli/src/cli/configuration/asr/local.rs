@@ -13,6 +13,14 @@ pub(super) fn local_engines_state(preferences: &AsrPreferences) -> Result<serde_
         .iter()
         .map(|engine| {
             let descriptor = descriptor_for(*engine, preferences.default_model)?;
+            let incomplete = is_incomplete(descriptor, &cache_root);
+            let repair = incomplete.then(|| {
+                model_repair_advice(
+                    &preferences.default_model.to_string(),
+                    Some(&engine.to_string()),
+                    true,
+                )
+            });
             Ok(serde_json::json!({
                 "engine":engine,
                 "active":*engine == preferences.default_engine,
@@ -20,6 +28,8 @@ pub(super) fn local_engines_state(preferences: &AsrPreferences) -> Result<serde_
                 "format":descriptor.format,
                 "path":artifact_path(descriptor, &cache_root),
                 "installed":artifact_is_structurally_installed(descriptor, &cache_root),
+                "incomplete":incomplete,
+                "repair":repair,
                 "qualification":descriptor.qualification,
             }))
         })

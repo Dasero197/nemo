@@ -30,20 +30,27 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<PdfExtractionOutcome>, AppError> {
         progress(ExecutionProgress::activity("Validation de la ressource PDF"));
-        let outcome = self.extract_pdf_with_page_progress(
-            &input.material_reference,
-            input.ocr,
-            &input.ocr_languages,
-            progress,
-            |source_path, options, on_page_progress| {
-                nemo_docs::PdfExtractor::extract_with_progress(
-                    source_path,
-                    options,
-                    on_page_progress,
-                )
-                .map_err(AppError::from)
-            },
-        )?;
+        let outcome = self
+            .extract_pdf_with_page_progress(
+                &input.material_reference,
+                input.ocr,
+                &input.ocr_languages,
+                progress,
+                |source_path, options, on_page_progress| {
+                    nemo_docs::PdfExtractor::extract_with_progress(
+                        source_path,
+                        options,
+                        on_page_progress,
+                    )
+                    .map_err(AppError::from)
+                },
+            )
+            .map_err(|error| match self.resolve_material(&input.material_reference) {
+                // `nemo extract` : le remède nomme la ressource ; la préparation d'un
+                // digest, qui passe par `extract_pdf`, a le sien (`--exclude`, `doc unlink`).
+                Ok(material) => unusable_pdf_error(&material, error),
+                Err(_) => error,
+            })?;
         progress(ExecutionProgress::activity("Extraction PDF terminée et artefact enregistré"));
         Ok(ApplicationResult::ok(outcome))
     }
@@ -339,5 +346,64 @@ impl NemoApp {
             output_size_bytes,
             extraction,
         })
+    }
+}
+
+/// Un PDF protégé, vide ou abîmé ne s'extrait pas : l'erreur dit lequel des trois
+/// et quoi faire du fichier avant de le réimporter (réimporter le même échouerait
+/// de nouveau), avec la référence de la ressource. Les autres échecs gardent leur
+/// message.
+fn unusable_pdf_error(material: &Material, error: AppError) -> AppError {
+    let problem = match &error {
+        AppError::Document(document_error) => document_error.unusable_pdf_problem(),
+        _ => None,
+    };
+    let Some(problem) = problem else { return error };
+    let (name, cause, advice) = (&material.original_name, problem.cause(), problem.file_advice());
+    let reference = material.id.short_ref();
+    CoreError::Conflict(format!(
+        "le PDF `{name}` ne peut pas être extrait : {cause} ; {advice}, puis remplace ce document : retire-le avec `nemo doc remove {reference} --yes` et importe la copie avec `nemo ingest add <fichier> --source <type>`"
+    ))
+    .into()
+}
+
+#[cfg(test)]
+mod unusable_pdf_tests {
+    use super::*;
+
+    #[test]
+    fn the_remedy_depends_on_the_cause_and_names_the_resource()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let material = nemo_domain::Material::new(
+            nemo_domain::CourseId::new(),
+            nemo_domain::SourceKind::PersonalNote,
+            nemo_domain::MediaKind::Pdf,
+            "scan.pdf",
+            "sources/scan.pdf",
+            "a".repeat(64),
+            5,
+            serde_json::json!({}),
+        )?;
+        let reference = material.id.short_ref();
+        let wrapped = |message: &str| {
+            unusable_pdf_error(
+                &material,
+                AppError::Document(nemo_docs::DocumentError::ToolFailed {
+                    tool: "pdftotext",
+                    message: message.to_owned(),
+                }),
+            )
+            .to_string()
+        };
+        let protected = wrapped("Command Line Error: Incorrect password");
+        assert!(protected.contains("sans mot de passe"), "{protected}");
+        assert!(!protected.contains("copie saine"), "{protected}");
+        assert!(protected.contains(&format!("nemo doc remove {reference} --yes")), "{protected}");
+        assert!(!protected.contains("<référence>"), "{protected}");
+        let damaged = wrapped("Syntax Error: boom");
+        assert!(damaged.contains("copie saine"), "{damaged}");
+        let stuck = wrapped("le processus garde sa sortie ouverte");
+        assert!(stuck.contains("garde sa sortie ouverte") && !stuck.contains("nemo doc remove"));
+        Ok(())
     }
 }

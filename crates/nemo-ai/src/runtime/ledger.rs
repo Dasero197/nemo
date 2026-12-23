@@ -316,8 +316,14 @@ impl ProviderRuntimeManager {
     }
 
     /// Durée de cooldown restante pour un compte (groupe de quotas ou profil).
+    /// La fin lue est ramenée au maximum que `config` permet d'écrire, comme le
+    /// fait la réservation : une horloge avancée puis corrigée n'allonge pas la pause.
     #[must_use]
-    pub fn cooldown_remaining(&self, quota_key: &str) -> Option<Duration> {
+    pub fn cooldown_remaining(
+        &self,
+        quota_key: &str,
+        config: &ProviderRuntimeConfig,
+    ) -> Option<Duration> {
         let guard = self.lock().ok()?;
         let until: Option<i64> = guard
             .as_ref()?
@@ -328,12 +334,19 @@ impl ProviderRuntimeManager {
             )
             .optional()
             .ok()?;
-        let remaining = until?.saturating_sub(now_ms());
+        let now = now_ms();
+        let remaining =
+            until?.min(latest_cooldown_end(now, config.cooldown_max_seconds)).saturating_sub(now);
         (remaining > 0).then(|| Duration::from_millis(u64::try_from(remaining).unwrap_or(0)))
     }
 
-    /// Cooldowns encore actifs, du plus long au plus court.
-    pub fn active_cooldowns(&self) -> Result<Vec<CooldownEntry>, LlmError> {
+    /// Cooldowns encore actifs, du plus long au plus court. `max_seconds_for`
+    /// donne la durée maximale configurée pour un compte ; chaque fin lue est
+    /// ramenée à ce que la réservation aurait accepté.
+    pub fn active_cooldowns(
+        &self,
+        max_seconds_for: &dyn Fn(&str) -> u64,
+    ) -> Result<Vec<CooldownEntry>, LlmError> {
         let guard = self.lock()?;
         let Some(connection) = guard.as_ref() else {
             return Err(LlmError::LocalRegistry(
@@ -349,10 +362,13 @@ impl ProviderRuntimeManager {
             .map_err(ledger_error)?;
         let rows = statement
             .query_map(params![now], |row| {
-                let until_ms: i64 = row.get(1)?;
+                let quota_key: String = row.get(0)?;
+                let until_ms = row
+                    .get::<_, i64>(1)?
+                    .min(latest_cooldown_end(now, max_seconds_for(&quota_key)));
                 let failures: i64 = row.get(2)?;
                 Ok(CooldownEntry {
-                    quota_key: row.get(0)?,
+                    quota_key,
                     until_ms,
                     remaining_ms: u64::try_from(until_ms.saturating_sub(now)).unwrap_or(0),
                     consecutive_failures: u32::try_from(failures).unwrap_or(u32::MAX),
@@ -707,15 +723,22 @@ fn clamp_future_dates(
          WHERE quota_key = ?1 AND active = 1 AND lease_expires_at_ms > ?2",
         params![quota_key, now.saturating_add(RESERVATION_LEASE_MS)],
     )?;
-    let longest_cooldown_ms =
-        i64::try_from(config.cooldown_max_seconds.max(MAX_COOLDOWN_SECONDS).saturating_mul(1_000))
-            .unwrap_or(i64::MAX);
     transaction.execute(
         "UPDATE ai_runtime_cooldowns SET until_ms = ?2
          WHERE quota_key = ?1 AND until_ms > ?2",
-        params![quota_key, now.saturating_add(longest_cooldown_ms)],
+        params![quota_key, latest_cooldown_end(now, config.cooldown_max_seconds)],
     )?;
     Ok(())
+}
+
+/// Fin la plus lointaine qu'un cooldown puisse avoir : la durée maximale
+/// configurée (au moins 24 h, plafond d'un `Retry-After`). Une seule règle pour
+/// la réservation et pour les lectures.
+fn latest_cooldown_end(now: i64, cooldown_max_seconds: u64) -> i64 {
+    let longest_ms =
+        i64::try_from(cooldown_max_seconds.max(MAX_COOLDOWN_SECONDS).saturating_mul(1_000))
+            .unwrap_or(i64::MAX);
+    now.saturating_add(longest_ms)
 }
 
 /// Rend les places de concurrence des processus disparus (arrêt forcé, crash) :

@@ -369,7 +369,8 @@ pub(crate) enum JobsCommand {
     /// Une extraction PDF s'arrête à la fin de la page en cours. Une normalisation audio ou
     /// une transcription arrête FFmpeg et Whisper ; une transcription distante s'arrête après
     /// le morceau en cours d'envoi, sans en demander d'autre. Aucun résultat partiel n'est
-    /// enregistré ; les morceaux déjà reçus d'une transcription distante sont conservés.
+    /// enregistré ; les morceaux déjà reçus d'une transcription distante sont conservés. Un
+    /// digest s'arrête aussitôt ; le fournisseur peut quand même facturer l'appel déjà parti.
     Cancel {
         /// Jobs : identifiant complet ou préfixe
         #[arg(value_name = "JOB", required = true, num_args = 1..)]

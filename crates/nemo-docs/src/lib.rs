@@ -22,6 +22,7 @@ mod tools;
 use assemble::{assemble_page, split_pages};
 use ocr::{OcrCandidate, native_text_needs_page_ocr, recognize_image, recognize_rendered_page};
 use poppler::{extract_embedded_images, parse_pdfimages_listing};
+pub use tools::PdfProblem;
 use tools::{run_command, validate_pdf};
 
 const MAX_PDF_SIZE: u64 = 1_073_741_824;
@@ -67,15 +68,21 @@ pub enum DocumentError {
 }
 
 impl DocumentError {
-    /// Cause en français quand l'échec vient du PDF lui-même (protégé, vide, abîmé),
-    /// donc qu'aucune nouvelle tentative ne le corrigera ; `None` sinon.
+    /// Problème du PDF lui-même (protégé, vide, abîmé) quand c'est lui la cause de
+    /// l'échec, donc qu'aucune nouvelle tentative ne le corrigera ; `None` sinon.
     #[must_use]
-    pub fn unusable_pdf_cause(&self) -> Option<&'static str> {
+    pub fn unusable_pdf_problem(&self) -> Option<PdfProblem> {
         match self {
-            Self::ToolFailed { message, .. } => tools::pdf_failure_cause(message),
-            Self::EmptyDocument => Some("le PDF ne contient aucune page"),
+            Self::ToolFailed { message, .. } => tools::pdf_failure_problem(message),
+            Self::EmptyDocument => Some(PdfProblem::NoPages),
             _ => None,
         }
+    }
+
+    /// Cause en français du problème du PDF (voir [`Self::unusable_pdf_problem`]).
+    #[must_use]
+    pub fn unusable_pdf_cause(&self) -> Option<&'static str> {
+        self.unusable_pdf_problem().map(PdfProblem::cause)
     }
 }
 

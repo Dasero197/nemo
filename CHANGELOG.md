@@ -1876,8 +1876,10 @@
   `nemo restore`).
 - Un PDF illisible ou tronqué faisait afficher telles quelles les lignes
   d'erreur de `pdftotext`, parfois en double. Les lignes identiques consécutives
-  sont fusionnées et le message dit que le PDF est endommagé, en proposant de
-  le retirer (`nemo doc remove`) puis de réimporter une copie saine.
+  sont fusionnées et le message dit que le PDF est endommagé, protégé par un mot
+  de passe ou sans page. `nemo extract` dit alors quoi faire du fichier (une
+  copie sans mot de passe, ou une copie saine), puis nomme la ressource à retirer
+  (`nemo doc remove`) avant d'importer la copie.
 - `nemo extract --ocr` ne lisait pas le rendu d'une page dont le texte est
   dessiné en vectoriel ou en courbes dès que la page contenait une image (logo,
   filet) : seule l'image était reconnue et la page ressortait vide, sans
@@ -2508,6 +2510,34 @@
   `cloudflared`, outil tiers exposé au réseau, ne reçoit plus qu'une liste
   blanche de variables (chemin, dossier personnel, proxys, certificats,
   langue).
+- Après un recul puis un rétablissement de l'horloge, un cooldown d'un profil IA
+  daté très loin dans le futur s'affichait tel quel dans `nemo ai cooldowns`
+  (des centaines de jours d'attente) jusqu'à la prochaine requête. Les
+  lectures ramènent maintenant la fin de la pause à la durée maximale que le
+  profil permet, comme le fait la réservation.
+- Un dossier de modèle ASR à moitié installé apparaissait « absent » dans
+  `nemo deps list`, « non installé » dans `nemo config asr local show` et
+  `set-model`, et `nemo doctor` ou la transcription conseillaient seulement de
+  le télécharger, ce que le téléchargement refuse pour un dossier existant. Tous
+  ces endroits disent maintenant « incomplet » et conseillent de retirer le
+  modèle (`nemo deps asr-models remove`) avant de le télécharger de nouveau.
+- `nemo jobs cancel` sur un digest en cours ne l'arrêtait pas : il allait
+  jusqu'à la réponse du fournisseur IA (et la payait), puis finissait sur
+  « ce traitement est annulé : il ne peut pas passer à en cours ». Le digest
+  s'arrête maintenant aussitôt, le fournisseur pouvant quand même facturer
+  l'appel déjà parti, et la commande dit qu'elle a été annulée par
+  `nemo jobs cancel`. L'aide de la commande le précise.
+- `nemo digest plan` pouvait finir sur « stratégie IA invalide » quand un
+  contenu ne se découpait pas plus petit, sans rien pour agir. Le message donne
+  maintenant la fenêtre et la capacité de sortie déclarées du profil, dit qu'elles
+  ne sont pas en cause, et propose un autre profil (`--provider`) ou de retirer
+  ce contenu.
+- `nemo config providers set-retry` acceptait des délais et un `Retry-After`
+  trop grands pour le fichier des fournisseurs (`--max-retry-after-seconds`,
+  `--base-delay-ms`, `--max-delay-ms` au-delà de 9223372036854775807) : il
+  devenait illisible et toutes les commandes IA échouaient. Ces valeurs sont
+  maintenant refusées avant l'écriture, avec le nom de l'option, et l'erreur
+  d'un fichier illisible dit quelle ligne corriger et dans quel fichier.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

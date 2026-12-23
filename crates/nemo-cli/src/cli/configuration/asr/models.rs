@@ -23,10 +23,29 @@ pub(super) fn artifact_is_structurally_installed(
 
 /// Le dossier du modèle existe, mais sa structure est incomplète (fichiers
 /// manquants, vides ou tronqués) : ni installé ni absent.
-fn is_incomplete(descriptor: nemo_asr::ModelArtifactDescriptor, cache_root: &Path) -> bool {
+pub(super) fn is_incomplete(
+    descriptor: nemo_asr::ModelArtifactDescriptor,
+    cache_root: &Path,
+) -> bool {
     !artifact_is_structurally_installed(descriptor, cache_root)
         && model_artifact_exists(cache_root, &artifact_path(descriptor, cache_root))
             .unwrap_or(false)
+}
+
+/// Phrase de réparation d'un modèle qui n'est pas prêt : un dossier incomplet
+/// se retire avant de se télécharger de nouveau (le téléchargement refuse un
+/// dossier existant), un modèle absent se télécharge. Une seule règle pour
+/// `deps list`, `config asr local` et `doctor`.
+pub(crate) fn model_repair_advice(model: &str, engine: Option<&str>, incomplete: bool) -> String {
+    let download = crate::cli::hints::asr_model_download(model, engine, false);
+    if incomplete {
+        format!(
+            "retire-le avec `{}`, puis télécharge-le de nouveau avec `{download}`",
+            crate::cli::hints::asr_model_remove(model, engine)
+        )
+    } else {
+        format!("télécharge-le avec `{download}`")
+    }
 }
 
 /// Refuse d'afficher un état quand le dossier des modèles est un lien
@@ -367,15 +386,22 @@ pub(crate) fn asr_models_overview() -> Result<Vec<serde_json::Value>> {
         for model in logical_models() {
             let descriptor = descriptor_for(engine, model)?;
             let installed = artifact_is_structurally_installed(descriptor, &cache_root);
+            let incomplete = is_incomplete(descriptor, &cache_root);
             let default = engine == preferences.preferred_local_engine()
                 && model == preferences.default_model;
-            if installed || default {
-                models.push(serde_json::json!({
+            if installed || incomplete || default {
+                let mut entry = serde_json::json!({
                     "engine": engine,
                     "model": model,
                     "installed": installed,
                     "default": default,
-                }));
+                });
+                // Seul un dossier incomplet ajoute une clé : le contrat JSON d'un
+                // modèle installé ou absent ne change pas.
+                if incomplete && let Some(object) = entry.as_object_mut() {
+                    object.insert("incomplete".to_owned(), serde_json::Value::Bool(true));
+                }
+                models.push(entry);
             }
         }
     }
@@ -401,11 +427,15 @@ pub(crate) fn apply_default_model(model: &str) -> Result<serde_json::Value> {
     let model = parse_asr_model(model)?;
     // Avec le moteur distant, le modèle choisi prépare le retour au local : il est
     // enregistré sans vérification de cache (`installed` vaut alors null).
-    let installed = if preferences.default_engine.uses_local_model() {
+    let (installed, incomplete) = if preferences.default_engine.uses_local_model() {
         let descriptor = descriptor_for(preferences.default_engine, model)?;
-        Some(artifact_is_structurally_installed(descriptor, &asr_cache_root()?))
+        let cache_root = asr_cache_root()?;
+        (
+            Some(artifact_is_structurally_installed(descriptor, &cache_root)),
+            is_incomplete(descriptor, &cache_root),
+        )
     } else {
-        None
+        (None, false)
     };
     defaults.values.insert("asr.default_model".to_owned(), model.to_string());
     defaults.values.remove("asr.legacy_model_reference");
@@ -416,7 +446,10 @@ pub(crate) fn apply_default_model(model: &str) -> Result<serde_json::Value> {
         "default_engine":updated.default_engine,
         "default_model":updated.default_model,
         "installed":installed,
-        "warning":if installed == Some(false) {Some(format!("le modèle n'est pas installé ; télécharge-le avec `{}`", crate::cli::hints::asr_model_download(&model.to_string(), None, false)))} else {None},
+        "warning":if installed == Some(false) {
+            let state = if incomplete { "le dossier du modèle est incomplet" } else { "le modèle n'est pas installé" };
+            Some(format!("{state} ; {}", model_repair_advice(&model.to_string(), None, incomplete)))
+        } else {None},
     }))
 }
 

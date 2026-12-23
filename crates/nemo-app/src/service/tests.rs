@@ -1493,6 +1493,54 @@ fn processing_job_commands_share_the_persisted_lifecycle() -> Result<(), Box<dyn
 }
 
 #[test]
+fn a_cancelled_digest_job_ends_with_the_cancellation_error_not_a_state_error()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_domain::{
+        ProcessingJobType, ProcessingStage, ProcessingTarget, RunMetadata, RunValidationState,
+    };
+
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Traitements", None)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
+    let session = app.create_session(&course.id.short_ref(), Some(date), None)?;
+    let job = app
+        .create_processing_job(ProcessingTarget::Session(session.id), ProcessingJobType::Digest)?;
+    let reference = job.id.short_ref();
+    app.start_processing_attempt(
+        &reference,
+        RunMetadata::new(
+            "llm:fake",
+            None,
+            Some("m".to_owned()),
+            serde_json::json!({}),
+            None,
+            "manifests/packet.json",
+            None,
+        )?,
+    )?;
+    app.cancel_processing_job(&reference)?;
+    let progress = app
+        .update_processing_progress(&reference, ProcessingStage::Validate, 0.75)
+        .err()
+        .ok_or("la progression d'un job annulé doit être refusée")?
+        .to_string();
+    let success = app
+        .succeed_processing_job(&reference, None, RunValidationState::Valid)
+        .err()
+        .ok_or("le résultat d'un job annulé doit être refusé")?
+        .to_string();
+    for message in [progress, success] {
+        assert!(message.contains("annulé par `nemo jobs cancel`"), "{message}");
+        assert!(!message.contains("ne peut pas passer"), "{message}");
+    }
+    Ok(())
+}
+
+#[test]
 fn cancelling_a_running_extraction_stops_it_at_the_next_page()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -3180,6 +3228,35 @@ fn a_missing_asr_model_says_it_is_not_installed_without_a_doubled_prefix()
     assert!(message.contains("`nemo deps asr-models download small`"), "{message}");
     assert!(!message.contains("conflit : conflit"), "{message}");
     assert!(!message.contains("os error"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn an_incomplete_asr_model_folder_is_removed_before_it_is_downloaded()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(FakeTranscriptionEngine),
+    )?;
+    let runtime = app.asr()?;
+    let descriptor =
+        nemo_asr::artifact_for(runtime.preferences.default_engine, nemo_core::AsrModelId::Small)
+            .ok_or("artefact absent du catalogue")?;
+    let path = match descriptor.resolve_path(&runtime.model_cache_root) {
+        nemo_core::ResolvedModelArtifact::File { path, .. }
+        | nemo_core::ResolvedModelArtifact::Directory { path, .. } => path,
+    };
+    std::fs::create_dir_all(&path)?;
+    let message = match app.resolve_asr_model_path(nemo_core::AsrModelId::Small) {
+        Err(error) => error.to_string(),
+        Ok(path) => return Err(format!("modèle inattendu : {}", path.display()).into()),
+    };
+    let remove = message.find("`nemo deps asr-models remove small`").ok_or(message.clone())?;
+    let download = message.find("`nemo deps asr-models download small`").ok_or(message.clone())?;
+    assert!(remove < download, "{message}");
     Ok(())
 }
 

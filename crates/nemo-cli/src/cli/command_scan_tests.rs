@@ -61,6 +61,7 @@ const PLACEHOLDERS: &[(&str, &str)] = &[
     ("crates/nemo-app/src/service/digest_resume.rs", "run_ref"),
     ("crates/nemo-app/src/service/digest_sources.rs", "material_ref"),
     ("crates/nemo-app/src/service/digest_sources.rs", "session_ref"),
+    ("crates/nemo-app/src/service/pdf_extraction.rs", "reference"),
     ("crates/nemo-app/src/service/audio/inspect.rs", "material_ref"),
     ("crates/nemo-app/src/service/materials.rs", "material_ref"),
     ("crates/nemo-app/src/service/fs_guard.rs", "material_ref"),

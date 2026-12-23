@@ -113,6 +113,7 @@ impl NemoApp {
         progress: f64,
     ) -> Result<ProcessingJob, AppError> {
         let mut job = self.resolve_processing_job(reference)?;
+        Self::ensure_not_cancelled(&job)?;
         let expected_state = job.state;
         job.update_progress(stage, progress)?;
         self.repository.persist_processing_job(&job, expected_state, None)?;
@@ -133,6 +134,7 @@ impl NemoApp {
         validation_state: RunValidationState,
     ) -> Result<ProcessingJob, AppError> {
         let mut job = self.resolve_processing_job(reference)?;
+        Self::ensure_not_cancelled(&job)?;
         let mut run = self.current_processing_run(job.id)?;
         let expected_state = job.state;
         run.mark_succeeded(output_path, validation_state)?;
@@ -346,6 +348,16 @@ impl NemoApp {
                 .to_owned(),
         )
         .into()
+    }
+
+    /// Un job annulé par `nemo jobs cancel` pendant que le traitement tournait ne
+    /// reçoit plus ni progression ni résultat : l'appelant reçoit l'erreur
+    /// d'annulation, pas une erreur de machine à états.
+    pub(super) fn ensure_not_cancelled(job: &ProcessingJob) -> Result<(), AppError> {
+        if job.state == JobState::Cancelled {
+            return Err(Self::cancelled_processing_error());
+        }
+        Ok(())
     }
 
     pub(super) fn current_processing_run(&self, job_id: JobId) -> Result<ProcessingRun, AppError> {
