@@ -97,10 +97,7 @@ pub fn download_model_with_progress(
             descriptor.engine, descriptor.model
         )));
         validate_cache_directory(cache_root, &target_directory)?;
-        for file in &manifest.files {
-            verify_file(&target_directory.join(&file.name), file)?;
-        }
-        descriptor.validate_local_structure(cache_root)?;
+        verify_existing_directory(descriptor, cache_root, &target_directory, &manifest)?;
         record_after_verification(descriptor, cache_root, &manifest);
         progress(ExecutionProgress::percentage(
             100,
@@ -201,12 +198,7 @@ pub fn verify_model(
     let manifest = resolve_manifest(&http, descriptor)?;
     let directory = target_directory(descriptor, cache_root)?;
     validate_cache_directory(cache_root, &directory)?;
-
-    for file in &manifest.files {
-        let path = directory.join(&file.name);
-        verify_file(&path, file)?;
-    }
-    descriptor.validate_local_structure(cache_root)?;
+    verify_existing_directory(descriptor, cache_root, &directory, &manifest)?;
     let recorded = record_after_verification(descriptor, cache_root, &manifest);
 
     let repository = descriptor.repository.ok_or_else(|| model_error("dépôt du modèle absent"))?;
@@ -222,6 +214,31 @@ pub fn verify_model(
         files: manifest.files.into_iter().map(|file| file.name).collect(),
         integrity_verified: true,
         status: if recorded { "recorded" } else { "verified" },
+    })
+}
+
+/// Vérifie chaque fichier d'un dossier de modèle déjà présent. Un dossier
+/// incomplet, vide ou tronqué n'est jamais remplacé en place : l'erreur dit
+/// comment le retirer puis le télécharger de nouveau.
+fn verify_existing_directory(
+    descriptor: ModelArtifactDescriptor,
+    cache_root: &Path,
+    directory: &Path,
+    manifest: &ResolvedManifest,
+) -> CoreResult<()> {
+    let check = || -> CoreResult<()> {
+        for file in &manifest.files {
+            verify_file(&directory.join(&file.name), file)?;
+        }
+        descriptor.validate_local_structure(cache_root)
+    };
+    check().map_err(|error| {
+        let (model, engine) = (descriptor.model, descriptor.engine);
+        model_error(format!(
+            "{error}. Le dossier du modèle est incomplet ou altéré : retire-le avec \
+             `nemo deps asr-models remove {model} --engine {engine}`, puis télécharge-le de \
+             nouveau avec `nemo deps asr-models download {model} --engine {engine}`"
+        ))
     })
 }
 
@@ -604,7 +621,9 @@ pub(crate) fn deps_error(error: DepsError) -> CoreError {
 mod tests {
     use std::{fs, path::Path};
 
-    use super::{format_bytes, progress_percent, report_download_progress};
+    use super::{
+        format_bytes, progress_percent, report_download_progress, verify_existing_directory,
+    };
     use crate::{
         model_fs::validate_file_name,
         model_manifest::{DigestKind, ManifestFile, verify_file},
@@ -690,6 +709,44 @@ mod tests {
         assert!(verify_file(&path, &expected).is_err());
         let wrong_size = ManifestFile { size: 8, ..expected };
         assert!(verify_file(&path, &wrong_size).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_incomplete_model_directory_names_the_remove_then_download_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let descriptor = crate::MODEL_ARTIFACTS
+            .iter()
+            .copied()
+            .find(|descriptor| descriptor.revision.is_some())
+            .ok_or("aucun modèle épinglé")?;
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("dossier");
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join("config.json"), b"{}")?;
+        let manifest = crate::model_manifest::ResolvedManifest {
+            files: vec![ManifestFile {
+                name: "config.json".to_owned(),
+                size: 100,
+                digest: "0".repeat(40),
+                digest_kind: DigestKind::GitBlobSha1,
+            }],
+            total_size_bytes: 100,
+            sha256: String::new(),
+        };
+        let error = verify_existing_directory(descriptor, root.path(), &directory, &manifest)
+            .err()
+            .ok_or("le dossier incomplet doit être refusé")?
+            .to_string();
+        let (model, engine) = (descriptor.model, descriptor.engine);
+        assert!(
+            error.contains(&format!("`nemo deps asr-models remove {model} --engine {engine}`")),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("`nemo deps asr-models download {model} --engine {engine}`")),
+            "{error}"
+        );
         Ok(())
     }
 }

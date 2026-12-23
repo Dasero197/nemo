@@ -7,6 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 description = "Arrêt propre : sections protégées, activités annulables, confirmation de Ctrl+C et signaux de fin."
 
+[features]
+# Demande d'arrêt simulée pour le fil courant, pour les tests des couches supérieures
+# (le drapeau global ne se réinitialise pas) ; désactivé par défaut.
+test-support = []
+
 [dependencies]
 thiserror.workspace = true
 

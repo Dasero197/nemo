@@ -90,10 +90,7 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, name: &str) -> CoreRes
         ))
     })?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
-        return Err(CoreError::Conflict(format!(
-            "le dossier des modèles ASR doit être un répertoire réel, non symbolique : {}",
-            cache_root.display()
-        )));
+        return Err(CoreError::Conflict(crate::resources::models_root_refusal_message(cache_root)));
     }
 
     let lock_directory = cache_root.join(".locks");

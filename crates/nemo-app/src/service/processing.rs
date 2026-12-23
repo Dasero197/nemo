@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Fréquence à laquelle un traitement en cours relit l'état de son job pour
+/// repérer un `nemo jobs cancel`.
+const JOB_CANCEL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Publie l'identifiant du run nouvellement persisté sur le contexte de progression et le span
 /// courant. Les logs d'une opération restent ainsi corrélables avec son historique ProcessingRun.
 pub(super) fn report_processing_run_started(
@@ -312,6 +316,25 @@ impl NemoApp {
     /// Le job a-t-il été annulé par `nemo jobs cancel` ? Une lecture impossible compte pour non.
     pub(super) fn processing_job_is_cancelled(&self, reference: &str) -> bool {
         self.resolve_processing_job(reference).is_ok_and(|job| job.state == JobState::Cancelled)
+    }
+
+    /// Surveille le job pendant que le moteur travaille : `nemo jobs cancel`, lancé
+    /// dans un autre processus, change son état en base, et les moteurs (FFmpeg,
+    /// Whisper, transcription distante) s'arrêtent alors à leur prochain point sûr
+    /// au lieu d'aller au bout. La surveillance se ferme quand la garde est détruite.
+    pub(super) fn watch_job_cancellation(
+        &self,
+        reference: &str,
+    ) -> Result<nemo_shutdown::task::TaskWatch, AppError> {
+        let job_id = self.resolve_processing_job(reference)?.id;
+        let repository = Arc::clone(&self.repository);
+        Ok(nemo_shutdown::task::watch(JOB_CANCEL_POLL_INTERVAL, move || {
+            repository
+                .get_processing_job(job_id)
+                .ok()
+                .flatten()
+                .is_some_and(|job| job.state == JobState::Cancelled)
+        }))
     }
 
     /// Erreur rendue à l'appelant d'un traitement annulé en cours de route : l'état du job est

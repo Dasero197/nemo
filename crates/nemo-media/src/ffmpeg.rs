@@ -1301,7 +1301,9 @@ fn run_command_observed(
             }
         }
 
-        if shutdown.is_requested() {
+        // Arrêt du processus Nemo, ou annulation du job par `nemo jobs cancel`.
+        let job_cancelled = nemo_shutdown::task::is_cancelled();
+        if shutdown.is_requested() || job_cancelled {
             guard.terminate();
             let _wait_result = child.wait();
             let _wait_readers = nemo_shutdown::process::wait_for_readers(
@@ -1309,10 +1311,15 @@ fn run_command_observed(
                 || stdout_reader.is_finished() && stderr_reader.is_finished(),
                 nemo_shutdown::process::ReaderLimits::standard(),
             );
+            let cause = if job_cancelled && !shutdown.is_requested() {
+                "traitement annulé"
+            } else {
+                "arrêt demandé"
+            };
             return Err(external_error(
                 component,
                 operation,
-                format!("arrêt demandé : {program} interrompu"),
+                format!("{cause} : {program} interrompu"),
             ));
         }
         match child.try_wait() {
@@ -1594,6 +1601,26 @@ mod tests {
             "l'attente des flux doit être bornée, pas suivre le descendant (30 s)"
         );
         outcome?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancelled_job_stops_ffmpeg_at_once() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("fake-ffmpeg");
+        write_executable(&tool, "#!/bin/sh\nexec sleep 30\n")?;
+        // `nemo jobs cancel` est constaté par la surveillance du job.
+        let _watch = nemo_shutdown::task::watch(Duration::from_millis(20), || true);
+        let started = std::time::Instant::now();
+        let outcome = super::run_command(
+            std::process::Command::new(&tool),
+            Duration::from_secs(60),
+            "ffmpeg",
+            "t",
+        );
+        assert!(started.elapsed() < Duration::from_secs(10), "FFmpeg doit être arrêté");
+        let message = outcome.err().ok_or("FFmpeg annulé doit échouer")?.to_string();
+        assert!(message.contains("traitement annulé"), "{message}");
         Ok(())
     }
 

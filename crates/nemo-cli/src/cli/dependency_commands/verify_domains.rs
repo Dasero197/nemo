@@ -78,7 +78,7 @@ fn domain_of(key: &str) -> VerifyDomain {
             resource_key(spec.id).as_str() == key
                 && voice_enhancement_of_resource(spec.id).is_some()
         });
-    if key.starts_with(&models) {
+    if key.starts_with(&models) || key == nemo_asr::resources::MODELS_DIRECTORY {
         VerifyDomain::AsrModels
     } else if is_voice_enhancement {
         VerifyDomain::VoiceEnhancement
@@ -185,7 +185,23 @@ pub(super) fn collect(
         }
     }
     let models = nemo_asr::resources::MODELS_DIRECTORY;
-    for descriptor in MODEL_ARTIFACTS {
+    // Un dossier des modèles refusé (lien symbolique, fichier) ne se lit pas :
+    // le dire, au lieu de le laisser passer pour « aucun modèle installé ».
+    let models_refused = nemo_asr::models_root_refusal(models_root);
+    if let Some(problem) = &models_refused {
+        rows.record(
+            models,
+            None,
+            0,
+            VerifyState::Damaged,
+            vec![problem.clone()],
+            Some(format!(
+                "remplace {} par un vrai dossier (déplace-y le contenu) ou monte le disque à cet emplacement",
+                models_root.display()
+            )),
+        );
+    }
+    for descriptor in MODEL_ARTIFACTS.iter().copied().filter(|_| models_refused.is_none()) {
         let (model, engine) = (descriptor.model.as_str(), descriptor.engine.as_str());
         let key = format!("{models}/{engine}/{model}");
         match nemo_asr::inspect_installed_model(descriptor, models_root) {
@@ -217,7 +233,7 @@ pub(super) fn collect(
             Ok(_) => {}
         }
     }
-    for artifact in AUXILIARY_ARTIFACTS {
+    for artifact in AUXILIARY_ARTIFACTS.iter().copied().filter(|_| models_refused.is_none()) {
         let key = format!("{models}/{}/{}", artifact.engine.as_str(), artifact.id);
         match nemo_asr::inspect_auxiliary(models_root, &artifact) {
             AuxiliaryState::Altered { problem } => rows.record(

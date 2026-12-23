@@ -34,6 +34,26 @@ pub fn has_disallowed_text_char(value: &str, multiline: bool) -> bool {
     })
 }
 
+/// Longueur maximale d'un terme de lexique, en caractères.
+pub const MAX_LEXICON_TERM_CHARS: usize = 64;
+
+/// Terme de lexique nettoyé : caractères invisibles et marque d'ordre des octets
+/// retirés, blancs réduits à une espace. Une règle pour tous les chemins qui
+/// lisent un lexique (fichier, options de transcription, transcript approuvé).
+#[must_use]
+pub fn clean_lexicon_term(raw: &str) -> String {
+    let visible: String =
+        raw.chars().filter(|character| !is_invisible_format(*character)).collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Un terme sans aucun caractère alphanumérique (ponctuation seule, ligne
+/// décorative) n'aide pas la transcription : il est ignoré.
+#[must_use]
+pub fn is_usable_lexicon_term(term: &str) -> bool {
+    term.chars().any(char::is_alphanumeric)
+}
+
 /// Valide un texte saisi d'une seule ligne : non vide, borné, sans caractère de contrôle
 /// ni caractère invisible. Le message nomme le champ.
 pub(crate) fn non_empty(
@@ -120,6 +140,17 @@ mod tests {
         assert!(has_disallowed_text_char("\u{feff}a", false));
         assert!(has_disallowed_text_char("a\u{200b}b", true));
         assert!(!has_disallowed_text_char("e\u{200d}f ह\u{094d}न्दी", false));
+    }
+
+    #[test]
+    fn lexicon_terms_lose_invisible_marks_and_extra_blanks() {
+        assert_eq!(
+            clean_lexicon_term("\u{feff}  Ré\u{200b}seau \t de  neurones "),
+            "Réseau de neurones"
+        );
+        assert!(is_usable_lexicon_term("C++"));
+        assert!(!is_usable_lexicon_term("---"));
+        assert!(!is_usable_lexicon_term(&clean_lexicon_term("\u{200b}\u{feff}")));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use rusqlite::params;
 
 use super::{
     CooldownMode, ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider,
-    ledger::{DAY_MS, now_ms},
+    ledger::{DAY_MS, Reservation, now_ms, try_reserve},
     providers::estimate_request_tokens,
     windows::{QuotaDay, WindowRecord, window_wait},
 };
@@ -172,6 +172,54 @@ fn rpm_window_waits_until_the_oldest_request_expires() {
     let records = [WindowRecord { started_at_ms: now - 30_000, tokens: 10 }];
     let wait = window_wait(&records, now, 60_000, Some(1), None, 1);
     assert_eq!(wait, Some(Duration::from_secs(30)));
+}
+
+#[test]
+fn a_reservation_dated_in_the_future_never_waits_longer_than_the_window() {
+    let now = 1_000_000;
+    let records = [WindowRecord { started_at_ms: now + 3_600_000, tokens: 10 }];
+    assert_eq!(window_wait(&records, now, 60_000, Some(1), None, 1), Some(Duration::from_secs(60)));
+    assert_eq!(window_wait(&records, now, 60_000, None, Some(5), 1), Some(Duration::from_secs(60)));
+}
+
+#[test]
+fn dates_left_by_a_clock_set_back_are_clamped_before_reserving() -> TestResult {
+    let manager = ProviderRuntimeManager::new();
+    let hour = 3_600_000;
+    let mut guard = manager.lock()?;
+    let connection = guard.as_mut().ok_or("connexion absente")?;
+    let now = now_ms();
+    connection.execute(
+        "INSERT INTO ai_runtime_reservations(quota_key, started_at_ms, tokens, active, lease_expires_at_ms)
+         VALUES ('fk', ?1, 1, 0, ?1)",
+        params![now + hour],
+    )?;
+    connection.execute(
+        "INSERT INTO ai_runtime_cooldowns(quota_key, until_ms, consecutive_failures)
+         VALUES ('fk', ?1, 1)",
+        params![now + 30 * DAY_MS],
+    )?;
+    let config = ProviderRuntimeConfig {
+        max_requests_per_minute: Some(1),
+        ..ProviderRuntimeConfig::default()
+    };
+    // Le cooldown absurde est ramené à 24 h au plus ; la réservation future à maintenant.
+    let Reservation::Wait(_, wait) = try_reserve(connection, "fk", &config, 1, None)? else {
+        return Err("le cooldown doit encore attendre".into());
+    };
+    assert!(wait <= Duration::from_secs(86_400), "{wait:?}");
+    connection.execute("DELETE FROM ai_runtime_cooldowns", [])?;
+    let Reservation::Wait(_, wait) = try_reserve(connection, "fk", &config, 1, None)? else {
+        return Err("la limite par minute doit attendre".into());
+    };
+    assert!(wait <= Duration::from_secs(60), "{wait:?}");
+    let latest: i64 = connection.query_row(
+        "SELECT MAX(started_at_ms) FROM ai_runtime_reservations WHERE quota_key = 'fk'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(latest <= now_ms());
+    Ok(())
 }
 
 #[test]

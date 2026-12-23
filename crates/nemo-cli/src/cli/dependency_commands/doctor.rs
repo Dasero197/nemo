@@ -274,6 +274,13 @@ fn asr_model_doctor_check(defaults: &DefaultsRegistry) -> Result<nemo_app::Docto
     let descriptor = artifact_for(preferences.default_engine, preferences.default_model)
         .context("artefact du modèle ASR par défaut absent du catalogue")?;
     let cache_root = nemo_asr::models_root()?;
+    if let Some(refusal) = nemo_asr::models_root_refusal(&cache_root) {
+        return Ok(nemo_app::DoctorCheck {
+            name: "asr_default_model".to_owned(),
+            status: nemo_app::CheckStatus::Warning,
+            detail: format!("état du modèle par défaut illisible : {refusal}"),
+        });
+    }
     let path = match descriptor.resolve_path(&cache_root) {
         nemo_core::ResolvedModelArtifact::File { path, .. }
         | nemo_core::ResolvedModelArtifact::Directory { path, .. } => path,

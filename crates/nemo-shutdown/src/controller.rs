@@ -365,6 +365,10 @@ impl ShutdownToken {
     /// `true` dès que l'arrêt est demandé.
     #[must_use]
     pub fn is_requested(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        if simulated::get() {
+            return true;
+        }
         self.controller.is_requested()
     }
 
@@ -396,5 +400,25 @@ impl Future for Requested {
         self.controller.lock().wakers.push(context.waker().clone());
         // Revérifie après l'enregistrement : la demande a pu arriver entre-temps.
         if self.controller.is_requested() { Poll::Ready(()) } else { Poll::Pending }
+    }
+}
+
+/// Demande d'arrêt simulée pour le fil courant : le drapeau global ne se réinitialise
+/// pas, et le positionner contaminerait les autres tests du même processus.
+#[cfg(feature = "test-support")]
+pub mod simulated {
+    use std::cell::Cell;
+
+    thread_local! {
+        static REQUESTED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn get() -> bool {
+        REQUESTED.with(Cell::get)
+    }
+
+    /// Fait répondre `true` (ou `false`) à [`super::ShutdownToken::is_requested`] sur ce fil.
+    pub fn set_on_this_thread(requested: bool) {
+        REQUESTED.with(|flag| flag.set(requested));
     }
 }

@@ -2370,6 +2370,90 @@ fn verifying_a_model_never_downloaded_names_the_download_command() -> Result<()>
     Ok(())
 }
 
+/// Un dossier de modèle présent mais incomplet n'est ni « absent » ni
+/// « installé » : la liste et la fiche disent « incomplet » et nomment la
+/// sortie (retirer puis télécharger de nouveau).
+#[test]
+fn a_half_installed_model_is_reported_incomplete_with_its_repair() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let run = |args: &[&str]| -> Result<(String, String)> {
+        let output = run_nemo_raw(&config_home, args)?;
+        Ok((
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
+    };
+    let (shown, _) =
+        run(&["--json", "deps", "asr-models", "show", "base", "--engine", "faster-whisper"])?;
+    let shown: Value = serde_json::from_str(&shown)?;
+    assert_eq!(shown["data"]["integrity"], "missing", "{shown}");
+    let path = PathBuf::from(required_string(&shown["data"], "path")?);
+    fs::create_dir_all(&path)?;
+    fs::write(path.join("config.json"), b"{}")?;
+    fs::write(path.join("model.bin"), b"")?;
+
+    let (listed, _) = run(&["deps", "asr-models", "list", "--engine", "faster-whisper"])?;
+    let line = listed.lines().find(|line| line.contains("base")).context("ligne base")?;
+    assert!(line.contains("incomplet"), "{listed}");
+    let (shown, _) = run(&["deps", "asr-models", "show", "base", "--engine", "faster-whisper"])?;
+    assert!(shown.contains("INCOMPLET"), "{shown}");
+    assert!(shown.contains("nemo deps asr-models remove base --engine faster-whisper"), "{shown}");
+    assert!(
+        shown.contains("nemo deps asr-models download base --engine faster-whisper"),
+        "{shown}"
+    );
+    Ok(())
+}
+
+/// Le dossier des modèles remplacé par un lien symbolique est refusé en disant
+/// comment s'en sortir, et `deps verify` le signale au lieu de répondre
+/// « aucune ressource ».
+#[cfg(unix)]
+#[test]
+fn a_symlinked_models_folder_is_refused_with_the_way_out() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let output =
+        run_nemo_raw(&config_home, &["--json", "deps", "asr-models", "show", "silero-vad"])?;
+    let shown: Value = serde_json::from_slice(&output.stdout)?;
+    let path = PathBuf::from(required_string(&shown["data"], "path")?);
+    let root = path
+        .ancestors()
+        .find(|ancestor| ancestor.file_name().is_some_and(|name| name == "asr-models"))
+        .context("racine des modèles")?
+        .to_path_buf();
+    let elsewhere = workspace.path().join("autre-disque");
+    fs::create_dir_all(&elsewhere)?;
+    fs::create_dir_all(root.parent().context("parent")?)?;
+    std::os::unix::fs::symlink(&elsewhere, &root)?;
+
+    for args in [
+        vec!["deps", "asr-models", "list"],
+        vec!["deps", "asr-models", "remove", "small", "--engine", "faster-whisper", "--yes"],
+        vec!["deps", "verify"],
+    ] {
+        let output = run_nemo_raw(&config_home, &args)?;
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?} : {text}");
+        assert!(text.contains("monte le disque"), "{args:?} : {text}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("Aucune ressource"));
+    }
+    // Les lectures d'état disent aussi le refus, au lieu d'un « absent » qui renverrait
+    // vers un téléchargement lui-même refusé.
+    for args in [vec!["deps", "list"], vec!["config", "asr", "local", "show"], vec!["doctor"]] {
+        let output = run_nemo_raw(&config_home, &args)?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("monte le disque"), "{args:?} : {text}");
+        assert!(!text.contains("absent (par défaut)"), "{args:?} : {text}");
+        assert!(
+            !text.contains("télécharge-le avec `nemo deps asr-models download small`"),
+            "{args:?} : {text}"
+        );
+    }
+    Ok(())
+}
+
 /// `silero-vad` se gère comme un modèle : fiche, vérification hors ligne,
 /// retrait ; le moteur est déduit, et il n'est jamais un modèle par défaut.
 #[test]

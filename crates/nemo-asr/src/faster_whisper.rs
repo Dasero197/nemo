@@ -687,7 +687,9 @@ fn run_worker_process(
             }
         }
 
-        if shutdown.is_requested() && status.is_none() {
+        // Arrêt du processus Nemo, ou annulation du job par `nemo jobs cancel`.
+        let job_cancelled = nemo_shutdown::task::is_cancelled();
+        if (shutdown.is_requested() || job_cancelled) && status.is_none() {
             guard.terminate();
             let _ = child.wait();
             drop(receiver);
@@ -696,7 +698,11 @@ fn run_worker_process(
             join_abandoning(stderr_thread);
             return Err(external_error(
                 "interrupted",
-                "arrêt demandé : worker faster-whisper interrompu",
+                if job_cancelled && !shutdown.is_requested() {
+                    "traitement annulé : worker faster-whisper interrompu"
+                } else {
+                    "arrêt demandé : worker faster-whisper interrompu"
+                },
             ));
         }
 

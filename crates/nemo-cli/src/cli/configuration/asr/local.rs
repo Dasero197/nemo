@@ -32,6 +32,7 @@ pub(super) fn local_engines_state(preferences: &AsrPreferences) -> Result<serde_
         "whisper_cpp_program":preferences.whisper_cpp_program,
         "engines":engines,
         "model_cache_directory":cache_root,
+        "model_cache_directory_problem":nemo_asr::models_root_refusal(&cache_root),
     }))
 }
 

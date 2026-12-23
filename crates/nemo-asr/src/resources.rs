@@ -62,6 +62,29 @@ pub fn models_root() -> CoreResult<PathBuf> {
         .join(MODELS_DIRECTORY))
 }
 
+/// Phrase qui refuse un dossier des modèles ASR qui n'est pas un répertoire
+/// réel (lien symbolique, fichier) et dit comment s'en sortir. Une seule
+/// formulation pour tous les refus.
+#[must_use]
+pub fn models_root_refusal_message(root: &Path) -> String {
+    format!(
+        "le dossier des modèles ASR doit être un répertoire réel, non symbolique : {}. \
+         Remplace le lien par un vrai dossier (déplace-y le contenu) ou monte le disque \
+         directement à cet emplacement",
+        root.display()
+    )
+}
+
+/// Refus du dossier des modèles ASR s'il existe sans être un répertoire réel
+/// (lien symbolique vers un autre disque, par exemple). `None` s'il est réel
+/// ou absent.
+#[must_use]
+pub fn models_root_refusal(root: &Path) -> Option<String> {
+    let metadata = std::fs::symlink_metadata(root).ok()?;
+    (metadata.file_type().is_symlink() || !metadata.is_dir())
+        .then(|| models_root_refusal_message(root))
+}
+
 /// Ancien dossier des modèles (`<cache>/models/asr`), s'il existe encore.
 pub fn legacy_models_directory() -> Option<PathBuf> {
     let legacy = nemo_config::user_cache_directory().ok()?.join("models").join("asr");
@@ -155,6 +178,25 @@ mod tests {
         let root = directory.path().join("resources/asr-models");
         assert!(!move_legacy_models(&directory.path().join("absent"), &root)?);
         assert!(!root.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_models_root_is_refused_with_the_way_out() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let real = directory.path().join("disque");
+        std::fs::create_dir_all(&real)?;
+        let root = directory.path().join("asr-models");
+        assert_eq!(super::models_root_refusal(&root), None);
+        std::os::unix::fs::symlink(&real, &root)?;
+        let refusal = super::models_root_refusal(&root).ok_or("lien non refusé")?;
+        assert!(refusal.contains("répertoire réel, non symbolique"), "{refusal}");
+        assert!(refusal.contains("Remplace le lien par un vrai dossier"), "{refusal}");
+        assert!(refusal.contains("monte le disque"), "{refusal}");
+        std::fs::remove_file(&root)?;
+        std::fs::create_dir(&root)?;
+        assert_eq!(super::models_root_refusal(&root), None);
         Ok(())
     }
 }

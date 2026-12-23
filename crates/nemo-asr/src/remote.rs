@@ -100,6 +100,10 @@ impl RemoteAsrEngine {
         let cancellation = AiCancellation::new();
         let cancel_on_shutdown = cancellation.clone();
         let _subscription = nemo_shutdown::token().on_request(move || cancel_on_shutdown.cancel());
+        // `nemo jobs cancel` : l'envoi en cours va jusqu'à sa réponse (conservée pour la
+        // reprise), mais aucun autre morceau n'est demandé (donc payé).
+        let cancel_on_job = cancellation.clone();
+        let _job_subscription = nemo_shutdown::task::on_cancel(move || cancel_on_job.cancel());
         let total = pieces.len();
         let mut transcripts = Vec::with_capacity(total);
         for (index, piece) in pieces.iter().enumerate() {

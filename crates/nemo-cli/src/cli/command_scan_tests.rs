@@ -50,6 +50,9 @@ const PLACEHOLDERS: &[(&str, &str)] = &[
     ("crates/nemo-app/src/external_resources.rs", "tool"),
     // Identifiant d'un modèle ASR du catalogue (`AsrModelId`).
     ("crates/nemo-app/src/service/lifecycle.rs", "model"),
+    // Modèle et moteur ASR du catalogue (`small`, `whisper.cpp`) : mots-clés fixes.
+    ("crates/nemo-asr/src/model_download.rs", "model"),
+    ("crates/nemo-asr/src/model_download.rs", "engine"),
     // Références courtes (`short_ref`) : chiffres hexadécimaux.
     ("crates/nemo-app/src/service/audio_capture/recovery_scan.rs", "course_ref"),
     ("crates/nemo-app/src/service/resource_helpers.rs", "course_ref"),

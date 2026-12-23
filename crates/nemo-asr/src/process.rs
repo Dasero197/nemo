@@ -100,7 +100,9 @@ pub(crate) fn run_command_with_progress(
             }
         }
 
-        if shutdown.is_requested() {
+        // Arrêt du processus Nemo, ou annulation du job par `nemo jobs cancel`.
+        let job_cancelled = nemo_shutdown::task::is_cancelled();
+        if shutdown.is_requested() || job_cancelled {
             guard.terminate();
             let _wait_result = child.wait();
             let _wait_readers = nemo_shutdown::process::wait_for_readers(
@@ -108,7 +110,14 @@ pub(crate) fn run_command_with_progress(
                 || stdout_reader.is_finished() && stderr_reader.is_finished(),
                 nemo_shutdown::process::ReaderLimits::standard(),
             );
-            return Err(external_error(operation, "arrêt demandé : processus Whisper interrompu"));
+            return Err(external_error(
+                operation,
+                if job_cancelled && !shutdown.is_requested() {
+                    "traitement annulé : processus Whisper interrompu"
+                } else {
+                    "arrêt demandé : processus Whisper interrompu"
+                },
+            ));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -291,6 +300,23 @@ mod tests {
         // Le groupe est terminé après le délai de grâce : la sortie de l'outil est rendue.
         let output = outcome?;
         assert_eq!(output.stdout.bytes(), b"transcription\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancelled_job_stops_the_engine_process_at_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("fake-whisper");
+        std::fs::write(&tool, "#!/bin/sh\nexec sleep 30\n")?;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))?;
+        // `nemo jobs cancel` est constaté par la surveillance du job.
+        let _watch = nemo_shutdown::task::watch(Duration::from_millis(20), || true);
+        let started = Instant::now();
+        let outcome = run_command(std::process::Command::new(&tool), Duration::from_secs(60), "t");
+        assert!(started.elapsed() < Duration::from_secs(10), "le processus doit être arrêté");
+        let message = outcome.err().ok_or("le processus annulé doit échouer")?.to_string();
+        assert!(message.contains("traitement annulé"), "{message}");
         Ok(())
     }
 }

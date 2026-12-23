@@ -281,3 +281,52 @@ fn a_non_normalized_wav_is_refused_before_any_call() -> TestResult {
     assert!(service.calls().is_empty());
     Ok(())
 }
+
+/// Fournisseur qui déclenche `nemo jobs cancel` pendant le premier morceau.
+struct CancelledDuringFirstPiece {
+    inner: NumberedService,
+    cancel_requested: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RemoteTranscriptionService for CancelledDuringFirstPiece {
+    fn identity(&self) -> CoreResult<RemoteModelIdentity> {
+        self.inner.identity()
+    }
+
+    fn transcribe_piece(
+        &self,
+        request: RemotePieceRequest<'_>,
+    ) -> CoreResult<RemotePieceTranscript> {
+        self.cancel_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !request.cancellation.is_cancelled() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.inner.transcribe_piece(request)
+    }
+}
+
+#[test]
+fn a_cancelled_job_asks_for_no_further_piece_and_keeps_the_received_ones() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let audio = directory.path().join("audio.wav");
+    numbered_wav(&audio, 150)?;
+    let cancel_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let service = Arc::new(CancelledDuringFirstPiece {
+        inner: NumberedService::new(None),
+        cancel_requested: Arc::clone(&cancel_requested),
+    });
+    let engine = RemoteAsrEngine::new(service.clone(), 60, directory.path().join("work"));
+    let probe_flag = Arc::clone(&cancel_requested);
+    let _watch = nemo_shutdown::task::watch(std::time::Duration::from_millis(2), move || {
+        probe_flag.load(std::sync::atomic::Ordering::SeqCst)
+    });
+
+    let result =
+        engine.transcribe(&audio, Path::new(""), &directory.path().join("out.json"), options());
+    let message = result.err().ok_or("la transcription annulée doit échouer")?.to_string();
+    assert!(message.contains("interrompue"), "{message}");
+    assert_eq!(service.inner.calls(), [0], "aucun autre morceau n'est demandé");
+    assert!(!directory.path().join("out.json").exists());
+    Ok(())
+}

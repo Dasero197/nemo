@@ -145,7 +145,7 @@ pub(super) fn for_each_restartable(
 /// refait le travail.
 fn interrupted_work_notice(action: &str, reference: &str, restart: &str) -> String {
     format!(
-        "{action} interrompue pour `{reference}` : le travail en cours n'est pas repris automatiquement ; relance `{restart}` pour le refaire depuis le début."
+        "{action} interrompue pour `{reference}` : aucun résultat partiel n'est enregistré ; relance `{restart}` pour la refaire."
     )
 }
 
@@ -366,7 +366,7 @@ mod tests {
         let notice =
             interrupted_work_notice("Extraction PDF", "01a22bdc", "nemo extract 01a22bdc --ocr");
         assert!(notice.contains("`nemo extract 01a22bdc --ocr`"), "{notice}");
-        assert!(notice.contains("n'est pas repris automatiquement"), "{notice}");
+        assert!(notice.contains("aucun résultat partiel n'est enregistré"), "{notice}");
     }
 
     #[test]

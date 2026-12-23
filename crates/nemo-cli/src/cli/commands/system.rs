@@ -367,8 +367,9 @@ pub(crate) enum JobsCommand {
     /// Annule un ou plusieurs jobs en attente ou en cours
     ///
     /// Une extraction PDF s'arrête à la fin de la page en cours. Une normalisation audio ou
-    /// une transcription ne s'interrompt pas en route : l'outil va jusqu'au bout, puis son
-    /// résultat est écarté.
+    /// une transcription arrête FFmpeg et Whisper ; une transcription distante s'arrête après
+    /// le morceau en cours d'envoi, sans en demander d'autre. Aucun résultat partiel n'est
+    /// enregistré ; les morceaux déjà reçus d'une transcription distante sont conservés.
     Cancel {
         /// Jobs : identifiant complet ou préfixe
         #[arg(value_name = "JOB", required = true, num_args = 1..)]

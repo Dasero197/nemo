@@ -20,6 +20,24 @@ pub(super) fn artifact_is_structurally_installed(
     descriptor.validate_local_structure(cache_root).is_ok()
 }
 
+/// Le dossier du modèle existe, mais sa structure est incomplète (fichiers
+/// manquants, vides ou tronqués) : ni installé ni absent.
+fn is_incomplete(descriptor: nemo_asr::ModelArtifactDescriptor, cache_root: &Path) -> bool {
+    !artifact_is_structurally_installed(descriptor, cache_root)
+        && model_artifact_exists(cache_root, &artifact_path(descriptor, cache_root))
+            .unwrap_or(false)
+}
+
+/// Refuse d'afficher un état quand le dossier des modèles est un lien
+/// symbolique : les commandes qui écrivent le refusent, un état « installé »
+/// serait trompeur.
+fn ensure_real_models_root(cache_root: &Path) -> Result<()> {
+    match nemo_asr::models_root_refusal(cache_root) {
+        Some(refusal) => bail!("{refusal}"),
+        None => Ok(()),
+    }
+}
+
 /// `nemo deps asr-models` : téléchargement, vérification et retrait des modèles
 /// des moteurs locaux. Le choix du modèle par défaut reste dans
 /// `nemo config asr local set-model`.
@@ -35,9 +53,14 @@ pub(crate) fn run_asr_model_command(
             let preferences = resolved_preferences(&defaults)?;
             let engine = selected_engine(engine.as_deref(), &defaults)?;
             let cache_root = asr_cache_root()?;
+            ensure_real_models_root(&cache_root)?;
             let mut models = Vec::new();
+            // Hors de la sortie JSON, dont le contrat ne change pas : seul l'affichage
+            // distingue un dossier incomplet d'un modèle absent.
+            let mut incomplete = Vec::new();
             for model in logical_models() {
                 let descriptor = descriptor_for(engine, model)?;
+                incomplete.push(is_incomplete(descriptor, &cache_root));
                 let path = artifact_path(descriptor, &cache_root);
                 models.push(serde_json::json!({
                     "engine":engine,
@@ -54,17 +77,19 @@ pub(crate) fn run_asr_model_command(
                 }));
             }
             let mut table = nemo_core::PresentationTable::new(["Modèle", "Statut", "Format"]);
-            for entry in &models {
+            for (entry, incomplete) in models.iter().zip(incomplete) {
                 let text = |key: &str| {
                     entry.get(key).and_then(serde_json::Value::as_str).unwrap_or("—").to_owned()
                 };
                 let flag =
                     |key: &str| entry.get(key).and_then(serde_json::Value::as_bool) == Some(true);
-                let status = match (flag("installed"), flag("default")) {
-                    (true, true) => "installé (par défaut)",
-                    (true, false) => "installé",
-                    (false, true) => "absent (par défaut)",
-                    (false, false) => "absent",
+                let status = match (flag("installed"), incomplete, flag("default")) {
+                    (true, _, true) => "installé (par défaut)",
+                    (true, _, false) => "installé",
+                    (false, true, true) => "incomplet (par défaut)",
+                    (false, true, false) => "incomplet",
+                    (false, false, true) => "absent (par défaut)",
+                    (false, false, false) => "absent",
                 };
                 table.add_row([
                     text("model"),
@@ -102,16 +127,28 @@ pub(crate) fn run_asr_model_command(
             let engine = selected_engine(engine.as_deref(), &defaults)?;
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
+            ensure_real_models_root(&cache_root)?;
             let path = artifact_path(descriptor, &cache_root);
             let installed = artifact_is_structurally_installed(descriptor, &cache_root);
             // Ce que Nemo sait de l'intégrité, sans réseau : `verify` reste le
             // contrôle complet.
+            let incomplete = is_incomplete(descriptor, &cache_root);
             let integrity = match nemo_asr::inspect_installed_model(descriptor, &cache_root)? {
                 nemo_asr::InstalledModelState::Verified { .. } => "verified",
                 nemo_asr::InstalledModelState::Altered { .. } => "altered",
                 nemo_asr::InstalledModelState::Unverified => "unverified",
+                nemo_asr::InstalledModelState::Missing { .. } if incomplete => "incomplete",
                 nemo_asr::InstalledModelState::Missing { .. } => "missing",
             };
+            // Un dossier présent mais incomplet ne se répare qu'en le retirant.
+            let repair = incomplete.then(|| {
+                let (name, engine_name) = (model.to_string(), engine.to_string());
+                format!(
+                    "`{}` puis `{}`",
+                    crate::cli::hints::asr_model_remove(&name, Some(&engine_name)),
+                    crate::cli::hints::asr_model_download(&name, Some(&engine_name), false)
+                )
+            });
             emit_presentation(
                 json,
                 &views::model_show(&serde_json::json!({
@@ -120,6 +157,7 @@ pub(crate) fn run_asr_model_command(
                     "installed":installed,
                     "is_default":engine == preferences.default_engine && model == preferences.default_model,
                     "integrity":integrity,
+                    "repair":repair,
                 })),
             )
         }
@@ -389,10 +427,7 @@ pub(super) fn model_artifact_exists(cache_root: &Path, target: &Path) -> Result<
     }
     match fs::symlink_metadata(cache_root) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            bail!(
-                "le dossier des modèles ASR doit être un répertoire réel, non symbolique : {}",
-                cache_root.display()
-            );
+            bail!("{}", nemo_asr::models_root_refusal_message(cache_root));
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),

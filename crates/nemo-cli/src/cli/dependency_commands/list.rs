@@ -45,12 +45,16 @@ pub(super) fn list_overview(json: bool) -> Result<()> {
 
     model.add_heading("Modèles ASR");
     let mut table = PresentationTable::new(["Modèle", "Moteur", "Statut"]);
+    // Un dossier des modèles refusé (lien symbolique) n'est pas « sans modèle ».
+    let models_refusal =
+        nemo_asr::models_root().ok().and_then(|root| nemo_asr::models_root_refusal(&root));
     for entry in &asr_models {
         let text = |key: &str| {
             entry.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
         };
         let flag = |key: &str| entry.get(key).and_then(serde_json::Value::as_bool) == Some(true);
         let status = match (flag("installed"), flag("default")) {
+            _ if models_refusal.is_some() => "dossier refusé",
             (true, true) => "installé (par défaut)",
             (true, false) => "installé",
             (false, _) => "absent (par défaut)",
@@ -69,6 +73,9 @@ pub(super) fn list_overview(json: bool) -> Result<()> {
         table.add_row([text("id"), text("engine"), status.to_owned()]);
     }
     model.add_table(table);
+    if let Some(refusal) = &models_refusal {
+        model.add_paragraph(crate::cli::capitalized_sentence(refusal));
+    }
     model.add_paragraph(
         "Modèles : `nemo deps asr-models list`, puis `nemo deps asr-models download <modèle>`.",
     );

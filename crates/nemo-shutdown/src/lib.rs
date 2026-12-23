@@ -54,11 +54,14 @@
 mod controller;
 pub mod process;
 mod signals;
+pub mod task;
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+#[cfg(feature = "test-support")]
+pub use controller::simulated;
 pub use controller::{
     Activity, Controller, Decision, Immediate, Protection, Requested, ShutdownToken, Subscription,
 };

@@ -607,6 +607,8 @@ pub(super) fn try_reserve(
         params![now.saturating_sub(2 * DAY_MS)],
     )?;
 
+    clamp_future_dates(&transaction, quota_key, config, now)?;
+
     let cooldown_until: Option<i64> = transaction
         .query_row(
             "SELECT until_ms FROM ai_runtime_cooldowns WHERE quota_key = ?1",
@@ -683,6 +685,37 @@ pub(super) fn try_reserve(
     let id = transaction.last_insert_rowid();
     transaction.commit()?;
     Ok(Reservation::Granted(id))
+}
+
+/// Ramène à des valeurs plausibles les dates écrites par une horloge en avance
+/// puis corrigée : une réservation datée dans le futur, un bail ou un cooldown
+/// plus lointain que le maximum possible bloqueraient le profil pendant tout
+/// l'écart, sans qu'aucune commande ne puisse les purger.
+fn clamp_future_dates(
+    transaction: &rusqlite::Transaction<'_>,
+    quota_key: &str,
+    config: &ProviderRuntimeConfig,
+    now: i64,
+) -> Result<(), rusqlite::Error> {
+    transaction.execute(
+        "UPDATE ai_runtime_reservations SET started_at_ms = ?2
+         WHERE quota_key = ?1 AND started_at_ms > ?2",
+        params![quota_key, now],
+    )?;
+    transaction.execute(
+        "UPDATE ai_runtime_reservations SET lease_expires_at_ms = ?2
+         WHERE quota_key = ?1 AND active = 1 AND lease_expires_at_ms > ?2",
+        params![quota_key, now.saturating_add(RESERVATION_LEASE_MS)],
+    )?;
+    let longest_cooldown_ms =
+        i64::try_from(config.cooldown_max_seconds.max(MAX_COOLDOWN_SECONDS).saturating_mul(1_000))
+            .unwrap_or(i64::MAX);
+    transaction.execute(
+        "UPDATE ai_runtime_cooldowns SET until_ms = ?2
+         WHERE quota_key = ?1 AND until_ms > ?2",
+        params![quota_key, now.saturating_add(longest_cooldown_ms)],
+    )?;
+    Ok(())
 }
 
 /// Rend les places de concurrence des processus disparus (arrêt forcé, crash) :

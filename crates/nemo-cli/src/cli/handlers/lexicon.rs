@@ -2,7 +2,7 @@ use super::*;
 
 const MAX_LEXICON_FILE_BYTES: u64 = 16 * 1024;
 const MAX_LEXICON_TERMS: usize = 32;
-const MAX_LEXICON_TERM_CHARS: usize = 64;
+use nemo_domain::MAX_LEXICON_TERM_CHARS;
 
 /// Charge un lexique UTF-8 sans suivre les liens symboliques et avec des bornes strictes.
 pub(crate) fn read_lexicon_file(path: &Path) -> Result<Vec<String>> {
@@ -33,12 +33,8 @@ pub(crate) fn parse_lexicon_contents(content: &str) -> Result<Vec<String>> {
         // Un éditeur peut ajouter une marque d'ordre des octets ou des caractères
         // invisibles : ils fausseraient le terme envoyé à la transcription et sa
         // comparaison avec les autres termes.
-        let visible: String = line
-            .chars()
-            .filter(|character| !nemo_domain::is_invisible_format(*character))
-            .collect();
-        let term = visible.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !term.chars().any(char::is_alphanumeric) {
+        let term = nemo_domain::clean_lexicon_term(line);
+        if !nemo_domain::is_usable_lexicon_term(&term) {
             if term.chars().any(char::is_control) {
                 bail!("caractère de contrôle interdit à la ligne {}", index + 1);
             }

@@ -17,7 +17,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -159,6 +159,45 @@ impl TranscriptionEngine for FailingTranscriptionEngine {
             component: "fake-whisper",
             operation: "validate_output",
             message: "échec simulé après conservation du JSON brut".to_owned(),
+        })
+    }
+}
+
+/// Moteur qui travaille « longtemps » : il ne rend la main que lorsque
+/// `nemo jobs cancel` a été constaté (ou après un délai de garde).
+#[derive(Debug)]
+struct EndlessTranscriptionEngine {
+    stopped_by_cancel: Arc<AtomicBool>,
+}
+
+impl TranscriptionEngine for EndlessTranscriptionEngine {
+    fn version(&self) -> CoreResult<String> {
+        Ok("whisper-cli test 1.0".to_owned())
+    }
+
+    fn transcribe(
+        &self,
+        _input_audio: &Path,
+        _model_path: &Path,
+        _output_json: &Path,
+        _options: TranscriptionOptions,
+    ) -> CoreResult<TranscriptionOutput> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            if nemo_shutdown::task::is_cancelled() {
+                self.stopped_by_cancel.store(true, Ordering::SeqCst);
+                return Err(CoreError::External {
+                    component: "fake-whisper",
+                    operation: "transcribe",
+                    message: "traitement annulé".to_owned(),
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err(CoreError::External {
+            component: "fake-whisper",
+            operation: "transcribe",
+            message: "l'annulation n'a jamais été constatée".to_owned(),
         })
     }
 }
@@ -1750,6 +1789,91 @@ fn audio_normalization_is_traced_and_keeps_the_original_immutable()
 }
 
 #[test]
+fn cancelling_a_running_transcription_stops_the_engine_without_a_result()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let stopped_by_cancel = Arc::new(AtomicBool::new(false));
+    let engine = EndlessTranscriptionEngine { stopped_by_cancel: Arc::clone(&stopped_by_cancel) };
+    let app = NemoApp::from_vault_with_engines(vault, Arc::new(FakeAudioEngine), Arc::new(engine))?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Annulation ASR", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A immutable source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let model = dir.path().join("ggml-test.bin");
+    std::fs::write(&model, b"test model bytes")?;
+
+    let result = std::thread::scope(|scope| {
+        // `nemo jobs cancel`, depuis un autre fil : le job de transcription tourne.
+        let canceller = scope.spawn(|| -> Result<(), String> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while std::time::Instant::now() < deadline {
+                let running = app
+                    .list_processing_jobs(Some(nemo_domain::JobState::Running), 10)
+                    .map_err(|error| error.to_string())?;
+                // La normalisation porte le même type de job : seul le run ASR compte.
+                let mut job = None;
+                for candidate in &running {
+                    let details = app
+                        .show_processing_job(&candidate.id.short_ref())
+                        .map_err(|error| error.to_string())?;
+                    if details.runs.iter().any(|run| run.engine != "ffmpeg") {
+                        job = Some(candidate);
+                    }
+                }
+                if let Some(job) = job {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    app.cancel_processing_job(&job.id.short_ref())
+                        .map_err(|error| error.to_string())?;
+                    return Ok(());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err("aucun job de transcription en cours".to_owned())
+        });
+        let result = app.transcribe_audio(
+            &imported.material.id.short_ref(),
+            &model,
+            TranscriptionOptions::default(),
+        );
+        (result, canceller.join())
+    });
+    let (result, cancelled) = result;
+    cancelled.map_err(|_| "fil d'annulation en panne")??;
+    let message = result.err().ok_or("la transcription annulée doit échouer")?.to_string();
+    assert!(message.contains("annulé par `nemo jobs cancel`"), "{message}");
+    assert!(
+        stopped_by_cancel.load(Ordering::SeqCst),
+        "le moteur doit être arrêté en cours de route"
+    );
+    let job = app
+        .list_processing_jobs(Some(nemo_domain::JobState::Cancelled), 10)?
+        .into_iter()
+        .find(|job| job.job_type == nemo_domain::ProcessingJobType::Transcription)
+        .ok_or("le job doit être annulé")?;
+    assert_eq!(
+        app.show_processing_job(&job.id.short_ref())?.job.state,
+        nemo_domain::JobState::Cancelled
+    );
+    // Seule la normalisation (même type de job) a abouti : aucun transcript n'est enregistré.
+    let succeeded = app.list_processing_jobs(Some(nemo_domain::JobState::Succeeded), 10)?;
+    assert_eq!(succeeded.len(), 1);
+    for job in succeeded {
+        let engines = app
+            .show_processing_job(&job.id.short_ref())?
+            .runs
+            .into_iter()
+            .map(|run| run.engine)
+            .collect::<Vec<_>>();
+        assert_eq!(engines, ["ffmpeg"]);
+    }
+    Ok(())
+}
+
+#[test]
 fn failed_whisper_json_is_automatically_recovered_without_running_the_engine_again()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -3042,6 +3166,110 @@ fn remote_transcription_records_the_provider_profile_without_a_local_model()
     )?)?;
     assert!(transcript["model_sha256"].is_null());
     assert_eq!(transcript["model"]["remote"]["provider_kind"].as_str(), Some("gemini"));
+    Ok(())
+}
+
+/// Moteur distant qui reçoit `received` morceaux puis échoue.
+struct RemoteEngineFailingAfter {
+    received: u8,
+    /// Simule Ctrl+C juste avant l'échec ; la demande est retirée par le test.
+    interrupted: bool,
+}
+
+impl TranscriptionEngine for RemoteEngineFailingAfter {
+    fn version(&self) -> CoreResult<String> {
+        Ok("nemo-ai gemini / test-transcribe".to_owned())
+    }
+
+    fn remote_model(&self) -> CoreResult<Option<nemo_core::RemoteModelIdentity>> {
+        FakeRemoteTranscriptionEngine.remote_model()
+    }
+
+    fn transcribe(
+        &self,
+        input_audio: &Path,
+        model_path: &Path,
+        output_json: &Path,
+        options: TranscriptionOptions,
+    ) -> CoreResult<TranscriptionOutput> {
+        self.transcribe_with_progress(input_audio, model_path, output_json, options, &mut |_| {})
+    }
+
+    fn transcribe_with_progress(
+        &self,
+        _input_audio: &Path,
+        _model_path: &Path,
+        _output_json: &Path,
+        _options: TranscriptionOptions,
+        progress: &mut nemo_core::ProgressCallback<'_>,
+    ) -> CoreResult<TranscriptionOutput> {
+        for piece in 1..=self.received {
+            progress(nemo_core::ExecutionProgress::percentage(
+                piece * 20,
+                format!("Morceau {piece}/5 transcrit"),
+            ));
+        }
+        if self.interrupted {
+            nemo_shutdown::simulated::set_on_this_thread(true);
+        }
+        Err(CoreError::External {
+            component: "remote",
+            operation: "transcribe",
+            message: "le fournisseur répond 500".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn a_failed_remote_transcription_announces_the_pieces_really_received()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (received, interrupted, expected, unexpected) in [
+        (0_u8, false, "avant le premier morceau", "conservé"),
+        (2, false, "2 morceaux déjà reçus sont conservés", "avant le premier"),
+        (2, true, "La transcription distante a été interrompue. 2 morceaux", "s'est interrompue"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+        let app = NemoApp::from_vault_with_test_asr_engine(
+            vault,
+            Arc::new(FakeAudioEngine),
+            Arc::new(CpalAudioCaptureEngine::new()),
+            AsrEngineId::Remote,
+            Arc::new(RemoteEngineFailingAfter { received, interrupted }),
+        )?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Reprise distante", None)?;
+        let source = dir.path().join("cours.m4a");
+        std::fs::write(&source, b"\0\0\0\x18ftypM4A \0\0\0\0 remote source")?;
+        let imported =
+            app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+        let mut ignore = |_event| {};
+        let preflight = app.preflight_transcription(None, &mut ignore)?;
+        let mut warnings = Vec::new();
+        let mut collect = |event: nemo_core::ExecutionProgress| {
+            if event.kind == nemo_core::ExecutionProgressKind::Warning {
+                warnings.push(event.message);
+            }
+        };
+        let result = app.transcribe_audio_use_case(
+            &crate::TranscribeAudioInput {
+                material_reference: imported.material.id.short_ref(),
+                preflight,
+                options: TranscriptionOptions::default(),
+                normalization_run_reference: None,
+            },
+            &mut collect,
+        );
+        nemo_shutdown::simulated::set_on_this_thread(false);
+        assert!(result.is_err());
+        let notice = warnings.join("\n");
+        if interrupted {
+            assert!(notice.contains("relance la même commande"), "{notice}");
+        }
+        assert!(notice.contains(expected), "{received} morceau(x) : {notice}");
+        assert!(!notice.contains(unexpected), "{received} morceau(x) : {notice}");
+    }
     Ok(())
 }
 

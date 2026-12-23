@@ -257,6 +257,9 @@ impl NemoApp {
         )?;
         let job_reference = job.id.short_ref();
         let run = self.start_processing_attempt(&job_reference, metadata)?;
+        // `nemo jobs cancel` arrête le moteur (processus local, morceaux distants)
+        // au lieu de le laisser finir puis d'écarter son résultat.
+        let _cancel_watch = self.watch_job_cancellation(&job_reference)?;
         super::processing::report_processing_run_started(&run, progress);
         let material_directory = Path::new(&material.stored_path)
             .parent()
@@ -272,6 +275,9 @@ impl NemoApp {
         let raw_output_path = raw_output_relative.to_string_lossy().replace('\\', "/");
         let transcript_path = transcript_relative.to_string_lossy().replace('\\', "/");
 
+        // Le moteur distant annonce un pourcentage à chaque morceau reçu (ou
+        // réutilisé) : leur nombre dit ce que la reprise n'aura pas à redemander.
+        let pieces_received = std::cell::Cell::new(0_usize);
         let processing_result = (|| -> Result<TranscriptionProcessingArtifacts, AppError> {
             self.vault.ensure_directory(&run_directory)?;
             self.update_processing_progress(&job_reference, ProcessingStage::Transcribe, 0.10)?;
@@ -282,6 +288,9 @@ impl NemoApp {
             // qu'il l'a validé, puis Nemo le relit plus bas.
             let _engine_output = {
                 let mut report_asr_progress = |event: ExecutionProgress| {
+                    if event.percent.is_some() {
+                        pieces_received.set(pieces_received.get().saturating_add(1));
+                    }
                     if let Some(percent) = event.percent
                         && percent > last_percent
                     {
@@ -510,6 +519,14 @@ impl NemoApp {
                 }
                 if nemo_shutdown::token().is_requested() {
                     self.interrupt_after_shutdown(&job_reference, &failure_message)?;
+                    // L'activité de cette fonction retient la sortie du processus
+                    // jusqu'ici : le conseil de reprise est affiché avant l'arrêt.
+                    if !engine_id.uses_local_model() {
+                        progress(ExecutionProgress::warning(remote_resume_notice(
+                            pieces_received.get(),
+                            true,
+                        )));
+                    }
                     return Err(error);
                 }
                 self.fail_processing_job(&job_reference, "transcription_failed", &failure_message)?;
@@ -539,9 +556,9 @@ impl NemoApp {
                     }
                 } else {
                     progress(ExecutionProgress::warning(if engine_id.uses_local_model() {
-                        "Aucun fichier JSON ASR exploitable n'a été écrit à l'emplacement attendu. Nemo ne peut pas reconstruire les segments absents ; une nouvelle transcription complète est nécessaire."
+                        "Aucun fichier JSON ASR exploitable n'a été écrit à l'emplacement attendu. Nemo ne peut pas reconstruire les segments absents ; une nouvelle transcription complète est nécessaire.".to_owned()
                     } else {
-                        "La transcription distante s'est interrompue. Les morceaux déjà reçus sont conservés : relance la même commande pour reprendre au morceau manquant."
+                        remote_resume_notice(pieces_received.get(), false)
                     }));
                 }
                 return Err(error);
@@ -583,6 +600,28 @@ impl NemoApp {
             cleanup: Some(cleanup),
             recovery_report: None,
         })
+    }
+}
+
+/// Conseil de reprise d'une transcription distante interrompue, selon le nombre
+/// de morceaux déjà reçus : sans aucun, il n'y a rien de conservé à annoncer.
+/// `by_user` distingue l'arrêt demandé (Ctrl+C) de l'échec du fournisseur.
+fn remote_resume_notice(received: usize, by_user: bool) -> String {
+    let start = if by_user {
+        "La transcription distante a été interrompue"
+    } else {
+        "La transcription distante s'est interrompue"
+    };
+    match received {
+        0 => format!(
+            "{start} avant le premier morceau : rien n'a encore été reçu. Relance la même commande pour la refaire."
+        ),
+        1 => format!(
+            "{start}. 1 morceau déjà reçu est conservé : relance la même commande pour reprendre au morceau suivant."
+        ),
+        count => format!(
+            "{start}. {count} morceaux déjà reçus sont conservés : relance la même commande pour reprendre au morceau suivant."
+        ),
     }
 }
 
@@ -635,7 +674,18 @@ fn ensure_auxiliary_unchanged(
 
 #[cfg(test)]
 mod coverage_tests {
-    use super::coverage_sentence;
+    use super::{coverage_sentence, remote_resume_notice};
+
+    #[test]
+    fn the_resume_notice_counts_the_pieces_really_received() {
+        let none = remote_resume_notice(0, false);
+        assert!(none.contains("avant le premier morceau"), "{none}");
+        assert!(!none.contains("conservé"), "{none}");
+        assert!(remote_resume_notice(1, false).contains("1 morceau déjà reçu est conservé"));
+        let many = remote_resume_notice(3, true);
+        assert!(many.contains("a été interrompue"), "{many}");
+        assert!(many.contains("3 morceaux déjà reçus sont conservés"), "{many}");
+    }
 
     #[test]
     fn the_coverage_uses_a_decimal_comma() {

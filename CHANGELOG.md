@@ -1566,7 +1566,10 @@
   octets (BOM) devant son premier terme, et les espaces de largeur nulle
   passaient aussi : le terme envoyé à la transcription était faux et deux
   graphies du même terme n'étaient pas dédoublonnées. Ces caractères invisibles
-  sont retirés avant la comparaison et l'enregistrement.
+  sont retirés avant la comparaison et l'enregistrement, et les termes sans
+  lettre ni chiffre sont ignorés, de la même façon pour le fichier `--lexicon`,
+  les options de transcription, le lexique d'un cours et la relecture d'un
+  transcript approuvé.
 - Un titre de séance, un nom de cours, un libellé d'année ou un nom de notion
   pouvait contenir un saut de ligne, un caractère de contrôle ou un caractère
   invisible qui inverse le sens d'affichage (U+202E...), et les questions et
@@ -1862,9 +1865,7 @@
   allait jusqu'au bout, puis la commande échouait sur « la dernière tentative
   n'est pas en cours d'exécution » et le résultat était perdu. L'extraction
   s'arrête maintenant à la fin de la page en cours, avec un message qui dit
-  qu'elle a été annulée. La normalisation audio et la transcription, que l'outil
-  ne permet pas d'interrompre en route, terminent puis écartent leur résultat
-  avec le même message ; l'aide de `nemo jobs cancel` le précise.
+  qu'elle a été annulée.
 - `nemo extract --output FICHIER` ne contrôlait le fichier qu'après
   l'extraction : avec un fichier déjà présent ou un dossier absent, tout l'OCR
   était fait pour rien. Le fichier et son dossier sont contrôlés avant. Le texte
@@ -2149,6 +2150,40 @@
   dernier morceau était ramené à la fin de l'audio et gardé, alors que le même mot
   dans un morceau intermédiaire était écarté. Il est maintenant écarté partout
   (une tolérance de 0,25 s absorbe les arrondis).
+- Un dossier des modèles ASR remplacé par un lien symbolique (modèles déplacés
+  sur un autre disque) faisait répondre à `nemo deps verify` « Aucune ressource
+  n'est installée », pendant que `nemo deps asr-models list` et `show` le
+  disaient installé, et que `remove` et `download` refusaient sans rien
+  proposer. Nemo refuse maintenant le dossier partout de la même façon, en
+  disant quoi faire (remplacer le lien par un vrai dossier, ou monter le disque
+  à cet emplacement), et `nemo deps verify` le signale comme altéré.
+- Un dossier de modèle ASR à moitié installé (fichiers manquants, vides ou
+  tronqués, sans reçu) s'affichait « absent » dans `nemo deps asr-models list` et
+  `show`, puis `verify` et `download` échouaient sans conseil. Il s'affiche
+  « incomplet » et les deux erreurs nomment la sortie : `nemo deps asr-models
+  remove <modèle> --engine <moteur>`, puis `nemo deps asr-models download
+  <modèle> --engine <moteur>`.
+- Après un recul de l'horloge (réglage manuel, synchronisation), une limite
+  locale d'un profil IA (requêtes par minute, tokens par minute, par jour) comptait
+  les requêtes datées dans le futur : un profil limité à une requête par minute
+  restait bloqué pendant toute l'avance de l'horloge, avec « attendre encore 60 min
+  56 s » pour une limite de 60 s, et aucune commande ne purgeait ces traces. Les
+  dates futures sont ramenées à l'instant présent, de même qu'une pause
+  anormalement lointaine : l'attente ne dépasse jamais la fenêtre configurée.
+- Une transcription distante interrompue par Ctrl+C se terminait en silence :
+  Nemo ne disait pas que la reprise est automatique. Il annonce maintenant
+  combien de morceaux sont déjà reçus et qu'il suffit de relancer la même
+  commande. Quand le fournisseur échoue avant le premier morceau, le message ne
+  prétend plus que « les morceaux déjà reçus sont conservés » : il dit qu'aucun
+  n'a été reçu.
+- `nemo jobs cancel` sur une normalisation audio ou une transcription en cours
+  n'arrêtait rien : FFmpeg, Whisper ou la transcription distante allaient
+  jusqu'au bout (processeur occupé, appels distants facturés), puis le résultat
+  était écarté. Le job est maintenant observé pendant son exécution : FFmpeg et
+  Whisper sont arrêtés, la transcription distante s'arrête après le morceau en
+  cours d'envoi (qui est conservé) sans en demander d'autre, et aucun résultat
+  partiel n'est enregistré (les morceaux déjà reçus d'une transcription distante
+  sont conservés pour la reprise).
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

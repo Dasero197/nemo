@@ -6,7 +6,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{CoreError, CoreResult, ExecutionProgress, ProgressCallback};
-use nemo_domain::CourseTranscriptionProfile;
+use nemo_domain::{CourseTranscriptionProfile, MAX_LEXICON_TERM_CHARS};
 
 /// Options portables d'une transcription ASR.
 ///
@@ -36,7 +36,6 @@ pub struct TranscriptionOptions {
 
 const MAX_INITIAL_PROMPT_CHARS: usize = 400;
 const MAX_LEXICON_TERMS: usize = 32;
-const MAX_LEXICON_TERM_CHARS: usize = 64;
 
 impl TranscriptionOptions {
     /// Valide et normalise les options avant tout appel à un moteur externe.
@@ -79,8 +78,10 @@ impl TranscriptionOptions {
                     "le lexique contient un caractère de contrôle interdit".to_owned(),
                 ));
             }
-            let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
-            if term.is_empty() {
+            // Même nettoyage que la lecture d'un fichier de lexique : invisibles
+            // retirés, termes sans caractère alphanumérique ignorés.
+            let term = nemo_domain::clean_lexicon_term(&term);
+            if !nemo_domain::is_usable_lexicon_term(&term) {
                 continue;
             }
             if term.chars().count() > MAX_LEXICON_TERM_CHARS {
@@ -581,6 +582,23 @@ mod tests {
                 diagnostics: Vec::new(),
             })
         }
+    }
+
+    #[test]
+    fn lexicon_terms_follow_the_shared_cleaning_rule() -> CoreResult<()> {
+        let options = TranscriptionOptions {
+            lexicon_terms: vec![
+                "\u{feff}Réseau\u{200b} de neurones".to_owned(),
+                "réseau de neurones".to_owned(),
+                "---".to_owned(),
+                "\u{200b}".to_owned(),
+                "NoSQL".to_owned(),
+            ],
+            ..TranscriptionOptions::default()
+        }
+        .validate()?;
+        assert_eq!(options.lexicon_terms, ["Réseau de neurones", "NoSQL"]);
+        Ok(())
     }
 
     #[test]

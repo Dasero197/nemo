@@ -31,4 +31,7 @@ pub use processing::{
     ProcessingStage, ProcessingTarget, RunMetadata, RunValidationState,
 };
 pub use review::{ReviewIteration, ReviewIterationItem, ReviewIterationState, ReviewOption};
-pub use text::{has_disallowed_text_char, is_invisible_format};
+pub use text::{
+    MAX_LEXICON_TERM_CHARS, clean_lexicon_term, has_disallowed_text_char, is_invisible_format,
+    is_usable_lexicon_term,
+};

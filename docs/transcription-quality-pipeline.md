@@ -429,3 +429,10 @@ resté « en cours » après un arrêt brutal (`kill -9`, coupure de courant) s'
 d'abord (`nemo jobs cancel`) : un job de transcription, de normalisation ou
 d'extraction n'est jamais réconcilié automatiquement, contrairement aux captures
 audio.
+
+`nemo jobs cancel` sur un job de normalisation ou de transcription qui tourne
+dans un autre terminal l'arrête en cours de route : FFmpeg et Whisper sont
+terminés, la transcription distante s'arrête après le morceau en cours d'envoi
+(conservé) sans en demander d'autre, aucun résultat partiel n'est enregistré, et
+les morceaux déjà reçus d'une transcription distante restent utilisables à la
+reprise.

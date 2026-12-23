@@ -50,7 +50,10 @@ pub use remote::{
     NemoAiTranscriptionService, RemoteAsrEngine, RemotePieceRequest, RemotePieceTranscript,
     RemoteTranscriptionService,
 };
-pub use resources::{LegacyModels, legacy_models_directory, migrate_legacy_models, models_root};
+pub use resources::{
+    LegacyModels, legacy_models_directory, migrate_legacy_models, models_root, models_root_refusal,
+    models_root_refusal_message,
+};
 pub use transcribe_set::{
     BUILTIN_STANDARD_ID, MAX_TRANSCRIBE_SET_BYTES, TRANSCRIBE_SET_SCHEMA_VERSION, TranscribeSet,
     TranscribeSetError, TranscribeSetStore, TranscribeSetSummary, VadParameters,

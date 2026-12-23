@@ -209,11 +209,11 @@ impl CourseTranscriptionProfile {
                     "un terme contient un caractère de contrôle interdit",
                 ));
             }
-            let term = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            if term.is_empty() || !seen.insert(term.to_lowercase()) {
+            let term = crate::text::clean_lexicon_term(&value);
+            if !crate::text::is_usable_lexicon_term(&term) || !seen.insert(term.to_lowercase()) {
                 continue;
             }
-            if term.chars().count() > 64 {
+            if term.chars().count() > crate::text::MAX_LEXICON_TERM_CHARS {
                 return Err(DomainError::invalid_field(
                     "course.transcription_profile.lexicon_terms",
                     "un terme dépasse 64 caractères",
@@ -438,5 +438,25 @@ impl Session {
                 if has_active_sources { SessionStatus::SourcesAdded } else { SessionStatus::New };
             self.updated_at = Utc::now();
         }
+    }
+}
+
+#[cfg(test)]
+mod transcription_profile_tests {
+    use super::CourseTranscriptionProfile;
+
+    #[test]
+    fn profile_lexicon_follows_the_shared_cleaning_rule() -> Result<(), crate::DomainError> {
+        let profile = CourseTranscriptionProfile {
+            lexicon_terms: vec![
+                "\u{feff}Réseau\u{200b} de neurones".to_owned(),
+                "---".to_owned(),
+                "réseau de neurones".to_owned(),
+            ],
+            ..CourseTranscriptionProfile::default()
+        }
+        .validate()?;
+        assert_eq!(profile.lexicon_terms, ["Réseau de neurones"]);
+        Ok(())
     }
 }

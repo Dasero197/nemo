@@ -71,6 +71,7 @@ fn integrity_name(token: &str) -> String {
         "altered" => "altérée".to_owned(),
         "unverified" => "non vérifiée (lance la vérification)".to_owned(),
         "missing" => "absent".to_owned(),
+        "incomplete" => "incomplète (dossier à retirer puis à télécharger de nouveau)".to_owned(),
         other => other.replace('_', " "),
     }
 }
@@ -116,6 +117,11 @@ fn local_groups(state: &Value) -> Vec<KeyValueGroup> {
     settings.add("Délai maximal (s)", text_or_dash(state, "timeout_seconds"));
     settings.add("Programme whisper.cpp", text_or_dash(state, "whisper_cpp_program"));
     settings.add("Dossier des modèles", text_or_dash(state, "model_cache_directory"));
+    // Un dossier refusé n'est pas « sans modèle » : la cause et la réparation d'abord.
+    let refused = text(state, "model_cache_directory_problem");
+    if let Some(problem) = &refused {
+        settings.add("Dossier des modèles refusé", problem.clone());
+    }
     if let Some(directory) = text(state, "transcribe_sets_directory") {
         settings.add("Dossier des profils techniques", directory);
     }
@@ -129,7 +135,11 @@ fn local_groups(state: &Value) -> Vec<KeyValueGroup> {
         ));
         group.add("Modèle", text_or_dash(engine, "model"));
         group.add("Format", format_name(&text_or_dash(engine, "format")));
-        group.add("Installé", yes_no(engine, "installed"));
+        if refused.is_some() {
+            group.add("Installé", "illisible : dossier des modèles refusé");
+        } else {
+            group.add("Installé", yes_no(engine, "installed"));
+        }
         group.add("Qualification", qualification_name(&text_or_dash(engine, "qualification")));
         group.add("Chemin", text_or_dash(engine, "path"));
         groups.push(group);
@@ -250,6 +260,8 @@ pub(super) fn model_show(state: &Value) -> PresentationModel {
     let installed = state.get("installed").and_then(Value::as_bool) == Some(true);
     let badge = if installed {
         PresentationBadge::success("INSTALLÉ")
+    } else if text(state, "repair").is_some() {
+        PresentationBadge::warning("INCOMPLET")
     } else {
         PresentationBadge::warning("À TÉLÉCHARGER")
     };
@@ -275,6 +287,11 @@ pub(super) fn model_show(state: &Value) -> PresentationModel {
     }
     group.add("Chemin", text_or_dash(state, "path"));
     model.add_key_values(group);
+    if let Some(repair) = text(state, "repair") {
+        model.add_paragraph(format!(
+            "Le dossier du modèle est incomplet. Pour le réparer : {repair}."
+        ));
+    }
     model
 }
 

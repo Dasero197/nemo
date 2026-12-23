@@ -126,6 +126,8 @@ impl NemoApp {
         )?;
         let job_reference = job.id.short_ref();
         let run = self.start_processing_attempt(&job_reference, metadata)?;
+        // `nemo jobs cancel` arrête FFmpeg au lieu de le laisser finir.
+        let _cancel_watch = self.watch_job_cancellation(&job_reference)?;
         super::processing::report_processing_run_started(&run, progress);
         let run_directory = material_directory
             .join("derived")
