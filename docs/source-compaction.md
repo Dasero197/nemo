@@ -24,8 +24,15 @@ La normalisation ne touche qu'à ce qui est sûr pour chaque format :
   répétés à la suite ; une césure n'est recollée que si le texte de la page
   prouve la coupure (la forme recollée apparaît ailleurs, jamais avec un trait
   d'union), sinon le trait d'union reste (« peut-être », « week-end ») ; une
-  ligne de code ou de formule n'est pas recollée, et une ligne courte répétée
-  (tableau, chiffres) est gardée ;
+  ligne de code ou de formule (signe `=`, accolade, bloc de lignes nettement
+  en retrait du reste de la page, de même retrait, qui contient du code ou qui
+  est introduit par une ligne en « : », ainsi que le bloc qui le suit
+  directement) n'est pas recollée et garde son retrait ; un simple retrait de
+  première ligne ou de paragraphe, même voisin d'une ligne centrée, est
+  ignoré ; une suite d'au moins trois lignes très brèves (liste, colonne de
+  tableau) reste ligne à ligne, et une ligne courte répétée (tableau,
+  chiffres) est gardée ; ce repérage est heuristique : un bloc de code sans
+  retrait ni signe reconnaissable peut être recollé au texte voisin ;
 - fichier texte : espaces en fin de ligne seulement ; lignes, indentation et
   tabulations restent telles quelles (code, tableaux, formules).
 
@@ -132,8 +139,10 @@ compacté est comparé à sa source :
 | Mots de la sortie absents de la source | au plus 15 % | au plus 35 % |
 | Nombre absent de la source | refusé | refusé |
 
-Les contrôles de taille, de termes et de mots nouveaux ne s'appliquent pas aux
-extraits de moins de 80 caractères ; le contrôle des nombres s'applique
+Les extraits de moins de 80 caractères n'ont ni bornes de taille ni seuil de
+termes conservés, mais deux contrôles plus stricts les remplacent : la sortie ne
+peut pas être plus longue que la source, et elle ne peut contenir aucun mot de
+cinq lettres ou plus absent de la source. Le contrôle des nombres s'applique
 toujours. Un extrait refusé n'est pas enregistré : il garde sa normalisation,
 et `nemo compact run` affiche le motif.
 

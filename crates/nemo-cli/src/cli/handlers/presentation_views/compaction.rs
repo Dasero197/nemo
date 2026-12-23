@@ -38,8 +38,10 @@ pub(crate) fn emit_source_compaction_outcome(
                 outcome.reused,
                 outcome.rejected.len()
             ),
-        )
-        .add("Taille", compaction_saving(outcome.source_chars, outcome.compacted_chars));
+        );
+    if outcome.compacted + outcome.reused > 0 {
+        kv.add("Taille", compaction_saving(outcome.source_chars, outcome.compacted_chars));
+    }
     if let Some(operation_id) = &outcome.ai_operation_id {
         kv.add("Opération nemo-ai", operation_id.clone());
     }
@@ -58,10 +60,16 @@ pub(crate) fn emit_source_compaction_outcome(
             "Les extraits écartés gardent leur normalisation déterministe dans le Digest.",
         );
     }
-    model.add_paragraph(format!(
-        "La prochaine préparation (`nemo digest prepare`, compaction `auto` ou `{}`) utilisera ces compactions.",
-        outcome.mode.as_str()
-    ));
+    if outcome.unit_count == 0 {
+        model.add_paragraph(
+            "Cette séance n'a aucune ressource exploitable : lie un document avec `nemo doc link` ou transcris un enregistrement avec `nemo transcribe`, puis relance la compaction.",
+        );
+    } else if outcome.compacted.saturating_add(outcome.reused) > 0 {
+        model.add_paragraph(format!(
+            "La prochaine préparation (`nemo digest prepare`, compaction `auto` ou `{}`) utilisera ces compactions.",
+            outcome.mode.as_str()
+        ));
+    }
     emit_presentation(json, &model)
 }
 

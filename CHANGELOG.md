@@ -1819,6 +1819,27 @@
   bégaiement d'une répétition grammaticale : les mots répétés restent, le mode
   `nettoyage` (IA) en juge avec le contexte. Les hésitations isolées restent
   retirées. La version de la normalisation passe à `normalisation@3`.
+- Dans une page PDF, la normalisation recollait un bloc de code à la formule qui
+  le précède, écrasait son indentation et fondait en une phrase les listes et
+  les en-têtes de tableau sans majuscule (« pommes poires bananes »). Une ligne
+  nettement en retrait du reste de la page garde son retrait et reste à sa
+  place quand le retrait s'accompagne d'un second signe (contenu de code, ligne
+  d'introduction en « : », suite directe d'un bloc déjà gardé) ; chaque bloc
+  de même retrait est jugé seul, si bien qu'un simple retrait de première ligne
+  ou de paragraphe, même voisin d'une ligne centrée, n'empêche pas de recoller
+  le texte, et qu'une suite d'au moins trois lignes très brèves (liste,
+  colonne) n'est plus recollée. Le repérage reste heuristique ; la
+  documentation le dit.
+- `docs/source-compaction.md` annonçait que les contrôles de taille, de termes
+  et de mots nouveaux ne s'appliquent pas aux extraits de moins de 80
+  caractères, alors que Nemo y refuse une sortie plus longue que la source ou
+  contenant un mot de cinq lettres ou plus absent de la source. La
+  documentation décrit maintenant ces deux contrôles.
+- `nemo compact run` sur une séance sans extrait affichait « rien à compacter »
+  puis promettait que la prochaine préparation utiliserait ces compactions,
+  avec une taille « — ». Il explique maintenant que la séance n'a aucune
+  ressource exploitable (`nemo doc link`, `nemo transcribe`) ; la phrase sur la
+  prochaine préparation n'apparaît que si des compactions existent.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

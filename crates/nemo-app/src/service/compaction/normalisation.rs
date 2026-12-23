@@ -94,14 +94,13 @@ pub fn normalize_text(text: &str, layout: TextLayout) -> String {
         TextLayout::Plain => {
             cleaned.split('\n').map(|line| line.trim_end().to_owned()).collect::<Vec<_>>()
         }
-        TextLayout::Paged => join_lines(
-            &cleaned.split('\n').map(|line| collapse_spaces(line.trim())).collect::<Vec<_>>(),
-        ),
+        TextLayout::Paged => join_lines(&paged_lines(&cleaned), true),
         TextLayout::Spoken => join_lines(
             &cleaned
                 .split('\n')
                 .map(|line| clean_spoken_words(&collapse_spaces(line.trim())))
                 .collect::<Vec<_>>(),
+            false,
         ),
     };
     let mut output: Vec<String> = Vec::new();
@@ -183,8 +182,129 @@ fn clean_spoken_words(line: &str) -> String {
     joined.trim_start_matches([',', ' ']).to_owned()
 }
 
+/// Retrait minimal, par rapport au reste de la page, d'une ligne de code, de
+/// formule ou de colonne : en dessous, c'est du bruit de mise en page.
+const MIN_STRUCTURAL_INDENT: usize = 2;
+
+/// Plus longue ligne d'une liste ou d'une colonne de tableau, en caractères.
+const MAX_ITEM_CHARS: usize = 20;
+
+/// Plus grand nombre de mots d'un élément de liste ou de colonne.
+const MAX_ITEM_WORDS: usize = 3;
+
+/// Plus petite suite de lignes brèves qui forme une liste ou une colonne.
+const MIN_ITEM_RUN: usize = 3;
+
+/// Lignes d'une page PDF : espaces multiples réduits. Le retrait de tête est
+/// gardé, relatif à la ligne la plus à gauche de la page, seulement pour une
+/// bloc de lignes nettement en retrait (au moins deux colonnes, même retrait)
+/// qui porte un second signe de structure : contenu de code ou de formule,
+/// introduction par une ligne qui finit par `:` ou une ouverture, ou suite
+/// directe d'un bloc déjà gardé (formule en colonne, code imbriqué). Chaque bloc
+/// est jugé seul. Un retrait seul (première ligne d'un paragraphe, paragraphe
+/// décalé, centrage) est du bruit de mise en page et disparaît : le texte
+/// courant se recolle.
+fn paged_lines(text: &str) -> Vec<String> {
+    let lines = text.split('\n').collect::<Vec<_>>();
+    let indent_of = |line: &str| line.len().saturating_sub(line.trim_start_matches(' ').len());
+    let baseline =
+        lines.iter().filter(|line| !line.trim().is_empty()).map(|line| indent_of(line)).min();
+    let baseline = baseline.unwrap_or(0);
+    let bodies = lines.iter().map(|line| collapse_spaces(line.trim())).collect::<Vec<_>>();
+    let indents = lines
+        .iter()
+        .zip(&bodies)
+        .map(
+            |(line, body)| {
+                if body.is_empty() { 0 } else { indent_of(line).saturating_sub(baseline) }
+            },
+        )
+        .collect::<Vec<_>>();
+    let mut keep = vec![false; lines.len()];
+    let mut start = 0;
+    // Le bloc précédent, s'il touche le bloc courant et a été gardé.
+    let mut previous_kept_until: Option<usize> = None;
+    while start < lines.len() {
+        if indents.get(start).copied().unwrap_or(0) < MIN_STRUCTURAL_INDENT {
+            start += 1;
+            continue;
+        }
+        // Un bloc est une suite de lignes de même retrait (à une colonne près) :
+        // un paragraphe décalé voisin d'une ligne centrée reste un autre bloc.
+        let mut end = start + 1;
+        while indents.get(end).is_some_and(|indent| {
+            *indent >= MIN_STRUCTURAL_INDENT
+                && indent.abs_diff(indents.get(end - 1).copied().unwrap_or(0))
+                    < MIN_STRUCTURAL_INDENT
+        }) {
+            end += 1;
+        }
+        let code_content =
+            bodies.get(start..end).unwrap_or_default().iter().any(|body| has_code_content(body));
+        let introduced = start
+            .checked_sub(1)
+            .and_then(|previous| bodies.get(previous))
+            .is_some_and(|previous| previous.ends_with([':', '{', '(', '[', '=']));
+        // Une structure imbriquée (formule en colonne, code) enchaîne des blocs
+        // de retraits différents : un bloc collé à un bloc gardé est gardé.
+        let continues = previous_kept_until == Some(start);
+        if code_content || introduced || continues {
+            for flag in keep.iter_mut().take(end).skip(start) {
+                *flag = true;
+            }
+            previous_kept_until = Some(end);
+        }
+        start = end;
+    }
+    bodies
+        .into_iter()
+        .zip(indents)
+        .zip(keep)
+        .map(
+            |((body, indent), kept)| {
+                if kept { format!("{}{body}", " ".repeat(indent)) } else { body }
+            },
+        )
+        .collect()
+}
+
+/// Une ligne ressemble à un élément de liste ou de colonne : très courte,
+/// quelques mots, sans ponctuation de phrase ni coupure de mot.
+fn looks_like_item(line: &str) -> bool {
+    let text = line.trim();
+    !text.is_empty()
+        && text.chars().count() <= MAX_ITEM_CHARS
+        && text.split(' ').count() <= MAX_ITEM_WORDS
+        && !text.ends_with(['.', '?', '!', ':', ';', '-', ','])
+}
+
+/// Marque les lignes qui font partie d'une suite de lignes brèves (liste,
+/// colonne de tableau) : elles ne se recollent ni entre elles ni à leurs voisines.
+fn item_runs(lines: &[String]) -> Vec<bool> {
+    let mut marks = vec![false; lines.len()];
+    let mut start = 0;
+    while start < lines.len() {
+        let mut end = start;
+        while lines.get(end).is_some_and(|line| looks_like_item(line)) {
+            end += 1;
+        }
+        if end.saturating_sub(start) >= MIN_ITEM_RUN {
+            for mark in marks.iter_mut().take(end).skip(start) {
+                *mark = true;
+            }
+        }
+        start = end.max(start.saturating_add(1));
+    }
+    marks
+}
+
 /// Une ligne qui ressemble à du code ou à une formule ne se recolle pas.
 fn looks_like_code_or_formula(line: &str) -> bool {
+    line.starts_with("  ") || has_code_content(line)
+}
+
+/// Signes de code ou de formule dans le contenu d'une ligne, hors retrait.
+fn has_code_content(line: &str) -> bool {
     line.contains(" = ")
         || line.contains("==")
         || line.ends_with(['{', '}', ';', '=', '(', '['])
@@ -226,29 +346,38 @@ fn letters_before_trailing_hyphen(line: &str) -> usize {
 }
 
 /// Recolle les lignes d'un même paragraphe (retours de mise en page) et les
-/// césures de fin de ligne ; une ligne vide reste une séparation.
-fn join_lines(lines: &[String]) -> Vec<String> {
+/// césures de fin de ligne ; une ligne vide reste une séparation. Pour une page
+/// (`page`), une ligne en retrait ou faisant partie d'une liste ou d'une colonne
+/// reste à sa place.
+fn join_lines(lines: &[String], page: bool) -> Vec<String> {
     let words = document_words(lines);
+    let in_item_run = if page { item_runs(lines) } else { vec![false; lines.len()] };
     let mut paragraphs: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut previous_line = "";
-    for line in lines {
+    let mut previous_in_run = false;
+    for (index, line) in lines.iter().enumerate() {
+        let line_in_run = in_item_run.get(index).copied().unwrap_or(false);
         if line.is_empty() {
             if !current.is_empty() {
                 paragraphs.push(std::mem::take(&mut current));
             }
             paragraphs.push(String::new());
             previous_line = "";
+            previous_in_run = false;
             continue;
         }
         if current.is_empty() {
             current.push_str(line);
             previous_line = line;
+            previous_in_run = line_in_run;
             continue;
         }
         let starts_lowercase = line.chars().next().is_some_and(char::is_lowercase);
-        let structured =
-            looks_like_code_or_formula(previous_line) || looks_like_code_or_formula(line);
+        let structured = looks_like_code_or_formula(previous_line)
+            || looks_like_code_or_formula(line)
+            || previous_in_run
+            || line_in_run;
         let next_word_letters =
             line.chars().take_while(|character| character.is_alphabetic()).count();
         let hyphenated = !structured
@@ -272,6 +401,7 @@ fn join_lines(lines: &[String]) -> Vec<String> {
             current.push_str(line);
         }
         previous_line = line;
+        previous_in_run = line_in_run;
     }
     if !current.is_empty() {
         paragraphs.push(current);
@@ -400,6 +530,112 @@ mod tests {
             normalize_text("Nous nous levons, euh, vite.", TextLayout::Spoken),
             "Nous nous levons, vite."
         );
+    }
+
+    #[test]
+    fn a_pdf_page_keeps_code_blocks_lists_and_columns_apart() {
+        assert_eq!(
+            normalize_text("Liste :\npommes\npoires\nbananes", TextLayout::Paged),
+            "Liste :\npommes\npoires\nbananes"
+        );
+        assert_eq!(normalize_text("Nom\nage\nville", TextLayout::Paged), "Nom\nage\nville");
+        // Formule en colonne puis code : le code n'est pas recollé à la formule
+        // et son retrait relatif est gardé.
+        let page = "Résultat :\n                        𝑥=\n                                    2𝑎\ndef f(x):\n    return x - 1";
+        assert_eq!(normalize_text(page, TextLayout::Paged), page);
+        // Le texte courant continue de se recoller, même avec un retrait parasite.
+        assert_eq!(
+            normalize_text("Une phrase qui\n continue ici,\npuis finit là.", TextLayout::Paged),
+            "Une phrase qui continue ici, puis finit là."
+        );
+        // Une oralisation n'est pas touchée par ces règles.
+        assert_eq!(normalize_text("oui\nd'accord\nbon", TextLayout::Spoken), "oui d'accord bon");
+    }
+
+    #[test]
+    fn an_indented_paragraph_is_not_mistaken_for_code() {
+        // Première ligne en retrait (extraction `pdftotext -layout`).
+        let first_line = "Un premier paragraphe qui finit ici.\n    Un second paragraphe tout aussi long pour illustrer le\nretrait de première ligne et la manière dont il se recolle.";
+        assert_eq!(
+            normalize_text(first_line, TextLayout::Paged),
+            "Un premier paragraphe qui finit ici.\nUn second paragraphe tout aussi long pour illustrer le retrait de première ligne et la manière dont il se recolle."
+        );
+        // Paragraphe entier décalé par rapport à un numéro de page à gauche.
+        let shifted = "12\n      Un corps de texte plus à droite que le numéro\n      de page et qui continue\n      sur une troisième ligne.";
+        assert_eq!(
+            normalize_text(shifted, TextLayout::Paged),
+            "12\nUn corps de texte plus à droite que le numéro de page et qui continue sur une troisième ligne."
+        );
+        // Un paragraphe décalé suivi d'une ligne centrée se recolle.
+        let quote = "Intro.\n             Une citation décalée vers la droite qui doit rester\n             un seul paragraphe malgré son décalage, avec plusieurs\n             lignes de texte courant ici.\n                           Titre centré";
+        assert_eq!(
+            normalize_text(quote, TextLayout::Paged),
+            "Intro.\nUne citation décalée vers la droite qui doit rester un seul paragraphe malgré son décalage, avec plusieurs lignes de texte courant ici.\nTitre centré"
+        );
+        // Le code introduit par une ligne en `:` garde son retrait.
+        let code = "Exemple :\n    return x\n    return y";
+        assert_eq!(normalize_text(code, TextLayout::Paged), code);
+    }
+
+    #[test]
+    fn normalisation_is_idempotent_on_generated_text() {
+        const PIECES: &[&str] = &[
+            "le",
+            "il",
+            "euh",
+            ",",
+            "co-",
+            "-",
+            "x = 1",
+            "}",
+            "def",
+            "Pomme",
+            "12",
+            "–",
+            ".",
+            ":",
+            "hum,",
+            "un",
+            "\n",
+            "\n",
+            "\n\n",
+            "  ",
+            "    ",
+            "\t",
+            "porte-",
+            "monnaie",
+            "portemonnaie",
+            "pommes",
+            "age",
+            "Chapitre 3 — Les triangles",
+            "\u{200C}",
+            "\u{AD}",
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % 1_000_003).unwrap_or(0)
+        };
+        for _ in 0..4000 {
+            let count = 1 + next() % 14;
+            let mut text = String::new();
+            for _ in 0..count {
+                text.push_str(PIECES[next() % PIECES.len()]);
+                if next() % 3 != 0 {
+                    text.push(' ');
+                }
+            }
+            for layout in [TextLayout::Spoken, TextLayout::Paged, TextLayout::Plain] {
+                let once = normalize_text(&text, layout);
+                assert_eq!(
+                    normalize_text(&once, layout),
+                    once,
+                    "{layout:?} n'est pas idempotente pour {text:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -4618,6 +4618,60 @@ fn a_failed_compact_run_advises_its_own_exact_command() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn compacting_a_session_without_extracts_explains_why_and_promises_nothing() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let (base_url, _server) = spawn_fake_server_with(Vec::new(), |_| {})?;
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    nemo(&["setup", "--timezone", "UTC"])?;
+    nemo(&[
+        "config",
+        "providers",
+        "add",
+        "local",
+        "--kind",
+        "openai-compatible",
+        "--base-url",
+        &format!("{base_url}/v1"),
+        "--model",
+        "petit-modele",
+        "--max-context-tokens",
+        "32768",
+        "--max-supported-output-tokens",
+        "4096",
+        "--default",
+    ])?;
+    nemo(&["year", "new", "2026-2027"])?;
+    let course = nemo(&["course", "new", "Vide"])?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let session = nemo(&["session", "new", "--course", &course_id, "--date", "2026-11-18"])?;
+    let session_id = required_string(&session, "id")?.to_owned();
+    let output = run_nemo_raw(
+        &config_home,
+        &[
+            "--vault",
+            vault.to_str().context("chemin")?,
+            "compact",
+            "run",
+            "--mode",
+            "condensation",
+            &session_id,
+        ],
+    )?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(stdout.contains("aucune ressource exploitable"), "{stdout}");
+    assert!(stdout.contains("nemo doc link") && stdout.contains("nemo transcribe"), "{stdout}");
+    assert!(
+        !stdout.contains("utilisera ces compactions") && !stdout.contains("Taille"),
+        "{stdout}"
+    );
+    Ok(())
+}
+
 /// La variable d'identifiant d'un profil, même sans suffixe de clé usuel, est
 /// déclarée au démarrage : un outil lancé avant tout appel IA ne l'hérite pas.
 #[cfg(unix)]
