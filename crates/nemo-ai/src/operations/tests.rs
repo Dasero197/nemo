@@ -203,6 +203,17 @@ fn operation_lists_and_inspection_keep_provider_metadata_without_secrets()
     let listed = store.list()?;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].operation_id, created.operation_id);
+    assert_eq!(listed[0].provider.as_deref(), Some("ollama"));
+    assert_eq!(listed[0].model.as_deref(), Some("qwen"));
+    let inspected = store.inspect(&created.operation_id)?;
+    assert_eq!(inspected.record.provider.as_deref(), Some("ollama"));
+    assert_eq!(inspected.record.model.as_deref(), Some("qwen"));
+    let manifest =
+        std::fs::read_to_string(store.operation_dir(&created.operation_id).join("operation.json"))?;
+    let lowered = manifest.to_lowercase();
+    for forbidden in ["api_key", "secret", "bearer", "authorization", "password"] {
+        assert!(!lowered.contains(forbidden), "operation.json mentions {forbidden}");
+    }
     Ok(())
 }
 

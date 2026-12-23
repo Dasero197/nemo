@@ -60,11 +60,21 @@ pub(crate) fn emit_material_card(
 
 /// `nemo ingest add` et `nemo doc add` : la ressource importée, ou la ressource déjà
 /// présente quand un fichier de même contenu existait.
-pub(crate) fn emit_ingest_added(json: bool, outcome: &nemo_app::IngestOutcome) -> Result<()> {
+pub(crate) fn emit_ingest_added(
+    app: &NemoApp,
+    json: bool,
+    outcome: &nemo_app::IngestOutcome,
+) -> Result<()> {
     let material = &outcome.material;
+    let course_name = app
+        .show_course_use_case(&ShowCourseInput {
+            course_reference: material.course_id.to_string(),
+        })?
+        .data
+        .name;
     let title = if outcome.created { "Ressource importée" } else { "Ressource déjà importée" };
     let mut model = presentation_from_data(title, outcome)?;
-    model.add_key_values(material_key_values(material, None));
+    model.add_key_values(material_key_values(material, Some(&course_name)));
     if !outcome.created {
         model.add_paragraph(format!(
             "Ce contenu existait déjà sous le nom « {} » (réf. {}) : rien n'a été copié.",

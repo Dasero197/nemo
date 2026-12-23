@@ -42,6 +42,20 @@ pub enum AiRunState {
     Failed,
 }
 
+impl AiRunState {
+    /// Libellé français de l'état, pour les vues destinées à l'utilisateur ;
+    /// le JSON garde la valeur technique.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Running => "en cours",
+            Self::Completed => "terminée",
+            Self::Interrupted => "interrompue",
+            Self::Failed => "échouée",
+        }
+    }
+}
+
 /// Politique de réutilisation d'une opération existante.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiRunPolicy {

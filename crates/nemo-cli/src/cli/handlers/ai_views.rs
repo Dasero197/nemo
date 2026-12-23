@@ -11,6 +11,14 @@ fn text(value: &Value, key: &str) -> String {
     }
 }
 
+/// État de l'opération en français ; une valeur inconnue (manifeste plus récent) reste telle quelle.
+fn state_label(value: &Value) -> String {
+    value
+        .get("state")
+        .and_then(|state| serde_json::from_value::<nemo_ai::AiRunState>(state.clone()).ok())
+        .map_or_else(|| text(value, "state"), |state| state.label().to_owned())
+}
+
 /// Horodatage RFC 3339 au format commun des fiches (minute, fuseau explicite).
 fn short_time(value: &Value, key: &str) -> String {
     super::format_instant_text(&text(value, key))
@@ -42,7 +50,7 @@ pub(crate) fn ai_runs_model(data: Value) -> PresentationModel {
         table.add_row([
             short_id(run, "operation_id"),
             text(run, "operation_type"),
-            text(run, "state"),
+            state_label(run),
             text(run, "executions"),
             text(run, "failure_code"),
             short_time(run, "created_at"),
@@ -63,7 +71,7 @@ pub(crate) fn ai_run_model(data: Value) -> PresentationModel {
     summary
         .add("Identifiant", text(&record, "operation_id"))
         .add("Type", text(&record, "operation_type"))
-        .add("État", text(&record, "state"))
+        .add("État", state_label(&record))
         .add("Exécutions", text(&record, "executions"))
         .add("Version sémantique", text(&record, "semantic_version"))
         .add("Créée", short_time(&record, "created_at"))
@@ -265,6 +273,34 @@ mod usage_tests {
         };
         let text = render(&report)?;
         assert!(text.contains("Aucun appel IA enregistré pour ce filtre"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn run_states_are_shown_in_french_while_the_json_keeps_the_raw_value()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let run = serde_json::json!({
+            "operation_id": "01980000-0000-7000-8000-000000000001",
+            "operation_type": "digest",
+            "state": "failed",
+            "executions": 2,
+            "failure_code": "provider_error",
+            "created_at": "2026-12-11T04:11:00Z",
+            "updated_at": "2026-12-11T04:12:00Z",
+        });
+        let list = super::ai_runs_model(serde_json::json!([run.clone()]));
+        let mut output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut output, false, &list, false)?;
+        let text = String::from_utf8(output.into_inner())?;
+        assert!(text.contains("échouée"), "{text}");
+        assert!(!text.contains("failed"), "{text}");
+        let show = super::ai_run_model(serde_json::json!({ "record": run, "checkpoints": [] }));
+        let mut output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut output, false, &show, false)?;
+        let text = String::from_utf8(output.into_inner())?;
+        assert!(text.contains("échouée"), "{text}");
+        assert!(!text.contains("failed"), "{text}");
+        assert_eq!(nemo_ai::AiRunState::Running.label(), "en cours");
         Ok(())
     }
 }

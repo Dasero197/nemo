@@ -7402,6 +7402,9 @@ fn human_outputs_are_french_cards_and_json_keeps_the_technical_documents() -> Re
     let first = run_nemo_human(&vault, &config_home, add(&source))?;
     assert_french_card("ingest add", &first);
     assert!(first.contains("Ressource importée"), "{first}");
+    // La carte nomme le cours, comme `doc show`, au lieu de sa référence courte.
+    let course_line = first.lines().find(|line| line.contains("Cours")).unwrap_or_default();
+    assert!(course_line.contains("Chimie"), "{first}");
     // Le même contenu sous un autre nom : l'utilisateur est prévenu, rien n'est copié.
     let copy = workspace.path().join("copie.txt");
     fs::copy(&source, &copy)?;

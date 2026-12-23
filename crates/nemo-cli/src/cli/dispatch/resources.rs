@@ -15,7 +15,7 @@ pub(super) fn dispatch(
                         reference: reference.to_owned(),
                     })?;
                 }
-                emit_ingest_added(cli.json, &result)?;
+                emit_ingest_added(app, cli.json, &result)?;
                 emit_text_index_warning(cli.json, &result)?;
                 if !cli.json {
                     emit_ingest_next_actions(app, &result.material)?;
@@ -179,7 +179,7 @@ pub(super) fn dispatch(
                             reference: reference.to_owned(),
                         })?;
                     }
-                    emit_ingest_added(cli.json, &result)?;
+                    emit_ingest_added(app, cli.json, &result)?;
                     emit_text_index_warning(cli.json, &result)?;
                     if !cli.json {
                         emit_ingest_next_actions(app, &result.material)?;

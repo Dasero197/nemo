@@ -2,6 +2,26 @@ use super::*;
 
 pub(crate) fn run_quiz_flow(
     app: &NemoApp,
+    details: nemo_app::QuizSessionDetails,
+    scripted_answers: &[String],
+    interactive: bool,
+    json: bool,
+) -> Result<()> {
+    escape_pauses_quiz(quiz_flow(app, details, scripted_answers, interactive, json))
+}
+
+/// Échap devant une question est une pause voulue : l'avis « Quiz interrompu » (avec les
+/// commandes de reprise) a déjà été donné, la commande se termine donc normalement, sans la
+/// ligne d'erreur « sélection annulée ». Ctrl+C et les vraies erreurs gardent leur code.
+fn escape_pauses_quiz(result: Result<()>) -> Result<()> {
+    match result {
+        Err(error) if crate::cli::interactions::is_cancelled(&error) => Ok(()),
+        other => other,
+    }
+}
+
+fn quiz_flow(
+    app: &NemoApp,
     mut details: nemo_app::QuizSessionDetails,
     scripted_answers: &[String],
     interactive: bool,
@@ -476,5 +496,22 @@ pub(crate) fn anki_tsv_field(value: &str) -> String {
     match escaped.strip_prefix('#') {
         Some(rest) => format!("&#35;{rest}"),
         None => escaped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_pauses_quiz;
+    use crate::cli::interactions::SelectionCancelled;
+
+    #[test]
+    fn escape_ends_the_quiz_normally_but_other_errors_keep_their_outcome() {
+        assert!(escape_pauses_quiz(Err(SelectionCancelled.into())).is_ok());
+        assert!(
+            escape_pauses_quiz(Err(anyhow::Error::from(SelectionCancelled).context("x"))).is_ok()
+        );
+        assert!(escape_pauses_quiz(Ok(())).is_ok());
+        assert!(escape_pauses_quiz(Err(nemo_shutdown::Interrupted.into())).is_err());
+        assert!(escape_pauses_quiz(Err(anyhow::anyhow!("boom"))).is_err());
     }
 }

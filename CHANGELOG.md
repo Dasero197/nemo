@@ -2310,6 +2310,15 @@
   version utilisée. Le test de préparation du digest vérifie maintenant
   les fichiers réellement créés, et non l'absence d'un dossier de plans que
   plus rien ne crée.
+- `nemo ai list` et `nemo ai show` affichent l'état d'une opération en français
+  (« en cours », « terminée », « interrompue », « échouée ») au lieu de la valeur
+  technique anglaise ; la sortie `--json` garde la valeur technique.
+- La fiche affichée après `nemo ingest add` et `nemo doc add` nomme le cours,
+  comme `nemo doc show`, au lieu de sa référence courte.
+- Échap devant une question d'un quiz interactif affiche l'avis « Quiz
+  interrompu » avec les commandes de reprise, puis la commande se termine
+  normalement, sans la ligne « erreur : sélection annulée » ni code d'échec ;
+  Ctrl+C garde son code 130.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

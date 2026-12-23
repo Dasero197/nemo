@@ -476,10 +476,9 @@ fn style_status_word(cell: &str, status: &str, color: bool) -> String {
         "warning" | "pending" | "attente" | "en cours" | "suspended" | "needs_review"
         | "in_progress" | "optional_missing" | "attention" | "avertissement" | "running"
         | "queued" => Some("33"),
-        "error" | "failed" | "abandoned" | "abandonnée" | "échec" | "rejected" | "archivé"
-        | "invalide" | "invalid" | "unsafe" | "cancelled" | "erreur" | "rejeté" | "incorrect" => {
-            Some("31")
-        }
+        "error" | "failed" | "abandoned" | "abandonnée" | "échouée" | "échec" | "rejected"
+        | "archivé" | "invalide" | "invalid" | "unsafe" | "cancelled" | "erreur" | "rejeté"
+        | "incorrect" => Some("31"),
         _ => None,
     };
     tone.map_or_else(|| cell.to_owned(), |code| format!("\x1b[{code}m{cell}\x1b[0m"))
