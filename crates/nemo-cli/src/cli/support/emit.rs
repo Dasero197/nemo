@@ -80,6 +80,18 @@ pub(crate) fn emit_saved<T: Serialize + ?Sized>(
     )
 }
 
+/// Résultat d'une opération qui n'a rien à montrer d'autre que sa conclusion : un titre,
+/// un badge et des phrases, les données complètes restant dans `--json`.
+pub(crate) fn emit_outcome<T: Serialize + ?Sized>(
+    json: bool,
+    title: &str,
+    badge: nemo_core::PresentationBadge,
+    sentences: Vec<String>,
+    data: &T,
+) -> Result<()> {
+    emit_presentation(json, &outcome_model(title, badge, sentences, data)?)
+}
+
 /// Une remarque en minuscules devient une phrase : majuscule initiale et point final.
 pub(crate) fn capitalized_sentence(text: &str) -> String {
     let mut chars = text.chars();

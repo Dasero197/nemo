@@ -15,7 +15,7 @@ pub(super) fn dispatch(
                         reference: reference.to_owned(),
                     })?;
                 }
-                emit(cli.json, &result)?;
+                emit_ingest_added(cli.json, &result)?;
                 emit_text_index_warning(cli.json, &result)?;
                 if !cli.json {
                     emit_ingest_next_actions(app, &result.material)?;
@@ -51,13 +51,29 @@ pub(super) fn dispatch(
                         capture_id: capture_id.to_owned(),
                     })?
                     .data;
-                emit(
-                    cli.json,
-                    &serde_json::json!({
-                        "status": if discarded { "discarded" } else { "not_found" },
-                        "capture_id": capture_id,
-                    }),
-                )
+                let data = serde_json::json!({
+                    "status": if discarded { "discarded" } else { "not_found" },
+                    "capture_id": capture_id,
+                });
+                if discarded {
+                    emit_outcome(
+                        cli.json,
+                        "Capture supprimée",
+                        nemo_core::PresentationBadge::success("SUPPRIMÉE"),
+                        vec![format!("Le staging de la capture `{capture_id}` est supprimé.")],
+                        &data,
+                    )
+                } else {
+                    emit_outcome(
+                        cli.json,
+                        "Capture introuvable",
+                        nemo_core::PresentationBadge::warning("INTROUVABLE"),
+                        vec![format!(
+                            "Aucun staging pour la capture `{capture_id}` : il a peut-être déjà été supprimé."
+                        )],
+                        &data,
+                    )
+                }
             })?;
             Ok(None)
         }
@@ -167,7 +183,7 @@ pub(super) fn dispatch(
                             reference: reference.to_owned(),
                         })?;
                     }
-                    emit(cli.json, &result)?;
+                    emit_ingest_added(cli.json, &result)?;
                     emit_text_index_warning(cli.json, &result)?;
                     if !cli.json {
                         emit_ingest_next_actions(app, &result.material)?;
@@ -183,7 +199,7 @@ pub(super) fn dispatch(
                             material_reference: reference,
                         })?
                         .data;
-                    emit(cli.json, &material)?
+                    emit_doc_show(app, cli.json, &material)?
                 }
                 DocCommand::Open { reference } => {
                     let material = app
@@ -193,8 +209,14 @@ pub(super) fn dispatch(
                         .data;
                     let path = material_original_path(app, &material)?;
                     let opened_path = open_in_system_app(&path)?;
-                    emit(
+                    emit_outcome(
                         cli.json,
+                        "Ressource ouverte",
+                        nemo_core::PresentationBadge::success("OUVERTE"),
+                        vec![format!(
+                            "« {} » est ouverte avec l'application du système.",
+                            material.original_name
+                        )],
                         &serde_json::json!({
                             "status": "opened",
                             "resource": material.id,
@@ -225,18 +247,33 @@ pub(super) fn dispatch(
                                 pages: pages.clone(),
                             })?
                             .data;
-                        emit(
-                            cli.json,
-                            &serde_json::json!({
-                                "resource": resource,
-                                "new_links": linked.created,
-                                "pages_updated": linked.pages_updated,
-                                "pages": pages.as_ref().map(|selection| match selection.ranges() {
-                                    Some(ranges) => ranges.to_string(),
-                                    None => "all".to_owned(),
-                                }),
-                                "requested_sessions": sessions.len(),
+                        let data = serde_json::json!({
+                            "resource": resource,
+                            "new_links": linked.created,
+                            "pages_updated": linked.pages_updated,
+                            "pages": pages.as_ref().map(|selection| match selection.ranges() {
+                                Some(ranges) => ranges.to_string(),
+                                None => "all".to_owned(),
                             }),
+                            "requested_sessions": sessions.len(),
+                        });
+                        let mut sentences = vec![format!(
+                            "`{resource}` : {} nouveau(x) lien(s) sur {} séance(s) demandée(s).",
+                            linked.created,
+                            sessions.len()
+                        )];
+                        if linked.pages_updated > 0 {
+                            sentences.push(format!(
+                                "Les pages retenues ont été mises à jour pour {} séance(s).",
+                                linked.pages_updated
+                            ));
+                        }
+                        emit_outcome(
+                            cli.json,
+                            "Ressource liée",
+                            nemo_core::PresentationBadge::success("LIÉE"),
+                            sentences,
+                            &data,
                         )
                     })?;
                     if let [session_reference] = sessions.as_slice() {
@@ -256,8 +293,14 @@ pub(super) fn dispatch(
                             material_reference: resource.to_owned(),
                             session_reference: session.id.to_string(),
                         })?;
-                        emit(
+                        emit_outcome(
                             cli.json,
+                            "Ressource détachée",
+                            nemo_core::PresentationBadge::success("DÉTACHÉE"),
+                            vec![format!(
+                                "`{resource}` n'est plus liée à la séance « {} ». La ressource reste dans le cours.",
+                                session.title
+                            )],
                             &serde_json::json!({"status":"unlinked", "resource":resource, "session":session.id}),
                         )
                     })?;
@@ -313,8 +356,14 @@ pub(super) fn dispatch(
                                 material_reference: reference.to_owned(),
                             })?
                             .data;
-                        emit(
+                        emit_outcome(
                             cli.json,
+                            "Ressource retirée",
+                            nemo_core::PresentationBadge::success("ARCHIVÉE"),
+                            vec![format!(
+                                "« {} » est retirée du catalogue et son fichier source est supprimé ; les preuves et les runs sont conservés.",
+                                material.original_name
+                            )],
                             &serde_json::json!({
                                 "status": "archived",
                                 "resource": material.id,
@@ -344,8 +393,11 @@ pub(super) fn dispatch(
                         .map(|result| result.data)
                     })?;
                 if report.unindexed.is_empty() && report.text_not_indexed.is_empty() {
-                    emit(
+                    emit_outcome(
                         cli.json,
+                        "Index de recherche reconstruit",
+                        nemo_core::PresentationBadge::success("TERMINÉ"),
+                        vec![format!("{} document(s) indexé(s).", report.documents)],
                         &serde_json::json!({"status":"rebuilt", "documents":report.documents}),
                     )?;
                 } else {

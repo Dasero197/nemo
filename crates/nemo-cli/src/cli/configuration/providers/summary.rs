@@ -88,7 +88,7 @@ pub(crate) fn provider_summary_presentation(
             let usable = BudgetEngine::usable(profile);
             vec![
                 profile.id.clone(),
-                format!("{:?}", profile.model_contract.context_accounting),
+                profile.model_contract.context_accounting.name().to_owned(),
                 format!(
                     "{} % / {} %",
                     profile.model_contract.context_utilization_percent,
@@ -171,8 +171,10 @@ pub(crate) fn provider_summary_presentation(
             vec![
                 profile.id.clone(),
                 format!(
-                    "{:?} / {:?} ±{} %",
-                    tokenizer.backend, tokenizer.counting_scope, tokenizer.uncertainty_percent
+                    "{} / {} ±{} %",
+                    tokenizer.backend.name(),
+                    tokenizer.counting_scope.name(),
+                    tokenizer.uncertainty_percent
                 ),
                 format!(
                     "{} / {}",

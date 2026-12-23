@@ -710,6 +710,15 @@ fn quiz_application_flow_persists_answers_stats_and_anki_cards()
         elapsed_ms: Some(750),
         answered_at: Utc::now(),
     };
+    let off_plan = QuizAnswer { question_id: nemo_domain::QuestionId::new(), ..answer.clone() };
+    let refused = app
+        .answer_quiz(details.session.id, &off_plan)
+        .err()
+        .ok_or("une réponse hors plan doit être refusée")?;
+    assert!(
+        refused.is_rejected_request(),
+        "une réponse hors plan est une demande refusée, pas une panne"
+    );
     assert!(app.answer_quiz(details.session.id, &answer)?.is_correct);
     let completed = app.finish_quiz(details.session.id)?;
     assert_eq!(completed.session.state.as_str(), "completed");

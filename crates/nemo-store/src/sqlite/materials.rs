@@ -217,7 +217,7 @@ impl MaterialRepository for SqliteStore {
                             material.original_name,
                             material.stored_path,
                             i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict(
-                                "taille de ressource hors limites SQLite".to_owned()
+                                "la taille de la ressource dépasse les limites de la base ; lance `nemo doctor` pour le diagnostiquer".to_owned()
                             ))?,
                             serde_json::to_string(&material.metadata)
                                 .map_err(|error| CoreError::Persistence(error.to_string()))?,
@@ -256,7 +256,7 @@ impl MaterialRepository for SqliteStore {
                     material.original_name,
                     material.stored_path,
                     material.sha256,
-                    i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict("taille de ressource hors limites SQLite".to_owned()))?,
+                    i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict("la taille de la ressource dépasse les limites de la base ; lance `nemo doctor` pour le diagnostiquer".to_owned()))?,
                     serde_json::to_string(&material.metadata).map_err(|error| CoreError::Persistence(error.to_string()))?,
                     material.created_at.to_rfc3339(),
                 ],
@@ -424,7 +424,7 @@ impl MaterialRepository for SqliteStore {
                 params![
                     &sha256,
                     i64::try_from(size_bytes).map_err(|_| CoreError::Conflict(
-                        "taille de ressource hors limites SQLite".to_owned()
+                        "la taille de la ressource dépasse les limites de la base ; lance `nemo doctor` pour le diagnostiquer".to_owned()
                     ))?,
                     &id
                 ],

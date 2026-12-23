@@ -157,8 +157,14 @@ pub(super) fn run() -> Result<ExitCode> {
         Command::Open { target } => {
             let (path, resource_id) = resolve_open_target(&target, vault_path.as_deref())?;
             let opened_path = open_in_system_app(&path)?;
-            emit(
+            emit_outcome(
                 cli.json,
+                "Ouverture",
+                nemo_core::PresentationBadge::success("OUVERT"),
+                vec![format!(
+                    "{} est ouvert avec l'application du système.",
+                    opened_path.display()
+                )],
                 &serde_json::json!({
                     "status": "opened",
                     "resource": resource_id,
@@ -238,13 +244,22 @@ pub(super) fn run() -> Result<ExitCode> {
             let mut defaults = load_defaults(&defaults_path)?;
             defaults.set("vault.path", &absolute_path.to_string_lossy())?;
             save_defaults(&defaults_path, &defaults)?;
-            emit(
+            let vault = app.vault().root().display().to_string();
+            let database = app.vault().database_path().display().to_string();
+            emit_outcome(
                 cli.json,
+                "Vault initialisé",
+                nemo_core::PresentationBadge::success("INITIALISÉ"),
+                vec![
+                    format!("Vault : {vault}"),
+                    format!("Base de données : {database}"),
+                    format!("Fuseau horaire : {}", app.config().timezone),
+                ],
                 &serde_json::json!({
                     "status": "initialized",
-                    "vault": app.vault().root().display().to_string(),
+                    "vault": vault,
                     "timezone": app.config().timezone,
-                    "database": app.vault().database_path().display().to_string(),
+                    "database": database,
                 }),
             )?;
         }
@@ -263,13 +278,13 @@ pub(super) fn run() -> Result<ExitCode> {
             if args.input.is_some() || args.course.is_some() {
                 bail!("--example ne s'utilise pas avec --input ou --course");
             }
-            emit(cli.json, &question_input_examples())?;
+            emit_question_examples(cli.json)?;
         }
         Command::Questions { command: QuestionsCommand::Revise(args) } if args.example => {
             if args.input.is_some() || args.reference.is_some() || args.course.is_some() {
                 bail!("--example ne s'utilise pas avec une référence, --input ou --course");
             }
-            emit(cli.json, &question_input_examples())?;
+            emit_question_examples(cli.json)?;
         }
         // Le profil ASR d'un cours vit dans le vault : routé avec les commandes du vault.
         Command::Config { command: ConfigCommand::Asr { command } }

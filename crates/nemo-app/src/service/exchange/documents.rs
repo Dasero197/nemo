@@ -408,7 +408,10 @@ fn write_zip(
         let shutdown = nemo_shutdown::token();
         for (index, (file, source)) in planned.iter().zip(sources).enumerate() {
             if shutdown.is_requested() {
-                return Err(CoreError::Conflict("export interrompu".to_owned()).into());
+                return Err(CoreError::Conflict(
+                    "export interrompu ; relance la commande pour le terminer".to_owned(),
+                )
+                .into());
             }
             // Audio, images et PDF sont déjà compressés : ils sont stockés tels quels.
             let method = match file.material.media_kind {
@@ -473,7 +476,10 @@ fn write_folder(
     let shutdown = nemo_shutdown::token();
     for (index, (file, source)) in planned.iter().zip(sources).enumerate() {
         if shutdown.is_requested() {
-            return Err(CoreError::Conflict("export interrompu".to_owned()).into());
+            return Err(CoreError::Conflict(
+                "export interrompu ; relance la commande pour le terminer".to_owned(),
+            )
+            .into());
         }
         let target = root.join(&file.relative);
         if let Some(parent) = target.parent() {

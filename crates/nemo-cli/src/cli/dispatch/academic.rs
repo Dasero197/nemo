@@ -234,8 +234,11 @@ pub(super) fn dispatch(
             match command {
                 ContextCommand::Clear => {
                     app.clear_current_context_use_case(&ClearCurrentContextInput {})?;
-                    emit(
+                    emit_context_changed(
                         cli.json,
+                        "Contexte effacé",
+                        "Le contexte courant est vide ; l'historique est conservé.",
+                        &app.today_use_case(&TodayInput {})?.data,
                         &serde_json::json!({
                             "status":"cleared",
                             "history_preserved": true,
@@ -254,8 +257,11 @@ pub(super) fn dispatch(
                         course_reference: set.course,
                         session_reference: set.session,
                     })?;
-                    emit(
+                    emit_context_changed(
                         cli.json,
+                        "Contexte mis à jour",
+                        "Les commandes suivantes utilisent ce contexte sans qu'il soit répété.",
+                        &app.today_use_case(&TodayInput {})?.data,
                         &serde_json::json!({
                             "status":"selected",
                             "context":app.current_context_use_case(&CurrentContextInput {})?.data,
@@ -273,7 +279,19 @@ pub(super) fn dispatch(
                             serde_json::json!({"type":"session", "id":id})
                         }
                     };
-                    emit(cli.json, &result)?;
+                    let sentence = match selected {
+                        SelectedReference::Course(_) => "Le cours est maintenant le cours courant.",
+                        SelectedReference::Session(_) => {
+                            "La séance est maintenant la séance courante."
+                        }
+                    };
+                    emit_context_changed(
+                        cli.json,
+                        "Contexte mis à jour",
+                        sentence,
+                        &app.today_use_case(&TodayInput {})?.data,
+                        &result,
+                    )?;
                 }
                 ContextCommand::Show(args) => {
                     let today = app.today_use_case(&TodayInput {})?.data;

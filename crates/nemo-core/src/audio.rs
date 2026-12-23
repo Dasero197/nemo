@@ -181,7 +181,7 @@ impl Default for RnnoiseSettings {
 impl RnnoiseSettings {
     pub fn validate(self) -> CoreResult<Self> {
         if !(1..=100).contains(&self.mix_percent) {
-            return Err(crate::CoreError::Conflict(
+            return Err(crate::CoreError::InvalidArgument(
                 "le mélange RNNoise doit être compris entre 1 et 100 %".to_owned(),
             ));
         }
@@ -212,7 +212,7 @@ impl Default for DeepFilterSettings {
 impl DeepFilterSettings {
     pub fn validate(self) -> CoreResult<Self> {
         if !(1..=100).contains(&self.attenuation_limit_db) {
-            return Err(crate::CoreError::Conflict(
+            return Err(crate::CoreError::InvalidArgument(
                 "la limite d'atténuation de DeepFilterNet doit être comprise entre 1 et 100 dB"
                     .to_owned(),
             ));
@@ -260,26 +260,26 @@ impl AudioNormalizationOptions {
     /// Vérifie les paramètres avant de les transmettre à un moteur externe.
     pub fn validate(self) -> CoreResult<Self> {
         if !(8_000..=192_000).contains(&self.sample_rate_hz) {
-            return Err(crate::CoreError::Conflict(
+            return Err(crate::CoreError::InvalidArgument(
                 "la fréquence audio doit être comprise entre 8 000 et 192 000 Hz".to_owned(),
             ));
         }
         if !(1..=8).contains(&self.channels) {
-            return Err(crate::CoreError::Conflict(
+            return Err(crate::CoreError::InvalidArgument(
                 "le nombre de canaux audio doit être compris entre 1 et 8".to_owned(),
             ));
         }
         if let Some(duration_ms) = self.noise_sample_duration_ms
             && !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000)
         {
-            return Err(crate::CoreError::Conflict(
+            return Err(crate::CoreError::InvalidArgument(
                 "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes".to_owned(),
             ));
         }
         if let Some(voice_enhancement) = self.voice_enhancement {
             voice_enhancement.validate()?;
             if self.noise_sample_duration_ms.is_some() {
-                return Err(crate::CoreError::Conflict(
+                return Err(crate::CoreError::InvalidArgument(
                     "le préambule de bruit règle la réduction de bruit afftdn, que le débruitage \
                      vocal remplace : ne demande pas les deux"
                         .to_owned(),
@@ -290,7 +290,7 @@ impl AudioNormalizationOptions {
             if voice_enhancement.method() == VoiceEnhancementMethod::DeepFilter
                 && self.channels != 1
             {
-                return Err(crate::CoreError::Conflict(format!(
+                return Err(crate::CoreError::InvalidArgument(format!(
                     "le débruitage DeepFilterNet3 ne traite qu'une piste mono, et la normalisation \
                      en demande {} (`audio.normalization.channels` de `defaults.json`, que \
                      `nemo config` ne règle pas) : remets-la à 1 dans ce fichier, ou choisis \
@@ -397,7 +397,7 @@ pub trait AudioEngine: Send + Sync {
         enhancement: VoiceEnhancement,
         _progress: &mut ProgressCallback<'_>,
     ) -> CoreResult<VoiceEnhancementTool> {
-        Err(crate::CoreError::Conflict(format!(
+        Err(crate::CoreError::InvalidArgument(format!(
             "le débruitage vocal {} n'est pas pris en charge par cet adaptateur audio",
             enhancement.method()
         )))

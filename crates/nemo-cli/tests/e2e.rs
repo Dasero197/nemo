@@ -6393,7 +6393,7 @@ fn lexicon_files_ignore_byte_order_marks_and_titles_stay_on_one_line() -> Result
         &config_home,
         string_args(&["session", "new", "--course", &course_id, "--title", "a\nb"]),
     );
-    assert!(refused.is_err_and(|error| error.to_string().contains("session.title")));
+    assert!(refused.is_err_and(|error| error.to_string().contains("titre de la séance")));
     Ok(())
 }
 
@@ -6826,5 +6826,313 @@ fn doc_list_names_its_scope_and_doc_refresh_accepts_a_hand_edited_original() -> 
     )?;
     assert_ne!(code, Some(0), "{stderr}");
     assert!(stderr.contains("trop grand (maximum 4294967295)"), "{stderr}");
+    Ok(())
+}
+
+/// Un identifiant complet (8-4-4-4-12 hexadécimaux) traîne dans le texte.
+fn contains_full_uuid(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.windows(36).any(|window| {
+        window.iter().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+    })
+}
+
+/// Aucune sortie humaine ne retombe sur le tableau générique « Champ / Valeur » : ni clé
+/// technique pointée, ni identifiant complet, ni état anglais, ni clé coupée.
+fn assert_french_card(command: &str, text: &str) {
+    for banned in [
+        "Champ",
+        "[0]",
+        "created_at",
+        "course id",
+        "original name",
+        "stored path",
+        "initialized",
+        "unlinked",
+        "archived",
+        "approved",
+        "pending",
+        "succeeded",
+        "queued",
+    ] {
+        assert!(!text.contains(banned), "`{command}` affiche `{banned}` :\n{text}");
+    }
+    assert!(!contains_full_uuid(text), "`{command}` affiche un identifiant complet :\n{text}");
+    assert!(!text.contains("| Valeur"), "`{command}` : tableau générique :\n{text}");
+}
+
+#[test]
+fn human_outputs_are_french_cards_and_json_keeps_the_technical_documents() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = workspace.path().join("vault");
+    let init = run_nemo_human(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    assert_french_card("init", &init);
+    assert!(init.contains("Vault initialisé"), "{init}");
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    run_nemo(&vault, &config_home, string_args(&["course", "new", "Chimie"]))?;
+    let source = workspace.path().join("note.txt");
+    fs::write(&source, "Une note de cours sur la chimie organique.")?;
+    let add = |source: &Path| -> Vec<OsString> {
+        let mut args = string_args(&["ingest", "add"]);
+        args.push(source.as_os_str().to_owned());
+        args.extend(string_args(&["--source", "personal_note"]));
+        args
+    };
+    let first = run_nemo_human(&vault, &config_home, add(&source))?;
+    assert_french_card("ingest add", &first);
+    assert!(first.contains("Ressource importée"), "{first}");
+    // Le même contenu sous un autre nom : l'utilisateur est prévenu, rien n'est copié.
+    let copy = workspace.path().join("copie.txt");
+    fs::copy(&source, &copy)?;
+    let second = run_nemo_human(&vault, &config_home, add(&copy))?;
+    assert_french_card("ingest add (déjà présent)", &second);
+    assert!(second.contains("Ressource déjà importée"), "{second}");
+    assert!(second.contains("existait déjà sous le nom « note.txt »"), "{second}");
+    assert!(second.contains("rien n'a été copié"), "{second}");
+
+    for args in [
+        vec!["doc", "show", "note.txt"],
+        vec!["today"],
+        vec!["context", "clear"],
+        vec!["context", "use", "Chimie"],
+        vec!["config", "show"],
+        vec!["topics", "new", "Réaction", "--alias", "réactions"],
+        vec!["topics", "list"],
+        vec!["topics", "new", "Oxydation", "--parent", "Réaction"],
+        vec!["topics", "relate", "Réaction", "Oxydation", "--kind", "part_of"],
+        vec!["topics", "alias", "remove", "Réaction", "réactions"],
+        vec!["topics", "attach", "Réaction", "--material", "note.txt"],
+        vec!["jobs", "list"],
+        vec!["audio", "list"],
+        vec!["index", "rebuild"],
+    ] {
+        let text = run_nemo_human(&vault, &config_home, string_args(&args))?;
+        assert_french_card(&args.join(" "), &text);
+    }
+
+    let shown = run_nemo_human(&vault, &config_home, string_args(&["doc", "show", "note.txt"]))?;
+    for expected in ["Nom ", "Provenance", "note personnelle", "Empreinte SHA-256", "aucune séance"]
+    {
+        assert!(shown.contains(expected), "{expected} absent de :\n{shown}");
+    }
+    assert_eq!(shown.matches("Référence").count(), 1, "{shown}");
+    assert!(!shown.contains("original.txt"), "chemin interne affiché :\n{shown}");
+    let topics = run_nemo_human(&vault, &config_home, string_args(&["topics", "list"]))?;
+    assert!(topics.contains("Réaction") && topics.contains("approuvée"), "{topics}");
+
+    // `--json` garde le document technique.
+    let document = run_nemo(&vault, &config_home, string_args(&["doc", "show", "note.txt"]))?;
+    assert!(document.get("original_name").is_some() && document.get("sha256").is_some());
+    let topic = run_nemo(&vault, &config_home, string_args(&["topics", "list"]))?;
+    assert_eq!(topic[0]["review_state"], "approved", "{topic}");
+    Ok(())
+}
+
+/// « Récentes » : les dernières séances déjà tenues ; une séance datée dans le futur ne
+/// reste pas en tête.
+#[test]
+fn today_lists_recent_sessions_without_the_future_ones() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["session", "new", "--date", "2020-01-02", "--title", "Passée"]),
+    )?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["session", "new", "--date", "2099-01-01", "--title", "Future"]),
+    )?;
+    let text = run_nemo_human(&vault, &config_home, string_args(&["today"]))?;
+    assert_french_card("today", &text);
+    assert!(text.contains("Séances récentes") && text.contains("Passée"), "{text}");
+    let recent = run_nemo(&vault, &config_home, string_args(&["today"]))?;
+    let titles = recent["recent_sessions"]
+        .as_array()
+        .context("recent_sessions absent")?
+        .iter()
+        .filter_map(|session| session["title"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(titles, vec!["Passée"], "{recent}");
+    Ok(())
+}
+
+#[test]
+fn question_examples_print_copyable_json_blocks_in_human_mode() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = workspace.path().join("vault");
+    for command in [["questions", "new", "--example"], ["questions", "revise", "--example"]] {
+        let text = run_nemo_human(&vault, &config_home, string_args(&command))?;
+        assert!(!text.contains("Champ") && !text.contains("[0]"), "{text}");
+        assert!(text.contains("\"question_type\": \"single_choice\""), "{text}");
+        assert!(text.contains("\"quote_or_excerpt\""), "clé coupée :\n{text}");
+        // Chaque bloc JSON est copiable tel quel : il se relit comme un document.
+        let start = text.find("{\n").context("bloc JSON absent")?;
+        let end = text[start..].find("\n}\n").context("fin de bloc absente")? + start + 2;
+        let block: Value = serde_json::from_str(&text[start..end])?;
+        assert_eq!(block["question_type"], "single_choice");
+    }
+    let document = run_nemo(&vault, &config_home, string_args(&["questions", "new", "--example"]))?;
+    assert!(document["examples"].is_array(), "{document}");
+    Ok(())
+}
+
+#[test]
+fn a_missing_model_is_reported_without_a_generic_conflict_prefix() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36_u32 + 3_200).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&[16, 0, 0, 0, 1, 0, 1, 0, 0x80, 0x3e, 0, 0, 0, 0x7d, 0, 0, 2, 0, 16, 0]);
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&3_200_u32.to_le_bytes());
+    wav.extend(std::iter::repeat_n(0_u8, 3_200));
+    let source = workspace.path().join("b.wav");
+    fs::write(&source, &wav)?;
+    let mut args = string_args(&["ingest", "add"]);
+    args.push(source.as_os_str().to_owned());
+    args.extend(string_args(&["--source", "professor_lecture"]));
+    run_nemo(&vault, &config_home, args)?;
+    let listed = run_nemo(&vault, &config_home, string_args(&["audio", "list"]))?;
+    let reference =
+        listed[0]["material"]["id"].as_str().context("référence audio")?.replace('-', "");
+    let short = format!("{}{}", &reference[..4], &reference[20..32]);
+    let error = nemo_error_text(
+        &vault,
+        &config_home,
+        &["transcribe", short.as_str(), "--language", "zzzzzz"],
+    )?;
+    assert!(!error.contains("conflit"), "faux conflit :\n{error}");
+    assert!(error.contains("nemo deps asr-models download"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn a_missing_reference_names_the_listing_command_and_invalid_arguments_are_not_conflicts()
+-> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    for (args, listing) in [
+        (vec!["year", "show", "zz"], "nemo year list"),
+        (vec!["course", "show", "zz"], "nemo course list"),
+        (vec!["session", "show", "zz"], "nemo session list"),
+        (vec!["doc", "show", "zz"], "nemo doc list"),
+        (vec!["topics", "rename", "zz", "y"], "nemo topics list"),
+        (vec!["questions", "show", "zz"], "nemo questions list"),
+        (vec!["audio", "show", "note.wav"], "nemo audio list"),
+        (vec!["context", "use", "Zzz"], "nemo course list"),
+        (vec!["jobs", "show", "zz"], "nemo jobs list"),
+        (vec!["digest", "runs", "show", " "], "nemo digest runs list"),
+    ] {
+        let text = nemo_error_text(&vault, &config_home, &args)?;
+        assert!(text.contains(listing), "`{}` ne cite pas `{listing}` :\n{text}", args.join(" "));
+    }
+    let not_a_package = workspace.path().join("note.txt");
+    let not_a_package = not_a_package.to_string_lossy().into_owned();
+    for (args, text) in [
+        (vec!["jobs", "show", "zz"], "référence de job invalide"),
+        (vec!["ai", "show", "zz"], "référence d'opération IA invalide"),
+        (vec!["extract", "note.txt"], "l'extraction PDF exige une ressource PDF"),
+        (vec!["import", "verify", not_a_package.as_str()], "package invalide"),
+    ] {
+        let error = nemo_error_text(&vault, &config_home, &args)?;
+        assert!(error.contains(text), "{error}");
+        assert!(!error.contains("conflit :"), "faux conflit :\n{error}");
+    }
+    let dates = nemo_error_text(
+        &vault,
+        &config_home,
+        &["year", "new", "Zed", "--start", "2026-05-01", "--end", "2026-01-01"],
+    )?;
+    assert!(dates.contains("--start") && dates.contains("--end"), "{dates}");
+    let empty = nemo_error_text(&vault, &config_home, &["year", "rename", "2026-2027", ""])?;
+    assert!(empty.contains("libellé de l'année invalide"), "{empty}");
+    assert!(!empty.contains("champ invalide `label`"), "{empty}");
+    Ok(())
+}
+
+/// `audio show` d'une ressource existante liste ses traitements sans buter sur la borne
+/// des jobs récents, en mode humain comme en `--json`.
+#[test]
+fn audio_show_works_on_an_imported_audio_with_and_without_json() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36_u32 + 3_200).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&[16, 0, 0, 0, 1, 0, 1, 0, 0x80, 0x3e, 0, 0, 0, 0x7d, 0, 0, 2, 0, 16, 0]);
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&3_200_u32.to_le_bytes());
+    wav.extend(std::iter::repeat_n(0_u8, 3_200));
+    let source = workspace.path().join("a.wav");
+    fs::write(&source, &wav)?;
+    let mut args = string_args(&["ingest", "add"]);
+    args.push(source.as_os_str().to_owned());
+    args.extend(string_args(&["--source", "professor_lecture"]));
+    run_nemo(&vault, &config_home, args)?;
+    let listed = run_nemo(&vault, &config_home, string_args(&["audio", "list"]))?;
+    let reference = listed[0]["material"]["id"].as_str().context("référence audio")?.to_owned();
+    let reference = reference.replace('-', "");
+    let short = format!("{}{}", &reference[..4], &reference[20..32]);
+    let text = run_nemo_human(&vault, &config_home, string_args(&["audio", "show", &short]))?;
+    assert!(text.contains("Ressource audio"), "{text}");
+    let json = run_nemo(&vault, &config_home, string_args(&["audio", "show", &short]))?;
+    assert!(json.get("material_id").is_some(), "{json}");
+    Ok(())
+}
+
+#[test]
+fn the_question_review_screen_shows_the_statement_options_and_evidence_in_french() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let topic = run_nemo(&vault, &config_home, string_args(&["topics", "new", "Réaction"]))?;
+    let topic_id = required_string(&topic, "id")?.to_owned();
+    let docs = run_nemo(&vault, &config_home, string_args(&["doc", "list"]))?;
+    let material_id = required_string(&docs[0], "id")?.to_owned();
+    let input = workspace.path().join("question.json");
+    fs::write(
+        &input,
+        serde_json::json!({
+            "question_type": "single_choice",
+            "prompt": "Quel type de réaction transfère des électrons ?",
+            "options": [
+                {"key": "a", "text": "Oxydoréduction", "is_correct": true},
+                {"key": "b", "text": "Hydratation", "is_correct": false}
+            ],
+            "explanation": "Un électron change de propriétaire.",
+            "topic_ids": [topic_id],
+            "evidence": [{"material_id": material_id, "start_ms": 0, "end_ms": 1500,
+                          "quote_or_excerpt": "électrons"}]
+        })
+        .to_string(),
+    )?;
+    let mut args = string_args(&["questions", "new", "--input"]);
+    args.push(input.as_os_str().to_owned());
+    run_nemo(&vault, &config_home, args)?;
+    let screen =
+        run_nemo_human(&vault, &config_home, string_args(&["iter", "start", "questions"]))?;
+    for expected in
+        ["Énoncé", "Oxydoréduction", "Bonne réponse", "Explication", "Preuves", "choix unique"]
+    {
+        assert!(screen.contains(expected), "{expected} absent de :\n{screen}");
+    }
+    for banned in
+        ["is_correct", "correct option ids", "question version id", "version state", "Champ"]
+    {
+        assert!(!screen.contains(banned), "{banned} dans :\n{screen}");
+    }
+    assert!(!contains_full_uuid(&screen), "{screen}");
     Ok(())
 }

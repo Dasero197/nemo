@@ -36,14 +36,17 @@ pub(super) fn dispatch(
                         entry.material.id.short_ref() == audio_id
                             || entry.material.id.to_string() == audio_id
                     }) {
-                        bail!("ressource audio introuvable : {audio_id}");
+                        bail!(
+                            "ressource audio introuvable : {audio_id} ; `nemo audio show` demande la référence affichée par `nemo audio list`, pas le nom du fichier"
+                        );
                     }
                     let outcome = app
                         .show_audio_resource_use_case(&ShowMaterialInput {
                             material_reference: audio_id,
                         })?
                         .data;
-                    emit(cli.json, &outcome)?;
+                    let jobs = app.list_processing_jobs_for_material(outcome.material_id)?;
+                    emit_audio_show(cli.json, &outcome, &jobs)?;
                 }
                 AudioCommand::Inspect { references } => {
                     batch::for_each(cli, "Inspection audio", &references, |reference| {
@@ -266,8 +269,8 @@ fn transcribe_material(
             &preflight.transcribe_set().id,
         ));
         preview.add_paragraph(format!(
-            "Profil audio appliqué : {:?}. Toute nouvelle passe repartira de l'original, jamais de cette dérivation.",
-            audio_options.enhancement
+            "Profil audio appliqué : {}. Toute nouvelle passe repartira de l'original, jamais de cette dérivation.",
+            nemo_core::audio_profile_name(audio_options.enhancement)
         ));
         if let Some(enhancement) = audio_options.voice_enhancement {
             preview.add_paragraph(format!(

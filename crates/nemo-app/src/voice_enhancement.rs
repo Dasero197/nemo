@@ -313,7 +313,10 @@ fn install_deep_filter(
     let repaired = match deep_filter_action(&state, managed) {
         DeepFilterAction::AlreadyInstalled | DeepFilterAction::SystemProvided => {
             let DeepFilterState::Ready(program) = state else {
-                return Err(CoreError::Conflict("état de deep-filter incohérent".to_owned()).into());
+                return Err(CoreError::Conflict(
+                    "l'état de deep-filter est incohérent ; relance `nemo doctor` puis `nemo deps` pour le réinstaller"
+                        .to_owned(),
+                ).into());
             };
             let status =
                 if program.origin.is_pinned() { "already_installed" } else { "system_provided" };
@@ -341,7 +344,10 @@ fn install_deep_filter(
         }
         DeepFilterAction::FixOverride => {
             let DeepFilterState::Overridden { variable, reason } = state else {
-                return Err(CoreError::Conflict("état de deep-filter incohérent".to_owned()).into());
+                return Err(CoreError::Conflict(
+                    "l'état de deep-filter est incohérent ; relance `nemo doctor` puis `nemo deps` pour le réinstaller"
+                        .to_owned(),
+                ).into());
             };
             return Err(CoreError::Conflict(override_guidance(&variable, &reason)).into());
         }

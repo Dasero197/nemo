@@ -13,7 +13,7 @@ pub(super) fn dispatch(
                 TopicsCommand::List { course } => {
                     let result =
                         app.list_topics_use_case(&ListTopicsInput { course_reference: course })?;
-                    emit(cli.json, &result.data)?;
+                    emit_topics_list(cli.json, &result.data)?;
                 }
                 TopicsCommand::Compare { course } => emit_similarities(
                     cli.json,
@@ -48,7 +48,13 @@ pub(super) fn dispatch(
                             description: args.description,
                         })?
                         .data;
-                    emit(cli.json, &topic)?;
+                    emit_topic_card(
+                        cli.json,
+                        "Notion créée",
+                        &topic,
+                        &names_of(app, &topic)?,
+                        Vec::new(),
+                    )?;
                 }
                 TopicsCommand::Rename { reference, name, course } => {
                     let result = app.rename_topic_use_case(&RenameTopicInput {
@@ -56,16 +62,31 @@ pub(super) fn dispatch(
                         name,
                         course_reference: course,
                     })?;
-                    emit(cli.json, &result.data)?;
+                    emit_topic_card(
+                        cli.json,
+                        "Notion renommée",
+                        &result.data,
+                        &names_of(app, &result.data)?,
+                        Vec::new(),
+                    )?;
                     emit_warning_notices(cli.json, "Alias retirés", &result.warnings)?;
                 }
                 TopicsCommand::Merge { source, target, course } => {
                     let result = app.merge_topics_use_case(&MergeTopicsInput {
-                        source_reference: source,
+                        source_reference: source.clone(),
                         target_reference: target,
                         course_reference: course,
                     })?;
-                    emit(cli.json, &result.data)?;
+                    emit_topic_card(
+                        cli.json,
+                        "Notions fusionnées",
+                        &result.data,
+                        &names_of(app, &result.data)?,
+                        vec![format!(
+                            "`{source}` a été fusionnée dans `{}` : son nom devient un alias et ses rattachements sont repris.",
+                            result.data.name
+                        )],
+                    )?;
                     emit_warning_notices(cli.json, "Alias retirés", &result.warnings)?;
                 }
                 TopicsCommand::Relate { source, target, kind, course } => {
@@ -75,10 +96,17 @@ pub(super) fn dispatch(
                             source_reference: source,
                             target_reference: target,
                             relation_kind,
-                            course_reference: course,
+                            course_reference: course.clone(),
                         })?
                         .data;
-                    emit(cli.json, &relation)?;
+                    let topics = app
+                        .list_topics_use_case(&ListTopicsInput { course_reference: course })?
+                        .data;
+                    let names: TopicNames = topics
+                        .into_iter()
+                        .map(|topic| (topic.id.to_string(), topic.name))
+                        .collect();
+                    emit_topic_relation(cli.json, &relation, &names)?;
                 }
                 TopicsCommand::Unrelate { source, target, kind, course } => {
                     let relation_kind = kind.parse::<nemo_domain::TopicRelationKind>()?;
@@ -99,7 +127,13 @@ pub(super) fn dispatch(
                                 course_reference: course,
                             })?
                             .data;
-                        emit(cli.json, &topic)?;
+                        emit_topic_card(
+                            cli.json,
+                            "Alias ajouté",
+                            &topic,
+                            &names_of(app, &topic)?,
+                            Vec::new(),
+                        )?;
                     }
                     TopicAliasCommand::Remove { reference, alias, course } => {
                         let topic = app
@@ -109,7 +143,13 @@ pub(super) fn dispatch(
                                 course_reference: course,
                             })?
                             .data;
-                        emit(cli.json, &topic)?;
+                        emit_topic_card(
+                            cli.json,
+                            "Alias retiré",
+                            &topic,
+                            &names_of(app, &topic)?,
+                            Vec::new(),
+                        )?;
                     }
                 },
                 TopicsCommand::Relations { reference, course } => {
@@ -158,7 +198,18 @@ pub(super) fn dispatch(
                             anyhow::bail!("indique exactement une cible : --session ou --material")
                         }
                     };
-                    emit(cli.json, &topic)?;
+                    let target = match (args.session.as_deref(), args.material.as_deref()) {
+                        (None, Some(material)) => format!("la ressource `{material}`"),
+                        (Some(session), _) => format!("la séance `{session}`"),
+                        (None, None) => "la séance courante".to_owned(),
+                    };
+                    emit_topic_card(
+                        cli.json,
+                        "Notion rattachée",
+                        &topic,
+                        &names_of(app, &topic)?,
+                        vec![format!("La notion est maintenant rattachée à {target}.")],
+                    )?;
                 }
                 TopicsCommand::Detach(args) => {
                     let topic = match (args.session.as_deref(), args.material.as_deref()) {
@@ -194,7 +245,18 @@ pub(super) fn dispatch(
                             anyhow::bail!("indique exactement une cible : --session ou --material")
                         }
                     };
-                    emit(cli.json, &topic)?;
+                    let target = match (args.session.as_deref(), args.material.as_deref()) {
+                        (None, Some(material)) => format!("la ressource `{material}`"),
+                        (Some(session), _) => format!("la séance `{session}`"),
+                        (None, None) => "la séance courante".to_owned(),
+                    };
+                    emit_topic_card(
+                        cli.json,
+                        "Notion détachée",
+                        &topic,
+                        &names_of(app, &topic)?,
+                        vec![format!("La notion est détachée de {target}.")],
+                    )?;
                 }
                 TopicsCommand::Suggest { session, provider, model, recompute } => {
                     let session = app
@@ -335,6 +397,11 @@ fn topic_names(app: &NemoApp, course_reference: Option<String>) -> Result<TopicN
         .collect())
 }
 
+/// Noms des notions du cours de `topic`, pour nommer sa notion parente.
+fn names_of(app: &NemoApp, topic: &nemo_domain::Topic) -> Result<TopicNames> {
+    topic_names(app, Some(topic.course_id.to_string()))
+}
+
 /// Accepte ou rejette chaque suggestion désignée.
 fn decide_topic_suggestions(
     app: &NemoApp,
@@ -353,6 +420,12 @@ fn decide_topic_suggestions(
                 decision,
             })?
             .data;
-        emit(cli.json, &suggestion)
+        let session = app
+            .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
+                session_reference: Some(suggestion.target_session_id.to_string()),
+            })?
+            .data;
+        let names = topic_names(app, Some(session.course_id.to_string()))?;
+        emit_topic_suggestion_decision(cli.json, &suggestion, &names)
     })
 }

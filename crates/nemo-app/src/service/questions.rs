@@ -435,7 +435,7 @@ impl NemoApp {
             let prompt_preview = version.payload.prompt.chars().take(220).collect::<String>();
             let summary = format!(
                 "{} · {} notion(s) · {} preuve(s) · {}",
-                question.question_type,
+                question.question_type.label(),
                 version.payload.topic_ids.len(),
                 version.payload.evidence.len(),
                 prompt_preview,
@@ -460,7 +460,7 @@ impl NemoApp {
                 "question_version",
                 format!(
                     "{} · {} · v{}",
-                    question.question_type,
+                    question.question_type.label(),
                     version.id.short_ref(),
                     version.version_no,
                 ),

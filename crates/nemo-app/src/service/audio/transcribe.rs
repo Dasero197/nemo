@@ -163,7 +163,10 @@ impl NemoApp {
 
         let normalized_directory = Path::new(&normalized.output_path)
             .parent()
-            .ok_or_else(|| CoreError::Conflict("chemin WAV normalisé invalide".to_owned()))?;
+            .ok_or_else(|| CoreError::Conflict(
+                "le chemin du WAV normalisé est invalide ; relance la transcription, et vérifie le coffre avec `nemo doctor`"
+                    .to_owned(),
+            ))?;
         let normalization_manifest = normalized_directory.join("normalization.json");
         let normalization_manifest_absolute =
             self.vault.resolve_relative(&normalization_manifest)?;

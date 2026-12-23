@@ -121,9 +121,9 @@ impl NemoApp {
         let material = self.resolve_material(reference)?;
         self.ensure_operations_allowed(material.course_id)?;
         if material.media_kind != MediaKind::Pdf {
-            return Err(CoreError::Conflict(format!(
-                "l'extraction PDF exige une ressource PDF (type détecté : {:?})",
-                material.media_kind
+            return Err(CoreError::InvalidArgument(format!(
+                "l'extraction PDF exige une ressource PDF (type détecté : {})",
+                material.media_kind.label()
             ))
             .into());
         }

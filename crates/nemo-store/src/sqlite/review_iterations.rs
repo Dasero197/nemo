@@ -61,7 +61,10 @@ impl nemo_core::ReviewIterationRepository for SqliteStore {
             CoreError::Persistence(format!("sérialisation des éléments de revue : {error}"))
         })?;
         let next_revision = iteration.revision.checked_add(1).ok_or_else(|| {
-            CoreError::Conflict("compteur de révision d'itération épuisé".to_owned())
+            CoreError::Conflict(
+                "le compteur de révision de l'itération est épuisé ; lance un nouveau digest avec `nemo digest run`"
+                    .to_owned(),
+            )
         })?;
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
         let transaction = connection

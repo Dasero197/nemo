@@ -152,7 +152,7 @@ fn match_ai_run_reference(ids: &[&str], reference: &str) -> Result<String, CoreE
         || wanted.len() > 36
         || !wanted.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
     {
-        return Err(CoreError::Conflict(
+        return Err(CoreError::InvalidArgument(
             "référence d'opération IA invalide : donne l'identifiant complet ou la référence \
              courte affichée par `nemo ai list` (au moins quatre caractères hexadécimaux)"
                 .to_owned(),

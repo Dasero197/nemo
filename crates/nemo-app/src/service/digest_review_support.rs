@@ -228,43 +228,7 @@ pub(super) fn validate_digest_correction_fields(
 }
 
 pub(super) fn digest_item_kind_label(kind: nemo_domain::digest::DigestItemKind) -> &'static str {
-    match kind {
-        nemo_domain::digest::DigestItemKind::CourseOutline => "Plan du cours",
-        nemo_domain::digest::DigestItemKind::Section => "Section",
-        nemo_domain::digest::DigestItemKind::Summary => "Résumé",
-        nemo_domain::digest::DigestItemKind::Definition => "Définition",
-        nemo_domain::digest::DigestItemKind::Formula => "Formule",
-        nemo_domain::digest::DigestItemKind::Example => "Exemple",
-        nemo_domain::digest::DigestItemKind::Exercise => "Exercice",
-        nemo_domain::digest::DigestItemKind::ProfessorEmphasis => {
-            "Point souligné par le professeur"
-        }
-        nemo_domain::digest::DigestItemKind::Uncertainty => "Point à clarifier",
-        nemo_domain::digest::DigestItemKind::GlossaryEntry => "Entrée de glossaire",
-        nemo_domain::digest::DigestItemKind::FlashcardDraft => "Carte mémoire proposée",
-        nemo_domain::digest::DigestItemKind::QuestionDraft => "Question proposée",
-        nemo_domain::digest::DigestItemKind::EssentialPoint => "Point essentiel",
-        nemo_domain::digest::DigestItemKind::ComprehensionQuestion => "Question de compréhension",
-        nemo_domain::digest::DigestItemKind::Application => "Application pratique",
-        nemo_domain::digest::DigestItemKind::KeyCommand => "Commande clé",
-        nemo_domain::digest::DigestItemKind::Comparison => "Comparaison",
-        nemo_domain::digest::DigestItemKind::ExamGuidance => "Préparation à l'évaluation",
-        nemo_domain::digest::DigestItemKind::RevisionChecklist => "Liste de révision",
-        nemo_domain::digest::DigestItemKind::Principle => "Principe",
-        nemo_domain::digest::DigestItemKind::Prerequisite => "Prérequis",
-        nemo_domain::digest::DigestItemKind::TheoremOrLaw => "Théorème ou loi",
-        nemo_domain::digest::DigestItemKind::Assumption => "Hypothèse",
-        nemo_domain::digest::DigestItemKind::ProofOutline => "Ébauche de démonstration",
-        nemo_domain::digest::DigestItemKind::Algorithm => "Algorithme",
-        nemo_domain::digest::DigestItemKind::Procedure => "Procédure",
-        nemo_domain::digest::DigestItemKind::WorkflowStep => "Étape de workflow",
-        nemo_domain::digest::DigestItemKind::CaseStudy => "Étude de cas",
-        nemo_domain::digest::DigestItemKind::Counterexample => "Contre-exemple",
-        nemo_domain::digest::DigestItemKind::Analogy => "Analogie",
-        nemo_domain::digest::DigestItemKind::Limitation => "Limite",
-        nemo_domain::digest::DigestItemKind::TradeOff => "Compromis",
-        nemo_domain::digest::DigestItemKind::CommonPitfall => "Piège courant",
-    }
+    kind.label()
 }
 
 pub(super) fn digest_origin_label(origin: nemo_domain::digest::DigestOriginType) -> &'static str {

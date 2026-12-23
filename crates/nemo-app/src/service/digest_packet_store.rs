@@ -158,7 +158,10 @@ impl NemoApp {
                     .into());
                 }
                 1 => matches.pop().ok_or_else(|| {
-                    CoreError::Conflict("sélection du paquet impossible".to_owned())
+                    CoreError::Conflict(
+                        "la sélection du paquet digest a échoué ; relance la commande avec un identifiant plus long (`nemo digest runs list`)"
+                            .to_owned(),
+                    )
                 })?,
                 _ => return Err(CoreError::Conflict(format!(
                     "référence de paquet ambiguë : `{reference}` ; utilise un identifiant plus long"

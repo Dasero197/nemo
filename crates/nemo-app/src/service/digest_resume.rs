@@ -476,7 +476,11 @@ impl NemoApp {
     ) -> Result<(DigestResumeContext, String, String), AppError> {
         let query = run_reference.trim();
         if query.is_empty() {
-            return Err(CoreError::Conflict("référence de run digest vide".to_owned()).into());
+            return Err(CoreError::InvalidArgument(
+                "la référence du run digest est vide ; `nemo digest runs list` montre les existants"
+                    .to_owned(),
+            )
+            .into());
         }
         let mut matches = self.digest_resume_candidates(
             self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)?,
@@ -506,9 +510,12 @@ impl NemoApp {
                 }
                 .into());
             }
-            1 => matches
-                .pop()
-                .ok_or_else(|| CoreError::Conflict("sélection du run impossible".to_owned()))?,
+            1 => matches.pop().ok_or_else(|| {
+                CoreError::Conflict(
+                    "aucun run digest ne correspond ; `nemo digest runs list` montre les existants"
+                        .to_owned(),
+                )
+            })?,
             _ => {
                 return Err(CoreError::AmbiguousReference {
                     reference: query.to_owned(),

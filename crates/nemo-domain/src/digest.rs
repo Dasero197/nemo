@@ -100,6 +100,48 @@ pub enum DigestItemKind {
     CommonPitfall,
 }
 
+impl DigestItemKind {
+    /// Libellé français du type d'élément.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CourseOutline => "Plan du cours",
+            Self::Section => "Section",
+            Self::Summary => "Résumé",
+            Self::Definition => "Définition",
+            Self::Formula => "Formule",
+            Self::Example => "Exemple",
+            Self::Exercise => "Exercice",
+            Self::ProfessorEmphasis => "Point souligné par le professeur",
+            Self::Uncertainty => "Point à clarifier",
+            Self::GlossaryEntry => "Entrée de glossaire",
+            Self::FlashcardDraft => "Carte mémoire proposée",
+            Self::QuestionDraft => "Question proposée",
+            Self::EssentialPoint => "Point essentiel",
+            Self::ComprehensionQuestion => "Question de compréhension",
+            Self::Application => "Application pratique",
+            Self::KeyCommand => "Commande clé",
+            Self::Comparison => "Comparaison",
+            Self::ExamGuidance => "Préparation à l'évaluation",
+            Self::RevisionChecklist => "Liste de révision",
+            Self::Principle => "Principe",
+            Self::Prerequisite => "Prérequis",
+            Self::TheoremOrLaw => "Théorème ou loi",
+            Self::Assumption => "Hypothèse",
+            Self::ProofOutline => "Ébauche de démonstration",
+            Self::Algorithm => "Algorithme",
+            Self::Procedure => "Procédure",
+            Self::WorkflowStep => "Étape de workflow",
+            Self::CaseStudy => "Étude de cas",
+            Self::Counterexample => "Contre-exemple",
+            Self::Analogy => "Analogie",
+            Self::Limitation => "Limite",
+            Self::TradeOff => "Compromis",
+            Self::CommonPitfall => "Piège courant",
+        }
+    }
+}
+
 /// Provenance épistémique d'un élément du Digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -554,4 +596,16 @@ fn validate_derived_ids(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::DigestItemKind;
+
+    #[test]
+    fn an_item_kind_has_a_french_label_never_the_rust_variant_name() {
+        assert_eq!(DigestItemKind::Definition.label(), "Définition");
+        assert_eq!(DigestItemKind::ProfessorEmphasis.label(), "Point souligné par le professeur");
+        assert_ne!(DigestItemKind::GlossaryEntry.label(), "GlossaryEntry");
+    }
 }

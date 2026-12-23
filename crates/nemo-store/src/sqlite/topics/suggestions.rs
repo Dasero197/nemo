@@ -319,7 +319,7 @@ impl SqliteStore {
                         }
                         None => {
                             let topic = action.proposed_topic.as_ref().ok_or_else(|| {
-                                CoreError::Conflict("nouveau topic absent".to_owned())
+                                CoreError::Conflict("la suggestion ne contient pas le topic à créer ; relis-la avec `nemo topics suggestions`".to_owned())
                             })?;
                             if topic.course_id.to_string() != course_id
                                 || suggestion.suggested_label.as_deref()

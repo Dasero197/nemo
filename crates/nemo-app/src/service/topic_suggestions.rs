@@ -645,24 +645,25 @@ impl NemoApp {
                     self.ensure_operations_allowed_on(ProcessingTarget::Session(
                         suggestion.target_session_id,
                     ))?;
-                    let (action, proposed_topic) =
-                        if item.selected_option.as_deref() == Some("reject") {
-                            (TopicSuggestionReviewActionKind::Reject, None)
-                        } else if suggestion.state == TopicSuggestionState::Accepted
-                            || suggestion.suggested_topic_id.is_some()
-                        {
-                            (TopicSuggestionReviewActionKind::Accept, None)
-                        } else {
-                            let label = suggestion.suggested_label.as_deref().ok_or_else(|| {
-                                CoreError::Conflict("label proposé absent".to_owned())
+                    let (action, proposed_topic) = if item.selected_option.as_deref()
+                        == Some("reject")
+                    {
+                        (TopicSuggestionReviewActionKind::Reject, None)
+                    } else if suggestion.state == TopicSuggestionState::Accepted
+                        || suggestion.suggested_topic_id.is_some()
+                    {
+                        (TopicSuggestionReviewActionKind::Accept, None)
+                    } else {
+                        let label = suggestion.suggested_label.as_deref().ok_or_else(|| {
+                                CoreError::Conflict("la suggestion ne propose aucun libellé ; relis-la avec `nemo topics suggestions`".to_owned())
                             })?;
-                            let session =
-                                self.resolve_session(&suggestion.target_session_id.to_string())?;
-                            let (topic, _) =
-                                self.proposed_topic_for_label(session.course_id, label, &created)?;
-                            created.push(topic.clone());
-                            (TopicSuggestionReviewActionKind::Accept, Some(topic))
-                        };
+                        let session =
+                            self.resolve_session(&suggestion.target_session_id.to_string())?;
+                        let (topic, _) =
+                            self.proposed_topic_for_label(session.course_id, label, &created)?;
+                        created.push(topic.clone());
+                        (TopicSuggestionReviewActionKind::Accept, Some(topic))
+                    };
                     actions.push(TopicSuggestionReviewAction {
                         suggestion_id,
                         action,

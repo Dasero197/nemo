@@ -120,7 +120,10 @@ impl NemoApp {
         }
         let wanted_run = run_reference.trim();
         if wanted_run.is_empty() {
-            return Err(CoreError::Conflict("référence de run vide".to_owned()).into());
+            return Err(CoreError::InvalidArgument(
+                "la référence du run est vide ; donne la référence courte d'un run".to_owned(),
+            )
+            .into());
         }
         let run = details
             .runs
@@ -130,7 +133,7 @@ impl NemoApp {
                     || candidate.id.to_string().eq_ignore_ascii_case(wanted_run)
             })
             .ok_or_else(|| CoreError::NotFound {
-                entity: "run",
+                entity: "run de transcription",
                 reference: wanted_run.to_owned(),
             })?;
         if run.state != ProcessingRunState::Succeeded {

@@ -1969,6 +1969,55 @@
   plaçait le titre « Autres ressources de la séance » avant le conseil de digest
   et listait des commandes nues. Les autres ressources forment une liste à part,
   chaque ligne nommant le fichier et sa commande.
+- Plusieurs commandes affichaient un tableau « Champ | Valeur » fait du JSON
+  brut : clés anglaises pointées (`material.metadata.detected_mime_type`,
+  `options[0].is_correct`), identifiants complets, horodatages à la nanoseconde,
+  états anglais (`archived`, `unlinked`, `approved`), nombres à point, clés
+  coupées au milieu d'un mot et deux lignes « Référence ». Le rendu de repli
+  donne maintenant des paires « libellé : valeur » en français : références
+  courtes, dates au format commun, états traduits, virgule décimale, tailles
+  lisibles, aucune clé coupée. Les commandes les plus utilisées ont leur propre
+  vue : `today` (séances récentes en tableau, sans séance future ni archivée),
+  `ai usage` (tableau Total ou par groupe, coûts avec devise), `topics`
+  (liste, fiche, relation, décision), `jobs` (type, cible, état, durée),
+  `audio list|show|inspect` (format du fichier, flux audio), `doc show` (fiche
+  sans chemin interne) et `ingest add` (qui dit quand le contenu existait déjà
+  sous un autre nom). `--json` ne change pas.
+- `nemo questions new --example` et `questions revise --example` affichaient les
+  exemples en tableau aplati aux clés coupées, inutilisable comme fichier
+  d'entrée. Chaque exemple est maintenant un bloc JSON copiable tel quel, suivi
+  des valeurs acceptées, des règles et des limites.
+- L'écran de revue des questions (`nemo iter start questions`) montrait les
+  options, les bonnes réponses et les preuves en JSON aplati avec des
+  identifiants complets, et le récapitulatif affichait la clé `approve` au lieu
+  de « Approuver ». L'énoncé, les options (bonnes réponses marquées), les
+  notions et les preuves s'affichent en français, et le choix porte son libellé.
+- Des noms internes Rust ou anglais atteignaient l'écran : `Definition` dans les
+  revues et comparaisons de digest, `SharedWindow` et `ProviderEstimate` dans
+  `nemo config providers inspect`, `Minimal` dans l'aperçu de la normalisation
+  audio, `Text` dans « type détecté » de `nemo extract`, `Generating` dans les
+  refus d'état d'une opération IA. Chaque valeur s'affiche en français, ou avec
+  le mot que la commande de configuration accepte.
+- Les erreurs de validation montraient des noms internes : « transition
+  impossible pour processing_job : succeeded -> cancelled », « champ invalide
+  `label` », « champ invalide `session.title` », et l'erreur de dates d'une
+  année ne nommait ni `--start` ni `--end`. Elles disent maintenant « ce
+  traitement est déjà terminé : il n'y a rien à annuler », « libellé de l'année
+  invalide : ne peut pas être vide », etc., et citent les deux options.
+- « … introuvable : référence » ne disait pas comment retrouver la bonne
+  référence. L'erreur cite maintenant la commande qui liste les candidats
+  (`nemo year list`, `nemo course list`, `nemo session list`, `nemo doc list`,
+  `nemo topics list`, `nemo questions list`, `nemo jobs list`…), et
+  `nemo audio show` explique qu'il attend la référence de `nemo audio list`, pas
+  le nom du fichier. Une référence ou un fichier invalide (`jobs show zz`,
+  `extract` sur un non-PDF, `import verify` sur un fichier illisible) ne porte
+  plus le préfixe trompeur « conflit : ».
+- Beaucoup d'erreurs qui n'étaient pas des conflits s'affichaient quand même
+  avec « conflit : » devant (un modèle de transcription non installé, une
+  référence vide, une opération interrompue), parfois deux fois de suite. Le
+  préfixe est retiré : chaque message est une phrase complète qui nomme la
+  commande qui règle le problème. Les messages trop brefs pour se passer de ce
+  préfixe (« nouveau topic absent », « référence de job vide »…) sont reformulés.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

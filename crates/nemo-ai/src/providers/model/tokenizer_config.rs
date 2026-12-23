@@ -1,6 +1,44 @@
 //! Comptabilité du contexte et configuration du tokenizer d'un profil.
 use super::*;
 
+impl ProviderContextAccounting {
+    /// Valeur telle que la commande de configuration la prend.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::SharedWindow => "shared-window",
+            Self::SeparateInputOutput => "separate-input-output",
+        }
+    }
+}
+
+impl ProviderTokenizerBackend {
+    /// Valeur telle que la commande de configuration la prend.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ProviderEstimate => "provider-estimate",
+            Self::Tiktoken => "tiktoken",
+            Self::HuggingFace => "hugging-face",
+            Self::SentencePiece => "sentencepiece",
+            Self::ProviderReported => "provider-reported",
+        }
+    }
+}
+
+impl ProviderTokenCountingScope {
+    /// Valeur telle que la commande de configuration la prend.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TextOnly => "text-only",
+            Self::ChatMessages => "chat-messages",
+            Self::ChatMessagesAndTools => "chat-messages-and-tools",
+            Self::ProviderSpecific => "provider-specific",
+        }
+    }
+}
+
 impl FromStr for ProviderContextAccounting {
     type Err = ProviderConfigError;
 
@@ -167,5 +205,40 @@ impl ProviderTokenizerConfig {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn displayed_values_are_the_ones_the_configuration_command_accepts() {
+        for accounting in [
+            ProviderContextAccounting::SharedWindow,
+            ProviderContextAccounting::SeparateInputOutput,
+        ] {
+            assert_eq!(
+                accounting.name().parse::<ProviderContextAccounting>().ok(),
+                Some(accounting)
+            );
+        }
+        for backend in [
+            ProviderTokenizerBackend::ProviderEstimate,
+            ProviderTokenizerBackend::Tiktoken,
+            ProviderTokenizerBackend::HuggingFace,
+            ProviderTokenizerBackend::SentencePiece,
+            ProviderTokenizerBackend::ProviderReported,
+        ] {
+            assert_eq!(backend.name().parse::<ProviderTokenizerBackend>().ok(), Some(backend));
+        }
+        for scope in [
+            ProviderTokenCountingScope::TextOnly,
+            ProviderTokenCountingScope::ChatMessages,
+            ProviderTokenCountingScope::ChatMessagesAndTools,
+            ProviderTokenCountingScope::ProviderSpecific,
+        ] {
+            assert_eq!(scope.name().parse::<ProviderTokenCountingScope>().ok(), Some(scope));
+        }
     }
 }

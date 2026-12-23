@@ -28,6 +28,32 @@ impl NemoApp {
         Ok(self.repository.list_processing_jobs(state, limit)?)
     }
 
+    /// Liste tous les jobs visant une ressource, toutes familles confondues, du plus récent au
+    /// plus ancien. Passe par la requête ciblée du dépôt, donc sans la borne des jobs récents.
+    pub fn list_processing_jobs_for_material(
+        &self,
+        material_id: MaterialId,
+    ) -> Result<Vec<ProcessingJob>, AppError> {
+        let mut jobs = Vec::new();
+        for job_type in [
+            ProcessingJobType::AudioCapture,
+            ProcessingJobType::Transcription,
+            ProcessingJobType::Extraction,
+            ProcessingJobType::Digest,
+            ProcessingJobType::Denoising,
+            ProcessingJobType::Pipeline,
+            ProcessingJobType::Export,
+        ] {
+            jobs.extend(self.repository.list_processing_jobs_for_target(
+                ProcessingTarget::Material(material_id),
+                job_type,
+                100,
+            )?);
+        }
+        jobs.sort_by_key(|job| std::cmp::Reverse((job.created_at, job.id.to_string())));
+        Ok(jobs)
+    }
+
     /// Affiche un job et l'ensemble de ses tentatives connues.
     pub fn show_processing_job(&self, reference: &str) -> Result<ProcessingJobDetails, AppError> {
         let job = self.resolve_processing_job(reference)?;
@@ -319,7 +345,10 @@ impl NemoApp {
     ) -> Result<ProcessingJob, AppError> {
         let query = reference.trim();
         if query.is_empty() {
-            return Err(CoreError::Conflict("référence de job vide".to_owned()).into());
+            return Err(CoreError::InvalidArgument(
+                "la référence du job est vide ; `nemo jobs list` montre les existants".to_owned(),
+            )
+            .into());
         }
         if let Ok(id) = query.parse::<JobId>() {
             return self.repository.get_processing_job(id)?.ok_or_else(|| {

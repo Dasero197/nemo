@@ -197,9 +197,11 @@ impl AiCheckpointStore {
         max_children: usize,
     ) -> Result<(), AiStorageError> {
         let path = self.reduce_fan_in_path(operation_id, stage)?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| AiStorageError::Conflict("chemin de fan-in invalide".to_owned()))?;
+        let parent = path.parent().ok_or_else(|| {
+            AiStorageError::Conflict(
+                "le chemin du point de reprise de la réduction est invalide".to_owned(),
+            )
+        })?;
         ensure_real_directory(parent)?;
         nemo_fs::create_dir_all_private(parent)
             .map_err(|error| persist_error("création du dossier de checkpoint", error))?;
@@ -424,7 +426,9 @@ fn validate_operation_id(value: &str) -> Result<(), AiStorageError> {
 fn validate_stage(value: &str) -> Result<(), AiStorageError> {
     validate_component(value, "étape")?;
     if value == "." || value == ".." || value.contains(['/', '\\']) {
-        return Err(AiStorageError::Conflict("étape IA invalide".to_owned()));
+        return Err(AiStorageError::Conflict(
+            "le nom de l'étape IA est invalide (ni séparateur ni point seul)".to_owned(),
+        ));
     }
     Ok(())
 }

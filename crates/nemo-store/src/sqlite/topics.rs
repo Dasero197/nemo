@@ -334,7 +334,10 @@ pub(super) fn validate_topic_course_active(
         Some("archived") => Err(CoreError::Conflict(
             "le cours est archivé ; sa taxonomie est en lecture seule".to_owned(),
         )),
-        Some(_) => Err(CoreError::Conflict("état du cours non reconnu".to_owned())),
+        Some(_) => Err(CoreError::Conflict(
+            "l'état enregistré du cours n'est pas reconnu ; vérifie le vault avec `nemo doctor`"
+                .to_owned(),
+        )),
         None => {
             Err(CoreError::NotFound { entity: "cours du topic", reference: course_id.to_string() })
         }

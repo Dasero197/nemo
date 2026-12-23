@@ -71,6 +71,20 @@ impl ProcessingJobType {
             Self::Export => "export",
         }
     }
+
+    /// Libellé français du type de traitement.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AudioCapture => "capture audio",
+            Self::Transcription => "transcription",
+            Self::Extraction => "extraction",
+            Self::Digest => "digest",
+            Self::Denoising => "débruitage",
+            Self::Pipeline => "chaîne de traitement",
+            Self::Export => "export",
+        }
+    }
 }
 
 impl fmt::Display for ProcessingJobType {
@@ -130,6 +144,25 @@ impl ProcessingStage {
             Self::Generate => "generate",
             Self::Validate => "validate",
             Self::Review => "review",
+            Self::Export => "export",
+        }
+    }
+
+    /// Libellé français de l'étape.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Capture => "capture",
+            Self::Inspect => "inspection",
+            Self::Normalize => "normalisation",
+            Self::Denoise => "débruitage",
+            Self::Vad => "détection de la parole",
+            Self::Transcribe => "transcription",
+            Self::Extract => "extraction",
+            Self::Prepare => "préparation",
+            Self::Generate => "génération",
+            Self::Validate => "validation",
+            Self::Review => "revue",
             Self::Export => "export",
         }
     }

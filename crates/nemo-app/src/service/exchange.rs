@@ -481,7 +481,7 @@ fn package_error(error: nemo_package::PackageError) -> AppError {
             "impossible de lire `{}` pour l'exporter ({error}) ; restaure ce document du vault (sauvegarde) ou retire-le, puis relance l'export",
             path.display()
         )),
-        nemo_package::PackageError::PassphraseRequired => CoreError::Conflict(
+        nemo_package::PackageError::PassphraseRequired => CoreError::InvalidArgument(
             "ce package est chiffré : indique sa phrase secrète (--passphrase-stdin, ou saisie interactive)".to_owned(),
         )
         .into(),
@@ -502,13 +502,15 @@ fn package_error(error: nemo_package::PackageError) -> AppError {
             std::io::ErrorKind::Other
             | std::io::ErrorKind::InvalidData
             | std::io::ErrorKind::InvalidInput
-            | std::io::ErrorKind::UnexpectedEof => CoreError::Conflict(format!(
+            | std::io::ErrorKind::UnexpectedEof => CoreError::InvalidArgument(format!(
                 "ce fichier n'est pas un package Nemo lisible ou il est tronqué ({error})"
             ))
             .into(),
             _ => CoreError::Persistence(format!("package : {error}")).into(),
         },
-        other => CoreError::Conflict(other.to_string()).into(),
+        // Le fichier fourni est invalide, endommagé ou hors limites : rien ne contredit l'état
+        // du vault, c'est la demande qui est à corriger.
+        other => CoreError::InvalidArgument(other.to_string()).into(),
     }
 }
 

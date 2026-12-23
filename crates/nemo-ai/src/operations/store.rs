@@ -251,8 +251,8 @@ impl AiOperationStore {
         let mut record = self.load(operation_id)?;
         if record.state != AiOperationState::Generating {
             return Err(AiStorageError::Conflict(format!(
-                "impossible de démarrer une tentative IA depuis l'état {:?}",
-                record.state
+                "impossible de démarrer une tentative IA depuis l'état « {} »",
+                record.state.label()
             )));
         }
         let number = u32::try_from(record.attempts.len())
@@ -301,8 +301,8 @@ impl AiOperationStore {
         let mut record = self.load(operation_id)?;
         if record.state != AiOperationState::Generating {
             return Err(AiStorageError::Conflict(format!(
-                "impossible de conserver un artefact intermédiaire IA depuis l'état {:?}",
-                record.state
+                "impossible de conserver un artefact intermédiaire IA depuis l'état « {} »",
+                record.state.label()
             )));
         }
         let active_attempt =
@@ -328,10 +328,11 @@ impl AiOperationStore {
             })?
             .to_string_lossy()
             .replace('\\', "/");
-        let active_attempt = record
-            .attempts
-            .last()
-            .ok_or_else(|| AiStorageError::Conflict("tentative IA absente".to_owned()))?;
+        let active_attempt = record.attempts.last().ok_or_else(|| {
+            AiStorageError::Conflict(
+                "l'opération IA ne contient aucune tentative enregistrée".to_owned(),
+            )
+        })?;
         if active_attempt.intermediate_paths.len() >= MAX_INTERMEDIATE_ARTIFACTS_PER_ATTEMPT
             && !active_attempt.intermediate_paths.contains(&relative)
         {
@@ -384,10 +385,11 @@ impl AiOperationStore {
             }
         }
 
-        let attempt = record
-            .attempts
-            .last_mut()
-            .ok_or_else(|| AiStorageError::Conflict("tentative IA absente".to_owned()))?;
+        let attempt = record.attempts.last_mut().ok_or_else(|| {
+            AiStorageError::Conflict(
+                "l'opération IA ne contient aucune tentative enregistrée".to_owned(),
+            )
+        })?;
         if !attempt.intermediate_paths.contains(&relative) {
             if attempt.intermediate_paths.len() >= MAX_INTERMEDIATE_ARTIFACTS_PER_ATTEMPT {
                 return Err(AiStorageError::Conflict(format!(
@@ -886,7 +888,8 @@ impl AiOperationStore {
                 | AiOperationState::Failed
         ) {
             return Err(AiStorageError::Conflict(format!(
-                "l'état {state:?} ne représente pas un échec d'opération IA"
+                "l'état « {} » ne représente pas un échec d'opération IA",
+                state.label()
             )));
         }
         let previous_state = record.state;

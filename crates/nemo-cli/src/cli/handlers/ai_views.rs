@@ -111,3 +111,156 @@ pub(crate) fn ai_run_model(data: Value) -> PresentationModel {
     ));
     model
 }
+
+/// Totaux d'usage et, si demandé, agrégats regroupés.
+#[derive(Debug, Serialize)]
+pub(crate) struct AiUsageReport {
+    pub(crate) since: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) total: nemo_ai::AiUsageSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) grouped_by: Option<nemo_ai::AiUsageGrouping>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) groups: Vec<nemo_ai::AiUsageAggregate>,
+}
+
+fn usage_costs(summary: &nemo_ai::AiUsageSummary) -> String {
+    let mut parts = summary
+        .cost_by_currency
+        .iter()
+        .map(|(currency, amount)| format_money(*amount, currency))
+        .collect::<Vec<_>>();
+    if summary.uncosted_count > 0 {
+        parts.push(format!("{} sans tarif", format_count(summary.uncosted_count)));
+    }
+    if parts.is_empty() { "—".to_owned() } else { parts.join(" + ") }
+}
+
+fn usage_row(label: String, summary: &nemo_ai::AiUsageSummary) -> Vec<String> {
+    vec![
+        label,
+        format_count(summary.request_count),
+        format_count(summary.succeeded_count),
+        format_count(summary.failed_count),
+        format_count(summary.reported_input_tokens),
+        format_count(summary.reported_output_tokens),
+        usage_costs(summary),
+        format_duration_ms(summary.duration_ms),
+    ]
+}
+
+fn usage_grouping_label(grouping: nemo_ai::AiUsageGrouping) -> &'static str {
+    match grouping {
+        nemo_ai::AiUsageGrouping::ProviderProfile => "Profil",
+        nemo_ai::AiUsageGrouping::ProviderKind => "Fournisseur",
+        nemo_ai::AiUsageGrouping::Model => "Modèle",
+        nemo_ai::AiUsageGrouping::Capability => "Capacité",
+        nemo_ai::AiUsageGrouping::OperationType => "Opération",
+        nemo_ai::AiUsageGrouping::Day => "Jour",
+    }
+}
+
+/// `nemo ai usage` : un tableau Total puis un par groupe, des phrases quand rien ne
+/// correspond. Le JSON `data` reste le rapport complet.
+pub(crate) fn ai_usage_model(report: &AiUsageReport) -> Result<PresentationModel> {
+    let mut model = presentation_from_data("Consommation IA", report)?;
+    if let Some(since) = report.since {
+        let mut kv = KeyValueGroup::new();
+        kv.add("Depuis le", since.format("%Y-%m-%d %H:%M UTC").to_string());
+        model.add_key_values(kv);
+    }
+    if report.total.request_count == 0 {
+        model.add_paragraph(
+            "Aucun appel IA enregistré pour ce filtre ; élargis la période ou retire un filtre.",
+        );
+        return Ok(model);
+    }
+    let first_column = report.grouped_by.map_or("", usage_grouping_label);
+    let mut table = nemo_core::PresentationTable::new([
+        if first_column.is_empty() { "Total" } else { first_column },
+        "Requêtes",
+        "Réussies",
+        "Échecs",
+        "Jetons d'entrée",
+        "Jetons de sortie",
+        "Coût",
+        "Durée",
+    ]);
+    if report.grouped_by.is_some() {
+        for group in &report.groups {
+            table.add_row(usage_row(group.key.clone(), &group.summary));
+        }
+        table.add_row(usage_row("Total".to_owned(), &report.total));
+    } else {
+        table.add_row(usage_row("Total".to_owned(), &report.total));
+    }
+    model.add_table(table);
+    if report.total.uncosted_count > 0 {
+        model.add_paragraph(
+            "Les appels « sans tarif » n'ont pas de coût connu : aucun tarif n'est configuré pour leur modèle.",
+        );
+    }
+    Ok(model)
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use std::io::Cursor;
+
+    use super::{AiUsageReport, ai_usage_model};
+
+    fn render(report: &AiUsageReport) -> Result<String, Box<dyn std::error::Error>> {
+        let mut output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut output, false, &ai_usage_model(report)?, false)?;
+        Ok(String::from_utf8(output.into_inner())?)
+    }
+
+    fn summary(requests: u64, euros: f64) -> nemo_ai::AiUsageSummary {
+        let mut summary = nemo_ai::AiUsageSummary {
+            request_count: requests,
+            succeeded_count: requests,
+            reported_input_tokens: 1_234_567,
+            reported_output_tokens: 89,
+            duration_ms: 65_000,
+            ..nemo_ai::AiUsageSummary::default()
+        };
+        summary.cost_by_currency.insert("EUR".to_owned(), euros);
+        summary
+    }
+
+    #[test]
+    fn usage_is_a_french_table_with_decimal_comma_currency_and_no_cut_keys()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let report = AiUsageReport {
+            since: None,
+            total: summary(3, 0.000_246),
+            grouped_by: Some(nemo_ai::AiUsageGrouping::Day),
+            groups: vec![nemo_ai::AiUsageAggregate {
+                key: "2026-12-20".to_owned(),
+                summary: summary(3, 0.000_246),
+            }],
+        };
+        let text = render(&report)?;
+        for expected in ["Jour", "Requêtes", "Jetons d'entrée", "2026-12-20", "0,000246\u{a0}EUR"]
+        {
+            assert!(text.contains(expected), "{expected} absent de :\n{text}");
+        }
+        assert!(text.contains("1\u{202f}234\u{202f}567"), "{text}");
+        for banned in ["cost_by_currency", "reported_total_tokens", "0.000246", "Champ"] {
+            assert!(!text.contains(banned), "{banned} dans :\n{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_filter_says_so_in_a_sentence() -> Result<(), Box<dyn std::error::Error>> {
+        let report = AiUsageReport {
+            since: None,
+            total: nemo_ai::AiUsageSummary::default(),
+            grouped_by: None,
+            groups: Vec::new(),
+        };
+        let text = render(&report)?;
+        assert!(text.contains("Aucun appel IA enregistré pour ce filtre"), "{text}");
+        Ok(())
+    }
+}

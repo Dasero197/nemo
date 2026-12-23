@@ -20,6 +20,17 @@ impl QuestionType {
             Self::OpenQuestion => "open_question",
         }
     }
+
+    /// Libellé français du type de question.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SingleChoice => "choix unique",
+            Self::MultiSelect => "choix multiples",
+            Self::TrueFalse => "vrai ou faux",
+            Self::OpenQuestion => "question ouverte",
+        }
+    }
 }
 
 impl fmt::Display for QuestionType {
@@ -233,6 +244,16 @@ impl QuestionOrigin {
             Self::SourceExtracted => "source_extracted",
         }
     }
+
+    /// Libellé français de l'origine.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::UserAuthored => "rédigée par toi",
+            Self::GeneratedFromDigest => "générée depuis un digest",
+            Self::SourceExtracted => "extraite de la source",
+        }
+    }
 }
 
 /// Indique si une réponse exploitable est disponible pour cette version.
@@ -250,6 +271,15 @@ impl QuestionAnswerStatus {
         match self {
             Self::Available => "available",
             Self::NotInSource => "not_in_source",
+        }
+    }
+
+    /// Libellé français de la disponibilité de la réponse.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Available => "disponible",
+            Self::NotInSource => "absente de la source",
         }
     }
 }
@@ -651,6 +681,17 @@ impl QuestionState {
             Self::Archived => "archived",
         }
     }
+
+    /// Libellé français de l'état de la question.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "brouillon",
+            Self::Active => "active",
+            Self::Disabled => "désactivée",
+            Self::Archived => "archivée",
+        }
+    }
 }
 
 impl fmt::Display for QuestionState {
@@ -693,6 +734,18 @@ impl QuestionVersionState {
             Self::Approved => "approved",
             Self::Rejected => "rejected",
             Self::Archived => "archived",
+        }
+    }
+
+    /// Libellé français de l'état de la version.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "brouillon",
+            Self::PendingReview => "en attente de revue",
+            Self::Approved => "approuvée",
+            Self::Rejected => "rejetée",
+            Self::Archived => "archivée",
         }
     }
 

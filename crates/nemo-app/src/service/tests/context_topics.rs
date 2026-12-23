@@ -270,3 +270,25 @@ fn renaming_a_topic_at_the_alias_cap_reports_the_dropped_aliases_and_alias_add_r
     assert!(topic.aliases.iter().any(|alias| alias == "alias-00"));
     Ok(())
 }
+
+#[test]
+fn recent_sessions_are_the_last_held_sessions_never_a_future_or_archived_one() -> TestResult {
+    let Fixture { app, .. } = fixture()?;
+    let year = app.create_year("2025-2026", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Algèbre", None)?;
+    let today = app.vault.local_date();
+    let past = app.create_session(&course.name, Some(today - chrono::Days::new(3)), None)?;
+    let held = app.create_session(&course.name, Some(today), None)?;
+    app.create_session(&course.name, Some(today + chrono::Days::new(400)), None)?;
+    let archived = app.create_session(&course.name, Some(today - chrono::Days::new(1)), None)?;
+    app.archive_session(&archived.id.to_string())?;
+
+    let recent = app.today()?.recent_sessions;
+    assert_eq!(
+        recent.iter().map(|session| session.id).collect::<Vec<_>>(),
+        vec![held.id, past.id],
+        "séance future ou archivée dans les récentes : {recent:?}"
+    );
+    Ok(())
+}

@@ -4,7 +4,7 @@ use super::*;
 
 impl SqliteStore {
     pub(super) fn create_quiz_plan_impl(&self, record: &QuizPlanRecord) -> CoreResult<()> {
-        record.plan.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        record.plan.validate().map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         if record.plan.ordered_questions.is_empty() {
             return Err(CoreError::Conflict(
                 "un plan sans question ne peut pas être enregistré".to_owned(),

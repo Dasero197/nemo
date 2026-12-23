@@ -481,18 +481,28 @@ impl NemoApp {
             context.course_id.map(|id| self.repository.get_course(id)).transpose()?.flatten();
         let current_session =
             context.session_id.map(|id| self.repository.get_session(id)).transpose()?.flatten();
+        let today = self.vault.local_date();
+        // « Récentes » : les dernières séances déjà tenues (datées d'aujourd'hui ou avant),
+        // jamais une séance archivée ni une séance préparée pour plus tard.
         let recent_sessions = self.repository.list_sessions(None)?;
+        let recent_sessions = recent_sessions
+            .into_iter()
+            .filter(|session| {
+                session.session_date <= today && session.status != SessionStatus::Archived
+            })
+            .take(5)
+            .collect::<Vec<_>>();
         let active_year_id = active_year.as_ref().map(|year| year.id);
         let current_course_slug = current_course.as_ref().map(|course| course.slug.clone());
         Ok(TodaySummary {
-            date: self.vault.local_date(),
+            date: today,
             active_year: active_year.map(|year| year.label),
             active_year_id,
             current_context: context,
             current_course: current_course.map(|course| course.name),
             current_course_slug,
             current_session: current_session.map(|session| session.title),
-            recent_sessions: recent_sessions.into_iter().take(5).collect(),
+            recent_sessions,
         })
     }
 }

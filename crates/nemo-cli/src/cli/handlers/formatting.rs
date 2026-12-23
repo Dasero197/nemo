@@ -17,6 +17,19 @@ pub(crate) fn format_decimal(value: f64) -> String {
     format!("{value:.1}").replace('.', ",")
 }
 
+/// Formate un montant : milliers séparés par une fine espace, virgule décimale, au moins
+/// deux décimales et jusqu'à six pour ne pas arrondir à zéro un coût de quelques jetons.
+pub(crate) fn format_money(value: f64, currency: &str) -> String {
+    let fixed = format!("{value:.6}");
+    let (whole, fraction) = fixed.split_once('.').unwrap_or((&fixed, ""));
+    let fraction = fraction.trim_end_matches('0');
+    let fraction = format!("{fraction:0<2}");
+    let negative = whole.starts_with('-');
+    let digits = whole.trim_start_matches('-');
+    let grouped = super::format_count(digits.parse::<u64>().unwrap_or_default());
+    format!("{}{grouped},{fraction}\u{a0}{currency}", if negative { "-" } else { "" })
+}
+
 /// Formate un pourcentage à deux décimales : virgule du français et espace
 /// insécable avant le signe (`100,00 %`).
 pub(crate) fn format_percent(value: f64) -> String {
@@ -51,7 +64,16 @@ pub(crate) fn format_size_bytes(size_bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_decimal, format_duration_ms, format_percent, format_size_bytes};
+    use super::{
+        format_decimal, format_duration_ms, format_money, format_percent, format_size_bytes,
+    };
+
+    #[test]
+    fn money_uses_thin_space_groups_the_decimal_comma_and_the_currency() {
+        assert_eq!(format_money(0.000_246, "EUR"), "0,000246\u{a0}EUR");
+        assert_eq!(format_money(1_234_567.891, "USD"), "1\u{202f}234\u{202f}567,891\u{a0}USD");
+        assert_eq!(format_money(2.0, "EUR"), "2,00\u{a0}EUR");
+    }
 
     #[test]
     fn decimals_use_the_french_comma() {

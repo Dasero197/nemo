@@ -76,6 +76,101 @@ pub(crate) fn question_input_examples() -> serde_json::Value {
     })
 }
 
+/// `nemo questions new|revise --example` : chaque exemple en JSON brut, copiable tel quel dans
+/// un fichier d'entrée ; les valeurs acceptées et les règles suivent en listes lisibles.
+pub(crate) fn emit_question_examples(json: bool) -> Result<()> {
+    let document = question_input_examples();
+    let mut model = presentation_from_data("Exemples de fichiers de questions", &document)?;
+    model.add_paragraph(
+        "Chaque exemple ci-dessous est un fichier autonome valide : copie-le dans un fichier et remplace ses UUID par des références existantes dans ton vault.",
+    );
+    for example in document
+        .get("examples")
+        .and_then(serde_json::Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+    {
+        let kind = example.get("question_type").and_then(serde_json::Value::as_str);
+        model.add_heading(format!(
+            "Exemple : {}",
+            match kind {
+                Some("single_choice") => "choix unique",
+                Some("multi_select") => "choix multiples",
+                Some("true_false") => "vrai ou faux",
+                _ => "question",
+            }
+        ));
+        model.add_raw_json(example.clone());
+    }
+    let text = |value: &serde_json::Value, key: &str| {
+        value.get(key).map(|found| match found {
+            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned))
+                .collect::<Vec<_>>()
+                .join(", "),
+            other => other.to_string(),
+        })
+    };
+    let mut accepted = Vec::new();
+    for entry in document
+        .get("accepted_values")
+        .and_then(serde_json::Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+    {
+        let field = text(entry, "field").unwrap_or_default();
+        let allowed = text(entry, "values").or_else(|| text(entry, "format")).unwrap_or_default();
+        accepted.push(format!("{field} : {allowed}"));
+    }
+    if !accepted.is_empty() {
+        model.add_heading("Valeurs acceptées");
+        model.add_list(PresentationList::bullet(accepted));
+    }
+    let mut rules = Vec::new();
+    for entry in document
+        .get("business_rules")
+        .and_then(serde_json::Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+    {
+        rules.push(format!(
+            "{} : {}",
+            text(entry, "question_type").unwrap_or_default(),
+            text(entry, "rule").unwrap_or_default()
+        ));
+    }
+    for entry in document
+        .get("derived_fields")
+        .and_then(serde_json::Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+    {
+        rules.push(format!(
+            "{} : {}",
+            text(entry, "field").unwrap_or_default(),
+            text(entry, "rule").unwrap_or_default()
+        ));
+    }
+    if !rules.is_empty() {
+        model.add_heading("Règles");
+        model.add_list(PresentationList::bullet(rules));
+    }
+    if let Some(limits) = document.get("limits").and_then(serde_json::Value::as_object) {
+        model.add_heading("Limites");
+        model.add_list(PresentationList::bullet(limits.iter().map(|(key, value)| {
+            let label = match key.as_str() {
+                "prompt_and_explanation_max_chars" => "énoncé et explication, caractères au plus",
+                "option_count" => "nombre d'options",
+                "option_text_max_chars" => "texte d'une option, caractères au plus",
+                "topic_ids_count" => "notions",
+                "evidence_count" => "preuves",
+                "excerpt_max_chars" => "extrait d'une preuve, caractères au plus",
+                other => other,
+            };
+            format!("{label} : {}", value.as_str().map_or_else(|| value.to_string(), str::to_owned))
+        })));
+    }
+    emit_presentation(json, &model)
+}
+
 /// Lit un payload JSON de question sans suivre les liens symboliques et avec une taille bornée.
 pub(crate) fn read_question_payload(path: &Path) -> Result<QuestionPayload> {
     let metadata = fs::symlink_metadata(path)
@@ -200,20 +295,14 @@ fn french_json_error(error: &serde_json::Error, source: &[u8]) -> String {
 pub(crate) fn emit_question_details(json: bool, details: &nemo_app::QuestionDetails) -> Result<()> {
     let question = &details.question;
     let mut model = presentation_from_data(
-        format!("Question {} — {}", question.id.short_ref(), question.question_type),
+        format!("Question {} — {}", question.id.short_ref(), question.question_type.label()),
         details,
     )?;
     let mut metadata = presentation::KeyValueGroup::with_title("Question");
-    metadata
-        .add("Cours", question.course_id.short_ref())
-        .add("État", question.state.to_string())
-        .add(
-            "Version active",
-            question
-                .active_version_id
-                .map(|id| id.short_ref())
-                .unwrap_or_else(|| "aucune".to_owned()),
-        );
+    metadata.add("Cours", question.course_id.short_ref()).add("État", question.state.label()).add(
+        "Version active",
+        question.active_version_id.map(|id| id.short_ref()).unwrap_or_else(|| "aucune".to_owned()),
+    );
     model.add_key_values(metadata);
     add_question_versions(&mut model, &details.versions);
     emit_presentation(json, &model)
@@ -241,12 +330,12 @@ pub(super) fn add_question_versions(
         model.add_heading(format!("Version v{} — {}", version.version_no, version.id.short_ref(),));
         let mut metadata = presentation::KeyValueGroup::new();
         metadata
-            .add("État", version.state.to_string())
-            .add("Créée le", version.created_at.to_string())
-            .add("Origine", version.payload.origin.as_str())
-            .add("Réponse", version.payload.answer_status.as_str());
+            .add("État", version.state.label())
+            .add("Créée le", version.created_at.format("%Y-%m-%d %H:%M UTC").to_string())
+            .add("Origine", version.payload.origin.label())
+            .add("Réponse", version.payload.answer_status.label());
         if let Some(approved_at) = version.approved_at.as_ref() {
-            metadata.add("Approuvée le", approved_at.to_string());
+            metadata.add("Approuvée le", approved_at.format("%Y-%m-%d %H:%M UTC").to_string());
         }
         model.add_key_values(metadata);
         model.add_paragraph(version.payload.prompt.clone());

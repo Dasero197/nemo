@@ -94,8 +94,8 @@ impl ProcessingJobRepository for SqliteStore {
             || prefix.len() > 36
             || !prefix.chars().all(|value| value.is_ascii_hexdigit())
         {
-            return Err(CoreError::Conflict(
-                "référence de job invalide : utilise au moins quatre caractères hexadécimaux"
+            return Err(CoreError::InvalidArgument(
+                "référence de job invalide : utilise au moins quatre caractères hexadécimaux ; `nemo jobs list` montre les existants"
                     .to_owned(),
             ));
         }
@@ -123,7 +123,7 @@ impl ProcessingJobRepository for SqliteStore {
         limit: usize,
     ) -> CoreResult<Vec<ProcessingJob>> {
         if !(1..=100).contains(&limit) {
-            return Err(CoreError::Conflict(
+            return Err(CoreError::InvalidArgument(
                 "la limite des jobs doit être comprise entre 1 et 100".to_owned(),
             ));
         }
@@ -182,7 +182,7 @@ impl ProcessingJobRepository for SqliteStore {
         limit: usize,
     ) -> CoreResult<Vec<ProcessingJob>> {
         if !(1..=100).contains(&limit) {
-            return Err(CoreError::Conflict(
+            return Err(CoreError::InvalidArgument(
                 "la limite des jobs ciblés doit être comprise entre 1 et 100".to_owned(),
             ));
         }

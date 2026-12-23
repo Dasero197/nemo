@@ -51,7 +51,7 @@ impl TranscriptionOptions {
             validate_language(language)?;
         }
         if !(1..=64).contains(&self.threads) {
-            return Err(CoreError::Conflict(
+            return Err(CoreError::InvalidArgument(
                 "le nombre de threads ASR doit être compris entre 1 et 64".to_owned(),
             ));
         }
@@ -63,7 +63,7 @@ impl TranscriptionOptions {
                     .chars()
                     .any(|character| character.is_control() && !character.is_whitespace())
                 {
-                    return Err(CoreError::Conflict(
+                    return Err(CoreError::InvalidArgument(
                         "le prompt contient un caractère de contrôle interdit".to_owned(),
                     ));
                 }
@@ -75,7 +75,7 @@ impl TranscriptionOptions {
         let mut seen_terms = HashSet::new();
         for term in self.lexicon_terms {
             if term.chars().any(|character| character.is_control() && !character.is_whitespace()) {
-                return Err(CoreError::Conflict(
+                return Err(CoreError::InvalidArgument(
                     "le lexique contient un caractère de contrôle interdit".to_owned(),
                 ));
             }
@@ -84,7 +84,7 @@ impl TranscriptionOptions {
                 continue;
             }
             if term.chars().count() > MAX_LEXICON_TERM_CHARS {
-                return Err(CoreError::Conflict(format!(
+                return Err(CoreError::InvalidArgument(format!(
                     "un terme du lexique dépasse {MAX_LEXICON_TERM_CHARS} caractères"
                 )));
             }
@@ -93,7 +93,7 @@ impl TranscriptionOptions {
             }
         }
         if lexicon_terms.len() > MAX_LEXICON_TERMS {
-            return Err(CoreError::Conflict(format!(
+            return Err(CoreError::InvalidArgument(format!(
                 "le lexique contient plus de {MAX_LEXICON_TERMS} termes distincts"
             )));
         }
@@ -111,7 +111,7 @@ impl TranscriptionOptions {
             .effective_prompt()
             .is_some_and(|prompt| prompt.chars().count() > MAX_INITIAL_PROMPT_CHARS)
         {
-            return Err(CoreError::Conflict(format!(
+            return Err(CoreError::InvalidArgument(format!(
                 "le prompt Whisper dépasse la limite prudente de {MAX_INITIAL_PROMPT_CHARS} caractères ; réduis le prompt ou le nombre de termes du lexique"
             )));
         }
@@ -125,8 +125,10 @@ impl TranscriptionOptions {
     /// seul code de langue. Le prompt et le lexique du cours sont complétés par
     /// défaut, ou remplacés individuellement lorsque l'option correspondante est activée.
     pub fn resolve_for_course(mut self, profile: &CourseTranscriptionProfile) -> CoreResult<Self> {
-        let profile =
-            profile.clone().validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        let profile = profile
+            .clone()
+            .validate()
+            .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         self.language = self.language_override.take().or(profile.language).unwrap_or(self.language);
 
         if !self.replace_initial_prompt {
@@ -167,7 +169,7 @@ fn validate_language(language: &str) -> CoreResult<()> {
         && (!(2..=3).contains(&language.len())
             || !language.bytes().all(|byte| byte.is_ascii_alphabetic()))
     {
-        return Err(CoreError::Conflict(
+        return Err(CoreError::InvalidArgument(
             "la langue doit être `auto` ou un code ISO de deux ou trois lettres".to_owned(),
         ));
     }

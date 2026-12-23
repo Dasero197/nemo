@@ -234,7 +234,10 @@ pub(crate) fn inspect_deep_filter_with(
     let sha256 = match known_sha256 {
         Some(sha256) => sha256,
         None => hash_file(&program, DigestAlgorithm::Sha256).map_err(|error| {
-            CoreError::Conflict(format!("empreinte de {} : {error}", program.display()))
+            CoreError::Conflict(format!(
+                "calcul de l'empreinte de {} impossible : {error}",
+                program.display()
+            ))
         })?,
     };
     Ok(DeepFilterState::Ready(DeepFilterProgram { program, version, sha256, origin }))

@@ -41,7 +41,7 @@ fn asr_models_root(cache_directory: &Path, sandboxed: bool) -> Result<PathBuf, A
 fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
     let builtin_defaults = nemo_config::initialize()?;
     AsrPreferences::from_layers(&builtin_defaults.user_defaults, &BTreeMap::new())
-        .map_err(|error| CoreError::Conflict(error.to_string()).into())
+        .map_err(|error| CoreError::InvalidArgument(error.to_string()).into())
 }
 
 #[cfg(not(test))]
@@ -67,7 +67,7 @@ fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
         );
     }
     AsrPreferences::from_layers(defaults, &overrides)
-        .map_err(|error| CoreError::Conflict(error.to_string()).into())
+        .map_err(|error| CoreError::InvalidArgument(error.to_string()).into())
 }
 
 /// Une base absente ou vide dans un vault qui contient des données est un accident
@@ -191,7 +191,7 @@ impl NemoApp {
         let builtin_defaults = nemo_config::initialize()?;
         let mut preferences =
             AsrPreferences::from_layers(&builtin_defaults.user_defaults, &BTreeMap::new())
-                .map_err(|error| CoreError::Conflict(error.to_string()))?;
+                .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         // L'adaptateur injecté remplace le binaire externe, sans modifier les contrats
         // de modèle, de set ou de persistance du moteur choisi par le test.
         preferences.default_engine = engine_id;
@@ -251,7 +251,7 @@ impl NemoApp {
         preferences: AsrPreferences,
         engine: Option<Arc<dyn TranscriptionEngine>>,
     ) -> Result<AsrRuntime, AppError> {
-        preferences.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        preferences.validate().map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         let model_cache_root =
             asr_models_root(&self.user_cache_directory, cfg!(test) || engine.is_some())?;
         let engine = engine.unwrap_or_else(|| {
@@ -323,7 +323,7 @@ impl NemoApp {
         runtime
             .transcribe_sets
             .load(&runtime.preferences.default_transcribe_set)
-            .map_err(|error| CoreError::Conflict(error.to_string()).into())
+            .map_err(|error| CoreError::InvalidArgument(error.to_string()).into())
     }
 
     /// Résout un ID logique du catalogue vers le fichier GGML ou le répertoire CTranslate2 attendu.

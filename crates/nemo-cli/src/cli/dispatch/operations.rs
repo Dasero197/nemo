@@ -41,7 +41,7 @@ pub(super) fn dispatch(
         Command::Jobs { command } => {
             match command {
                 JobsCommand::List(args) => {
-                    emit(
+                    emit_jobs_list(
                         cli.json,
                         &app.list_processing_jobs_use_case(&ListProcessingJobsInput {
                             state: args.state,
@@ -51,7 +51,7 @@ pub(super) fn dispatch(
                     )?;
                 }
                 JobsCommand::Show { reference } => {
-                    emit(
+                    emit_job_details(
                         cli.json,
                         &app.show_processing_job_use_case(&ShowProcessingJobInput { reference })?
                             .data,
@@ -59,23 +59,27 @@ pub(super) fn dispatch(
                 }
                 JobsCommand::Retry { references } => {
                     batch::for_each(cli, "Relance de job", &references, |reference| {
-                        emit(
+                        emit_job_card(
                             cli.json,
+                            "Traitement relancé",
                             &app.retry_processing_job_use_case(&RetryProcessingJobInput {
                                 reference: reference.to_owned(),
                             })?
                             .data,
+                            Vec::new(),
                         )
                     })?;
                 }
                 JobsCommand::Cancel { references } => {
                     batch::for_each(cli, "Annulation de job", &references, |reference| {
-                        emit(
+                        emit_job_card(
                             cli.json,
+                            "Traitement annulé",
                             &app.cancel_processing_job_use_case(&CancelProcessingJobInput {
                                 reference: reference.to_owned(),
                             })?
                             .data,
+                            Vec::new(),
                         )
                     })?;
                 }
@@ -134,7 +138,7 @@ pub(super) fn dispatch(
             Ok(None)
         }
         Command::Today => {
-            emit(cli.json, &app.today_use_case(&TodayInput {})?.data)?;
+            emit_today(cli.json, &app.today_use_case(&TodayInput {})?.data)?;
             Ok(None)
         }
         other => Ok(Some(other)),

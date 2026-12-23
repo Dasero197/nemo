@@ -493,7 +493,9 @@ fn typed_name_refusal(error: AppError) -> Refusal {
         AppError::Domain(error) | AppError::Core(CoreError::Domain(error)) => {
             Refusal::invalid(error)
         }
-        AppError::Core(CoreError::Conflict(message)) => Refusal::invalid(message),
+        AppError::Core(CoreError::Conflict(message) | CoreError::InvalidArgument(message)) => {
+            Refusal::invalid(message)
+        }
         other => Refusal::Abort(other.into()),
     }
 }

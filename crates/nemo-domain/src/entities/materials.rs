@@ -26,6 +26,20 @@ impl SourceKind {
             Self::Other => "other",
         }
     }
+
+    /// Libellé français de la provenance.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ProfessorLecture => "cours du professeur",
+            Self::ProfessorMaterial => "support du professeur",
+            Self::Exercise => "exercice",
+            Self::LabReport => "compte rendu de TP",
+            Self::PersonalNote => "note personnelle",
+            Self::ExternalReference => "référence externe",
+            Self::Other => "autre",
+        }
+    }
 }
 impl fmt::Display for SourceKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,6 +84,19 @@ impl MediaKind {
             Self::Document => "document",
             Self::Text => "text",
             Self::Other => "other",
+        }
+    }
+
+    /// Libellé français du type de média.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Audio => "audio",
+            Self::Pdf => "PDF",
+            Self::Image => "image",
+            Self::Document => "document",
+            Self::Text => "texte",
+            Self::Other => "autre",
         }
     }
 }

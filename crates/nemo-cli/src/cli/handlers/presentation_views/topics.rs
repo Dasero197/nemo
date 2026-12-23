@@ -37,6 +37,133 @@ fn add_suggested_topic_names(suggestions: &mut serde_json::Value, names: &TopicN
     }
 }
 
+/// Libellé français de l'état de revue d'une notion.
+pub(crate) const fn topic_review_state_label(state: nemo_domain::TopicReviewState) -> &'static str {
+    match state {
+        nemo_domain::TopicReviewState::Pending => "en attente de revue",
+        nemo_domain::TopicReviewState::Approved => "approuvée",
+        nemo_domain::TopicReviewState::NeedsReview => "à relire",
+    }
+}
+
+/// Nom d'une notion, avec sa référence courte quand elle est connue des `names`.
+fn topic_display(id: nemo_domain::TopicId, names: &TopicNames) -> String {
+    names.get(&id.to_string()).map_or_else(
+        || format!("notion {}", id.short_ref()),
+        |name| format!("{name} ({})", id.short_ref()),
+    )
+}
+
+/// `nemo topics list` : une ligne par notion, la notion parente nommée.
+pub(crate) fn emit_topics_list(json: bool, topics: &[nemo_domain::Topic]) -> Result<()> {
+    let mut model = presentation_from_data("Notions du cours", topics)?;
+    if topics.is_empty() {
+        model.add_paragraph("Aucune notion dans ce cours ; crée-en une avec `nemo topics new`.");
+        return emit_presentation(json, &model);
+    }
+    let names: TopicNames =
+        topics.iter().map(|topic| (topic.id.to_string(), topic.name.clone())).collect();
+    let mut table = PresentationTable::new(["Réf.", "Nom", "Alias", "Notion parente", "État"])
+        .with_status_columns([4]);
+    for topic in topics {
+        table.add_row([
+            topic.id.short_ref(),
+            topic.name.clone(),
+            if topic.aliases.is_empty() { "—".to_owned() } else { topic.aliases.join(", ") },
+            topic.parent_id.map_or_else(|| "—".to_owned(), |id| topic_display(id, &names)),
+            topic_review_state_label(topic.review_state).to_owned(),
+        ]);
+    }
+    model.add_table(table);
+    emit_presentation(json, &model)
+}
+
+/// Fiche d'une notion après une commande qui la crée ou la modifie : `title` dit ce qui
+/// vient de se passer, `sentences` précisent la cible (séance, ressource...).
+pub(crate) fn emit_topic_card(
+    json: bool,
+    title: &str,
+    topic: &nemo_domain::Topic,
+    names: &TopicNames,
+    sentences: Vec<String>,
+) -> Result<()> {
+    let mut model = presentation_from_data(title, topic)?;
+    let mut kv = KeyValueGroup::new();
+    kv.add("Nom", topic.name.clone())
+        .add("Référence", topic.id.short_ref())
+        .add("Dossier", topic.slug.clone())
+        .add(
+            "Alias",
+            if topic.aliases.is_empty() { "—".to_owned() } else { topic.aliases.join(", ") },
+        )
+        .add(
+            "Notion parente",
+            topic.parent_id.map_or_else(|| "—".to_owned(), |id| topic_display(id, names)),
+        )
+        .add("Description", topic.description.clone().unwrap_or_else(|| "—".to_owned()))
+        .add("État", topic_review_state_label(topic.review_state));
+    model.add_key_values(kv);
+    for sentence in sentences {
+        model.add_paragraph(sentence);
+    }
+    emit_presentation(json, &model)
+}
+
+/// Relation créée entre deux notions, lue « origine · type · destination ».
+pub(crate) fn emit_topic_relation(
+    json: bool,
+    relation: &nemo_domain::TopicRelation,
+    names: &TopicNames,
+) -> Result<()> {
+    let mut model = presentation_from_data("Relation créée", relation)?;
+    let mut kv = KeyValueGroup::new();
+    kv.add("Référence", relation.id.short_ref())
+        .add("Notion d'origine", topic_display(relation.source_topic_id, names))
+        .add("Type", topic_relation_kind_label(relation.relation_kind))
+        .add("Notion cible", topic_display(relation.target_topic_id, names))
+        .add(
+            "Origine",
+            match relation.origin {
+                nemo_domain::TopicRelationOrigin::Manual => "manuelle",
+                nemo_domain::TopicRelationOrigin::Assistant => "assistant",
+            },
+        );
+    model.add_key_values(kv);
+    emit_presentation(json, &model)
+}
+
+/// Décision prise sur une suggestion de notion.
+pub(crate) fn emit_topic_suggestion_decision(
+    json: bool,
+    suggestion: &nemo_domain::TopicSuggestion,
+    names: &TopicNames,
+) -> Result<()> {
+    let mut data = presentation_data_value(suggestion)?;
+    add_suggested_topic_names(&mut data, names);
+    let title = match suggestion.state {
+        nemo_domain::TopicSuggestionState::Accepted => "Suggestion acceptée",
+        nemo_domain::TopicSuggestionState::Rejected => "Suggestion rejetée",
+        nemo_domain::TopicSuggestionState::Pending => "Suggestion en attente",
+    };
+    let mut model = PresentationModel::with_title(title).with_data(data);
+    let mut kv = KeyValueGroup::new();
+    kv.add("Référence", suggestion.id.short_ref())
+        .add("Notion", suggestion_target_name(suggestion, names).unwrap_or_else(|| "—".to_owned()))
+        .add(
+            "Cible",
+            if suggestion.suggested_topic_id.is_some() {
+                "notion existante"
+            } else {
+                "nouvelle notion"
+            },
+        )
+        .add("Confiance", format!("{:.0} %", suggestion.confidence * 100.0))
+        .add("État", topic_suggestion_state_label(suggestion.state));
+    model.add_key_values(kv);
+    model.add_paragraph(suggestion.reason.clone());
+    emit_presentation(json, &model)
+}
+
 /// `nemo topics suggestions` : une ligne par suggestion, avec la notion proposée ou visée.
 pub(crate) fn emit_topic_suggestions_list(
     json: bool,

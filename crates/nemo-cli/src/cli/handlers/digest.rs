@@ -29,7 +29,12 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
             "unsupported" => ("SANS SUPPORT", presentation::BadgeTone::Warning),
             _ => ("À RELIRE", presentation::BadgeTone::Info),
         };
-        model.add_heading(format!("{}. {:?} · {}", index + 1, entry.item.kind, entry.item.id));
+        model.add_heading(format!(
+            "{}. {} · {}",
+            index + 1,
+            entry.item.kind.label(),
+            entry.item.id
+        ));
         let mut metadata = presentation::KeyValueGroup::new();
         metadata.add_pair(
             presentation::KeyValuePair::new("État", label.0)
@@ -197,7 +202,7 @@ fn digest_run_diff_presentation(
         model.add_heading("Éléments ajoutés");
         let mut table = presentation::PresentationTable::new(["Type", "Identifiant", "Contenu"]);
         for item in &diff.added_items {
-            table.add_row([format!("{:?}", item.kind), item.id.clone(), item.content.clone()]);
+            table.add_row([item.kind.label().to_owned(), item.id.clone(), item.content.clone()]);
         }
         model.add_table(table);
     }
@@ -205,14 +210,14 @@ fn digest_run_diff_presentation(
         model.add_heading("Éléments supprimés");
         let mut table = presentation::PresentationTable::new(["Type", "Identifiant", "Contenu"]);
         for item in &diff.removed_items {
-            table.add_row([format!("{:?}", item.kind), item.id.clone(), item.content.clone()]);
+            table.add_row([item.kind.label().to_owned(), item.id.clone(), item.content.clone()]);
         }
         model.add_table(table);
     }
     if !diff.changed_items.is_empty() {
         model.add_heading("Éléments modifiés");
         for item in &diff.changed_items {
-            model.add_heading(format!("{} · {:?}", item.item_id, item.after.kind));
+            model.add_heading(format!("{} · {}", item.item_id, item.after.kind.label()));
             let mut table = presentation::PresentationTable::new(["Champ", "Avant", "Après"]);
             for field in &item.changed_fields {
                 table.add_row([
@@ -314,7 +319,7 @@ fn digest_item_field_label(field: &str) -> &str {
 
 fn digest_item_field_value(item: &nemo_domain::digest::DigestItem, field: &str) -> String {
     match field {
-        "kind" => format!("{:?}", item.kind),
+        "kind" => item.kind.label().to_owned(),
         "content" => item.content.clone(),
         "latex" => item.latex.clone().unwrap_or_else(|| "—".to_owned()),
         "explanation" => item.explanation.clone().unwrap_or_else(|| "—".to_owned()),
@@ -431,7 +436,7 @@ mod tests {
     fn digest_item_diff_values_cover_all_semantic_fields() -> Result<(), Box<dyn std::error::Error>>
     {
         let item = digest_item("contenu cible", "needs_review", "citation cible")?;
-        assert_eq!(digest_item_field_value(&item, "kind"), "Definition");
+        assert_eq!(digest_item_field_value(&item, "kind"), "Définition");
         assert_eq!(digest_item_field_value(&item, "content"), "contenu cible");
         assert_eq!(digest_item_field_value(&item, "latex"), "\\text{contenu cible}");
         assert_eq!(digest_item_field_value(&item, "explanation"), "Explication contenu cible");

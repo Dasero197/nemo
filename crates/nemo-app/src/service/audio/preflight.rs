@@ -44,7 +44,10 @@ impl RunModel {
                     .map(|value| value.to_string_lossy().into_owned())
                     .filter(|value| !value.trim().is_empty())
                     .ok_or_else(|| {
-                        CoreError::Conflict("nom d'artefact modèle absent".to_owned())
+                        CoreError::Conflict(
+                            "le fichier du modèle n'a pas de nom lisible ; vérifie-le avec `nemo doctor` ou réinstalle-le avec `nemo deps asr-models download`"
+                                .to_owned(),
+                        )
                     })?;
                 Ok(Self {
                     name,

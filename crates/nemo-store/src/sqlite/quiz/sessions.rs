@@ -7,7 +7,7 @@ impl SqliteStore {
         &self,
         session: &QuizSession,
     ) -> CoreResult<QuizSessionDetails> {
-        session.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        session.validate().map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         if session.state != QuizSessionState::InProgress
             || session.finished_at.is_some()
             || session.grade.is_some()
@@ -127,7 +127,7 @@ impl SqliteStore {
         {
             if existing == answer {
                 let graded = grade_answer(&details.plan, existing)
-                    .map_err(|error| CoreError::Conflict(error.to_string()))?;
+                    .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
                 transaction.commit().map_err(map_sql_error)?;
                 return Ok(graded);
             }
@@ -150,14 +150,14 @@ impl SqliteStore {
             ));
         }
         let graded = grade_answer(&details.plan, answer)
-            .map_err(|error| CoreError::Conflict(error.to_string()))?;
+            .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         let planned = details
             .plan
             .ordered_questions
             .iter()
             .find(|item| item.question_id == answer.question_id)
             .ok_or_else(|| {
-                CoreError::Conflict("la réponse vise une question hors plan".to_owned())
+                CoreError::InvalidArgument("la réponse vise une question hors plan".to_owned())
             })?;
         let version_number: i64 = transaction
             .query_row(
@@ -168,15 +168,17 @@ impl SqliteStore {
             .optional()
             .map_err(map_sql_error)?
             .ok_or_else(|| {
-                CoreError::Conflict("la version exacte de la réponse est introuvable".to_owned())
+                CoreError::InvalidArgument(
+                    "la version exacte de la réponse est introuvable".to_owned(),
+                )
             })?;
         if u32::try_from(version_number).ok() != Some(planned.version_no) {
-            return Err(CoreError::Conflict(
+            return Err(CoreError::InvalidArgument(
                 "le numéro de version de la réponse ne correspond pas au plan".to_owned(),
             ));
         }
         let elapsed_ms = answer.elapsed_ms.map(i64::try_from).transpose().map_err(|error| {
-            CoreError::Conflict(format!("durée de réponse hors limites : {error}"))
+            CoreError::InvalidArgument(format!("durée de réponse hors limites : {error}"))
         })?;
         let selected_json =
             serde_json::to_string(&answer.selected_option_ids).map_err(|error| {
@@ -219,7 +221,7 @@ impl SqliteStore {
             ));
         }
         let grade = grade_quiz(&details.plan, &details.answers)
-            .map_err(|error| CoreError::Conflict(error.to_string()))?;
+            .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         let grade_json = serde_json::to_string(&grade).map_err(|error| {
             CoreError::Persistence(format!("sérialisation du résultat du quiz : {error}"))
         })?;

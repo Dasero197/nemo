@@ -92,6 +92,55 @@ pub(crate) fn emit_context_show(
         serde_json::to_value(today)?
     };
     let mut model = presentation_from_data("Contexte courant", &data)?;
+    model.add_key_values(context_key_values(today, course));
+    model.add_paragraph(
+        "Utilise `nemo context use <référence>` pour changer le contexte ou `nemo context clear` pour l'effacer.",
+    );
+    emit_presentation(json, &model)
+}
+
+/// Contexte après `context set|use|clear` : ce qui vient de changer, puis le contexte courant
+/// nommé. `data` reste le document `--json` de la commande.
+pub(crate) fn emit_context_changed(
+    json: bool,
+    title: &str,
+    sentence: &str,
+    today: &nemo_app::TodaySummary,
+    data: &serde_json::Value,
+) -> Result<()> {
+    let mut model = presentation_from_data(title, data)?;
+    model.add_paragraph(sentence);
+    model.add_key_values(context_key_values(today, None));
+    emit_presentation(json, &model)
+}
+
+/// `nemo today` : la date, le contexte courant et les dernières séances déjà tenues.
+pub(crate) fn emit_today(json: bool, today: &nemo_app::TodaySummary) -> Result<()> {
+    let mut model = presentation_from_data("Aujourd'hui", today)?;
+    model.add_key_values(context_key_values(today, None));
+    if today.recent_sessions.is_empty() {
+        model.add_paragraph("Aucune séance passée ; crée-en une avec `nemo session new`.");
+    } else {
+        model.add_heading("Séances récentes");
+        let mut table =
+            PresentationTable::new(["Réf.", "Date", "Titre", "État"]).with_status_columns([3]);
+        for session in &today.recent_sessions {
+            table.add_row([
+                session.id.short_ref(),
+                session.session_date.to_string(),
+                session.title.clone(),
+                session.status.label().to_owned(),
+            ]);
+        }
+        model.add_table(table);
+    }
+    emit_presentation(json, &model)
+}
+
+fn context_key_values(
+    today: &nemo_app::TodaySummary,
+    course: Option<&nemo_domain::Course>,
+) -> KeyValueGroup {
     let context = &today.current_context;
     let mut kv = KeyValueGroup::new();
     kv.add("Date", today.date.to_string())
@@ -125,11 +174,7 @@ pub(crate) fn emit_context_show(
             context_entry(Some(&course.name), Some(&course.slug), Some(course.id.short_ref())),
         );
     }
-    model.add_key_values(kv);
-    model.add_paragraph(
-        "Utilise `nemo context use <référence>` pour changer le contexte ou `nemo context clear` pour l'effacer.",
-    );
-    emit_presentation(json, &model)
+    kv
 }
 
 /// `Nom (slug … · id …)` : le nom pour lire, le slug et l'identifiant court pour

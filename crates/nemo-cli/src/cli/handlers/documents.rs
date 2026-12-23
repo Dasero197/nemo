@@ -292,8 +292,8 @@ pub(crate) fn emit_doc_list(
             short_ref_from_str(&entry.id).unwrap_or_else(|| entry.id.clone()),
             entry.original_name.clone(),
             if entry.archived_at.is_some() { "Archivé" } else { "Actif" }.to_owned(),
-            entry.media_kind.clone(),
-            entry.source_kind.clone(),
+            media_kind_text(&entry.media_kind),
+            source_kind_text(&entry.source_kind),
             format_size_bytes(entry.size_bytes),
             entry.course_name.clone(),
             sessions,
@@ -315,14 +315,14 @@ pub(crate) fn emit_doc_list(
                     short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone())
                 ),
             )
-            .add("Ajouté le", entry.created_at.clone())
+            .add("Ajouté le", instant_text(&entry.created_at))
             .add("État", if archived { "Archivé" } else { "Actif" })
-            .add("Type", entry.media_kind.clone())
-            .add("Provenance", entry.source_kind.clone())
+            .add("Type", media_kind_text(&entry.media_kind))
+            .add("Provenance", source_kind_text(&entry.source_kind))
             .add("Taille", format_size_bytes(entry.size_bytes))
             .add("SHA-256", entry.sha256.clone());
         if let Some(archived_at) = &entry.archived_at {
-            metadata.add("Archivée le", archived_at.clone());
+            metadata.add("Archivée le", instant_text(archived_at));
             metadata.add(
                 "Ancien chemin",
                 app.vault().root().join(&entry.stored_path).display().to_string(),
@@ -489,4 +489,61 @@ pub(crate) fn emit_ingest_next_actions(
     }
 
     emit_presentation(false, &model)
+}
+
+/// `nemo doc show` : rassemble le nom du cours et les séances liées avant d'afficher la fiche.
+pub(crate) fn emit_doc_show(
+    app: &NemoApp,
+    json: bool,
+    material: &nemo_domain::Material,
+) -> Result<()> {
+    let course_id = material.course_id.to_string();
+    let course_name = app
+        .show_course_use_case(&ShowCourseInput { course_reference: course_id.clone() })?
+        .data
+        .name;
+    let mut linked = Vec::new();
+    if material.archived_at.is_none() {
+        for session in app
+            .list_sessions_use_case(&ListSessionsInput { course_reference: Some(course_id) })?
+            .data
+        {
+            let session_id = session.id.to_string();
+            if list_materials(app, None, Some(&session_id))?
+                .iter()
+                .any(|candidate| candidate.id == material.id)
+            {
+                let pages = app
+                    .session_material_page_ranges(&session_id)?
+                    .into_iter()
+                    .find(|(id, _)| *id == material.id)
+                    .map(|(_, ranges)| ranges.to_string());
+                linked.push(LinkedSession {
+                    title: session.title,
+                    date: session.session_date.to_string(),
+                    pages,
+                });
+            }
+        }
+        linked.sort_by(|left, right| (&left.date, &left.title).cmp(&(&right.date, &right.title)));
+    }
+    emit_material_card(json, material, Some(&course_name), &linked)
+}
+
+fn media_kind_text(raw: &str) -> String {
+    raw.parse::<nemo_domain::MediaKind>()
+        .map_or_else(|_| raw.to_owned(), |kind| kind.label().to_owned())
+}
+
+fn source_kind_text(raw: &str) -> String {
+    raw.parse::<nemo_domain::SourceKind>()
+        .map_or_else(|_| raw.to_owned(), |kind| kind.label().to_owned())
+}
+
+/// Horodatage RFC 3339 au format commun des fiches ; une valeur illisible reste telle quelle.
+fn instant_text(raw: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(raw).map_or_else(
+        |_| raw.to_owned(),
+        |instant| instant.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M UTC").to_string(),
+    )
 }

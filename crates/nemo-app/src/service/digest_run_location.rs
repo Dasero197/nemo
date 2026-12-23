@@ -379,7 +379,11 @@ impl NemoApp {
     ) -> Result<DigestRunLocation, AppError> {
         let query = run_reference.trim();
         if query.is_empty() {
-            return Err(CoreError::Conflict("référence de run digest vide".to_owned()).into());
+            return Err(CoreError::InvalidArgument(
+                "la référence du run digest est vide ; `nemo digest runs list` montre les existants"
+                    .to_owned(),
+            )
+            .into());
         }
         let matches = self.scan_digest_run_directories(query)?;
         let (run_id, session_id, run_directory) = match matches.as_slice() {
@@ -452,7 +456,7 @@ impl NemoApp {
         }
         let created_at_text =
             manifest.get("created_at").and_then(serde_json::Value::as_str).ok_or_else(|| {
-                CoreError::Conflict("created_at absent du manifeste digest".to_owned())
+                CoreError::Conflict("le manifeste du run digest est incomplet (date de création absente) ; lance `nemo doctor` pour le diagnostiquer".to_owned())
             })?;
         let created_at = DateTime::parse_from_rfc3339(created_at_text).map_err(|error| {
             CoreError::Conflict(format!("created_at invalide dans le manifeste digest : {error}"))
@@ -480,7 +484,7 @@ impl NemoApp {
             })?;
         if source_id_values.len() > 10_000 {
             return Err(
-                CoreError::Conflict("trop de sources dans le manifeste digest".to_owned()).into()
+                CoreError::Conflict("le manifeste du run digest déclare trop de sources ; lance `nemo doctor` pour le diagnostiquer".to_owned()).into()
             );
         }
         let mut source_ids = Vec::with_capacity(source_id_values.len());
@@ -512,7 +516,7 @@ impl NemoApp {
         let job_id = manifest
             .get("job_id")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| CoreError::Conflict("job_id absent du manifeste digest".to_owned()))?;
+            .ok_or_else(|| CoreError::Conflict("le manifeste du run digest est incomplet (identifiant de tâche absent) ; lance `nemo doctor` pour le diagnostiquer".to_owned()))?;
         let details = self.show_processing_job(job_id)?;
         if details.job.job_type != ProcessingJobType::Digest
             || details.job.target.target_type() != "session"

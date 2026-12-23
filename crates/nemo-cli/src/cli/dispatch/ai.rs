@@ -50,7 +50,10 @@ pub(super) fn run_global(
                 .take()
                 .map(|reference| resolve_usage_operation(&reference, vault_path))
                 .transpose()?;
-            emit(json, &ai_usage_report(&args)?)?;
+            emit_presentation(
+                json,
+                &super::handlers::ai_views::ai_usage_model(&ai_usage_report(&args)?)?,
+            )?;
         }
         AiCommand::Cooldowns { command } => {
             let engine =
@@ -123,17 +126,6 @@ fn resolve_usage_operation(
     Ok(app.resolve_ai_run_reference(reference)?)
 }
 
-/// Totaux d'usage et, si demandé, agrégats regroupés.
-#[derive(Debug, Serialize)]
-struct AiUsageReport {
-    since: Option<chrono::DateTime<chrono::Utc>>,
-    total: nemo_ai::AiUsageSummary,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    grouped_by: Option<nemo_ai::AiUsageGrouping>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    groups: Vec<nemo_ai::AiUsageAggregate>,
-}
-
 /// Début de la fenêtre des `days` derniers jours, ou une erreur si la date
 /// sortirait du calendrier représentable.
 fn usage_window_start(days: u32) -> Result<chrono::DateTime<chrono::Utc>> {
@@ -146,7 +138,7 @@ fn usage_window_start(days: u32) -> Result<chrono::DateTime<chrono::Utc>> {
         })
 }
 
-fn ai_usage_report(args: &AiUsageArgs) -> Result<AiUsageReport> {
+fn ai_usage_report(args: &AiUsageArgs) -> Result<super::handlers::ai_views::AiUsageReport> {
     let engine = AiEngine::load(&provider_config_store()?).context("chargement du moteur IA")?;
     let since = args.days.map(usage_window_start).transpose()?;
     let query = nemo_ai::AiUsageQuery {
@@ -173,5 +165,5 @@ fn ai_usage_report(args: &AiUsageArgs) -> Result<AiUsageReport> {
         Some(grouping) => usage.aggregate(&query, grouping).context("agrégation de l'usage IA")?,
         None => Vec::new(),
     };
-    Ok(AiUsageReport { since, total, grouped_by, groups })
+    Ok(super::handlers::ai_views::AiUsageReport { since, total, grouped_by, groups })
 }

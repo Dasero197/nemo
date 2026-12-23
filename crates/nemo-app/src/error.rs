@@ -84,6 +84,7 @@ impl AppError {
                         | nemo_core::CoreError::NotFound { .. }
                         | nemo_core::CoreError::AmbiguousReference { .. }
                         | nemo_core::CoreError::Conflict(_)
+                        | nemo_core::CoreError::InvalidArgument(_)
                 )
         )
     }
@@ -227,6 +228,10 @@ mod tests {
         let conflict = AppError::Core(nemo_core::CoreError::Conflict("déjà".to_owned()));
         assert!(!storage.is_rejected_request());
         assert!(conflict.is_rejected_request());
+        assert!(
+            AppError::Core(nemo_core::CoreError::InvalidArgument("hors plan".to_owned()))
+                .is_rejected_request()
+        );
         assert!(AppError::Refused("non".to_owned()).is_rejected_request());
     }
 }

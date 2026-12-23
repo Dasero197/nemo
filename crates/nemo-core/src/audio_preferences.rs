@@ -41,12 +41,14 @@ impl AudioPreferences {
                 .get(key)
                 .or_else(|| builtin_defaults.get(key))
                 .map(|value| value.trim())
-                .ok_or_else(|| CoreError::Conflict(format!("préférence audio `{key}` absente")))
+                .ok_or_else(|| {
+                    CoreError::InvalidArgument(format!("préférence audio `{key}` absente"))
+                })
         };
         let percent = |key: &'static str| -> CoreResult<u8> {
-            value(key)?
-                .parse::<u8>()
-                .map_err(|_| CoreError::Conflict(format!("{key} doit être un entier de 1 à 100")))
+            value(key)?.parse::<u8>().map_err(|_| {
+                CoreError::InvalidArgument(format!("{key} doit être un entier de 1 à 100"))
+            })
         };
         let preferences = Self {
             profile: parse_audio_profile(value(AUDIO_PROFILE_KEY)?)?,
@@ -62,7 +64,7 @@ impl AudioPreferences {
                     "true" => true,
                     "false" => false,
                     _ => {
-                        return Err(CoreError::Conflict(format!(
+                        return Err(CoreError::InvalidArgument(format!(
                             "{AUDIO_DEEP_FILTER_POST_FILTER_KEY} doit valoir true ou false"
                         )));
                     }
@@ -132,7 +134,7 @@ fn parse_rnnoise_model(value: &str) -> CoreResult<RnnoiseModel> {
 }
 
 fn unknown_value(key: &str, accepted: &'static [&'static str], value: &str) -> CoreError {
-    CoreError::Conflict(format!(
+    CoreError::InvalidArgument(format!(
         "{key} doit valoir {} (reçu `{value}`)",
         nemo_config::ValueRule::OneOf(accepted).describe()
     ))
@@ -233,5 +235,17 @@ mod tests {
             assert_eq!(parse_voice_enhancement(voice_enhancement_name(method))?, method);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod invalid_value_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_value_is_an_invalid_argument_not_a_conflict() {
+        let error = unknown_value("audio.profile", &["a", "b"], "z");
+        assert!(matches!(error, CoreError::InvalidArgument(_)), "{error:?}");
+        assert!(!error.to_string().starts_with("conflit"));
     }
 }

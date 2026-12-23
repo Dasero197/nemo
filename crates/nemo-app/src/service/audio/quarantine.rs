@@ -95,7 +95,11 @@ impl NemoApp {
             let candidate = entry
                 .get("correction")
                 .cloned()
-                .ok_or_else(|| CoreError::Conflict("correction absente".to_owned()))
+                .ok_or_else(|| {
+                    CoreError::Conflict(
+                        "l'entrée de quarantaine ne contient aucune correction".to_owned(),
+                    )
+                })
                 .and_then(|value| {
                     serde_json::from_value::<crate::TranscriptionSegmentEdit>(value).map_err(
                         |error| CoreError::Conflict(format!("correction invalide : {error}")),

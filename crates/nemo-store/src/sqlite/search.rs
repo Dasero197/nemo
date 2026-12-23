@@ -57,13 +57,13 @@ fn upsert_document(
     let target_id = target_id.trim();
     let title = title.trim();
     if target_type.is_empty() || target_type.len() > 64 {
-        return Err(CoreError::Conflict("type de cible d'indexation invalide".to_owned()));
+        return Err(CoreError::Conflict("le type de cible d'indexation est invalide ; lance `nemo doctor` pour le diagnostiquer".to_owned()));
     }
     if target_id.is_empty() || target_id.len() > 128 {
-        return Err(CoreError::Conflict("identifiant de cible d'indexation invalide".to_owned()));
+        return Err(CoreError::Conflict("l'identifiant de cible d'indexation est invalide ; lance `nemo doctor` pour le diagnostiquer".to_owned()));
     }
     if title.is_empty() || title.len() > 4096 {
-        return Err(CoreError::Conflict("titre de cible d'indexation invalide".to_owned()));
+        return Err(CoreError::Conflict("le titre de cible d'indexation est invalide ; lance `nemo doctor` pour le diagnostiquer".to_owned()));
     }
     if content.trim().is_empty() {
         return Err(CoreError::Conflict("le contenu indexé ne peut pas être vide".to_owned()));
