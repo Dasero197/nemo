@@ -191,7 +191,7 @@ pub(crate) fn run_setup_with_config_directory(
         crate::nemo_println!(
             "La gestion du vault, l'import, la recherche, la transcription locale et les quiz déterministes fonctionnent sans API IA. Un fournisseur est nécessaire pour générer des digests."
         );
-        if prompt_yes_no("Configurer un fournisseur IA maintenant ?")? {
+        if prompt_yes_no_or_cancel("Configurer un fournisseur IA maintenant ?")? {
             Some(prompt_provider_profile()?)
         } else {
             None
@@ -204,7 +204,7 @@ pub(crate) fn run_setup_with_config_directory(
         args.default_provider
             || registry.default_for(AiCapability::TextGeneration).is_none()
             || (interactive
-                && prompt_yes_no(&format!(
+                && prompt_yes_no_or_cancel(&format!(
                     "Définir `{}` comme profil par défaut de la génération de texte ?",
                     options.id
                 ))?)
@@ -256,7 +256,7 @@ pub(crate) fn run_setup_with_config_directory(
         dropped_target_settings = (!dropped.is_empty()).then_some(dropped);
         credential_cleanup = (!cleanup.is_empty()).then_some(cleanup);
         if setup_should_offer_credential_prompt(interactive, &profile)
-            && prompt_yes_no(&format!(
+            && prompt_yes_no_or_cancel(&format!(
                 "Saisir et enregistrer le secret du profil `{}` dans le trousseau maintenant ?",
                 profile.id
             ))?

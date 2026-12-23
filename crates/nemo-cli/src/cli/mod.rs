@@ -135,6 +135,8 @@ mod claims_scan_tests;
 #[cfg(test)]
 mod command_scan_tests;
 #[cfg(test)]
+mod debug_scan_tests;
+#[cfg(test)]
 mod error_chain_scan_tests;
 #[cfg(test)]
 mod plural_scan_tests;

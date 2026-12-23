@@ -6995,9 +6995,7 @@ fn unreadable_resources_and_missing_links_are_explained_with_a_way_out() -> Resu
 }
 
 /// `doc list` dit sur quoi il porte, `doc refresh` sort d'un original modifié à la
-/// main, et un numéro de page hors limites est dit trop grand. Le mot `refresh`
-/// est celui des commandes de profils IA : le garde-fou du trousseau exige Linux.
-#[cfg(target_os = "linux")]
+/// main, et un numéro de page hors limites est dit trop grand.
 #[test]
 fn doc_list_names_its_scope_and_doc_refresh_accepts_a_hand_edited_original() -> Result<()> {
     let workspace = tempfile::tempdir()?;
@@ -7377,5 +7375,22 @@ fn the_question_review_screen_shows_the_statement_options_and_evidence_in_french
         assert!(!screen.contains(banned), "{banned} dans :\n{screen}");
     }
     assert!(!contains_full_uuid(&screen), "{screen}");
+    Ok(())
+}
+
+#[test]
+fn ai_list_refuses_a_limit_outside_its_range_and_names_the_option() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    for limit in ["0", "101", "18446744073709551615"] {
+        let error = run_nemo(&vault, &config_home, string_args(&["ai", "list", "--limit", limit]))
+            .err()
+            .context("une limite hors plage doit être refusée")?;
+        let text = error.to_string();
+        assert!(text.contains("entre 1 et 100") && text.contains("--limit"), "{limit} : {text}");
+    }
+    run_nemo(&vault, &config_home, string_args(&["ai", "list", "--limit", "100"]))?;
     Ok(())
 }

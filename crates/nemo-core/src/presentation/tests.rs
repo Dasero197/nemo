@@ -199,3 +199,75 @@ fn presentation_panels_and_interactions_are_renderable_and_round_trip()
     assert!(pretty.contains("review-confirm-1"));
     Ok(())
 }
+
+fn wide_table_model() -> PresentationModel {
+    let mut model = PresentationModel::new();
+    let mut table = PresentationTable::new(["Référence", "Nom", "Cours", "État"]);
+    table.add_row([
+        "a1b2c3d4",
+        "Une ressource dont le nom est particulièrement long",
+        "Physique quantique avancée",
+        "terminé",
+    ]);
+    model.add_table(table);
+    model
+}
+
+#[test]
+fn pretty_table_shrinks_to_the_terminal_width() {
+    let model = wide_table_model();
+    let free = PrettyRenderer::new(false).render(&model).unwrap_or_default();
+    assert!(free.lines().map(|line| line.chars().count()).max().unwrap_or(0) > 80);
+
+    let narrow =
+        PrettyRenderer::new(false).with_max_width(Some(80)).render(&model).unwrap_or_default();
+    assert!(narrow.lines().all(|line| line.chars().count() <= 80), "{narrow}");
+    assert!(narrow.contains("a1b2c3d4") && narrow.contains("terminé"), "{narrow}");
+    assert!(narrow.starts_with('+'), "{narrow}");
+}
+
+#[test]
+fn pretty_table_becomes_cards_when_columns_cannot_fit() {
+    let model = wide_table_model();
+    let cards =
+        PrettyRenderer::new(false).with_max_width(Some(30)).render(&model).unwrap_or_default();
+    assert!(!cards.contains('+') && !cards.contains('|'), "{cards}");
+    assert!(cards.contains("Référence : a1b2c3d4"), "{cards}");
+    assert!(cards.contains("État      : terminé"), "{cards}");
+}
+
+#[test]
+fn pretty_table_without_a_width_is_unchanged() {
+    let model = wide_table_model();
+    let plain = PrettyRenderer::new(false).render(&model).unwrap_or_default();
+    let none = PrettyRenderer::new(false).with_max_width(None).render(&model).unwrap_or_default();
+    assert_eq!(plain, none);
+}
+
+#[test]
+fn pretty_table_never_cuts_a_column_of_short_identifiers() {
+    let mut model = PresentationModel::with_title("Cours");
+    let mut table = PresentationTable::new(["Nom", "Année", "Référence"]);
+    table.add_row([
+        "Physique quantique avancée et ses applications",
+        "2025-2026",
+        "01a2fc98983f23b2",
+    ]);
+    table.add_row([
+        "Chimie organique, synthèse des molécules complexes",
+        "2025-2026",
+        "9be41077a0c53d11",
+    ]);
+    model.add_table(table);
+    for width in [50, 60, 80] {
+        let rendered = PrettyRenderer::new(false)
+            .with_max_width(Some(width))
+            .render(&model)
+            .unwrap_or_default();
+        assert!(rendered.lines().all(|line| line.chars().count() <= width), "{rendered}");
+        assert!(
+            rendered.contains("01a2fc98983f23b2") && rendered.contains("9be41077a0c53d11"),
+            "largeur {width} :\n{rendered}"
+        );
+    }
+}

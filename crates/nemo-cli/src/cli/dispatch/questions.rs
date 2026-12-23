@@ -190,9 +190,21 @@ pub(super) fn dispatch(
                         if !can_ask(cli.json, cli.no_interactive) {
                             bail!("l'archivage exige une confirmation interactive ou --yes");
                         }
-                        let question = match references.as_slice() {
-                            [_] => "Archiver cette question et toutes ses versions ?".to_owned(),
-                            many => format!(
+                        // Seules les questions qui peuvent vraiment être archivées sont
+                        // proposées à la confirmation.
+                        let valid = references
+                            .iter()
+                            .filter(|reference| {
+                                app.check_question_archivable(reference, course.as_deref()).is_ok()
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let question = match valid.as_slice() {
+                            [] => None,
+                            [_] => {
+                                Some("Archiver cette question et toutes ses versions ?".to_owned())
+                            }
+                            many => Some(format!(
                                 "Archiver {} ({}) et toutes leurs versions ?",
                                 crate::cli::handlers::count_noun(
                                     many.len() as u64,
@@ -200,9 +212,11 @@ pub(super) fn dispatch(
                                     "questions"
                                 ),
                                 batch::listed(many)
-                            ),
+                            )),
                         };
-                        if !prompt_yes_no(&question)? {
+                        if let Some(question) = question
+                            && !prompt_yes_no(&question)?
+                        {
                             let mut model = PresentationModel::with_title("Archivage annulé")
                                 .with_badge(PresentationBadge::muted("ANNULÉ"));
                             model

@@ -15,21 +15,32 @@ use crate::{InteractionKind, InteractionRequest};
 pub struct PrettyRenderer {
     pub color: bool,
     pub max_cell_chars: usize,
+    /// Largeur disponible (en caractères) pour une ligne de tableau, quand la sortie est un
+    /// terminal dont on connaît la largeur. `None` : pas de limite (sortie redirigée).
+    pub max_width: Option<usize>,
 }
 
 impl Default for PrettyRenderer {
     fn default() -> Self {
-        Self { color: false, max_cell_chars: 36 }
+        Self { color: false, max_cell_chars: 36, max_width: None }
     }
 }
 
 impl PrettyRenderer {
     pub fn new(color: bool) -> Self {
-        Self { color, max_cell_chars: 36 }
+        Self { color, max_cell_chars: 36, max_width: None }
     }
 
     pub fn with_max_cell_chars(mut self, max_chars: usize) -> Self {
         self.max_cell_chars = max_chars;
+        self
+    }
+
+    /// Borne la largeur d'une ligne de tableau. Les colonnes les plus larges sont rétrécies
+    /// (leurs cellules passent à la ligne) ; si même les colonnes réduites ne tiennent pas,
+    /// chaque ligne s'affiche en fiche (une valeur par ligne).
+    pub fn with_max_width(mut self, width: Option<usize>) -> Self {
+        self.max_width = width.filter(|width| *width > 0);
         self
     }
 
@@ -73,6 +84,31 @@ impl PrettyRenderer {
         }
     }
 
+    /// Largeur sous laquelle une colonne ne descend pas : une colonne d'identifiants courts
+    /// (aucune cellule ne contient d'espace, comme la référence d'un cours) garde sa largeur
+    /// entière pour que la valeur reste copiable ; les autres vont jusqu'à
+    /// [`MIN_COLUMN_WIDTH`].
+    fn column_floors(&self, table: &PresentationTable, column_count: usize) -> Vec<usize> {
+        (0..column_count)
+            .map(|column| {
+                let cells = table
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.get(column))
+                    .map(|value| clean_cell(value))
+                    .collect::<Vec<_>>();
+                let longest = cells.iter().map(|cell| cell.chars().count()).max().unwrap_or(0);
+                let single_tokens = !cells.is_empty()
+                    && cells.iter().all(|cell| !cell.chars().any(char::is_whitespace));
+                if single_tokens && longest <= MAX_PROTECTED_WIDTH {
+                    longest.max(MIN_COLUMN_WIDTH)
+                } else {
+                    MIN_COLUMN_WIDTH
+                }
+            })
+            .collect()
+    }
+
     fn render_table(&self, table: &PresentationTable, out: &mut String) {
         let column_count =
             table.headers.len().max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
@@ -94,6 +130,15 @@ impl PrettyRenderer {
                     .fold(header_width.min(self.max_cell_chars), usize::max)
             })
             .collect::<Vec<_>>();
+        let widths = match self.max_width {
+            Some(budget) => {
+                match fit_widths(widths, &self.column_floors(table, column_count), budget) {
+                    Some(fitted) => fitted,
+                    None => return self.render_cards(table, column_count, out),
+                }
+            }
+            None => widths,
+        };
         let border = table_border(&widths);
         out.push_str(&border);
         out.push('\n');
@@ -124,6 +169,36 @@ impl PrettyRenderer {
         }
         out.push_str(&border);
         out.push('\n');
+    }
+
+    /// Présentation « fiche » d'un tableau trop large pour le terminal : une valeur par
+    /// ligne, les lignes séparées par une ligne vide.
+    fn render_cards(&self, table: &PresentationTable, column_count: usize, out: &mut String) {
+        let header_width = (0..column_count)
+            .map(|column| {
+                table.headers.get(column).map_or(0, |name| clean_cell(name).chars().count())
+            })
+            .max()
+            .unwrap_or(0);
+        for (index, row) in table.rows.iter().enumerate() {
+            if index > 0 {
+                out.push('\n');
+            }
+            for column in 0..column_count {
+                let name =
+                    table.headers.get(column).map(|name| clean_cell(name)).unwrap_or_default();
+                let padding = " ".repeat(header_width.saturating_sub(name.chars().count()));
+                let raw = row.get(column).map(String::as_str).unwrap_or("");
+                let value = clean_cell(raw);
+                let value = if table.status_columns.contains(&column) {
+                    style_status_word(&value, raw, self.color)
+                } else {
+                    value
+                };
+                let name = if self.color { format!("\x1b[1m{name}\x1b[0m") } else { name };
+                let _ = writeln!(out, "{name}{padding} : {value}");
+            }
+        }
     }
 
     fn render_table_row(
@@ -211,7 +286,11 @@ impl PrettyRenderer {
 
         for section in &panel.sections {
             let mut nested = String::new();
-            self.render_section(section, &mut nested);
+            let inner = Self {
+                max_width: self.max_width.map(|width| width.saturating_sub(2).max(1)),
+                ..self.clone()
+            };
+            inner.render_section(section, &mut nested);
             for line in nested.lines() {
                 let _ = writeln!(out, "  {line}");
             }
@@ -307,6 +386,32 @@ fn wrap_cell(text: &str, width: usize) -> Vec<String> {
         }
     }
     lines
+}
+
+/// Plus petite largeur à laquelle une colonne est rétrécie avant de passer en fiches.
+const MIN_COLUMN_WIDTH: usize = 8;
+
+/// Largeur maximale d'une colonne d'identifiants courts qu'on refuse de couper.
+const MAX_PROTECTED_WIDTH: usize = 24;
+
+/// Rétrécit les colonnes les plus larges, chacune jusqu'à son plancher, jusqu'à ce que la
+/// ligne tienne dans `budget` caractères (bordures et espaces compris). `None` quand même
+/// les colonnes réduites ne tiennent pas.
+fn fit_widths(mut widths: Vec<usize>, floors: &[usize], budget: usize) -> Option<Vec<usize>> {
+    let overhead = 1 + 3 * widths.len();
+    let available = budget.saturating_sub(overhead);
+    while widths.iter().sum::<usize>() > available {
+        let (index, _) = widths
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(index, width)| {
+                *width > floors.get(*index).copied().unwrap_or(MIN_COLUMN_WIDTH)
+            })
+            .max_by_key(|(index, width)| (*width, std::cmp::Reverse(*index)))?;
+        widths[index] -= 1;
+    }
+    Some(widths)
 }
 
 fn table_border(widths: &[usize]) -> String {

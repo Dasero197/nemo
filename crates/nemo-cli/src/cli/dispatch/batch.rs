@@ -53,6 +53,37 @@ pub(super) fn confirm(
     Ok(())
 }
 
+/// Confirmation d'une opération destructive qui ne porte que sur les références valides.
+/// `check` vérifie une référence sans rien modifier (elle existe, son cours accepte le
+/// changement) et `question` décrit la liste des références valides. Sans référence valide,
+/// aucune question n'est posée : l'exécution qui suit rend l'erreur de chaque référence. Les
+/// références invalides ne sont pas écartées de l'exécution, leur erreur figure au bilan.
+pub(super) fn confirm_valid(
+    cli: &DispatchOptions,
+    references: &[String],
+    check: impl Fn(&str) -> Result<()>,
+    question: impl Fn(&[String]) -> String,
+    requires_yes: &str,
+    cancelled: &str,
+) -> Result<()> {
+    if cli.yes {
+        return Ok(());
+    }
+    if !can_ask(cli.json, cli.no_interactive) {
+        bail!("{requires_yes}");
+    }
+    let valid = valid_references(references, check);
+    if valid.is_empty() {
+        return Ok(());
+    }
+    confirm(cli, &question(&valid), requires_yes, cancelled)
+}
+
+/// Références qui passent la vérification, dans l'ordre donné.
+fn valid_references(references: &[String], check: impl Fn(&str) -> Result<()>) -> Vec<String> {
+    references.iter().filter(|reference| check(reference).is_ok()).cloned().collect()
+}
+
 /// Comme [`for_each`], pour un travail long qu'un arrêt confirmé (Ctrl+C) interrompt sans le
 /// reprendre : après l'arrêt, la commande dit laquelle relancer (`restart`) et le processus
 /// attend que ce message soit écrit avant de quitter avec le code d'une interruption.
@@ -276,7 +307,7 @@ fn stopped_error(stop_requested: &dyn Fn() -> bool, error: anyhow::Error) -> any
 
 #[cfg(test)]
 mod tests {
-    use super::{DispatchOptions, interrupted_work_notice, run_batch};
+    use super::{DispatchOptions, interrupted_work_notice, run_batch, valid_references};
     use std::cell::{Cell, RefCell};
 
     #[test]
@@ -336,5 +367,15 @@ mod tests {
             interrupted_work_notice("Extraction PDF", "01a22bdc", "nemo extract 01a22bdc --ocr");
         assert!(notice.contains("`nemo extract 01a22bdc --ocr`"), "{notice}");
         assert!(notice.contains("n'est pas repris automatiquement"), "{notice}");
+    }
+
+    #[test]
+    fn the_confirmation_only_concerns_references_that_pass_the_check() {
+        let references = ["bonne", "absente", "autre"].map(str::to_owned);
+        let valid = valid_references(&references, |reference| {
+            if reference == "absente" { anyhow::bail!("ressource introuvable") } else { Ok(()) }
+        });
+        assert_eq!(valid, ["bonne", "autre"]);
+        assert!(valid_references(&references, |_| anyhow::bail!("non")).is_empty());
     }
 }

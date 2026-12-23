@@ -323,6 +323,19 @@ impl NemoApp {
         .map(ApplicationResult::ok)
     }
 
+    /// Vérifie, sans rien modifier, qu'une question existe et que son cours accepte encore
+    /// des opérations : la confirmation d'un archivage ne porte que sur ce qui est faisable.
+    pub fn check_question_archivable(
+        &self,
+        reference: &str,
+        course_reference: Option<&str>,
+    ) -> Result<(), AppError> {
+        let course = self.resolve_course_for_context(course_reference)?;
+        ensure_course_accepts_operations(&course)?;
+        self.resolve_question_for_course(course.id, reference)?;
+        Ok(())
+    }
+
     /// Archive une question et toutes ses versions sans effacer son historique.
     pub fn archive_question(
         &self,

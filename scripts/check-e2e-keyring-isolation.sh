@@ -30,7 +30,9 @@ function flush() {
   strong_hit = 0; weak_hit = 0; attrs = ""
   next
 }
-{ if ($0 !~ /^[[:space:]]*\/\//) { attrs = ""; if (name != "") { if ($0 ~ strong) strong_hit = 1; if ($0 ~ weak) weak_hit = 1 } } }
+# `nemo doc refresh` actualise un original et ne touche pas au trousseau : sa forme est
+# retirée de la ligne avant de chercher le mot `refresh` des profils IA.
+{ if ($0 !~ /^[[:space:]]*\/\//) { attrs = ""; if (name != "") { line = $0; gsub(/"doc",[[:space:]]*"refresh"/, "", line); if (line ~ strong) strong_hit = 1; if ($0 ~ weak) weak_hit = 1 } } }
 END { flush(); exit bad }
 ' "$file" || {
   echo "Ajoutez #[cfg(target_os = \"linux\")] au test, ou retirez la commande qui touche au trousseau." >&2

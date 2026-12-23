@@ -303,7 +303,7 @@ pub(super) fn dispatch(
                 }
                 DocCommand::Refresh { references } => {
                     let references = batch::distinct(&references);
-                    let question = match references.as_slice() {
+                    let question = |valid: &[String]| match valid {
                         [only] => format!(
                             "Accepter le contenu actuel de l'original de `{only}` ? Les extractions et digests faits sur l'ancien contenu ne seront plus réutilisés."
                         ),
@@ -317,9 +317,11 @@ pub(super) fn dispatch(
                             batch::listed(many)
                         ),
                     };
-                    batch::confirm(
+                    batch::confirm_valid(
                         cli,
-                        &question,
+                        &references,
+                        |reference| Ok(app.check_material_accepts_changes(reference)?),
+                        question,
                         "l'actualisation d'un original exige --yes en mode --json ou non interactif",
                         "actualisation annulée",
                     )?;
@@ -334,7 +336,7 @@ pub(super) fn dispatch(
                 }
                 DocCommand::Remove { references } => {
                     let references = batch::distinct(&references);
-                    let question = match references.as_slice() {
+                    let question = |valid: &[String]| match valid {
                         [only] => format!(
                             "Retirer `{only}` du catalogue et supprimer son fichier source ? Les preuves et runs seront conservés."
                         ),
@@ -348,9 +350,11 @@ pub(super) fn dispatch(
                             batch::listed(many)
                         ),
                     };
-                    batch::confirm(
+                    batch::confirm_valid(
                         cli,
-                        &question,
+                        &references,
+                        |reference| Ok(app.check_material_accepts_changes(reference)?),
+                        question,
                         "le retrait de ressource exige --yes en mode --json ou non interactif",
                         "retrait de ressource annulé",
                     )?;

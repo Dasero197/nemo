@@ -178,7 +178,7 @@ pub(crate) fn refresh_providers(
             no_interactive,
             &format!("Appliquer {updates} mise{} à jour ?", plural(updates)),
         )?;
-    let mut terminal = |question: &str| prompt_yes_no(question);
+    let mut terminal = |question: &str| prompt_yes_no_or_cancel(question);
     let ask: Option<&mut YesNo<'_>> =
         if can_ask(json, no_interactive) { Some(&mut terminal) } else { None };
     let removals = decide_removals(&candidates, options.remove_missing, ask, &mut notes)?;
@@ -588,7 +588,7 @@ fn confirm_probes(
         "Sans test, Nemo relit seulement la liste des modèles (gratuit) : les quotas ne sont pas lus et un modèle absent n'est pas confirmé.",
     );
     emit_presentation(false, &announcement)?;
-    let accepted = prompt_yes_no("Lancer ces tests ?")?;
+    let accepted = prompt_yes_no_or_cancel("Lancer ces tests ?")?;
     if !accepted {
         notes.push("Tests non lancés à ta demande.".to_owned());
     }
@@ -673,7 +673,7 @@ fn decide(yes: bool, json: bool, no_interactive: bool, question: &str) -> Result
     if !can_ask(json, no_interactive) {
         return Ok(false);
     }
-    prompt_yes_no(question)
+    prompt_yes_no_or_cancel(question)
 }
 
 /// Applique au profil relu les mises à jour préparées sur `seen`, s'il n'a pas

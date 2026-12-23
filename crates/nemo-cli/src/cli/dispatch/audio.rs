@@ -279,7 +279,7 @@ fn transcribe_material(
         }
         preview.add_paragraph("Écoute les deux versions, puis accepte la dérivation ou demande une autre passe audio.");
         emit_presentation(false, &preview)?;
-        if prompt_yes_no(
+        if prompt_yes_no_or_cancel(
             "L'audio préparé est-il suffisamment clair pour lancer le moteur ASR sélectionné ?",
         )? {
             break normalized;

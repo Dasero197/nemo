@@ -177,7 +177,7 @@ fn resolve_ingest_noise_sample(
     if json_output || no_interactive || !crate::cli::output::is_interactive_terminal() {
         return Ok(None);
     }
-    if !prompt_yes_no(
+    if !prompt_yes_no_or_cancel(
         "Le début de cet audio contient-il un échantillon de bruit ambiant sans parole ?",
     )? {
         return Ok(None);

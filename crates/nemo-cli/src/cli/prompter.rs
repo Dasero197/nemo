@@ -50,7 +50,7 @@ impl Prompter for Terminal {
     }
 
     fn yes_no(&mut self, prompt: &str) -> Result<bool> {
-        super::interactions::prompt_yes_no(prompt)
+        super::interactions::prompt_yes_no_or_cancel(prompt)
     }
 
     fn choice(&mut self, prompt: &str, options: &[String]) -> Result<usize> {

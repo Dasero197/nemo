@@ -33,6 +33,13 @@ impl NemoApp {
         operation_type: Option<&str>,
         limit: usize,
     ) -> Result<Vec<nemo_ai::AiRunRecord>, AppError> {
+        if !(1..=100).contains(&limit) {
+            return Err(CoreError::Conflict(
+                "la limite des opérations doit être comprise entre 1 et 100 ; ajuste --limit"
+                    .to_owned(),
+            )
+            .into());
+        }
         let mut records = nemo_ai::AiRunStore::open(&self.vault).list()?;
         records.reverse();
         Ok(records

@@ -152,6 +152,20 @@ fn write_formatted(
     }
 }
 
+/// Renderer des sorties lisibles : les tableaux s'adaptent à la largeur du terminal quand la
+/// sortie standard en est un ; redirigée, la sortie garde sa largeur naturelle.
+fn pretty_renderer(color: bool) -> PrettyRenderer {
+    PrettyRenderer::new(color).with_max_width(terminal_width())
+}
+
+fn terminal_width() -> Option<usize> {
+    // Les tests écrivent dans des tampons : leur rendu ne dépend pas du terminal du poste.
+    if cfg!(test) || !std::io::IsTerminal::is_terminal(&io::stdout()) {
+        return None;
+    }
+    terminal_size::terminal_size().map(|(terminal_size::Width(width), _)| usize::from(width))
+}
+
 /// Rend un bloc de texte au moyen du même modèle et du même renderer Pretty que les résultats.
 pub(crate) fn render_paragraph_to<W: Write>(
     writer: &mut W,
@@ -161,7 +175,7 @@ pub(crate) fn render_paragraph_to<W: Write>(
 ) -> io::Result<()> {
     let mut model = PresentationModel::new();
     model.add_paragraph(text.to_owned());
-    let rendered = PrettyRenderer::new(color).render(&model).unwrap_or_else(|never| match never {});
+    let rendered = pretty_renderer(color).render(&model).unwrap_or_else(|never| match never {});
     write_rendered(writer, rendered, newline)
 }
 
@@ -292,7 +306,7 @@ fn render_model_as<W: Write>(
 ) -> Result<()> {
     let rendered = match layout {
         Some(layout) => JsonRenderer::new(layout == JsonLayout::Indented).render(model)?,
-        None => PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {}),
+        None => pretty_renderer(color).render(model).unwrap_or_else(|never| match never {}),
     };
     let written = writer
         .write_all(rendered.as_bytes())
@@ -422,8 +436,7 @@ fn write_transient_model<W: Write>(
     if replace_line && TRANSIENT_PAUSES.load(Ordering::SeqCst) > 0 {
         return Ok(());
     }
-    let mut rendered =
-        PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {});
+    let mut rendered = pretty_renderer(color).render(model).unwrap_or_else(|never| match never {});
     while rendered.ends_with('\n') {
         rendered.pop();
     }

@@ -229,7 +229,7 @@ fn confirm_remote_transcription(
         profile.model,
         cost_sentence(support.probe_cost, 1)
     );
-    if !prompt_yes_no(&question)? {
+    if !prompt_yes_no_or_cancel(&question)? {
         return Ok(true);
     }
     let target = DiscoveryTarget::from_profile(profile, &store.credential_resolver())
@@ -247,7 +247,9 @@ fn confirm_remote_transcription(
     if report.outcome.is_available() {
         return Ok(true);
     }
-    prompt_yes_no("Le test n'a pas réussi. Choisir quand même ce profil pour transcrire ?")
+    prompt_yes_no_or_cancel(
+        "Le test n'a pas réussi. Choisir quand même ce profil pour transcrire ?",
+    )
 }
 
 fn prompt_language(current: &str) -> Result<String> {
@@ -383,10 +385,10 @@ pub(super) fn documents_section(session: &mut SetupSession, badge: &str) -> Resu
     );
     emit_presentation(false, &page)?;
 
-    let ocr = prompt_yes_no(
+    let ocr = prompt_yes_no_or_cancel(
         "Tes supports contiennent-ils des PDF scannés, des photos de pages ? Nemo les lit alors par OCR, avec Tesseract.",
     )?;
-    let typst = prompt_yes_no(
+    let typst = prompt_yes_no_or_cancel(
         "Veux-tu que Nemo crée des PDF, comme des fiches de révision ? Il les met en page avec Typst.",
     )?;
     let context = ResourceContext::detect().context("détection de la plateforme")?;
@@ -458,7 +460,7 @@ pub(super) fn first_course_section(session: &mut SetupSession, badge: &str) -> R
         return emit_presentation(false, &page);
     }
     emit_presentation(false, &page)?;
-    if !prompt_yes_no("Créer ta première année et ton premier cours maintenant ?")? {
+    if !prompt_yes_no_or_cancel("Créer ta première année et ton premier cours maintenant ?")? {
         return Ok(());
     }
 

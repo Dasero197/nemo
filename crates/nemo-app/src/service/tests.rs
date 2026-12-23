@@ -4186,6 +4186,9 @@ fn ended_course_freezes_its_sources_but_keeps_operations_until_reopened()
     assert!(app.link_material(&material_ref, &[other_session.id.short_ref()], None).is_err());
     assert!(app.unlink_material(&material_ref, &session_ref).is_err());
     assert!(app.remove_material(&material_ref).is_err());
+    // La vérification qui précède la confirmation d'un retrait refuse sans rien modifier.
+    assert!(app.check_material_accepts_changes(&material_ref).is_err());
+    assert!(app.check_material_accepts_changes("inexistante").is_err());
     // Séances figées aussi : ni création ni archivage.
     assert!(app.create_session(&course_ref, None, None).is_err());
     assert!(app.archive_session(&other_session.id.short_ref()).is_err());
@@ -4196,6 +4199,7 @@ fn ended_course_freezes_its_sources_but_keeps_operations_until_reopened()
 
     let reopened = app.reopen_course(&course_ref)?;
     assert_eq!(reopened.status, CourseStatus::Active);
+    app.check_material_accepts_changes(&material_ref)?;
     app.ingest_add(&second, "professor_material", None, Some(&session_ref))?;
     app.link_material(&material_ref, &[other_session.id.short_ref()], None)?;
 

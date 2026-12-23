@@ -283,7 +283,7 @@ fn resolve_record_noise_sample(
             None
         }
         None => {
-            if !prompt_yes_no(
+            if !prompt_yes_no_or_cancel(
                 "Enregistrer un préambule de bruit ambiant avant le début du cours ?",
             )? {
                 None

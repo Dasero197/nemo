@@ -2106,6 +2106,31 @@
   partait dans le fichier et la commande attendait une réponse sans fin. Elles
   posent la question seulement avec un terminal en entrée et en sortie ; sinon
   elles exigent `--yes` avec le message habituel.
+- Échap sur une question oui/non (`nemo import apply`, `nemo doc remove`,
+  `nemo iter`, `nemo quiz`…) finissait par « erreur: sélection annulée » et le
+  code 2, sans dire que rien n'était modifié ni quelle commande reprendre.
+  Échap vaut maintenant « non » : la commande affiche son message d'annulation,
+  avec la commande de reprise quand il y en a une ; `nemo iter` dit que
+  l'itération reste ouverte et se reprend avec `nemo iter`. Sur les questions
+  dont « non » laisserait la commande se poursuivre (bruit de `nemo ingest` et
+  de l'enregistrement, audio, `nemo config providers refresh`), Échap annule
+  la commande ; `nemo setup` et l'accueil gardent leur pause sur Échap.
+- Les tableaux ignoraient la largeur du terminal : `nemo doc list` ou
+  `nemo course list` faisaient plus de 100 colonnes et se repliaient en
+  désordre sur un terminal étroit. Les colonnes les plus larges sont maintenant
+  rétrécies (leurs cellules passent à la ligne) pour tenir dans le terminal, et
+  un tableau trop large même ainsi s'affiche en fiches, une valeur par ligne.
+  Une sortie redirigée garde sa largeur habituelle.
+- `nemo doc remove`, `nemo doc refresh` et `nemo questions archive` posaient
+  leur question de confirmation avant de savoir si la référence existait ou si
+  le cours était terminé : tu répondais « oui » pour obtenir ensuite une
+  erreur. Les références introuvables et les cours figés sont vérifiés d'abord,
+  la question ne porte que sur ce qui peut vraiment être fait, et elle n'est
+  pas posée quand rien ne peut l'être.
+- `nemo ai list --limit 0` répondait « Aucune opération nemo-ai dans ce vault »
+  alors que des opérations existent, et une limite démesurée était acceptée.
+  La limite doit être comprise entre 1 et 100 ; sinon le message cite
+  `--limit`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

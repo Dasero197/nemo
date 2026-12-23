@@ -218,7 +218,22 @@ fn add_review_selection_details(
     }
 }
 
+/// Boucle interactive de revue. Échap laisse la question sans réponse : l'itération reste
+/// ouverte telle quelle, et le message le dit avec la commande de reprise au lieu du seul
+/// « sélection annulée ».
 pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
+    match review_iteration_loop(app) {
+        Err(error) if crate::cli::interactions::is_cancelled(&error) => {
+            crate::nemo_println!(
+                "Revue interrompue : l'itération reste ouverte, rien n'est perdu. Reprends-la avec `nemo iter` ou suspends-la avec `nemo iter pause`."
+            );
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn review_iteration_loop(app: &NemoApp) -> Result<()> {
     loop {
         let Some(iteration) =
             app.current_review_iteration_use_case(&CurrentReviewIterationInput {})?.data

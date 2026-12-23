@@ -458,7 +458,28 @@ fn can_ask_given(json: bool, no_interactive: bool, terminal_in_and_out: bool) ->
     !json && !no_interactive && terminal_in_and_out
 }
 
+/// Question oui/non d'une confirmation « faire / ne pas faire » : Échap vaut « non ». La
+/// commande affiche alors son propre message d'annulation (et, quand il y en a une, la commande
+/// de reprise) au lieu de sortir en « sélection annulée ». Une question dont « non » laisse la
+/// commande se poursuivre (échantillon de bruit, tests facultatifs, mises à jour) et celles d'un
+/// parcours qui se met en pause sur Échap (`nemo setup`, accueil) passent par
+/// [`prompt_yes_no_or_cancel`] : Échap y annule la commande.
 pub(crate) fn prompt_yes_no(prompt: &str) -> Result<bool> {
+    escape_is_no(prompt_yes_no_or_cancel(prompt))
+}
+
+/// Échap sur une confirmation est un « non » ; toute autre erreur (Ctrl+C, fin de l'entrée)
+/// reste une erreur.
+fn escape_is_no(answer: Result<bool>) -> Result<bool> {
+    match answer {
+        Err(error) if is_cancelled(&error) => Ok(false),
+        other => other,
+    }
+}
+
+/// Question oui/non dont Échap reste sans réponse ([`SelectionCancelled`]) : le parcours
+/// guidé qui la pose se met en pause au lieu de prendre « non » pour une réponse.
+pub(crate) fn prompt_yes_no_or_cancel(prompt: &str) -> Result<bool> {
     let _waiting = nemo_notify::awaiting_input(prompt);
     if let Some(mut reader) = FunctionKeyReader::try_new()? {
         let choices = ["Oui".to_owned(), "Non".to_owned()];
@@ -621,6 +642,17 @@ fn decode_csi_sequence(sequence: &[u8]) -> TerminalKey {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn escape_on_a_confirmation_is_a_no_but_other_errors_stay_errors() -> Result<()> {
+        use super::escape_is_no;
+        assert!(!escape_is_no(Err(SelectionCancelled.into()))?);
+        assert!(!escape_is_no(Err(anyhow::Error::from(SelectionCancelled).context("x")))?);
+        assert!(escape_is_no(Ok(true))?);
+        let interrupted = escape_is_no(Err(nemo_shutdown::Interrupted.into()));
+        assert!(interrupted.is_err_and(|error| error.is::<nemo_shutdown::Interrupted>()));
+        Ok(())
+    }
+
     use super::{
         FunctionKeyChoiceAction, SelectionCancelled, TerminalKey, decode_csi_sequence,
         function_key_choice_action, prompt_function_key_choice_with_reader, read_terminal_key,

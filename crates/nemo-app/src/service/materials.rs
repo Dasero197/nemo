@@ -143,6 +143,14 @@ impl NemoApp {
         }
     }
 
+    /// Vérifie, sans rien modifier, qu'une ressource existe et que son cours accepte encore
+    /// des changements de sources. Une commande destructive l'appelle avant de poser sa
+    /// question, pour ne demander une confirmation que pour ce qui peut vraiment être fait.
+    pub fn check_material_accepts_changes(&self, material_reference: &str) -> Result<(), AppError> {
+        let material = self.resolve_material(material_reference)?;
+        ensure_course_accepts_sources(&self.course_of(material.course_id)?)
+    }
+
     /// Retire une ressource du catalogue actif tout en conservant preuves, runs et artefacts.
     pub fn remove_material(&self, material_reference: &str) -> Result<Material, AppError> {
         let material = self.resolve_material(material_reference)?;
