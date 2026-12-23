@@ -120,11 +120,9 @@ fn fallback_reason(event: &AiEvent) -> String {
         "HTTP 429" => "HTTP 429, limite du fournisseur atteinte",
         "HTTP 529" => "HTTP 529, serveur du fournisseur surchargé",
         "HTTP 500" | "HTTP 502" | "HTTP 504" => "erreur serveur du fournisseur",
-        "HTTP 408" | "timeout" => "délai de réponse dépassé",
-        "transport" => "connexion au fournisseur impossible",
-        "cooldown actif" => "en pause après des erreurs répétées",
+        "HTTP 408" => "délai de réponse dépassé",
         "" => "indisponible",
-        other => other,
+        other => nemo_ai::failure_code_label(other).unwrap_or(other),
     };
     let from =
         if from.is_empty() { "le profil précédent".to_owned() } else { format!("`{from}`") };
@@ -282,8 +280,11 @@ impl AiProgressRelay {
                 ExecutionProgress::warning("Génération interrompue ; elle reste reprenable")
             }
             AiEventKind::OperationFailed => ExecutionProgress::error(format!(
-                "Échec de la génération IA ({})",
-                event.message.as_deref().unwrap_or("erreur")
+                "Échec de la génération IA : {}",
+                event
+                    .message
+                    .as_deref()
+                    .map_or("erreur", |code| { nemo_ai::failure_code_label(code).unwrap_or(code) })
             )),
             AiEventKind::Unknown => ExecutionProgress::activity("Événement IA"),
         };

@@ -314,7 +314,7 @@ impl DefaultsFile {
             || presets.windows(2).any(|pair| pair[0] >= pair[1])
         {
             return Err(DefaultsError::Invalid(
-                "ai.ollama.context_window_presets doit lister de 1 à 8 tailles croissantes, entre 1 et 4 194 304 tokens"
+                "ai.ollama.context_window_presets doit lister de 1 à 8 tailles croissantes, entre 1 et 4 194 304 jetons"
                     .to_owned(),
             ));
         }

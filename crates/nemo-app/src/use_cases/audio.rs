@@ -43,7 +43,7 @@ pub struct NormalizeAudioInput {
 #[serde(deny_unknown_fields)]
 pub struct TranscribeAudioInput {
     pub material_reference: String,
-    /// Snapshot prévalidé du moteur, du modèle et du Transcribe Set retenus.
+    /// Snapshot prévalidé du moteur, du modèle et du profil technique retenus.
     pub preflight: crate::AsrPreflight,
     pub options: nemo_core::TranscriptionOptions,
     /// Run FFmpeg préparé et validé avant l'inférence, si la CLI a proposé un aperçu.

@@ -69,11 +69,11 @@ fn set_local_engine(engine: &str, json: bool) -> Result<()> {
     let current = resolved_preferences(&defaults)?;
     let set =
         load_transcribe_set(&transcribe_set_store()?, &current.default_transcribe_set, || {
-            format!("chargement du Transcribe Set `{}`", current.default_transcribe_set)
+            format!("chargement du profil technique `{}`", current.default_transcribe_set)
         })?;
     set.validate_for_engine(engine).with_context(|| {
         format!(
-            "impossible de choisir {engine} : le Transcribe Set `{}` ne contient pas ses options",
+            "impossible de choisir {engine} : le profil technique `{}` ne contient pas ses options",
             set.id
         )
     })?;

@@ -45,3 +45,27 @@ impl AiError {
         }
     }
 }
+
+/// Explication française d'un code d'échec stable de [`AiError`] (celui que les manifestes
+/// d'opération et les événements conservent) ou d'un code court de fournisseur
+/// ([`crate::LlmError::safe_failure_code`]) ; `None` pour tout autre texte, déjà lisible.
+#[must_use]
+pub fn failure_code_label(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "storage_not_found" => "donnée IA introuvable",
+        "storage_conflict" => "conflit dans le stockage IA",
+        "storage_failure" => "échec du stockage IA",
+        "invalid_configuration" => "configuration IA invalide",
+        "invalid_strategy" => "stratégie IA invalide",
+        "cannot_reduce" => "synthèse impossible",
+        "invalid_result" => "le résultat du modèle ne respecte pas le contrat attendu",
+        "model_outcome_issue" => "le modèle a bloqué la génération",
+        "cancelled" => "opération annulée",
+        "operation_in_progress" => "opération déjà en cours",
+        "timeout" => "délai de réponse dépassé",
+        "transport" => "connexion au fournisseur impossible",
+        "cooldown actif" => "profil en pause après des erreurs répétées",
+        "chaîne fallback épuisée" => "profils de secours épuisés",
+        _ => return None,
+    })
+}

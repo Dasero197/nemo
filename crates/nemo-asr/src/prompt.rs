@@ -1,5 +1,5 @@
 //! Sort du prompt du cours (contexte libre et lexique) selon le moteur et le
-//! Transcribe Set : ce que le modèle reçoit, ce que le run consigne, et ce que
+//! Profil technique : ce que le modèle reçoit, ce que le run consigne, et ce que
 //! l'utilisateur doit en savoir.
 
 use nemo_core::{AsrEngineId, PromptDelivery, TranscriptionOptions};
@@ -95,13 +95,13 @@ pub fn prompt_delivery_note(
         (_, PromptDelivery::NotSent) => (
             true,
             format!(
-                "Le prompt et le lexique du cours ne sont pas transmis à {engine} par le Transcribe Set `{set_id}` (`condition_on_previous_text = false`) : ils sont consignés mais sans effet."
+                "Le prompt et le lexique du cours ne sont pas transmis à {engine} par le profil technique `{set_id}` (`condition_on_previous_text = false`) : ils sont consignés mais sans effet."
             ),
         ),
         (_, PromptDelivery::FirstWindowOnly) => (
             false,
             format!(
-                "Avec {engine} et le Transcribe Set `{set_id}`, le prompt du cours ne guide que les 30 premières secondes de parole."
+                "Avec {engine} et le profil technique `{set_id}`, le prompt du cours ne guide que les 30 premières secondes de parole."
             ),
         ),
         (_, PromptDelivery::UntilDisplaced) => (

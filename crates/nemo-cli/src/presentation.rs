@@ -9,7 +9,7 @@ pub use nemo_core::{
 };
 use serde_json::Value;
 
-mod vocabulary;
+pub(crate) mod vocabulary;
 
 pub fn presentation_model(value: &Value) -> PresentationModel {
     let mut model = PresentationModel::new().with_data(value.clone());
@@ -237,6 +237,9 @@ fn human_field(key: &str, value: &Value) -> String {
             if let Ok(instant) = chrono::DateTime::parse_from_rfc3339(text) {
                 return crate::cli::format_instant(&instant);
             }
+            if key == "failure_code" {
+                return vocabulary::failure_code_label(text);
+            }
             if is_vocabulary_key(key)
                 && let Some(label) = vocabulary::state_label(text)
             {
@@ -275,6 +278,12 @@ fn is_vocabulary_key(key: &str) -> bool {
             | "counting_scope"
             | "structured_output_mode"
             | "capabilities"
+            | "job_state"
+            | "run_state"
+            | "ai_operation_state"
+            | "generation_mode"
+            | "mode"
+            | "transport"
     )
 }
 

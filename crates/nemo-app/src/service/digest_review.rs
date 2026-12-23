@@ -325,8 +325,9 @@ impl NemoApp {
         let existing = states.iter_mut().find(|state| state.item_id == item.id);
         if existing.as_ref().is_some_and(|state| state.review_state == review_state) {
             return Err(CoreError::Conflict(format!(
-                "l'élément `{}` est déjà `{review_state}`",
-                item.id
+                "l'élément `{}` est déjà {}",
+                item.id,
+                if review_state == "approved" { "approuvé" } else { "rejeté" }
             ))
             .into());
         }

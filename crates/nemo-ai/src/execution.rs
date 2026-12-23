@@ -32,7 +32,7 @@ mod reduce;
 mod strategy;
 mod telemetry;
 
-pub use error::AiError;
+pub use error::{AiError, failure_code_label};
 pub use planning::{
     AiExecutionPlan, AiPlanDecision, AiPlannedMapUnit, AiPlannedReduce, AiPlannedRequest,
 };

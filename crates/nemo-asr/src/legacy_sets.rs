@@ -2,7 +2,7 @@
 //! précédente du set intégré `standard` : elles suivent le `standard` courant et
 //! gardent leur nombre de threads.
 //!
-//! Elle n'a lieu qu'à l'ouverture du magasin des Transcribe Sets
+//! Elle n'a lieu qu'à l'ouverture du magasin des profils techniques
 //! ([`TranscribeSetStore::open`]) : seules les commandes ASR la déclenchent, et
 //! la lecture de `defaults.toml` ne touche jamais aux sets. Elle n'échoue
 //! jamais : un set qu'elle ne peut pas traiter est laissé tel quel et signalé
@@ -69,7 +69,7 @@ impl UpgradedLegacySet {
     #[must_use]
     pub fn notice(&self) -> String {
         format!(
-            "Transcribe Set `{}` aligné sur le `standard` actuel ({CURRENT_STANDARD_CHANGES}) ; {} threads conservés. Ancienne version : {}.",
+            "Profil technique `{}` aligné sur le `standard` actuel ({CURRENT_STANDARD_CHANGES}) ; {} threads conservés. Ancienne version : {}.",
             self.id,
             self.threads,
             self.backup.readable()
@@ -91,8 +91,8 @@ impl SkippedLegacySet {
     #[must_use]
     pub fn notice(&self) -> String {
         let subject = match &self.id {
-            Some(id) => format!("Transcribe Set `{id}` laissé tel quel"),
-            None => "Transcribe Sets hérités laissés tels quels".to_owned(),
+            Some(id) => format!("Profil technique `{id}` laissé tel quel"),
+            None => "Profils techniques hérités laissés tels quels".to_owned(),
         };
         format!(
             "{subject} : {}. Corrige ou supprime {} ; le reste de Nemo n'est pas affecté.",

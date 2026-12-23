@@ -299,7 +299,7 @@ fn migrate_locked(
             // Une sélection ASR écrite par une version récente prime sur l'ancien
             // réglage global des threads, même si celui-ci est désormais obsolète.
             report.migrated_fields.push(
-                "Transcribe Set ASR récent conservé ; ancienne préférence transcription.threads ignorée"
+                "Profil technique ASR récent conservé ; ancienne préférence transcription.threads ignorée"
                     .to_owned(),
             );
         } else {
@@ -317,7 +317,7 @@ fn migrate_locked(
             let store = TranscribeSetStore::new(config_directory.join("transcribe-sets"));
             let base = store.load("standard").map_err(|error| {
                 AsrMigrationError::Invalid(format!(
-                    "impossible de migrer transcription.threads : le Transcribe Set intégré `standard` est invalide ({error})"
+                    "impossible de migrer transcription.threads : le profil technique intégré `standard` est invalide ({error})"
                 ))
             })?;
             if base.common.execution.threads != thread_count {
@@ -328,11 +328,11 @@ fn migrate_locked(
                 }
                 next_values.insert("asr.default_transcribe_set".to_owned(), migrated_id.clone());
                 report.migrated_fields.push(format!(
-                    "transcription.threads → Transcribe Set personnalisé `{migrated_id}`"
+                    "transcription.threads → profil technique personnalisé `{migrated_id}`"
                 ));
             } else {
                 report.migrated_fields.push(
-                    "transcription.threads déjà identique au Transcribe Set standard".to_owned(),
+                    "transcription.threads déjà identique au profil technique standard".to_owned(),
                 );
             }
         }
@@ -388,7 +388,7 @@ fn migrate_locked(
         ));
     }
     create_backup(defaults_path, &raw)?;
-    // Le Transcribe Set n'est créé qu'après validation complète de la nouvelle
+    // Le profil technique n'est créé qu'après validation complète de la nouvelle
     // configuration. Un échec de parsing ne laisse donc pas de profil orphelin.
     if let Some((store, set)) = pending_thread_set {
         store.create(set)?;
@@ -427,7 +427,7 @@ fn prepare_migrated_thread_set(
             let existing = store.load(&id)?;
             if existing != expected {
                 return Err(AsrMigrationError::Invalid(format!(
-                    "un Transcribe Set `{id}` existe déjà avec un contenu différent ; aucun fichier n'a été écrasé"
+                    "un profil technique `{id}` existe déjà avec un contenu différent ; aucun fichier n'a été écrasé"
                 )));
             }
             return Ok((id, None));

@@ -88,7 +88,7 @@ pub(crate) fn provider_summary_presentation(
             let usable = BudgetEngine::usable(profile);
             vec![
                 profile.id.clone(),
-                profile.model_contract.context_accounting.name().to_owned(),
+                setting_text(profile.model_contract.context_accounting.name()),
                 format!(
                     "{} % / {} %",
                     profile.model_contract.context_utilization_percent,
@@ -172,8 +172,8 @@ pub(crate) fn provider_summary_presentation(
                 profile.id.clone(),
                 format!(
                     "{} / {} ±{} %",
-                    tokenizer.backend.name(),
-                    tokenizer.counting_scope.name(),
+                    setting_text(tokenizer.backend.name()),
+                    setting_text(tokenizer.counting_scope.name()),
                     tokenizer.uncertainty_percent
                 ),
                 format!(
@@ -276,7 +276,7 @@ pub(crate) fn provider_summary_presentation(
     if !unbudgeted.is_empty() {
         let names = unbudgeted.iter().map(|profile| profile.id.as_str()).collect::<Vec<_>>();
         model.add_paragraph(format!(
-            "Limites, budgets et tokenizer : sans objet pour {} (ni text_generation ni decision).",
+            "Limites, budgets et décompte des jetons : sans objet pour {} (ni génération de texte ni décision).",
             names.join(", ")
         ));
     }
@@ -307,7 +307,7 @@ pub(crate) fn provider_summary_presentation(
     );
     add_provider_summary_table(
         &mut model,
-        "Tokenizer et comptabilisation de requête",
+        "Décompte des jetons et comptabilisation de requête",
         &[
             "Profil",
             "Backend / portée / incertitude",
@@ -425,4 +425,10 @@ fn budget_problem(profile: &ProviderProfile, error: &str) -> String {
     } else {
         format!("non calculable : {error}")
     }
+}
+
+/// Libellé français d'une valeur de réglage écrite avec des tirets (`shared-window`) ; une
+/// valeur inconnue reste telle quelle.
+fn setting_text(name: &str) -> String {
+    crate::presentation::vocabulary::state_text(&name.replace('-', "_"))
 }

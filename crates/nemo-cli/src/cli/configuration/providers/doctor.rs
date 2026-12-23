@@ -310,7 +310,7 @@ fn profile_check(
         && !profile.large_context_is_confirmed()
     {
         problems.push(format!(
-            "Ollama réservera la mémoire de {} tokens au chargement : si le modèle ne se charge plus ou ralentit, réduis la fenêtre avec `{}` ; pour la garder, confirme-la avec `{}`",
+            "Ollama réservera la mémoire de {} jetons au chargement : si le modèle ne se charge plus ou ralentit, réduis la fenêtre avec `{}` ; pour la garder, confirme-la avec `{}`",
             format_provider_tokens(Some(u64::from(window)), "?"),
             hints::provider_set_context_limit(id, super::limits::largest_ollama_preset(), false),
             hints::provider_set_context_limit(id, window, true)
@@ -576,7 +576,7 @@ mod tests {
         let large = diagnose(131_072, None)?;
         assert_eq!(large.status, CheckStatus::Warning);
         assert!(
-            large.detail.contains("réservera la mémoire de 131 072 tokens"),
+            large.detail.contains("réservera la mémoire de 131 072 jetons"),
             "{}",
             large.detail
         );

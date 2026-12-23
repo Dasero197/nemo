@@ -29,7 +29,7 @@ fn settable_spec(key: &str) -> Result<&'static nemo_config::KeySpec> {
     match spec.owner {
         nemo_config::KeyOwner::Defaults => Ok(spec),
         // Toute la configuration ASR vit sous `nemo config asr`, qui vérifie les
-        // dépendances entre moteur, Transcribe Set, modèle et profil distant.
+        // dépendances entre moteur, profil technique, modèle et profil distant.
         nemo_config::KeyOwner::Asr | nemo_config::KeyOwner::Migration => {
             bail!("`{key}` se règle avec `nemo config asr` : {}", asr_command_for(key))
         }

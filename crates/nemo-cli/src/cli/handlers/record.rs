@@ -18,7 +18,7 @@ pub(crate) fn run_ingest_record(
             }
             let devices =
                 app.list_audio_input_devices_use_case(&ListAudioInputDevicesInput {})?.data;
-            emit(json, &devices)?;
+            emit_audio_input_devices(json, &devices)?;
             return Ok(());
         }
         None => record.args,
@@ -770,6 +770,36 @@ fn emit_recorded_capture(
     }
     emit_presentation(false, &completed)?;
     emit_ingest_next_actions(app, &outcome.ingest.material)
+}
+
+/// Périphériques d'entrée audio : un tableau français ; le document `--json` garde la liste brute.
+fn emit_audio_input_devices(json: bool, devices: &[nemo_core::AudioInputDevice]) -> Result<()> {
+    let mut model = presentation_from_data("Périphériques d'entrée audio", devices)?;
+    if devices.is_empty() {
+        model.add_paragraph("Aucun périphérique d'entrée audio détecté.");
+        return emit_presentation(json, &model);
+    }
+    let mut table = presentation::PresentationTable::new(["Nom", "Par défaut", "Configuration"]);
+    for device in devices {
+        let configuration = match (&device.default_config, &device.configuration_error) {
+            (Some(config), _) => format!(
+                "{} Hz, {} {}, {}",
+                config.sample_rate_hz,
+                config.channels,
+                if config.channels == 1 { "canal" } else { "canaux" },
+                config.sample_format
+            ),
+            (None, Some(error)) => format!("indisponible : {error}"),
+            (None, None) => "—".to_owned(),
+        };
+        table.add_row([
+            device.name.clone(),
+            if device.is_default { "oui" } else { "non" }.to_owned(),
+            configuration,
+        ]);
+    }
+    model.add_table(table);
+    emit_presentation(json, &model)
 }
 
 #[cfg(test)]

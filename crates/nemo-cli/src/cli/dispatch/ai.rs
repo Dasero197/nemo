@@ -65,37 +65,48 @@ pub(super) fn run_global(
                         .context("lecture des cooldowns IA")?
                         .into_iter()
                         .map(|entry| {
-                            let until = chrono::DateTime::from_timestamp_millis(entry.until_ms)
-                                .map(|until| {
-                                    until
-                                        .with_timezone(&chrono::Local)
-                                        .format("%d/%m %H:%M:%S")
-                                        .to_string()
-                                });
+                            let until = chrono::DateTime::from_timestamp_millis(entry.until_ms);
+                            let until_local = until.map(|until| {
+                                until
+                                    .with_timezone(&chrono::Local)
+                                    .format("%d/%m %H:%M:%S")
+                                    .to_string()
+                            });
+                            let until = until.map(|until| until.to_rfc3339());
                             let seconds = entry.remaining_ms.div_ceil(1_000);
                             serde_json::json!({
                                 "profiles": entry.profile_ids,
                                 "quota_key": entry.quota_key,
-                                "until_local": until,
+                                "until": until,
+                                "until_local": until_local,
                                 "remaining": format!("{} min {:02} s", seconds / 60, seconds % 60),
                                 "remaining_ms": entry.remaining_ms,
                                 "consecutive_failures": entry.consecutive_failures,
                             })
                         })
                         .collect::<Vec<_>>();
-                    emit(json, &serde_json::json!({ "cooldowns": cooldowns }))?;
+                    emit_presentation(
+                        json,
+                        &super::handlers::ai_views::ai_cooldowns_model(serde_json::json!({
+                            "cooldowns": cooldowns
+                        })),
+                    )?;
                 }
                 AiCooldownCommand::Clear { profile, all: _ } => {
                     let cleared = engine
                         .clear_cooldowns(profile.as_deref())
                         .context("levée des cooldowns IA")?;
-                    emit(
+                    emit_presentation(
                         json,
-                        &serde_json::json!({
-                            "status": "cooldowns_cleared",
-                            "profile": profile,
-                            "cleared": cleared,
-                        }),
+                        &super::handlers::ai_views::ai_cooldowns_cleared_model(
+                            serde_json::json!({
+                                "status": "cooldowns_cleared",
+                                "profile": profile,
+                                "cleared": cleared,
+                            }),
+                            profile.as_deref(),
+                            cleared,
+                        ),
                     )?;
                 }
             }

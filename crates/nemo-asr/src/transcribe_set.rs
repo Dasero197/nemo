@@ -1,4 +1,4 @@
-//! Transcribe Sets versionnés : options techniques, sans contexte pédagogique.
+//! Profils techniques versionnés : options techniques, sans contexte pédagogique.
 //!
 //! Les sets intégrés sont embarqués et immuables. Les sets utilisateurs sont
 //! stockés séparément dans le répertoire de configuration passé au store.
@@ -23,7 +23,7 @@ pub const MAX_TRANSCRIBE_SET_BYTES: u64 = 256 * 1024;
 pub const BUILTIN_STANDARD_ID: &str = "standard";
 const BUILTIN_STANDARD_TOML: &str = include_str!("../profiles/standard.toml");
 
-/// Un Transcribe Set sépare les options communes des options propres à chaque moteur.
+/// Un profil technique sépare les options communes des options propres à chaque moteur.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranscribeSet {
@@ -200,7 +200,7 @@ impl TranscribeSet {
     pub fn parse(source: &str) -> Result<Self, TranscribeSetError> {
         if source.len() as u64 > MAX_TRANSCRIBE_SET_BYTES {
             return Err(TranscribeSetError::Invalid(format!(
-                "le Transcribe Set dépasse {MAX_TRANSCRIBE_SET_BYTES} octets"
+                "le profil technique dépasse {MAX_TRANSCRIBE_SET_BYTES} octets"
             )));
         }
         let set: Self = toml::from_str(source)
@@ -571,7 +571,7 @@ impl TranscribeSetStore {
             }
             let file_stem = path.file_stem().and_then(|value| value.to_str()).ok_or_else(|| {
                 TranscribeSetError::Invalid(format!(
-                    "nom de fichier Transcribe Set non UTF-8 : {}",
+                    "nom de fichier de profil technique non UTF-8 : {}",
                     path.readable()
                 ))
             })?;
@@ -657,12 +657,12 @@ impl TranscribeSetStore {
         validate_existing_profile_id(id).map_err(TranscribeSetError::Identifier)?;
         if id == BUILTIN_STANDARD_ID {
             return Err(TranscribeSetError::Invalid(
-                "le Transcribe Set intégré `standard` ne peut pas être supprimé".to_owned(),
+                "le profil technique intégré `standard` ne peut pas être supprimé".to_owned(),
             ));
         }
         if default_id == Some(id) {
             return Err(TranscribeSetError::Invalid(format!(
-                "le Transcribe Set `{id}` est le défaut actif ; sélectionne un autre défaut avant suppression"
+                "le profil technique `{id}` est le défaut actif ; sélectionne un autre défaut avant suppression"
             )));
         }
         self.validate_existing_root()?;
@@ -727,13 +727,13 @@ fn read_set_file(path: &Path) -> Result<TranscribeSet, TranscribeSetError> {
     let metadata = fs::symlink_metadata(path).map_err(|source| io_error(path, source))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(TranscribeSetError::Invalid(format!(
-            "le Transcribe Set doit être un fichier régulier, non symbolique : {}",
+            "le profil technique doit être un fichier régulier, non symbolique : {}",
             path.readable()
         )));
     }
     if metadata.len() > MAX_TRANSCRIBE_SET_BYTES {
         return Err(TranscribeSetError::Invalid(format!(
-            "le Transcribe Set dépasse {MAX_TRANSCRIBE_SET_BYTES} octets : {}",
+            "le profil technique dépasse {MAX_TRANSCRIBE_SET_BYTES} octets : {}",
             path.readable()
         )));
     }
@@ -744,13 +744,13 @@ fn read_set_file(path: &Path) -> Result<TranscribeSet, TranscribeSetError> {
         .map_err(|source| io_error(path, source))?;
     if bytes.len() as u64 > MAX_TRANSCRIBE_SET_BYTES {
         return Err(TranscribeSetError::Invalid(format!(
-            "le Transcribe Set dépasse {MAX_TRANSCRIBE_SET_BYTES} octets : {}",
+            "le profil technique dépasse {MAX_TRANSCRIBE_SET_BYTES} octets : {}",
             path.readable()
         )));
     }
     let source = std::str::from_utf8(&bytes).map_err(|error| {
         TranscribeSetError::Invalid(format!(
-            "le Transcribe Set {} n'est pas UTF-8 : {error}",
+            "le profil technique {} n'est pas UTF-8 : {error}",
             path.readable()
         ))
     })?;
@@ -763,7 +763,7 @@ fn read_set_file(path: &Path) -> Result<TranscribeSet, TranscribeSetError> {
 fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), TranscribeSetError> {
     if bytes.len() as u64 > MAX_TRANSCRIBE_SET_BYTES {
         return Err(TranscribeSetError::Invalid(format!(
-            "le fichier Transcribe Set dépasse {MAX_TRANSCRIBE_SET_BYTES} octets"
+            "le fichier du profil technique dépasse {MAX_TRANSCRIBE_SET_BYTES} octets"
         )));
     }
     let parent =
@@ -816,10 +816,10 @@ impl TranscribeSetError {
     }
 }
 
-/// Erreurs de lecture, validation et persistance des Transcribe Sets.
+/// Erreurs de lecture, validation et persistance des profils techniques.
 #[derive(Debug, thiserror::Error)]
 pub enum TranscribeSetError {
-    #[error("Transcribe Set invalide : {0}")]
+    #[error("Profil technique invalide : {0}")]
     Invalid(String),
     #[error(transparent)]
     Identifier(#[from] AsrIdentifierError),
@@ -828,7 +828,7 @@ pub enum TranscribeSetError {
     #[error("impossible d'accéder à {path} : {cause}")]
     Io { path: PathBuf, cause: io::Error },
     #[error(
-        "Transcribe Set `{0}` introuvable ; liste les sets avec `nemo config asr local transcribe-set list`"
+        "Profil technique `{0}` introuvable ; liste les profils avec `nemo config asr local transcribe-set list`"
     )]
     NotFound(String),
     #[error("TOML invalide dans {path} ({detail})")]
@@ -837,7 +837,7 @@ pub enum TranscribeSetError {
     Serialize(#[from] toml::ser::Error),
     #[error("le fichier existe déjà : {0}")]
     AlreadyExists(PathBuf),
-    #[error("le Transcribe Set `{set_id}` ne possède pas d'options pour {engine}")]
+    #[error("le profil technique `{set_id}` ne possède pas d'options pour {engine}")]
     UnsupportedEngine { set_id: String, engine: AsrEngineId },
 }
 

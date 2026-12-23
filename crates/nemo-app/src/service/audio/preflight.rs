@@ -143,7 +143,7 @@ pub(super) fn validate_asr_preflight(
     }
     if preflight.transcribe_set.id != preflight.preferences.default_transcribe_set {
         return Err(CoreError::Conflict(
-            "le Transcribe Set du snapshot ne correspond pas au set sélectionné dans les préférences".to_owned(),
+            "le profil technique du snapshot ne correspond pas au set sélectionné dans les préférences".to_owned(),
         )
         .into());
     }
@@ -157,7 +157,7 @@ pub(super) fn validate_asr_preflight(
         .map_err(|error| CoreError::Conflict(error.to_string()))?;
     if resolved_options != preflight.engine_options {
         return Err(CoreError::Conflict(
-            "les options moteur du snapshot ne correspondent plus au Transcribe Set".to_owned(),
+            "les options moteur du snapshot ne correspondent plus au profil technique".to_owned(),
         )
         .into());
     }
@@ -174,7 +174,7 @@ pub(super) fn validate_asr_preflight(
 }
 
 impl NemoApp {
-    /// Prévalide le Transcribe Set, l'artefact du modèle catalogue et le moteur avant toute transformation audio.
+    /// Prévalide le profil technique, l'artefact du modèle catalogue et le moteur avant toute transformation audio.
     #[tracing::instrument(skip_all, fields(operation = "audio.transcribe.preflight"))]
     pub fn preflight_transcription(
         &self,
@@ -285,7 +285,7 @@ impl NemoApp {
         })
     }
 
-    /// Transcribe Set compatible, options du moteur, version du moteur et
+    /// Profil technique compatible, options du moteur, version du moteur et
     /// fichiers auxiliaires vérifiés.
     fn preflight_engine(
         &self,

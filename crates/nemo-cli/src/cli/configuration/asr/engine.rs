@@ -94,11 +94,11 @@ pub(crate) fn apply_asr_engine(engine: AsrEngineId) -> Result<serde_json::Value>
     let preferences = resolved_preferences(&candidate)?;
     let set =
         load_transcribe_set(&transcribe_set_store()?, &preferences.default_transcribe_set, || {
-            format!("chargement du Transcribe Set `{}`", preferences.default_transcribe_set)
+            format!("chargement du profil technique `{}`", preferences.default_transcribe_set)
         })?;
     set.validate_for_engine(engine).with_context(|| {
         format!(
-            "impossible de sélectionner {engine} : le Transcribe Set `{}` ne contient pas ses options",
+            "impossible de sélectionner {engine} : le profil technique `{}` ne contient pas ses options",
             set.id
         )
     })?;

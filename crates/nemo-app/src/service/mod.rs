@@ -257,7 +257,7 @@ pub struct NemoApp {
     asr_runtime: std::sync::OnceLock<AsrRuntime>,
     /// Cache utilisateur, d'où dérive la racine des modèles ASR.
     user_cache_directory: PathBuf,
-    /// Configuration utilisateur, où vivent les Transcribe Sets.
+    /// Configuration utilisateur, où vivent les profils techniques.
     user_config_directory: PathBuf,
     /// Empêche le rejeu ou la fabrication d'un snapshot ASR depuis une autre instance.
     asr_preflight_token: Uuid,
@@ -290,7 +290,7 @@ struct AsrRuntime {
     /// chemin d'exécutable ; les tests peuvent injecter un faux moteur.
     engine: Arc<dyn TranscriptionEngine>,
     model_cache_root: PathBuf,
-    /// Magasin des Transcribe Sets, ouvert avec le runtime : seules les
+    /// Magasin des profils techniques, ouvert avec le runtime : seules les
     /// commandes ASR mettent à niveau les anciens sets.
     transcribe_sets: TranscribeSetStore,
     /// Bilan de cette mise à niveau, annoncé une fois par le premier préflight.

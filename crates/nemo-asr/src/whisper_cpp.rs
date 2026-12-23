@@ -341,7 +341,7 @@ impl TranscriptionEngine for WhisperCliEngine {
 }
 
 /// Chemins d'une invocation de `whisper-cli`. Le modèle VAD n'est résolu que
-/// si le Transcribe Set active le VAD.
+/// si le profil technique active le VAD.
 pub(crate) struct WhisperCliPaths<'a> {
     pub(crate) audio: &'a Path,
     pub(crate) model: &'a Path,
@@ -393,7 +393,7 @@ fn push_pair(arguments: &mut Vec<OsString>, flag: &str, value: impl Into<OsStrin
     arguments.push(value.into());
 }
 
-/// Traduit les options du Transcribe Set en arguments `whisper-cli`. Retourne
+/// Traduit les options du profil technique en arguments `whisper-cli`. Retourne
 /// vrai si le VAD est demandé : l'appelant ajoute alors `--vad-model`.
 fn append_whisper_cpp_options(arguments: &mut Vec<OsString>, options: &Value) -> CoreResult<bool> {
     if options.is_null() {

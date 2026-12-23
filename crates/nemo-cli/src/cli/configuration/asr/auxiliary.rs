@@ -52,7 +52,7 @@ fn check_engine(artifact: &AuxiliaryArtifact, explicit: Option<&str>) -> Result<
 /// est ignoré ici ; `nemo doctor` le signale.
 fn sets_requiring(artifact: &AuxiliaryArtifact) -> Result<Vec<String>> {
     let store = transcribe_set_store()?;
-    let summaries = store.list().context("lecture des Transcribe Sets")?;
+    let summaries = store.list().context("lecture des profils techniques")?;
     Ok(summaries
         .into_iter()
         .filter(|summary| {

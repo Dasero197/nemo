@@ -232,7 +232,17 @@ pub(super) fn dispatch(
                                 course_reference: course.clone(),
                             })?
                             .data;
-                        emit(cli.json, &question)
+                        emit_outcome(
+                            cli.json,
+                            "Question archivée",
+                            nemo_core::PresentationBadge::success("ARCHIVÉE"),
+                            vec![format!(
+                                "La question {} ({}) est archivée ; ses versions restent consultables.",
+                                question.id.short_ref(),
+                                question.question_type.label()
+                            )],
+                            &question,
+                        )
                     })?;
                 }
             };

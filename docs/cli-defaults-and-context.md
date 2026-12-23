@@ -105,7 +105,7 @@ seule fois vers le schéma ASR v2, à la première commande qui utilise la
 transcription ou `nemo config defaults`. Les préférences ASR ne sont lues et
 validées qu'à ce moment : une valeur invalide ne bloque pas les autres commandes. La migration conserve une sauvegarde
 `defaults.toml.pre-asr-v2.bak`, déplace la langue et le timeout, et clone le
-Transcribe Set actif lorsque l'ancien nombre de threads diffère de `standard`.
+profil technique actif lorsque l'ancien nombre de threads diffère de `standard`.
 Un ancien ID de modèle reconnu est converti en ID logique. Un ancien chemin de
 modèle arbitraire est conservé dans `asr.legacy_model_reference`, uniquement comme
 référence inactive : Nemo ne le charge ni ne le télécharge. Choisis ensuite un

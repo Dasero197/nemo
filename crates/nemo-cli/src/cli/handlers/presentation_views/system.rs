@@ -80,7 +80,7 @@ pub(crate) fn doctor_check_label(name: &str) -> String {
         "tesseract_languages" => "Langues OCR",
         "asr_engine" => "Moteur de transcription",
         "asr_default_model" => "Modèle de transcription par défaut",
-        "asr_transcribe_set" | "asr_transcribe_sets" => "Transcribe Set par défaut",
+        "asr_transcribe_set" | "asr_transcribe_sets" => "Profil technique par défaut",
         "asr_remote_profile" => "Profil de transcription distante",
         "voice_enhancement" => "Débruiteur audio",
         "ai_providers" => "Fournisseurs IA",

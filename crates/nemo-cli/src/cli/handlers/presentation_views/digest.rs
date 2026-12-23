@@ -1,6 +1,7 @@
 //! Vues du digest : préparation, plan, exécution, reprise et sélection.
 
 use super::*;
+use crate::presentation::vocabulary::state_text;
 
 /// Nombre d'extraits par compaction effectivement appliquée, dans l'ordre
 /// normalisation, nettoyage, condensation (modes absents omis).
@@ -190,7 +191,7 @@ fn digest_plan_presentation_model(
         .add("Niveau de détail", detail_level_label(&report.detail_level))
         .add("Profil / modèle", format!("{} / {}", plan.provider_profile_id, plan.model))
         .add(
-            "Tokenizer",
+            "Décompte des jetons",
             format!("{} (incertitude {} %)", plan.tokenizer_id, plan.tokenizer_uncertainty_percent),
         )
         .add("Décision", decision.to_owned())
@@ -320,7 +321,14 @@ fn digest_run_outcome_presentation_model(
                 outcome.provider_profiles_used.join(", ")
             },
         )
-        .add("Éléments / état", format!("{} · {}", outcome.item_count, outcome.review_state))
+        .add(
+            "Éléments / état",
+            format!(
+                "{} · {}",
+                outcome.item_count,
+                crate::presentation::vocabulary::state_text(&outcome.review_state)
+            ),
+        )
         .add(
             "Questions sources",
             format!(
@@ -397,9 +405,9 @@ pub(crate) fn emit_resumable_digest_runs(
     for run in runs {
         table.add_row([
             run.run_reference.clone(),
-            format!("{} / {}", run.job_state, run.run_state),
+            format!("{} / {}", state_text(&run.job_state), state_text(&run.run_state)),
             run.attempt_count.to_string(),
-            run.ai_operation_state.clone(),
+            state_text(&run.ai_operation_state),
             run.ai_executions.to_string(),
             run.validated_steps.to_string(),
             run.provider_profile_id.clone(),
@@ -412,7 +420,7 @@ pub(crate) fn emit_resumable_digest_runs(
         model.add_heading(format!("Diagnostic du run {}", run.run_reference));
         let mut diag = KeyValueGroup::new();
         if let Some(code) = run.failure_code.as_deref() {
-            diag.add("Code", code.to_owned());
+            diag.add("Cause", crate::presentation::vocabulary::failure_code_label(code));
         }
         if let Some(message) = run.failure_message.as_deref() {
             diag.add("Échec du traitement", message.to_owned());
@@ -491,7 +499,7 @@ fn digest_run_diagnostics_model(diagnostics: &serde_json::Value) -> Result<Prese
         PresentationTable::new(["Étape", "Profil", "Modèle", "Jetons entrée", "Jetons sortie"]);
     for step in steps {
         table.add_row([
-            text(step, "stage"),
+            state_text(&text(step, "stage")),
             text(step, "provider_profile_id"),
             text(step, "model"),
             tokens(step, "input_tokens"),
@@ -500,6 +508,55 @@ fn digest_run_diagnostics_model(diagnostics: &serde_json::Value) -> Result<Prese
     }
     model.add_table(table);
     Ok(model)
+}
+
+/// Décision ou correction d'un élément de digest : un titre, un badge et des phrases ;
+/// le document `--json` garde l'instantané complet.
+pub(crate) fn emit_digest_review_outcome(
+    json: bool,
+    action: DigestReviewVerb,
+    outcome: &nemo_app::DigestReviewOutcome,
+) -> Result<()> {
+    let (title, badge, sentence) = match action {
+        DigestReviewVerb::Approve => (
+            "Élément approuvé",
+            PresentationBadge::success("APPROUVÉ"),
+            format!("L'élément `{}` est approuvé.", outcome.item_id),
+        ),
+        DigestReviewVerb::Reject => (
+            "Élément rejeté",
+            PresentationBadge::warning("REJETÉ"),
+            format!("L'élément `{}` est rejeté.", outcome.item_id),
+        ),
+        DigestReviewVerb::Edit => (
+            "Élément corrigé",
+            PresentationBadge::success("CORRIGÉ"),
+            format!("L'élément `{}` est corrigé.", outcome.item_id),
+        ),
+    };
+    let mut model = outcome_model(
+        title,
+        badge,
+        [
+            sentence,
+            format!(
+                "État de l'élément : {}. Révision de la revue : {}.",
+                crate::presentation::vocabulary::state_text(&outcome.review_state),
+                outcome.review_revision
+            ),
+        ],
+        outcome,
+    )?;
+    model.add_paragraph(review_actions(&outcome.run_reference));
+    emit_presentation(json, &model)
+}
+
+/// Décision prise sur un élément de digest, pour le titre du résultat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DigestReviewVerb {
+    Approve,
+    Reject,
+    Edit,
 }
 
 pub(crate) fn emit_digest_notes_adopted(

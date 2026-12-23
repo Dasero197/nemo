@@ -175,7 +175,7 @@ pub(crate) struct TranscribeArgs {
     /// ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré.
     #[arg(long, value_name = "MODEL_ID")]
     pub(crate) model: Option<String>,
-    /// Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du Transcribe Set.
+    /// Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du profil technique.
     #[arg(long)]
     pub(crate) threads: Option<usize>,
     /// Langue prioritaire de cette exécution ; remplace celle du cours.

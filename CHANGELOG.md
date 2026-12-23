@@ -2418,6 +2418,37 @@
   export ou PDF écrit dans ce même dossier, et seulement les siens (ceux de son
   propre nom, jamais le reste du dossier ni ses sous-dossiers) ; `nemo doctor` ne
   les voit pas.
+- Plusieurs résultats s'affichaient avec des libellés anglais ou des identifiants
+  internes : `nemo ai cooldowns` (« Cleared », « Quota key », « Remaining ms »,
+  l'état `cooldowns_cleared` et une date sans année), `nemo review approve`,
+  `reject` et `edit`, `nemo digest runs show`, `nemo questions archive`,
+  `nemo audio play`, `nemo ingest record devices` et
+  `nemo deps voice-enhancement remove`. Chacun a maintenant un titre, un tableau ou des
+  phrases en français (par exemple « 1 pause IA levée du profil `gemini`. »,
+  avec la fin de la pause datée avec son année), les états, causes d'échec et
+  types sont traduits, et le document `--json` garde ses champs. Un test refuse
+  désormais tout état affiché par le repli générique qui n'a pas de libellé
+  français.
+- Des identifiants internes restaient visibles dans des tableaux et des
+  messages : `needs_review`, `invalid_result`, `core_error`, `failed`,
+  `shared-window`, `lan`, la liste « Non exporté » d'un export
+  (`provider_credentials`, `quiz_attempts`…), le type et l'état d'un quiz
+  (`single_choice`, `completed`), l'aide de `nemo quiz` (`in_progress`) et l'état
+  d'une séance dans `nemo doc list` (`sources_added`, qui s'écrit « sources
+  ajoutées » partout ailleurs). Les causes d'échec s'écrivent en clair, sans le
+  code entre parenthèses, et les messages parlent de « jetons » comme les
+  tableaux.
+- L'interface disait « Transcribe Set » pour ce que `nemo config asr show`
+  nomme « profil technique » ; elle dit partout « profil technique ». Les
+  étapes proposées après `nemo ingest add` forment une seule liste à puces.
+- Les tableaux se décalaient dès qu'une cellule contenait des caractères larges
+  (chinois, japonais, coréen, emoji), par exemple un cours nommé
+  « 数学入門 » : Nemo aligne maintenant les bordures sur la largeur réelle à
+  l'écran, y compris pour le retour à la ligne des cellules longues et le
+  remplissage des fiches.
+- Quand plusieurs commandes ou options ressemblaient à une faute de frappe
+  (`nemo stat`), l'astuce de clap restait en anglais (« some similar
+  subcommands exist ») ; elle est traduite au singulier comme au pluriel.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

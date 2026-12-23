@@ -34,9 +34,9 @@ pub(crate) fn run_ingest_add(
             &app.vault().scratch_root("upload"),
             |ready| {
                 let transport = match ready.transport {
-                    nemo_web::DeviceUploadTransport::Lan => "lan",
+                    nemo_web::DeviceUploadTransport::Lan => "réseau local",
                     nemo_web::DeviceUploadTransport::CloudflareQuickTunnel => {
-                        "cloudflare_quick_tunnel"
+                        "tunnel Cloudflare temporaire"
                     }
                 };
                 let mut model =

@@ -273,7 +273,7 @@ pub(crate) struct SearchArgs {
     )]
     pub(crate) limit: usize,
     /// Fait du résultat numéro N le contexte de travail ; sans N, choix interactif dans la page.
-    /// `Some(None)` : l'option est donnée sans numéro.
+    // `Some(None)` : l'option est donnée sans numéro.
     #[arg(long = "use", value_name = "N", num_args = 0..=1, value_parser = parse_search_rank)]
     pub(crate) use_result: Option<Option<usize>>,
 }

@@ -522,7 +522,7 @@ pub trait TranscriptionEngine: Send + Sync {
         Ok(result)
     }
 
-    /// Transcrit avec les options propres au moteur, déjà validées par le Transcribe Set.
+    /// Transcrit avec les options propres au moteur, déjà validées par le profil technique.
     ///
     /// Le JSON reste opaque pour le domaine : seul l'adaptateur du moteur sélectionné
     /// interprète ses clés. L'implémentation par défaut préserve les adaptateurs tiers

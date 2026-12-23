@@ -226,8 +226,8 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 
 Toute la configuration de la transcription est centralisée sous `nemo config asr` : les commandes communes à tous les moteurs, puis les groupes `local` (faster-whisper, whisper.cpp), `remote` et `course-profile`. `nemo config defaults set asr.*` est refusé et indique la commande à utiliser. Les modèles se téléchargent avec `nemo deps asr-models` (voir [Dépendances et ressources](#dépendances-et-ressources)). `nemo transcribe <ressource>` reste la commande d'exécution.
 
-- `nemo config asr show` affiche le moteur actif, la langue, l'état des moteurs locaux (modèle, chemin de cache, Transcribe Set, délai, exécutable whisper.cpp) et celui du moteur distant (profil résolu, modèle, durée des morceaux).
-- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp|remote` change le moteur après validation de la compatibilité du Transcribe Set par défaut. Pour `remote`, un profil de capacité `transcription` (Gemini) doit être résolu. Le moteur distant n'a pas de modèle local : `nemo deps asr-models` demande alors `--engine` et `--model` est refusé à la transcription (voir [asr.md](asr.md#moteur-distant)).
+- `nemo config asr show` affiche le moteur actif, la langue, l'état des moteurs locaux (modèle, chemin de cache, profil technique, délai, exécutable whisper.cpp) et celui du moteur distant (profil résolu, modèle, durée des morceaux).
+- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp|remote` change le moteur après validation de la compatibilité du profil technique par défaut. Pour `remote`, un profil de capacité `transcription` (Gemini) doit être résolu. Le moteur distant n'a pas de modèle local : `nemo deps asr-models` demande alors `--engine` et `--model` est refusé à la transcription (voir [asr.md](asr.md#moteur-distant)).
 - `nemo config asr set-language auto|<code>` définit la langue parlée, commune à tous les moteurs.
 - `nemo config asr local show` résume les moteurs locaux ; `local set-model <model>` choisit l'ID logique du modèle par défaut (il peut être choisi avant son installation : le préflight de transcription signalera alors son absence) ; `local set-timeout <secondes>` (1 à 86400) et `local set-whisper-cpp-program <programme>` règlent le délai d'exécution et l'exécutable whisper.cpp.
 - `nemo config asr remote show` affiche le profil de transcription résolu ; `remote set-provider <profil>` en fait le profil par défaut de la capacité `transcription` (même réglage que `nemo config providers defaults set transcription <profil>`) ; `remote set-segment-seconds <secondes>` (60 à 1800) règle la durée des morceaux.
@@ -236,7 +236,7 @@ Toute la configuration de la transcription est centralisée sous `nemo config as
 - `nemo config asr local transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
 - `nemo config asr course-profile set [<référence>] [--language <code>] [--prompt <texte>] [--lexicon <fichier>]` modifie uniquement les champs fournis du profil ASR ; `--clear-language`, `--clear-prompt` et `--clear-lexicon` effacent un champ sans toucher aux autres. Sans référence, Nemo utilise le cours courant ou, à défaut, le cours unique actif de l'année courante/active ; une sélection ambiguë est refusée. `nemo config asr course-profile reset [<référence>]` applique la même résolution puis rétablit entièrement l'héritage global Nemo.
 
-Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe Sets personnalisés dans le répertoire utilisateur `transcribe-sets/`, les profils de cours dans le vault et les modèles dans le magasin de ressources `resources/asr-models/` du répertoire de données. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
+Les préférences `asr.*` sont persistées dans `defaults.toml`, les profils techniques personnalisés dans le répertoire utilisateur `transcribe-sets/`, les profils de cours dans le vault et les modèles dans le magasin de ressources `resources/asr-models/` du répertoire de données. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
 
 ## Configuration audio
 
@@ -328,7 +328,7 @@ Dans tout `nemo deps`, répondre non à une confirmation (installation, mise à 
 - `nemo deps asr-models list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local ; `show` indique aussi l'intégrité connue (`verified`, `altered`, `unverified` ou `missing`).
 - `nemo deps asr-models verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier du modèle. Un modèle complet que Nemo n'avait pas encore enregistré (copie manuelle, installation antérieure) l'est alors avec l'empreinte de son manifeste (`status` `recorded`, sinon `verified`) ; `nemo doctor` le reconnaît ensuite comme vérifié.
 - `nemo deps asr-models remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
-- `silero-vad`, le modèle Silero VAD que whisper.cpp lit à part quand le Transcribe Set active le VAD, se gère avec les mêmes commandes : `list --engine whisper.cpp` l'affiche sous les modèles (`auxiliary_artifacts` en JSON), `show silero-vad` donne son état (`verified`, `altered` ou `missing`) et les sets qui l'exigent (`required_by`), `download silero-vad` l'installe, ou le répare s'il est altéré (il appartient à Nemo et son empreinte est figée ; un modèle Whisper, lui, n'est jamais remplacé en place), `verify silero-vad` le contrôle hors ligne contre la taille et le SHA-256 épinglés dans Nemo, et `remove silero-vad` le retire en prévenant que les transcriptions whisper.cpp avec VAD échoueront jusqu'à sa réinstallation. Son moteur est déduit ; un `--engine` différent est refusé, et `nemo config asr local set-model` ne l'accepte pas. Retirer le dernier modèle whisper.cpp installé retire aussi `silero-vad` (`companions_removed`), et la question de confirmation le dit. `verify <modèle> --engine whisper.cpp` contrôle aussi les artefacts qu'exige le set par défaut : un artefact altéré fait échouer la commande, un absent donne un avertissement.
+- `silero-vad`, le modèle Silero VAD que whisper.cpp lit à part quand le profil technique active le VAD, se gère avec les mêmes commandes : `list --engine whisper.cpp` l'affiche sous les modèles (`auxiliary_artifacts` en JSON), `show silero-vad` donne son état (`verified`, `altered` ou `missing`) et les sets qui l'exigent (`required_by`), `download silero-vad` l'installe, ou le répare s'il est altéré (il appartient à Nemo et son empreinte est figée ; un modèle Whisper, lui, n'est jamais remplacé en place), `verify silero-vad` le contrôle hors ligne contre la taille et le SHA-256 épinglés dans Nemo, et `remove silero-vad` le retire en prévenant que les transcriptions whisper.cpp avec VAD échoueront jusqu'à sa réinstallation. Son moteur est déduit ; un `--engine` différent est refusé, et `nemo config asr local set-model` ne l'accepte pas. Retirer le dernier modèle whisper.cpp installé retire aussi `silero-vad` (`companions_removed`), et la question de confirmation le dit. `verify <modèle> --engine whisper.cpp` contrôle aussi les artefacts qu'exige le set par défaut : un artefact altéré fait échouer la commande, un absent donne un avertissement.
 - `nemo deps asr-models download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
 
 ### Débruiteurs vocaux : `nemo deps voice-enhancement`
@@ -505,7 +505,7 @@ sauvegarde ou le retrait du document.
 Le modèle ASR par défaut est sain lorsqu'il a été téléchargé ou vérifié par Nemo
 et que ses fichiers ont gardé la taille enregistrée ; un modèle jamais vérifié
 ou modifié reste un avertissement qui indique la commande
-`nemo deps asr-models verify <model>`. Le Transcribe Set par défaut
+`nemo deps asr-models verify <model>`. Le profil technique par défaut
 (`asr_transcribe_set`) et les artefacts qu'il exige pour le moteur par défaut
 (`asr_auxiliary_silero_vad` avec whisper.cpp) sont contrôlés comme au préflight :
 un set illisible ou incompatible, un artefact altéré, ou absent alors que le
@@ -729,10 +729,16 @@ Installe ou met à jour les ressources d'un débruiteur (téléchargements épin
 Utilisation : nemo deps voice-enhancement install [OPTIONS] <METHOD>
 
 Arguments :
-  <METHOD>  Débruiteur : rnnoise ou deep-filter [valeurs possibles : rnnoise, deep-filter]
+  <METHOD>
+          Débruiteur : rnnoise ou deep-filter
+
+          Valeurs possibles :
+          - rnnoise:     RNNoise, par le filtre arnndn de FFmpeg
+          - deep-filter: DeepFilterNet3, par l'exécutable deep-filter
 
 Options :
-      --managed  Installe la copie épinglée de Nemo même si un deep-filter du système est déjà présent (deep-filter seulement)
+      --managed
+          Installe la copie épinglée de Nemo même si un deep-filter du système est déjà présent (deep-filter seulement)
 ```
 
 ## `nemo deps voice-enhancement remove`
@@ -743,7 +749,12 @@ Supprime les ressources d'un débruiteur installées par Nemo
 Utilisation : nemo deps voice-enhancement remove [OPTIONS] <METHOD>
 
 Arguments :
-  <METHOD>  Débruiteur : rnnoise ou deep-filter [valeurs possibles : rnnoise, deep-filter]
+  <METHOD>
+          Débruiteur : rnnoise ou deep-filter
+
+          Valeurs possibles :
+          - rnnoise:     RNNoise, par le filtre arnndn de FFmpeg
+          - deep-filter: DeepFilterNet3, par l'exécutable deep-filter
 ```
 
 ## `nemo config`
@@ -1150,7 +1161,13 @@ Choisit le débruiteur appliqué à chaque normalisation ; none le désactive
 Utilisation : nemo config audio voice-enhancement set [OPTIONS] <METHOD>
 
 Arguments :
-  <METHOD>  Débruiteur : none, rnnoise ou deep-filter [valeurs possibles : none, rnnoise, deep-filter]
+  <METHOD>
+          Débruiteur : none, rnnoise ou deep-filter
+
+          Valeurs possibles :
+          - none:        Aucun débruiteur neuronal : réduction de bruit du profil audio
+          - rnnoise:     RNNoise, par le filtre arnndn de FFmpeg
+          - deep-filter: DeepFilterNet3, par l'exécutable deep-filter
 ```
 
 ## `nemo config audio voice-enhancement rnnoise`
@@ -1361,8 +1378,8 @@ Commandes :
   set-context-limit       Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil
   set-pricing             Déclare le tarif du modèle pour calculer le coût dans `nemo ai usage` ; Nemo n'en connaît aucun
   set-model-limits        Déclare les capacités techniques du modèle associé au profil
-  set-tokenizer           Configure le backend tokenizer et ses métadonnées locales pour un provider
-  set-request-accounting  Configure les surcoûts en tokens ajoutés par le format de requête
+  set-tokenizer           Configure le décompte des jetons et ses métadonnées locales pour un fournisseur
+  set-request-accounting  Configure les surcoûts en jetons ajoutés par le format de requête
   set-budget-ratios       Modifie les ratios de budget one-shot/Map-Reduce du profil, communs à toutes les opérations IA
   set-runtime             Configure les limites RPM/TPM/RPD, la concurrence et le cooldown d'un profil
   set-retry               Configure les nouvelles tentatives d'un profil après une erreur transitoire (délai dépassé, transport, HTTP 408/425/429/500/502/503/504/529)
@@ -1714,7 +1731,7 @@ Arguments :
   <ID>  Identifiant du profil fournisseur
 
 Options :
-      --tokens <TOKENS>  Taille de contexte déclarée, en tokens
+      --tokens <TOKENS>  Taille de contexte déclarée, en jetons
       --clear            Efface la limite déclarée ; le profil n'a plus de taille de contexte connue
 ```
 
@@ -1732,9 +1749,9 @@ Options :
       --currency <CURRENCY>
           Devise du tarif, code ISO à trois lettres (EUR, USD...)
       --input-per-million <INPUT_PER_MILLION>
-          Prix d'un million de tokens d'entrée, dans cette devise (virgule ou point décimal)
+          Prix d'un million de jetons d'entrée, dans cette devise (virgule ou point décimal)
       --output-per-million <OUTPUT_PER_MILLION>
-          Prix d'un million de tokens de sortie, dans cette devise (virgule ou point décimal)
+          Prix d'un million de jetons de sortie, dans cette devise (virgule ou point décimal)
       --pricing-version <PRICING_VERSION>
           Nom du barème, gardé avec chaque coût calculé ; par défaut le mois courant (AAAA-MM)
       --clear
@@ -1753,11 +1770,11 @@ Arguments :
 
 Options :
       --max-context-tokens <MAX_CONTEXT_TOKENS>
-          Taille de la fenêtre de contexte du modèle, en tokens
+          Taille de la fenêtre de contexte du modèle, en jetons
       --max-input-tokens <MAX_INPUT_TOKENS>
-          Capacité d'entrée maximale du modèle, en tokens (bornée par la fenêtre de contexte)
+          Capacité d'entrée maximale du modèle, en jetons (bornée par la fenêtre de contexte)
       --max-output-capacity-tokens <MAX_OUTPUT_CAPACITY_TOKENS>
-          Capacité de sortie maximale du modèle, en tokens
+          Capacité de sortie maximale du modèle, en jetons
       --context-accounting <CONTEXT_ACCOUNTING>
           shared-window ou separate-input-output
       --context-utilization-percent <CONTEXT_UTILIZATION_PERCENT>
@@ -1775,7 +1792,7 @@ Options :
 ## `nemo config providers set-tokenizer`
 
 ```text
-Configure le backend tokenizer et ses métadonnées locales pour un provider
+Configure le décompte des jetons et ses métadonnées locales pour un fournisseur
 
 Utilisation : nemo config providers set-tokenizer [OPTIONS] <ID>
 
@@ -1788,15 +1805,15 @@ Options :
       --encoding <ENCODING>
           Nom de l'encodage tiktoken ; obligatoire avec le backend tiktoken
       --tokenizer-file <TOKENIZER_FILE>
-          Fichier tokenizer local, relatif au répertoire de configuration ; requis par hugging-face et sentencepiece
+          Fichier local de découpage en jetons, relatif au répertoire de configuration ; requis par hugging-face et sentencepiece
       --revision <REVISION>
-          Révision déclarée du tokenizer, conservée comme métadonnée
+          Révision déclarée du découpage en jetons, conservée comme métadonnée
       --sha256 <SHA256>
-          Empreinte SHA-256 attendue du fichier tokenizer (64 caractères hexadécimaux) ; requise avec --tokenizer-file
+          Empreinte SHA-256 attendue du fichier de découpage (64 caractères hexadécimaux) ; requise avec --tokenizer-file
       --counting-scope <COUNTING_SCOPE>
           Partie de la requête comptée : text-only, chat-messages, chat-messages-and-tools ou provider-specific
       --allow-estimator-fallback <ALLOW_ESTIMATOR_FALLBACK>
-          true ou false : autorise l'estimateur local si le tokenizer exact est indisponible [valeurs possibles : true, false]
+          true ou false : autorise l'estimateur local si le décompte exact est indisponible [valeurs possibles : true, false]
       --uncertainty-percent <UNCERTAINTY_PERCENT>
           Incertitude des estimations non exactes (0 à 100), plafonnée par max-estimation-error-percent
 ```
@@ -1804,7 +1821,7 @@ Options :
 ## `nemo config providers set-request-accounting`
 
 ```text
-Configure les surcoûts en tokens ajoutés par le format de requête
+Configure les surcoûts en jetons ajoutés par le format de requête
 
 Utilisation : nemo config providers set-request-accounting [OPTIONS] <ID>
 
@@ -1813,11 +1830,11 @@ Arguments :
 
 Options :
       --fixed-overhead-tokens <FIXED_OVERHEAD_TOKENS>
-          Surcoût fixe ajouté à chaque requête, en tokens
+          Surcoût fixe ajouté à chaque requête, en jetons
       --per-message-overhead-tokens <PER_MESSAGE_OVERHEAD_TOKENS>
-          Surcoût ajouté par message, en tokens
+          Surcoût ajouté par message, en jetons
       --per-tool-overhead-tokens <PER_TOOL_OVERHEAD_TOKENS>
-          Surcoût ajouté par outil déclaré, en tokens
+          Surcoût ajouté par outil déclaré, en jetons
 ```
 
 ## `nemo config providers set-budget-ratios`
@@ -1838,7 +1855,7 @@ Options :
       --single-shot-output-capacity-divisor <SINGLE_SHOT_OUTPUT_CAPACITY_DIVISOR>
           Plafond de sortie one-shot : sortie utilisable ÷ ce diviseur
       --single-shot-output-compression-divisor <SINGLE_SHOT_OUTPUT_COMPRESSION_DIVISOR>
-          Sortie one-shot attendue : tokens d'entrée ÷ ce diviseur (taux de compression)
+          Sortie one-shot attendue : jetons d'entrée ÷ ce diviseur (taux de compression)
       --map-input-context-divisor <MAP_INPUT_CONTEXT_DIVISOR>
           Budget d'entrée d'une unité Map : entrée utilisable ÷ ce diviseur
       --map-output-capacity-divisor <MAP_OUTPUT_CAPACITY_DIVISOR>
@@ -1854,9 +1871,9 @@ Options :
       --output-escalation-multiplier <OUTPUT_ESCALATION_MULTIPLIER>
           Multiplicateur du plafond de sortie quand une réponse tronquée est relancée (> 1)
       --tokens-per-byte-numerator <TOKENS_PER_BYTE_NUMERATOR>
-          Numérateur du ratio d'estimation tokens par octet UTF-8
+          Numérateur du ratio d'estimation jetons par octet UTF-8
       --tokens-per-byte-denominator <TOKENS_PER_BYTE_DENOMINATOR>
-          Dénominateur du ratio d'estimation tokens par octet UTF-8
+          Dénominateur du ratio d'estimation jetons par octet UTF-8
 ```
 
 ## `nemo config providers set-runtime`
@@ -1873,7 +1890,7 @@ Options :
       --rpm <RPM>
           Requêtes maximales sur une fenêtre glissante de 60 secondes
       --tpm <TPM>
-          Tokens maximaux sur une fenêtre glissante de 60 secondes
+          Jetons maximaux sur une fenêtre glissante de 60 secondes
       --rpd <RPD>
           Requêtes maximales par jour (quota journalier du fournisseur)
       --daily-reset-timezone <FUSEAU>
@@ -2174,10 +2191,16 @@ Archive un ou plusieurs cours sans supprimer leur historique : lecture seule, qu
 Utilisation : nemo course archive [OPTIONS] <COURSE>...
 
 Arguments :
-  <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références archivent chacune
+  <COURSE>...
+          Cours : nom, identifiant complet ou court ; plusieurs références archivent chacune
 
 Options :
-      --jobs <ACTION>   Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt ceux en cours (un digest se relance, une transcription se refait avec `--recompute`). Sans option, l'archivage est refusé tant qu'un traitement est actif [valeurs possibles : cancel, interrupt]
+      --jobs <ACTION>
+          Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt ceux en cours (un digest se relance, une transcription se refait avec `--recompute`). Sans option, l'archivage est refusé tant qu'un traitement est actif
+
+          Valeurs possibles :
+          - cancel:    Annule les traitements en attente ou en cours
+          - interrupt: Interrompt ceux en cours, annule ceux en attente
 ```
 
 ## `nemo session`
@@ -2624,13 +2647,28 @@ Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressou
 Utilisation : nemo audio normalize [OPTIONS] <RESOURCE>...
 
 Arguments :
-  <RESOURCE>...  Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+  <RESOURCE>...
+          Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
 Options :
-      --enhance <ENHANCE>               Chaîne déterministe appliquée avant la conversion mono 16 kHz ; à défaut, profil de `nemo config audio` [valeurs possibles : minimal, speech, lecture-room]
-      --open                            Ouvre la dérivation produite avec l'application système
-      --noise-sample-seconds <SECONDS>  Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes)
-      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio` [valeurs possibles : none, rnnoise, deep-filter]
+      --enhance <ENHANCE>
+          Chaîne déterministe appliquée avant la conversion mono 16 kHz ; à défaut, profil de `nemo config audio`
+          
+          [valeurs possibles : minimal, speech, lecture-room]
+
+      --open
+          Ouvre la dérivation produite avec l'application système
+
+      --noise-sample-seconds <SECONDS>
+          Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes)
+
+      --voice-enhancement <METHOD>
+          Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio`
+
+          Valeurs possibles :
+          - none:        Aucun débruiteur neuronal : réduction de bruit du profil audio
+          - rnnoise:     RNNoise, par le filtre arnndn de FFmpeg
+          - deep-filter: DeepFilterNet3, par l'exécutable deep-filter
 ```
 
 ## `nemo transcribe`
@@ -2641,21 +2679,54 @@ Transcrit une ou plusieurs ressources audio importées avec le moteur ASR config
 Utilisation : nemo transcribe [OPTIONS] <RESOURCE>...
 
 Arguments :
-  <RESOURCE>...  Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre
+  <RESOURCE>...
+          Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre
 
 Options :
-      --engine <ENGINE>                 Moteur ASR pour cette commande seulement, sans changer la configuration : local (moteur local préféré), remote, faster-whisper ou whisper.cpp [valeurs possibles : local, remote, faster-whisper, whisper.cpp]
-      --model <MODEL_ID>                ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré
-      --threads <THREADS>               Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du Transcribe Set
-      --language <LANGUAGE>             Langue prioritaire de cette exécution ; remplace celle du cours
-      --prompt <PROMPT>                 Contexte additionnel du prompt Whisper (400 caractères max après composition). Avec le set `standard`, faster-whisper ne l'applique qu'aux 30 premières secondes de parole et whisper.cpp ne le reçoit pas ; le résultat indique ce qu'il en a été
-      --lexicon <LEXICON>               Fichier UTF-8 contenant un terme du lexique par ligne
-      --enhance <ENHANCE>               Profil audio préparé avant l'ASR ; à défaut, profil de `nemo config audio` [valeurs possibles : minimal, speech, lecture-room]
-      --noise-sample-seconds <SECONDS>  Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes)
-      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio` [valeurs possibles : none, rnnoise, deep-filter]
-      --replace-prompt                  Remplace le prompt permanent du cours au lieu de le compléter
-      --replace-lexicon                 Remplace le lexique permanent du cours au lieu de le compléter
-      --recompute                       Retranscrit même si une transcription réussie existe déjà (en attente de validation ou approuvée) ; sans cette option, Nemo demande confirmation en terminal et refuse sinon
+      --engine <ENGINE>
+          Moteur ASR pour cette commande seulement, sans changer la configuration : local (moteur local préféré), remote, faster-whisper ou whisper.cpp
+          
+          [valeurs possibles : local, remote, faster-whisper, whisper.cpp]
+
+      --model <MODEL_ID>
+          ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré
+
+      --threads <THREADS>
+          Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du profil technique
+
+      --language <LANGUAGE>
+          Langue prioritaire de cette exécution ; remplace celle du cours
+
+      --prompt <PROMPT>
+          Contexte additionnel du prompt Whisper (400 caractères max après composition). Avec le set `standard`, faster-whisper ne l'applique qu'aux 30 premières secondes de parole et whisper.cpp ne le reçoit pas ; le résultat indique ce qu'il en a été
+
+      --lexicon <LEXICON>
+          Fichier UTF-8 contenant un terme du lexique par ligne
+
+      --enhance <ENHANCE>
+          Profil audio préparé avant l'ASR ; à défaut, profil de `nemo config audio`
+          
+          [valeurs possibles : minimal, speech, lecture-room]
+
+      --noise-sample-seconds <SECONDS>
+          Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes)
+
+      --voice-enhancement <METHOD>
+          Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio`
+
+          Valeurs possibles :
+          - none:        Aucun débruiteur neuronal : réduction de bruit du profil audio
+          - rnnoise:     RNNoise, par le filtre arnndn de FFmpeg
+          - deep-filter: DeepFilterNet3, par l'exécutable deep-filter
+
+      --replace-prompt
+          Remplace le prompt permanent du cours au lieu de le compléter
+
+      --replace-lexicon
+          Remplace le lexique permanent du cours au lieu de le compléter
+
+      --recompute
+          Retranscrit même si une transcription réussie existe déjà (en attente de validation ou approuvée) ; sans cette option, Nemo demande confirmation en terminal et refuse sinon
 ```
 
 ## `nemo transcript`
@@ -3731,7 +3802,7 @@ Démarre, reprend, consulte et exporte les quiz
 Utilisation : nemo quiz [OPTIONS] [COMMAND]
 
 Commandes :
-  resume       Reprend une session in_progress par référence complète ou courte
+  resume       Reprend une session en cours par référence complète ou courte
   abandon      Abandonne explicitement une ou plusieurs sessions en cours
   show         Affiche une session et ses réponses enregistrées sans la modifier
   sessions     Liste les sessions récentes
@@ -3758,7 +3829,7 @@ Options :
 ## `nemo quiz resume`
 
 ```text
-Reprend une session in_progress par référence complète ou courte
+Reprend une session en cours par référence complète ou courte
 
 Utilisation : nemo quiz resume [OPTIONS] <REFERENCE>
 
@@ -4117,6 +4188,8 @@ Arguments :
 
 ```text
 Annule un ou plusieurs jobs en attente ou en cours
+
+Une extraction PDF s'arrête à la fin de la page en cours. Une normalisation audio ou une transcription arrête FFmpeg et Whisper ; une transcription distante s'arrête après le morceau en cours d'envoi, sans en demander d'autre. Aucun résultat partiel n'est enregistré ; les morceaux déjà reçus d'une transcription distante sont conservés.
 
 Utilisation : nemo jobs cancel [OPTIONS] <JOB>...
 

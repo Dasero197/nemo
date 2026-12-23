@@ -50,7 +50,7 @@ pub use execution::{
     AiError, AiExecutionEngine, AiExecutionMode, AiExecutionPlan, AiExecutionReport,
     AiExecutionRequest, AiOperationStrategy, AiPlanDecision, AiPlannedMapUnit, AiPlannedReduce,
     AiPlannedRequest, AiPromptTemplate, AiReduction, AiRoute, AiRouteOperation, AiRunOptions,
-    AiStageContext, AiStageInput, AiStageKind, AiStageResult, AiWorkItem,
+    AiStageContext, AiStageInput, AiStageKind, AiStageResult, AiWorkItem, failure_code_label,
 };
 pub use operations::{
     AiOperationAttempt, AiOperationCorrectionArtifact, AiOperationError, AiOperationEvaluation,

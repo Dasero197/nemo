@@ -36,7 +36,7 @@ pub(crate) struct QuizArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum QuizCommand {
-    /// Reprend une session in_progress par référence complète ou courte.
+    /// Reprend une session en cours par référence complète ou courte.
     Resume {
         /// Session de quiz : identifiant complet ou court
         reference: String,

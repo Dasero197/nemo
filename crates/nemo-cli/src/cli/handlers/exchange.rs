@@ -109,7 +109,15 @@ pub(crate) fn emit_export_report(json: bool, report: &nemo_app::ExportPackageRep
         );
     }
     if !report.exclusions.is_empty() {
-        model.add_paragraph(format!("Non exporté : {}.", report.exclusions.join(", ")));
+        model.add_paragraph(format!(
+            "Non exporté : {}.",
+            report
+                .exclusions
+                .iter()
+                .map(|id| crate::presentation::vocabulary::exclusion_label(id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     emit_presentation(json, &model)
 }

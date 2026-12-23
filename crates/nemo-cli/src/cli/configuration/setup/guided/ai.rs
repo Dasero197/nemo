@@ -325,7 +325,7 @@ fn configure_provider(
     match (support.rate_limits_page.as_deref(), kind) {
         (_, ProviderKind::Ollama | ProviderKind::LlamaCpp) => {}
         (Some(page), _) => notes.push(format!(
-            "Tes limites (requêtes par minute, tokens par minute, requêtes par jour) sont sur {page}. Reporte-les pour que Nemo espace ses requêtes : `{quotas}`."
+            "Tes limites (requêtes par minute, jetons par minute, requêtes par jour) sont sur {page}. Reporte-les pour que Nemo espace ses requêtes : `{quotas}`."
         )),
         (None, _) => notes.push(format!(
             "Si ton service publie des limites de requêtes, reporte-les : `{quotas}`."
@@ -1029,7 +1029,7 @@ fn complete_model_limits(
             emit_presentation(false, &intro)?;
             if missing_context {
                 profile.max_context_tokens =
-                    ask_tokens(ui, "Fenêtre de contexte, en tokens", None)?;
+                    ask_tokens(ui, "Fenêtre de contexte, en jetons", None)?;
             }
             if missing_output {
                 profile.max_supported_output_tokens =
@@ -1067,7 +1067,7 @@ fn choose_ollama_window(
     );
     if let Some(maximum) = maximum {
         page.add_paragraph(format!(
-            "Ce modèle accepte jusqu'à {} tokens.",
+            "Ce modèle accepte jusqu'à {} jetons.",
             format_provider_tokens(Some(u64::from(maximum)), "?")
         ));
     }
@@ -1081,11 +1081,11 @@ fn choose_ollama_window(
         .map(|size| {
             let tokens = format_provider_tokens(Some(u64::from(*size)), "?");
             if Some(*size) == maximum {
-                format!("{tokens} tokens : le maximum du modèle, le plus de mémoire")
+                format!("{tokens} jetons : le maximum du modèle, le plus de mémoire")
             } else if Some(size) == presets.first() {
-                format!("{tokens} tokens : convient à la plupart des machines")
+                format!("{tokens} jetons : convient à la plupart des machines")
             } else {
-                format!("{tokens} tokens : plus de texte, nettement plus de mémoire")
+                format!("{tokens} jetons : plus de texte, nettement plus de mémoire")
             }
         })
         .collect();
@@ -1095,7 +1095,7 @@ fn choose_ollama_window(
         let window = match sizes.get(choice) {
             Some(size) => *size,
             None => {
-                match ask_tokens(ui, "Taille en tokens (Entrée vide : revenir au choix)", maximum)?
+                match ask_tokens(ui, "Taille en jetons (Entrée vide : revenir au choix)", maximum)?
                 {
                     Some(tokens) => tokens,
                     None => continue,
@@ -1116,27 +1116,27 @@ fn prompt_served_window(ui: &mut dyn Prompter, maximum: Option<u32>) -> Result<O
     let mut page = PresentationModel::new();
     page.add_paragraph(match maximum {
         Some(maximum) => format!(
-            "Le serveur ne dit pas quelle fenêtre il sert : c'est la valeur de son option `-c` (le modèle accepte jusqu'à {} tokens).",
+            "Le serveur ne dit pas quelle fenêtre il sert : c'est la valeur de son option `-c` (le modèle accepte jusqu'à {} jetons).",
             format_provider_tokens(Some(u64::from(maximum)), "?")
         ),
         None => "Le serveur ne dit pas quelle fenêtre il sert : c'est la valeur de son option `-c`.".to_owned(),
     });
     emit_presentation(false, &page)?;
-    ask_tokens(ui, "Fenêtre servie, en tokens (Entrée vide : inconnue)", None)
+    ask_tokens(ui, "Fenêtre servie, en jetons (Entrée vide : inconnue)", None)
 }
 
 /// Nombre de tokens saisi, de 1 à `maximum` si elle est donnée ; une ligne vide
 /// rend `None` et chaque appelant dit ce qu'elle signifie dans son libellé.
 fn ask_tokens(ui: &mut dyn Prompter, prompt: &str, maximum: Option<u32>) -> Result<Option<u32>> {
     ask_tokens_within(ui, prompt, maximum, |max| {
-        format!("ce modèle n'accepte pas plus de {max} tokens ; entre un nombre de 1 à {max}")
+        format!("ce modèle n'accepte pas plus de {max} jetons ; entre un nombre de 1 à {max}")
     })
 }
 
 /// Sortie maximale : elle ne peut pas dépasser la fenêtre de contexte, sinon le
 /// budget de la requête serait nul et le profil serait refusé.
 fn ask_output_tokens(ui: &mut dyn Prompter, window: Option<u32>) -> Result<Option<u32>> {
-    ask_tokens_within(ui, "Sortie maximale, en tokens", window, |max| {
+    ask_tokens_within(ui, "Sortie maximale, en jetons", window, |max| {
         format!(
             "la sortie maximale ne peut pas dépasser la fenêtre de contexte ({}) ; entre un nombre de 1 à {max}",
             format_provider_tokens(Some(u64::from(max)), "?")
@@ -1159,9 +1159,9 @@ fn ask_tokens_within(
             (Ok(tokens), Some(max)) if tokens > max => Err(Refusal::invalid(too_large(max))),
             (Ok(tokens), _) if tokens > 0 => Ok(Some(tokens)),
             (_, Some(max)) => Err(Refusal::invalid(format!(
-                "un nombre entier de tokens est attendu, de 1 à {max}"
+                "un nombre entier de jetons est attendu, de 1 à {max}"
             ))),
-            _ => Err(Refusal::invalid("un nombre entier de tokens est attendu, par exemple 32768")),
+            _ => Err(Refusal::invalid("un nombre entier de jetons est attendu, par exemple 32768")),
         }
     })
 }
@@ -2218,7 +2218,7 @@ mod tests {
             "Adresse du serveur",
             "contexte jusqu'à 40 960",
             "Test de qwen3:8b",
-            "tokens : le maximum",
+            "jetons : le maximum",
         ];
         let positions: Vec<usize> = order.iter().filter_map(|text| shown.find(text)).collect();
         assert_eq!(positions.len(), order.len(), "{shown}");
@@ -2361,10 +2361,10 @@ mod tests {
         assert_eq!(window, 30_000);
         let shown = script.shown();
         assert_eq!(
-            shown.matches("un nombre entier de tokens est attendu, de 1 à 40000").count(),
+            shown.matches("un nombre entier de jetons est attendu, de 1 à 40000").count(),
             2
         );
-        assert!(shown.contains("ce modèle n'accepte pas plus de 40000 tokens"), "{shown}");
+        assert!(shown.contains("ce modèle n'accepte pas plus de 40000 jetons"), "{shown}");
         Ok(())
     }
 

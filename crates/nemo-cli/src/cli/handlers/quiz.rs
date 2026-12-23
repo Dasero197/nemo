@@ -60,7 +60,7 @@ fn quiz_flow(
                 "\nQuestion {} / {} · {} · v{}",
                 index + 1,
                 details.plan.question_count(),
-                planned.payload.question_type,
+                planned.payload.question_type.label(),
                 planned.version_no
             );
             crate::nemo_println!("{}", planned.payload.prompt);
@@ -249,7 +249,7 @@ pub(crate) fn parse_quiz_answer(value: &str) -> Vec<String> {
 
 pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetails) -> Result<()> {
     let mut model = presentation_from_data(
-        format!("Quiz {} · {}", details.session.id.short_ref(), details.session.state.as_str()),
+        format!("Quiz {} · {}", details.session.id.short_ref(), details.session.state.label()),
         details,
     )?;
     let mut summary = presentation::KeyValueGroup::with_title("Session");
@@ -456,7 +456,7 @@ pub(crate) fn emit_quiz_statistics(
                         )
                     },
                 );
-                table.add_row([session.id.short_ref(), session.state.as_str().to_owned(), score]);
+                table.add_row([session.id.short_ref(), session.state.label().to_owned(), score]);
             }
             model.add_table(table);
         }

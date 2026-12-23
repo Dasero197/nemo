@@ -69,7 +69,7 @@ et le modèle configuré. Un modèle téléchargé ou vérifié par Nemo est rec
 son reçu, sans recalcul d'empreinte : le diagnostic contrôle la présence et la
 taille de chacun de ses fichiers. Un modèle présent mais jamais vérifié, ou dont
 les fichiers ont changé, reste signalé jusqu'à
-`nemo deps asr-models verify <model>`. Il contrôle aussi le Transcribe Set par
+`nemo deps asr-models verify <model>`. Il contrôle aussi le profil technique par
 défaut et ce qu'il exige, lus comme au préflight (`asr_transcribe_set`, puis un
 contrôle `asr_auxiliary_<id>` par artefact exigé, aujourd'hui
 `asr_auxiliary_silero_vad` avec whisper.cpp) : un set illisible ou incompatible,
@@ -95,7 +95,7 @@ nemo doctor
 nemo deps list
 ```
 
-Le changement valide la compatibilité du Transcribe Set par défaut, mais ne
+Le changement valide la compatibilité du profil technique par défaut, mais ne
 procède ni à l'installation du worker ni au téléchargement du modèle.
 
 ### Changer de moteur pour une seule transcription
@@ -122,7 +122,7 @@ nemo transcribe seance.m4a --engine whisper.cpp
   normalisation : profil de transcription résolu pour `remote` (sinon
   `nemo config asr remote set-provider`), modèle installé pour un moteur local
   (sinon `nemo deps asr-models download <modèle>`), section du moteur
-  présente dans le Transcribe Set par défaut.
+  présente dans le profil technique par défaut.
 - `--model` ne s'applique qu'à un moteur local. La protection contre la
   retranscription (`--recompute`) et la réutilisation de la normalisation sont
   inchangées. Le run enregistre le moteur réellement utilisé ; une transcription
@@ -252,7 +252,7 @@ nemo config asr local set-model small
 
 `nemo config asr local set-model` sélectionne un ID logique ; il ne garantit pas que l'artefact est
 installé. Le préflight de transcription valide l'exécutable, le modèle local,
-le Transcribe Set, les options et les empreintes avant toute normalisation audio
+le profil technique, les options et les empreintes avant toute normalisation audio
 coûteuse.
 
 `large-v3-turbo` n'est pas un ID logique Nemo. Les fichiers Turbo présents dans
@@ -269,9 +269,9 @@ qui inclut l'en-tête `blob <taille>\0`. Une révision upstream différente de c
 La suppression passe par `nemo deps asr-models remove`, demande une confirmation (ou `--yes`
 hors terminal, avec `--json` ou `--no-interactive`) et utilise un verrou exclusif. Elle échoue si une transcription utilise déjà l'artefact.
 
-## Transcribe Sets
+## Profils techniques
 
-Un Transcribe Set contient les paramètres techniques communs et les options
+Un profil technique contient les paramètres techniques communs et les options
 propres à chaque moteur. Les profils intégrés, dont `standard`, sont en lecture
 seule. Clone un profil intégré pour créer une variante utilisateur :
 
@@ -285,7 +285,7 @@ nemo config asr local transcribe-set export low-memory low-memory.toml
 nemo config asr local transcribe-set import low-memory.toml
 ```
 
-Le champ `threads` a une source unique dans le Transcribe Set. Les options
+Le champ `threads` a une source unique dans le profil technique. Les options
 spécifiques à faster-whisper et whisper.cpp résident dans leurs sections
 respectives. Le set ne contient ni le moteur global, ni le modèle par défaut,
 ni la langue, le prompt ou le lexique pédagogique du cours.
@@ -314,7 +314,7 @@ Nemo l'annonce une fois, sur la sortie d'erreur de la commande ou dans la
 progression de `nemo transcribe` :
 
 ```text
-Transcribe Set `legacy-threads-8` aligné sur le `standard` actuel (VAD Silero, replis plus courts) ; 8 threads conservés. Ancienne version : <chemin>.
+profil technique `legacy-threads-8` aligné sur le `standard` actuel (VAD Silero, replis plus courts) ; 8 threads conservés. Ancienne version : <chemin>.
 ```
 
 Si le moteur local en usage est whisper.cpp et que le VAD manque, l'annonce
@@ -375,7 +375,7 @@ sont pas des réglages par défaut. Mesures : `docs/asr-benchmarks.md`.
 ### Prompt du cours
 
 Le prompt du cours (contexte libre et lexique) n'atteint pas le modèle de la
-même façon selon le moteur et le Transcribe Set :
+même façon selon le moteur et le profil technique :
 
 | Moteur | `condition_on_previous_text` | Prompt reçu par le modèle |
 |---|---|---|
@@ -417,12 +417,12 @@ La langue effective suit cette priorité : option explicite d'exécution, profil
 du cours, puis préférence globale `asr.language`. Le prompt et le lexique sont
 résolus depuis le profil pédagogique du cours et les apports explicites de
 l'exécution selon les règles de combinaison existantes. Ils ne sont pas copiés
-dans le Transcribe Set.
+dans le profil technique.
 
 Le workflow applicatif :
 
 1. Résout les préférences globales, le moteur et l'ID de modèle.
-2. Charge et valide le Transcribe Set pour le moteur sélectionné.
+2. Charge et valide le profil technique pour le moteur sélectionné.
 3. Prévalide le worker/exécutable, le modèle local et les options effectives.
 4. Crée la dérivation audio normalisée seulement après le succès du préflight.
 5. Exécute le moteur dans un job/run ASR distinct ; l'adaptateur écrit la sortie
@@ -458,7 +458,7 @@ structurés et l'état de chaque bloc. Le transcript principal reste utilisable 
 obliger l'utilisateur à corriger la quarantaine.
 
 Chaque run conserve un snapshot des préférences résolues, du moteur, de la
-version détectée, du modèle, du Transcribe Set, des paramètres et des empreintes,
+version détectée, du modèle, du profil technique, des paramètres et des empreintes,
 dont celles des artefacts auxiliaires comme le VAD de whisper.cpp
 (`auxiliary_artifacts`).
 Les révisions humaines ne modifient ni l'audio original ni le JSON brut du moteur.

@@ -337,7 +337,7 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
         .ok_or("le run remplacé par une reprise n'a plus de diagnostic")?
         .to_string();
     assert!(replaced.contains("nemo digest runs list"), "{replaced}");
-    assert!(replaced.contains("état : failed"), "{replaced}");
+    assert!(replaced.contains("état : échoué"), "{replaced}");
     assert!(!replaced.contains("os error") && !replaced.contains('/'), "{replaced}");
     let manifest_path = app.vault().resolve_relative(
         std::path::PathBuf::from(".nemo/digests/runs")

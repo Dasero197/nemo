@@ -85,7 +85,7 @@ fn localize_phrases(line: &str) -> String {
 /// Phrases à trous des erreurs d'arguments de clap : `(anglais, français)`, chacune écrite
 /// comme les morceaux de texte fixe qui entourent les valeurs variables (nom, valeur, liste).
 /// Le dernier morceau peut être vide.
-const ERROR_PATTERNS: [(&[&str], &[&str]); 23] = [
+const ERROR_PATTERNS: [(&[&str], &[&str]); 25] = [
     (&["unrecognized subcommand ", ""], &["sous-commande inconnue ", ""]),
     (&["unexpected argument ", " found"], &["argument inattendu ", ""]),
     (
@@ -94,6 +94,8 @@ const ERROR_PATTERNS: [(&[&str], &[&str]); 23] = [
     ),
     (&["a similar subcommand exists: ", ""], &["une sous-commande proche existe : ", ""]),
     (&["a similar argument exists: ", ""], &["un argument proche existe : ", ""]),
+    (&["some similar subcommands exist: ", ""], &["des sous-commandes proches existent : ", ""]),
+    (&["some similar arguments exist: ", ""], &["des arguments proches existent : ", ""]),
     (&["to pass ", " as a value, use ", ""], &["pour passer ", " comme valeur, utilise ", ""]),
     (
         &["the argument ", " cannot be used with ", ""],
@@ -405,6 +407,18 @@ mod tests {
             ),
             ("error: the argument '--a' cannot be used with:", "ne peut pas être utilisé avec :"),
             ("error: a similar value exists: 'pdf'", "une valeur proche existe : 'pdf'"),
+            (
+                "error: unrecognized subcommand 'stat'\n\n  tip: some similar subcommands exist: 'iterate', 'stats'",
+                "des sous-commandes proches existent : 'iterate', 'stats'",
+            ),
+            (
+                "  tip: some similar arguments exist: '--a', '--b'",
+                "des arguments proches existent : '--a', '--b'",
+            ),
+            (
+                "  tip: a similar subcommand exists: 'usage'",
+                "une sous-commande proche existe : 'usage'",
+            ),
         ] {
             let text = localize(english);
             assert!(text.contains(french), "{english} -> {text}");
@@ -448,5 +462,135 @@ mod tests {
         let mut checked = 0;
         visit(&mut command, &mut vec!["nemo".to_owned()], &mut checked);
         assert!(checked > 100, "seulement {checked} pages vérifiées");
+    }
+
+    /// Identifiants des options communes à toutes les commandes : `docs/cli-reference.md` les
+    /// décrit une seule fois, dans « Options globales », et ne les répète pas dans chaque bloc.
+    const GLOBAL_OPTION_IDS: [&str; 9] =
+        ["vault", "json", "quiet", "info", "debug", "no_interactive", "yes", "help", "version"];
+
+    /// Contenu de l'aide d'une commande tel que la reproduit la référence : sans les options
+    /// globales ni la sous-commande `help`, et sans la mise en page (retours à la ligne et
+    /// retraits, que clap choisit selon la largeur et que la référence fixe à la main).
+    fn reference_content(command: &clap::Command) -> String {
+        let mut command = command.clone();
+        for id in GLOBAL_OPTION_IDS {
+            if command.get_arguments().any(|argument| argument.get_id() == id) {
+                command = command.mut_arg(id, |argument| argument.hide(true));
+            }
+        }
+        if command.find_subcommand("help").is_some() {
+            command = command.mut_subcommand("help", |help| help.hide(true));
+        }
+        content_of(&localize(&command.render_long_help().to_string()))
+    }
+
+    /// Texte réduit à ses mots, hors titre du programme et marque `[OPTIONS]` : la référence et
+    /// l'aide réelle se comparent sur leur contenu.
+    fn content_of(text: &str) -> String {
+        let text = text.trim_start().strip_prefix("Nemo").unwrap_or(text);
+        text.split_whitespace().filter(|word| *word != "[OPTIONS]").collect::<Vec<_>>().join(" ")
+    }
+
+    /// L'aide visible parle de « jetons », jamais de « tokens » ni de
+    /// « tokenizer » (les noms d'options, eux, restent tels quels).
+    #[test]
+    fn the_help_text_has_no_english_token_vocabulary() {
+        fn visit(command: &clap::Command, path: &str, found: &mut Vec<String>) {
+            let mut texts = vec![
+                command.get_about().map(ToString::to_string).unwrap_or_default(),
+                command.get_long_about().map(ToString::to_string).unwrap_or_default(),
+            ];
+            for argument in command.get_arguments() {
+                texts.push(argument.get_help().map(ToString::to_string).unwrap_or_default());
+                texts.push(argument.get_long_help().map(ToString::to_string).unwrap_or_default());
+            }
+            for text in texts {
+                let lower = text.to_lowercase();
+                if ["tokens", "tokenizer"].iter().any(|word| {
+                    lower.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| w == *word)
+                }) {
+                    found.push(format!("{path} : {text}"));
+                }
+            }
+            for sub in command.get_subcommands() {
+                visit(sub, &format!("{path} {}", sub.get_name()), found);
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        let mut found = Vec::new();
+        visit(&command, "nemo", &mut found);
+        assert!(found.is_empty(), "anglicismes dans l'aide :\n{}", found.join("\n"));
+    }
+
+    /// Les blocs d'aide de `docs/cli-reference.md` sont des copies de l'aide réelle : chaque
+    /// commande documentée y figure telle que clap la rend, et aucune n'a été oubliée.
+    #[test]
+    fn the_cli_reference_matches_the_real_help_of_every_command() {
+        let reference = include_str!("../../../../docs/cli-reference.md");
+        let mut blocks: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        let mut lines = reference.lines();
+        while let Some(line) = lines.next() {
+            let Some(name) = line.strip_prefix("## `").and_then(|rest| rest.strip_suffix('`'))
+            else {
+                continue;
+            };
+            if !name.starts_with("nemo ") && name != "nemo" {
+                continue;
+            }
+            let mut body = String::new();
+            let mut inside = false;
+            for line in lines.by_ref() {
+                if line == "```text" {
+                    inside = true;
+                } else if inside && line == "```" {
+                    break;
+                } else if inside {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+            }
+            blocks.insert(name.to_owned(), body.trim_end().to_owned());
+        }
+        fn visit(
+            command: &mut clap::Command,
+            path: &mut Vec<String>,
+            blocks: &std::collections::BTreeMap<String, String>,
+            mismatches: &mut Vec<String>,
+            seen: &mut usize,
+        ) {
+            let name = path.join(" ");
+            if let Some(block) = blocks.get(&name) {
+                *seen += 1;
+                let real = reference_content(command);
+                if real != content_of(block) {
+                    mismatches
+                        .push(format!("--- {name}\nréférence :\n{block}\naide réelle :\n{real}"));
+                }
+            }
+            let names: Vec<String> =
+                command.get_subcommands().map(|sub| sub.get_name().to_owned()).collect();
+            for sub_name in names {
+                if let Some(sub) = command.find_subcommand_mut(&sub_name) {
+                    path.push(sub_name);
+                    visit(sub, path, blocks, mismatches, seen);
+                    path.pop();
+                }
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        let mut mismatches = Vec::new();
+        let mut seen = 0;
+        visit(&mut command, &mut vec!["nemo".to_owned()], &blocks, &mut mismatches, &mut seen);
+        assert!(seen > 100, "seulement {seen} blocs de la référence retrouvés");
+        assert!(
+            mismatches.is_empty(),
+            "{} bloc(s) de docs/cli-reference.md diffèrent de l'aide réelle :\n{}",
+            mismatches.len(),
+            mismatches.join("\n")
+        );
     }
 }

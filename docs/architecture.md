@@ -399,14 +399,14 @@ l'hôte.
 
 Le worker faster-whisper communique sa version et ses capacités à Nemo, puis émet des événements JSON Lines de supervision ; le résultat complet reste un fichier JSON validé après la fin du processus. Le texte des segments ne transite pas dans le flux d'événements. Les événements moteur ne remplacent pas le heartbeat du superviseur Rust. Les deux adaptateurs produisent le contrat de résultat commun attendu par `nemo-core`.
 
-`nemo-app` compose les ports audio et ASR. Avant toute normalisation audio coûteuse, le préflight valide le moteur, le modèle local, le Transcribe Set, les options et les empreintes. `transcribe_audio` crée ensuite une dérivation WAV auditable (job/run de normalisation), puis un job/run ASR distinct. Il conserve le JSON brut et un transcript canonique versionné, les timestamps en millisecondes, la langue détectée, la version du moteur, l'identité et les empreintes du modèle et des sources. Les empreintes du modèle et du WAV sont revérifiées après l'exécution. Le transcript ne remplace ni ne modifie la ressource originale. Le texte des segments est indexé sous `transcript:<run-id>` dans FTS5 afin que `nemo search` puisse le retrouver ; le texte de très grande taille n'est pas copié intégralement dans l'index.
+`nemo-app` compose les ports audio et ASR. Avant toute normalisation audio coûteuse, le préflight valide le moteur, le modèle local, le profil technique, les options et les empreintes. `transcribe_audio` crée ensuite une dérivation WAV auditable (job/run de normalisation), puis un job/run ASR distinct. Il conserve le JSON brut et un transcript canonique versionné, les timestamps en millisecondes, la langue détectée, la version du moteur, l'identité et les empreintes du modèle et des sources. Les empreintes du modèle et du WAV sont revérifiées après l'exécution. Le transcript ne remplace ni ne modifie la ressource originale. Le texte des segments est indexé sous `transcript:<run-id>` dans FTS5 afin que `nemo search` puisse le retrouver ; le texte de très grande taille n'est pas copié intégralement dans l'index.
 
 Les options de transcription peuvent inclure un contexte initial et un lexique
 technique bornés ; un profil durable peut être associé à chaque cours et est
 résolu depuis le cours propriétaire de la ressource, indépendamment du contexte
 actif. La résolution suit la priorité global Nemo < cours < exécution. Un seul
 code de langue est transmis au moteur sélectionné selon ses capacités ; les options
-spécifiques à chaque backend sont validées par le Transcribe Set.
+spécifiques à chaque backend sont validées par le profil technique.
 
 La normalisation FFmpeg propose les profils `minimal`, `speech` et
 `lecture-room`. Un préambule facultatif de bruit (5, 10, 15 ou 20 secondes) est

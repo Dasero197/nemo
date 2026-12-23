@@ -180,7 +180,7 @@ impl NemoApp {
             normalization_manifest.to_string_lossy().replace('\\', "/");
         let transcribe_set_snapshot =
             serde_json::to_value(&preflight.transcribe_set).map_err(|error| {
-                CoreError::Persistence(format!("sérialisation du Transcribe Set : {error}"))
+                CoreError::Persistence(format!("sérialisation du profil technique : {error}"))
             })?;
         let engine_options_snapshot = preflight.engine_options.clone();
         let effective_prompt = options.effective_prompt();

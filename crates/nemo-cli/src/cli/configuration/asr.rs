@@ -1,7 +1,7 @@
 //! Toute la configuration ASR, centralisée sous `nemo config asr`.
 //!
 //! - commandes communes à tous les moteurs : `show`, `engine`, `set-language` ;
-//! - `local` : faster-whisper et whisper.cpp (modèle par défaut, Transcribe Sets,
+//! - `local` : faster-whisper et whisper.cpp (modèle par défaut, profils techniques,
 //!   délai, exécutable whisper.cpp) ;
 //! - `remote` : profil fournisseur de transcription et découpage de l'audio ;
 //! - `course-profile` : langue, prompt et lexique d'un cours (dans le vault).
@@ -139,7 +139,7 @@ fn resolved_preferences(defaults: &DefaultsRegistry) -> Result<AsrPreferences> {
 }
 
 /// Sort du prompt et du lexique de ce profil de cours avec le moteur et le
-/// Transcribe Set par défaut ; `None` si rien n'est à signaler ou si la
+/// Profil technique par défaut ; `None` si rien n'est à signaler ou si la
 /// configuration ASR ne se résout pas (la transcription le dira alors).
 pub(crate) fn course_prompt_note(
     profile: &nemo_domain::CourseTranscriptionProfile,
@@ -154,13 +154,13 @@ pub(crate) fn course_prompt_note(
     nemo_asr::prompt_delivery_note(engine, &set.id, delivery, &options)
 }
 
-/// Magasin des Transcribe Sets ; l'ouvrir met à niveau les anciens sets, sans
+/// Magasin des profils techniques ; l'ouvrir met à niveau les anciens sets, sans
 /// jamais faire échouer la commande, et l'annonce sur la sortie d'erreur.
 fn transcribe_set_store() -> Result<TranscribeSetStore> {
     Ok(opened_transcribe_sets(true)?.0)
 }
 
-/// Charge un Transcribe Set. Un set introuvable est rapporté tel quel : son
+/// Charge un profil technique. Un set introuvable est rapporté tel quel : son
 /// message cite déjà l'identifiant et la commande qui liste les sets, un
 /// contexte le répéterait.
 fn load_transcribe_set(
@@ -174,7 +174,7 @@ fn load_transcribe_set(
     }
 }
 
-/// Magasin des Transcribe Sets et bilan de sa mise à niveau, ouverts une fois
+/// Magasin des profils techniques et bilan de sa mise à niveau, ouverts une fois
 /// par processus et par répertoire de configuration : la mise à niveau et son
 /// annonce n'ont lieu qu'une fois, même quand la commande relit les sets.
 /// `announce` est faux pour `nemo doctor`, qui en fait un contrôle.

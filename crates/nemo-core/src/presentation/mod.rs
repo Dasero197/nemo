@@ -9,6 +9,7 @@ mod pretty;
 #[cfg(test)]
 mod tests;
 mod units;
+mod width;
 
 pub use json::JsonRenderer;
 pub use models::{

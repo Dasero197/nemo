@@ -133,7 +133,7 @@ fn voice_enhancement_check(
     })
 }
 
-/// Transcribe Set par défaut, puis artefacts qu'il exige pour le moteur par
+/// Profil technique par défaut, puis artefacts qu'il exige pour le moteur par
 /// défaut, lus dans le même graphe que le préflight. Comme toute commande ASR,
 /// l'ouverture du magasin met à niveau les anciens sets ; le diagnostic, lui,
 /// n'écrit rien.
@@ -205,7 +205,7 @@ fn set_diagnosis(
                 "asr_transcribe_set".to_owned(),
                 CheckStatus::Error,
                 format!(
-                    "Transcribe Set par défaut `{id}` illisible ou incompatible avec {engine} : {error} ; chaque transcription échouera ; corrige-le ou reviens au set livré avec `{}`",
+                    "Profil technique par défaut `{id}` illisible ou incompatible avec {engine} : {error} ; chaque transcription échouera ; corrige-le ou reviens au set livré avec `{}`",
                     asr_local_transcribe_set_default(nemo_asr::BUILTIN_STANDARD_ID)
                 ),
             )];
@@ -214,7 +214,7 @@ fn set_diagnosis(
     let mut checks = vec![check(
         "asr_transcribe_set".to_owned(),
         CheckStatus::Ok,
-        format!("Transcribe Set par défaut `{id}` lisible et compatible avec {engine}"),
+        format!("Profil technique par défaut `{id}` lisible et compatible avec {engine}"),
     )];
     for artifact in set.required_auxiliaries(engine) {
         let repair = asr_model_download(artifact.id, None, false);

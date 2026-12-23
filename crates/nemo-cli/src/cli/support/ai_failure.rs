@@ -36,9 +36,9 @@ fn duration_text(milliseconds: u64) -> String {
 fn quota_label(quota: &str) -> &'static str {
     match quota {
         "rpm" => "requêtes par minute",
-        "tpm" => "tokens par minute",
+        "tpm" => "jetons par minute",
         "requests_per_day" => "requêtes par jour",
-        "tokens_per_day" => "tokens par jour",
+        "tokens_per_day" => "jetons par jour",
         "concurrency" => "requêtes simultanées",
         _ => "limite locale",
     }

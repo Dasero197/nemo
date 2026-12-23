@@ -484,7 +484,7 @@ impl LlmError {
                 "RPM" => "quota RPM atteint",
                 "TPM" => "quota TPM atteint",
                 "RPD" => "quota journalier de requêtes atteint",
-                "TPD" => "quota journalier de tokens atteint",
+                "TPD" => "quota journalier de jetons atteint",
                 _ => "quota atteint",
             },
             Self::ProviderQuotaWaitExceeded { .. } => "attente de quota trop longue",

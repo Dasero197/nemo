@@ -122,7 +122,7 @@ pub enum ResolvedModelArtifact {
 /// Valeurs globales non spécifiques à un moteur.
 ///
 /// Les paramètres de décodage et les threads ne figurent volontairement pas
-/// ici : ils ont leur source persistante unique dans un Transcribe Set.
+/// ici : ils ont leur source persistante unique dans un profil technique.
 ///
 /// Le moteur `remote` n'a pas de profil propre ici : il utilise le profil
 /// fournisseur par défaut de la capacité `transcription`.
@@ -318,10 +318,10 @@ pub enum AsrIdentifierError {
     UnknownEngine(String),
     #[error("modèle ASR inconnu : `{0}` (attendu : tiny, base, small, medium ou large-v3)")]
     UnknownModel(String),
-    #[error("identifiant Transcribe Set invalide : `{0}`")]
+    #[error("identifiant de profil technique invalide : `{0}`")]
     InvalidProfileId(String),
     #[error(
-        "identifiant Transcribe Set réservé par Windows : `{0}` ; choisis un autre nom, par exemple `{0}-fr`"
+        "identifiant de profil technique réservé par Windows : `{0}` ; choisis un autre nom, par exemple `{0}-fr`"
     )]
     ReservedProfileId(String),
     #[error("code de langue ASR invalide : `{0}`")]

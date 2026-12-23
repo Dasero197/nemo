@@ -104,7 +104,7 @@ impl AsrPreflight {
         &self.preferences
     }
 
-    /// Transcribe Set chargé et validé avant toute transformation audio.
+    /// Profil technique chargé et validé avant toute transformation audio.
     #[must_use]
     pub const fn transcribe_set(&self) -> &TranscribeSet {
         &self.transcribe_set

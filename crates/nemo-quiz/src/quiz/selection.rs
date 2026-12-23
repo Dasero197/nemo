@@ -302,6 +302,16 @@ impl QuizSessionState {
             Self::Abandoned => "abandoned",
         }
     }
+
+    /// Libellé français de l'état, pour les vues destinées à l'utilisateur.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::InProgress => "en cours",
+            Self::Completed => "terminée",
+            Self::Abandoned => "abandonnée",
+        }
+    }
 }
 
 /// Métadonnées persistantes d'une tentative complète ou en cours.

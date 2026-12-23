@@ -6,7 +6,7 @@
 //! figurer ici : `every_label_is_french` garde la liste cohérente.
 
 /// Libellé français d'une clé JSON.
-pub(super) fn key_label(key: &str) -> Option<&'static str> {
+pub(crate) fn key_label(key: &str) -> Option<&'static str> {
     Some(match key {
         "id" | "ref" => "Référence",
         "name" => "Nom",
@@ -206,13 +206,132 @@ pub(super) fn key_label(key: &str) -> Option<&'static str> {
         "safe_output_tokens" => "Sortie sûre (jetons)",
         "nominal_input_tokens" => "Entrée nominale (jetons)",
         "nominal_output_tokens" => "Sortie nominale (jetons)",
+        "item_id" => "Élément",
+        "run_reference" => "Run",
+        "review_revision" => "Révision de la revue",
+        "snapshot_path" => "Instantané de la revue",
+        "profile" => "Profil",
+        "cleared" => "Pauses levées",
+        "quota_key" => "Clé de quota",
+        "consecutive_failures" => "Échecs consécutifs",
+        "job_state" => "État du traitement",
+        "run_state" => "État du run",
+        "ai_operation_state" => "État de l'opération IA",
+        "ai_operation_id" => "Opération IA",
+        "ai_run" => "Opération IA",
+        "generation_mode" | "mode" => "Mode de génération",
+        "calibrated_output_percent" => "Sortie calibrée (% de l'entrée)",
+        "token_usage" => "Jetons",
+        "can_resume" => "Reprise possible",
+        "diagnostic" => "Diagnostic",
+        "failure_code" => "Cause de l'échec",
+        "operation_type" => "Type d'opération",
+        "semantic_version" => "Version sémantique",
+        "input_fingerprint" => "Empreinte des entrées",
+        "executions" => "Exécutions",
+        "report" => "Rapport",
+        "map_units" => "Unités Map",
+        "reduce_levels" => "Niveaux de synthèse",
+        "reused_checkpoints" => "Étapes réutilisées",
+        "served_profile_ids" => "Profils ayant répondu",
+        "elapsed_ms" => "Durée écoulée",
+        "usage" => "Consommation",
+        "reused_result" => "Résultat réutilisé",
+        "estimated_input_tokens" => "Jetons d'entrée estimés",
+        "reported_input_tokens" => "Jetons d'entrée déclarés",
+        "reported_output_tokens" => "Jetons de sortie déclarés",
+        "quota_wait_ms" => "Attente de quota",
+        "uncosted_count" => "Tentatives sans tarif",
+        "repeated_attempt_count" => "Tentatives répétées",
+        "input_audio_bytes" => "Audio envoyé",
+        "input_audio_ms" => "Durée d'audio envoyée",
+        "validated_steps" => "Étapes validées",
+        "stage" => "Étape",
+        "prompt_version" => "Version de la consigne",
+        "map_calls" => "Appels Map",
+        "reduce_calls" => "Appels de synthèse",
+        "source_questions_calls" => "Appels des questions sources",
+        "total_calls" => "Appels au total",
+        "planned_input_tokens" => "Jetons d'entrée prévus",
+        "source_tokens" => "Jetons des sources",
+        "amplification_tenths" => "Amplification (dixièmes)",
+        "content_tokens_per_call" => "Jetons de source par appel",
+        "source_questions_planned" => "Questions sources planifiées",
+        "enrichment_not_counted" => "Enrichissement non compté",
+        "fixed_instruction_percent" => "Consignes fixes (%)",
+        "provider_kind" => "Type de fournisseur",
+        "session_title" => "Séance",
+        "item_count" => "Éléments",
+        "approved_items" => "Éléments approuvés",
+        "active_version_id" => "Version active (réf.)",
+        "removed_resources" => "Ressources retirées",
+        "directory" => "Dossier",
+        "is_default" => "Par défaut",
+        "default_config" => "Configuration",
+        "configuration_error" => "Problème de configuration",
+        "sample_format" => "Format d'échantillon",
+        "transport" => "Transport",
+        "exclusions" => "Non exporté",
+        "action" => "Action",
+        "business_key" => "Clé métier",
+        "workload" => "Charge prévue",
+        "ai_report" => "Rapport IA",
         _ => return None,
     })
 }
 
+/// Texte d'une valeur d'état pour l'humain : son libellé français, ou la valeur telle quelle
+/// quand le vocabulaire ne la connaît pas (texte saisi, message déjà en français).
+pub(crate) fn state_text(value: &str) -> String {
+    state_label(value).map_or_else(|| value.to_owned(), str::to_owned)
+}
+
+/// Famille de données que l'export d'un package laisse de côté, en français ; un identifiant
+/// inconnu (package plus récent) reste tel quel.
+pub(crate) fn exclusion_label(id: &str) -> String {
+    match id {
+        "provider_credentials" => "clés des fournisseurs IA",
+        "quiz_attempts" => "tentatives de quiz",
+        "quiz_plans" => "plans de quiz",
+        "question_reports" => "signalements de questions",
+        "pending_topic_suggestions" => "suggestions de notions en attente",
+        "review_iterations" => "itérations de revue",
+        "navigation_context" => "contexte de navigation",
+        "logs" => "journaux",
+        "archived_materials" => "ressources archivées",
+        other => return other.to_owned(),
+    }
+    .to_owned()
+}
+
+/// Cause d'un échec en français. Les codes techniques stables que Nemo écrit dans ses
+/// manifestes et les codes courts des fournisseurs sont traduits ; un texte déjà lisible
+/// (« HTTP 500 », « quota RPM atteint ») reste tel quel.
+pub(crate) fn failure_code_label(code: &str) -> String {
+    match code {
+        "digest_generation_failed" => "la génération du digest a échoué",
+        "digest_validation_error" => "le résultat du modèle ne respecte pas le contrat attendu",
+        "core_error" => "une opération du noyau de Nemo n'a pas pu aboutir",
+        "configuration_error" => "la configuration de Nemo est invalide ou incompatible",
+        "backup_error" => "la sauvegarde ou la restauration a échoué",
+        "domain_error" => "les données ne respectent pas les règles de Nemo",
+        "persistence_error" => "la lecture ou l'écriture des données a échoué",
+        "vault_error" => "l'accès au vault a échoué",
+        "document_error" => "le traitement du document a échoué",
+        "provider_error" => "le fournisseur IA n'a pas pu répondre",
+        "export_error" => "la génération de l'export a échoué",
+        "search_error" => "la recherche a échoué",
+        "operation_cancelled" => "opération annulée",
+        "model_outcome_blocked" => "le modèle a bloqué la génération",
+        "empty_digest" | "digest_empty" => "le digest ne contient aucun élément",
+        other => return nemo_ai::failure_code_label(other).unwrap_or(other).to_owned(),
+    }
+    .to_owned()
+}
+
 /// Valeur d'état ou de type que Nemo écrit en anglais dans ses documents, rendue en
 /// français pour l'humain (le `--json` garde la valeur d'origine).
-pub(super) fn state_label(value: &str) -> Option<&'static str> {
+pub(crate) fn state_label(value: &str) -> Option<&'static str> {
     Some(match value {
         "initialized" => "initialisé",
         "selected" => "sélectionné",
@@ -296,6 +415,72 @@ pub(super) fn state_label(value: &str) -> Option<&'static str> {
         "decision" => "décision",
         "transcription" => "transcription",
         "embeddings" => "vecteurs sémantiques",
+        "one_shot" => "en un seul appel",
+        "map" => "découpage",
+        "reduce" => "synthèse",
+        "result" => "résultat",
+        "map_reduce" => "découpage puis synthèse",
+        "normalized" => "normalisé",
+        "original" => "original",
+        "lan" => "réseau local",
+        "single_choice" => "choix unique",
+        "multi_select" => "choix multiples",
+        "true_false" => "vrai ou faux",
+        "open_question" => "question ouverte",
+        "in_progress" => "en cours",
+        "abandoned" => "abandonnée",
+        "disabled" => "désactivée",
+        "shared-window" => "fenêtre partagée",
+        "separate-input-output" => "entrée et sortie séparées",
+        "refreshed" => "actualisé",
+        "unchanged" => "inchangé",
+        "valid" => "valide",
+        "saved" => "enregistré",
+        "restored" => "restauré",
+        "imported" => "importé",
+        "pushed" => "poussé",
+        "reset" => "réinitialisé",
+        "resolved" => "résolu",
+        "unresolved" => "non résolu",
+        "committed" => "validé",
+        "editing" => "en modification",
+        "configured" => "configuré",
+        "compatible" => "compatible",
+        "incompatible" => "incompatible",
+        "up_to_date" => "à jour",
+        "not_installed" => "non installé",
+        "not_started" => "non démarré",
+        "no_candidates" => "aucun candidat",
+        "integrity_valid" => "intégrité vérifiée",
+        "confirmation_required" => "confirmation requise",
+        "missing_or_invalid" => "absent ou invalide",
+        "invalid_or_missing" => "invalide ou absent",
+        "validated" => "validé",
+        "catalog" => "catalogue",
+        "reconciled_pending_validation" => "rapproché, validation en attente",
+        "year_selected" => "année sélectionnée",
+        "context_selected" => "contexte sélectionné",
+        "connection_saved" => "connexion enregistrée",
+        "connection_removed" => "connexion retirée",
+        "credential_saved" => "clé enregistrée",
+        "profiles_attached" => "profils rattachés",
+        "budget_ratios_saved" => "répartition des budgets enregistrée",
+        "model_contract_saved" => "contrat du modèle enregistré",
+        "tokenizer_saved" => "décompte des jetons enregistré",
+        "runtime_saved" => "exécution enregistrée",
+        "retry_policy_saved" => "reprises enregistrées",
+        "request_accounting_saved" => "surcoût des requêtes enregistré",
+        "pricing_saved" => "tarif enregistré",
+        "context_limit_saved" => "limite de contexte enregistrée",
+        "fallbacks_saved" => "profils de secours enregistrés",
+        "cooldowns_cleared" => "pauses levées",
+        "themes_listed" => "thèmes listés",
+        "theme_created" => "thème créé",
+        "theme_validated" => "thème validé",
+        "theme_demo_created" => "démonstration créée",
+        "typst_source_created" => "source Typst créée",
+        "pdf_created" => "PDF créé",
+        "builds_listed" => "compilations listées",
         _ => return None,
     })
 }
@@ -377,5 +562,179 @@ mod tests {
         }
         assert_eq!(state_label("succeeded"), Some("réussi"));
         assert_eq!(state_label("texte libre"), None);
+    }
+
+    /// Document de diagnostic d'un run Digest tel que l'assemble `digest_run_diagnostics`,
+    /// avec les vrais types du moteur pour l'opération IA, son rapport et sa consommation.
+    fn diagnostics_document() -> serde_json::Value {
+        let usage = nemo_ai::AiUsageSummary {
+            request_count: 1,
+            succeeded_count: 1,
+            failed_count: 0,
+            estimated_input_tokens: 1,
+            reported_input_tokens: 1,
+            reported_output_tokens: 1,
+            reported_total_tokens: 2,
+            duration_ms: 5,
+            quota_wait_ms: 0,
+            cost_by_currency: std::collections::BTreeMap::new(),
+            uncosted_count: 0,
+            repeated_attempt_count: 0,
+            reserved_output_tokens: 10,
+            input_audio_bytes: 0,
+            input_audio_ms: 0,
+        };
+        let now = chrono::Utc::now();
+        let record = nemo_ai::AiRunRecord {
+            schema_version: 1,
+            operation_id: "op".to_owned(),
+            operation_type: "digest".to_owned(),
+            semantic_version: "1".to_owned(),
+            business_key: Some("k".to_owned()),
+            input_fingerprint: "f".to_owned(),
+            state: nemo_ai::AiRunState::Failed,
+            executions: 2,
+            created_at: now,
+            updated_at: now,
+            failure_code: Some("invalid_result".to_owned()),
+            report: Some(nemo_ai::AiExecutionReport {
+                operation_id: "op".to_owned(),
+                mode: nemo_ai::AiExecutionMode::MapReduce,
+                map_units: 2,
+                reduce_levels: 1,
+                reused_checkpoints: 0,
+                provider_profile_id: "p".to_owned(),
+                model: "m".to_owned(),
+                served_profile_ids: vec!["p".to_owned()],
+                elapsed_ms: 10,
+                usage: Some(usage),
+                reused_result: false,
+                calibrated_output_percent: Some(10),
+            }),
+            calibrated_output_percent: Some(10),
+        };
+        serde_json::json!({
+            "run_reference": "r",
+            "provider_profile_id": "p",
+            "model": "m",
+            "status": "failed",
+            "job_state": "failed",
+            "run_state": "failed",
+            "generation_mode": "map_reduce",
+            "token_usage": {"input_tokens": 1},
+            "calibrated_output_percent": 10,
+            "workload": {
+                "map_calls": 1, "reduce_calls": 1, "source_questions_calls": 1,
+                "total_calls": 3, "planned_input_tokens": 1, "source_tokens": 1,
+                "amplification_tenths": 10, "content_tokens_per_call": 1,
+                "source_questions_planned": true, "enrichment_not_counted": true,
+                "fixed_instruction_percent": 10
+            },
+            "ai_operation_id": "op",
+            "ai_run": record,
+            "can_resume": true,
+            "diagnostic": "d",
+        })
+    }
+
+    #[test]
+    fn every_key_of_a_digest_run_diagnostic_and_a_review_outcome_has_a_french_label() {
+        let mut missing = Vec::new();
+        collect_keys(&diagnostics_document(), &mut missing);
+        collect_keys(
+            &serde_json::json!({
+                "run_reference": "r", "session_id": "s", "item_id": "i",
+                "review_state": "approved", "review_revision": 1, "snapshot_path": "p"
+            }),
+            &mut missing,
+        );
+        collect_keys(
+            &serde_json::json!({"status": "cooldowns_cleared", "profile": "p", "cleared": 1}),
+            &mut missing,
+        );
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "clés sans libellé français : {missing:?}");
+    }
+
+    /// Tout état écrit par un dispatcher dans `"status": "..."` a un libellé français : ces
+    /// identifiants internes ne doivent jamais sortir tels quels dans le repli générique.
+    #[test]
+    fn every_status_literal_emitted_by_the_cli_has_a_french_label() {
+        fn visit(directory: &std::path::Path, missing: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    visit(&path, missing);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    for part in text.split("\"status\"").skip(1) {
+                        let Some(rest) = part.trim_start().strip_prefix(':') else {
+                            continue;
+                        };
+                        let Some(rest) = rest.trim_start().strip_prefix('"') else {
+                            continue;
+                        };
+                        let value = rest.split('"').next().unwrap_or("");
+                        if !value.is_empty()
+                            && value.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                            && state_label(value).is_none()
+                        {
+                            missing.push(format!("{} : {value}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        let mut missing = Vec::new();
+        visit(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut missing);
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "états sans libellé français :\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn failure_codes_and_export_exclusions_read_in_french() {
+        for code in [
+            "invalid_result",
+            "digest_generation_failed",
+            "digest_validation_error",
+            "core_error",
+            "provider_error",
+            "cannot_reduce",
+        ] {
+            let label = super::failure_code_label(code);
+            assert!(!label.contains('_'), "{code} -> {label}");
+        }
+        assert_eq!(super::failure_code_label("HTTP 500"), "HTTP 500");
+        // Codes courts des fournisseurs (journal de bascule, colonne Échec).
+        for (code, label) in [
+            ("timeout", "délai de réponse dépassé"),
+            ("transport", "connexion au fournisseur impossible"),
+            ("cooldown actif", "profil en pause après des erreurs répétées"),
+            ("chaîne fallback épuisée", "profils de secours épuisés"),
+        ] {
+            assert_eq!(super::failure_code_label(code), label);
+        }
+        for id in [
+            "provider_credentials",
+            "quiz_attempts",
+            "quiz_plans",
+            "question_reports",
+            "pending_topic_suggestions",
+            "review_iterations",
+            "navigation_context",
+            "logs",
+            "archived_materials",
+        ] {
+            assert!(!super::exclusion_label(id).contains('_'), "{id}");
+        }
+        assert_eq!(super::state_text("shared-window"), "fenêtre partagée");
+        assert_eq!(super::state_text("needs_review"), "à relire");
     }
 }

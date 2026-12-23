@@ -673,7 +673,7 @@ pub(crate) fn cost_sentence(cost: ProbeCost, requests: usize) -> String {
             plural(requests)
         ),
         ProbeCost::Billed => format!(
-            "Ce test envoie {count} facturée{} au tarif du modèle : quelques dizaines de tokens{}, jusqu'à {} tokens de sortie pour un modèle qui raisonne.",
+            "Ce test envoie {count} facturée{} au tarif du modèle : quelques dizaines de jetons{}, jusqu'à {} jetons de sortie pour un modèle qui raisonne.",
             plural(requests),
             if requests > 1 { " chacune" } else { "" },
             nemo_ai::PROBE_MAX_OUTPUT_TOKENS

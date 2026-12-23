@@ -142,10 +142,9 @@ impl DigestProgressReporter {
             OperationEventKind::InteractionRequested(request) => {
                 (ExecutionProgress::interaction_requested(request), EventClass::Interaction)
             }
-            OperationEventKind::Failed { failure } => (
-                ExecutionProgress::error(format!("{} ({})", failure.message, failure.code)),
-                EventClass::Error,
-            ),
+            OperationEventKind::Failed { failure } => {
+                (ExecutionProgress::error(failure.message), EventClass::Error)
+            }
             OperationEventKind::Completed => (
                 ExecutionProgress::informational("Opération Digest terminée"),
                 EventClass::TaskCompleted,
@@ -439,10 +438,9 @@ where
                 OperationEventKind::InteractionRequested(request) => {
                     (ExecutionProgress::interaction_requested(request), EventClass::Interaction)
                 }
-                OperationEventKind::Failed { failure } => (
-                    ExecutionProgress::error(format!("{} ({})", failure.message, failure.code)),
-                    EventClass::Error,
-                ),
+                OperationEventKind::Failed { failure } => {
+                    (ExecutionProgress::error(failure.message), EventClass::Error)
+                }
                 OperationEventKind::Completed => (
                     ExecutionProgress::informational("Opération terminée"),
                     EventClass::TaskCompleted,
@@ -553,10 +551,9 @@ where
                 OperationEventKind::InteractionRequested(request) => {
                     (ExecutionProgress::interaction_requested(request), EventClass::Interaction)
                 }
-                OperationEventKind::Failed { failure } => (
-                    ExecutionProgress::error(format!("{} ({})", failure.message, failure.code)),
-                    EventClass::Error,
-                ),
+                OperationEventKind::Failed { failure } => {
+                    (ExecutionProgress::error(failure.message), EventClass::Error)
+                }
                 OperationEventKind::Completed => (
                     ExecutionProgress::informational("Opération terminée"),
                     EventClass::TaskCompleted,

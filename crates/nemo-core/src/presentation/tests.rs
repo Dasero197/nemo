@@ -271,3 +271,47 @@ fn pretty_table_never_cuts_a_column_of_short_identifiers() {
         );
     }
 }
+
+/// Largeur d'affichage d'une ligne rendue : deux colonnes par caractère large.
+fn columns(line: &str) -> usize {
+    line.chars().map(|character| if u32::from(character) >= 0x1100 { 2 } else { 1 }).sum()
+}
+
+#[test]
+fn tables_align_their_borders_on_display_columns_for_wide_characters() {
+    let mut table = PresentationTable::new(vec!["Réf.", "Nom"]);
+    table.add_row(vec!["01a2", "数学入門 日本語のコース"]);
+    table.add_row(vec!["01a3", "Analyse"]);
+    table.add_row(vec!["01a4", "Café 🙂"]);
+    let mut model = PresentationModel::new();
+    model.add_table(table);
+    let rendered = PrettyRenderer::new(false).render(&model).unwrap_or_default();
+    let widths = rendered.lines().map(columns).collect::<Vec<_>>();
+    assert!(widths.len() >= 7, "{rendered}");
+    assert!(widths.iter().all(|width| *width == widths[0]), "{widths:?}\n{rendered}");
+}
+
+#[test]
+fn wide_text_wraps_by_columns_and_key_values_pad_by_columns() {
+    let mut table = PresentationTable::new(vec!["Nom"]);
+    table.add_row(vec!["数学入門日本語のコース"]);
+    let mut model = PresentationModel::new();
+    model.add_table(table);
+    let rendered =
+        PrettyRenderer::new(false).with_max_cell_chars(8).render(&model).unwrap_or_default();
+    let widths = rendered.lines().map(columns).collect::<Vec<_>>();
+    assert!(widths.iter().all(|width| *width == widths[0]), "{widths:?}\n{rendered}");
+    assert!(rendered.lines().count() > 5, "la cellule devait être repliée :\n{rendered}");
+
+    let mut group = KeyValueGroup::new();
+    group.add("数学", "a");
+    group.add("Nom", "b");
+    let mut model = PresentationModel::new();
+    model.add_key_values(group);
+    let rendered = PrettyRenderer::new(false).render(&model).unwrap_or_default();
+    let separators = rendered
+        .lines()
+        .map(|line| columns(line.split(" : ").next().unwrap_or("")))
+        .collect::<Vec<_>>();
+    assert!(separators.iter().all(|width| *width == separators[0]), "{rendered}");
+}

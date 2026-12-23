@@ -1019,7 +1019,7 @@ fn field_label(field: RefreshField) -> &'static str {
         RefreshField::MaxContextTokens => "fenêtre de contexte",
         RefreshField::MaxSupportedOutputTokens => "sortie max",
         RefreshField::MaxRequestsPerMinute => "requêtes par minute",
-        RefreshField::MaxTokensPerMinute => "tokens par minute",
+        RefreshField::MaxTokensPerMinute => "jetons par minute",
         RefreshField::MaxRequestsPerDay => "requêtes par jour",
     }
 }

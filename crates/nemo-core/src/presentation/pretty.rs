@@ -8,6 +8,7 @@ use super::{
     PresentationTree, TreeNode,
 };
 
+use super::width::{char_width, text_width};
 use crate::{InteractionKind, InteractionRequest};
 
 /// Renderer Pretty produisant un rendu textuel soigné (avec ou sans couleurs ANSI).
@@ -68,12 +69,12 @@ impl PrettyRenderer {
         if let Some(title) = &group.title {
             let _ = writeln!(out, "{}", self.style_heading(title));
         }
-        let max_key_len = group.pairs.iter().map(|p| p.key.chars().count()).max().unwrap_or(0);
+        let max_key_len = group.pairs.iter().map(|p| text_width(&p.key)).max().unwrap_or(0);
 
         for pair in &group.pairs {
             let key = clean_text(&pair.key);
             let val = clean_text(&pair.value);
-            let padding = " ".repeat(max_key_len.saturating_sub(key.chars().count()));
+            let padding = " ".repeat(max_key_len.saturating_sub(text_width(&key)));
             let styled_key = if self.color { format!("\x1b[1m{key}\x1b[0m") } else { key };
 
             if let Some(badge) = &pair.badge {
@@ -97,7 +98,7 @@ impl PrettyRenderer {
                     .filter_map(|row| row.get(column))
                     .map(|value| clean_cell(value))
                     .collect::<Vec<_>>();
-                let longest = cells.iter().map(|cell| cell.chars().count()).max().unwrap_or(0);
+                let longest = cells.iter().map(|cell| text_width(cell)).max().unwrap_or(0);
                 let single_tokens = !cells.is_empty()
                     && cells.iter().all(|cell| !cell.chars().any(char::is_whitespace));
                 if single_tokens && longest <= MAX_PROTECTED_WIDTH {
@@ -120,13 +121,13 @@ impl PrettyRenderer {
                 let header_width = table
                     .headers
                     .get(column)
-                    .map(|value| clean_cell(value).chars().count())
+                    .map(|value| text_width(&clean_cell(value)))
                     .unwrap_or(0);
                 table
                     .rows
                     .iter()
                     .filter_map(|row| row.get(column))
-                    .map(|value| clean_cell(value).chars().count().min(self.max_cell_chars))
+                    .map(|value| text_width(&clean_cell(value)).min(self.max_cell_chars))
                     .fold(header_width.min(self.max_cell_chars), usize::max)
             })
             .collect::<Vec<_>>();
@@ -175,9 +176,7 @@ impl PrettyRenderer {
     /// ligne, les lignes séparées par une ligne vide.
     fn render_cards(&self, table: &PresentationTable, column_count: usize, out: &mut String) {
         let header_width = (0..column_count)
-            .map(|column| {
-                table.headers.get(column).map_or(0, |name| clean_cell(name).chars().count())
-            })
+            .map(|column| table.headers.get(column).map_or(0, |name| text_width(&clean_cell(name))))
             .max()
             .unwrap_or(0);
         for (index, row) in table.rows.iter().enumerate() {
@@ -187,7 +186,7 @@ impl PrettyRenderer {
             for column in 0..column_count {
                 let name =
                     table.headers.get(column).map(|name| clean_cell(name)).unwrap_or_default();
-                let padding = " ".repeat(header_width.saturating_sub(name.chars().count()));
+                let padding = " ".repeat(header_width.saturating_sub(text_width(&name)));
                 let raw = row.get(column).map(String::as_str).unwrap_or("");
                 let value = clean_cell(raw);
                 let value = if table.status_columns.contains(&column) {
@@ -212,7 +211,7 @@ impl PrettyRenderer {
         for (column, width) in widths.iter().enumerate() {
             let raw = cells.get(column).copied().unwrap_or("");
             let clean = clean_cell(raw);
-            let visible_width = clean.chars().count();
+            let visible_width = text_width(&clean);
             let padding = width.saturating_sub(visible_width);
             let padded = format!(" {clean}{} |", " ".repeat(padding));
             let styled = if header && self.color {
@@ -371,7 +370,18 @@ fn wrap_cell(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut start = 0;
     while start < characters.len() {
-        let mut end = (start + width).min(characters.len());
+        // La ligne s'arrête avant le premier caractère qui ferait dépasser `width` colonnes ;
+        // elle porte au moins un caractère, même plus large que la colonne.
+        let mut end = start;
+        let mut used = 0;
+        while end < characters.len() {
+            let columns = char_width(characters[end]);
+            if end > start && used + columns > width {
+                break;
+            }
+            used += columns;
+            end += 1;
+        }
         if end < characters.len()
             && let Some(space) =
                 characters[start..end].iter().rposition(|character| *character == ' ')

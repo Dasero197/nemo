@@ -2609,7 +2609,7 @@ fn transcribe_set_commands_explain_unknown_sets_and_remote_engine() -> Result<()
     Ok(())
 }
 
-/// Un ancien Transcribe Set qui n'est pas un fichier ne bloque aucune commande :
+/// Un ancien profil technique qui n'est pas un fichier ne bloque aucune commande :
 /// ni la lecture des préférences, ni `defaults reset <clé>`, ni une commande
 /// ASR. Seules les commandes ASR mettent à niveau une copie intacte d'un ancien
 /// `standard`.
@@ -2664,7 +2664,7 @@ fn an_odd_legacy_set_never_blocks_a_command() -> Result<()> {
     let human = run_nemo_raw(&config_home, &["config", "asr", "show"])?;
     assert!(human.status.success(), "{}", String::from_utf8_lossy(&human.stderr));
     let stderr = String::from_utf8_lossy(&human.stderr);
-    assert!(stderr.contains("Avertissement : Transcribe Set `legacy-threads-4` laissé tel quel"));
+    assert!(stderr.contains("Avertissement : Profil technique `legacy-threads-4` laissé tel quel"));
     let doctor = run_nemo_raw(&config_home, &["--json", "doctor"])?;
     let report: Value = serde_json::from_slice(&doctor.stdout)?;
     let checks = report["data"]["checks"].as_array().context("contrôles absents")?;
@@ -7834,5 +7834,79 @@ fn names_fold_one_way_and_search_finds_ligatures_and_words_cut_by_invisible_char
             run_nemo(&vault, &config_home, string_args(&["search", query, "--type", "content"]))?;
         assert!(found.to_string().contains("notes.txt"), "{query} : {found}");
     }
+    Ok(())
+}
+
+#[test]
+fn ai_cooldowns_read_in_french_without_internal_states() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let listed = run_nemo_raw(&config_home, &["ai", "cooldowns"])?;
+    assert!(listed.status.success());
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("Pauses IA"), "{listed}");
+    assert!(listed.contains("Aucune pause IA active"), "{listed}");
+    let cleared = run_nemo_raw(&config_home, &["ai", "cooldowns", "clear", "--all"])?;
+    assert!(cleared.status.success());
+    let cleared = String::from_utf8_lossy(&cleared.stdout);
+    for banned in ["Cleared", "Profile", "cooldowns_cleared", "État :"] {
+        assert!(!cleared.contains(banned), "{banned} dans :\n{cleared}");
+    }
+    assert!(cleared.contains("Aucune pause IA active pour tous les profils"), "{cleared}");
+    // Le document `--json` garde ses champs.
+    let json = run_nemo_raw(&config_home, &["--json", "ai", "cooldowns", "clear", "--all"])?;
+    let json: Value = serde_json::from_slice(&json.stdout)?;
+    assert_eq!(json["data"]["status"], "cooldowns_cleared", "{json}");
+    assert_eq!(json["data"]["cleared"], 0, "{json}");
+    Ok(())
+}
+
+#[test]
+fn help_has_no_developer_note_and_similar_command_hints_are_french() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let help = run_nemo_raw(&config_home, &["search", "--help"])?;
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("--use"), "{help}");
+    assert!(!help.contains("Some(None)"), "{help}");
+    let wrong = run_nemo_raw(&config_home, &["stat"])?;
+    assert!(!wrong.status.success());
+    let stderr = String::from_utf8_lossy(&wrong.stderr);
+    assert!(!stderr.contains("some similar"), "{stderr}");
+    assert!(stderr.contains("des sous-commandes proches existent"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn technical_profiles_are_never_called_transcribe_sets_in_the_interface() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let listed = run_nemo_raw(&config_home, &["config", "asr", "local", "transcribe-set", "list"])?;
+    assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("Profils techniques"), "{listed}");
+    assert!(!listed.contains("Transcribe Set"), "{listed}");
+    Ok(())
+}
+
+/// Colonnes qu'occupe une ligne : deux par caractère large.
+fn display_columns(line: &str) -> usize {
+    line.chars().map(|character| if u32::from(character) >= 0x1100 { 2 } else { 1 }).sum()
+}
+
+#[test]
+fn tables_stay_aligned_when_a_course_name_is_not_latin() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    run_nemo(&vault, &config_home, string_args(&["course", "new", "数学入門 日本語のコース"]))?;
+    run_nemo(&vault, &config_home, string_args(&["course", "new", "Analyse"]))?;
+    let listed = run_nemo_human(&vault, &config_home, string_args(&["course", "list"]))?;
+    let table: Vec<&str> = listed.lines().filter(|line| line.starts_with(['|', '+'])).collect();
+    assert!(table.len() >= 6, "{listed}");
+    let widths: Vec<usize> = table.iter().map(|line| display_columns(line)).collect();
+    assert!(widths.iter().all(|width| *width == widths[0]), "{widths:?}\n{listed}");
     Ok(())
 }

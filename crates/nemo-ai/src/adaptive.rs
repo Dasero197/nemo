@@ -70,14 +70,14 @@ impl LocalTokenizer {
             ),
             ProviderTokenizerBackend::ProviderReported => {
                 return Err(
-                    "provider_reported ne fournit pas de comptage local avant l'appel".to_owned()
+                    "le mode `provider_reported` ne donne le décompte des jetons qu'après l'appel"
+                        .to_owned(),
                 );
             }
             ProviderTokenizerBackend::Tiktoken => {
-                let encoding = tokenizer
-                    .encoding
-                    .as_deref()
-                    .ok_or_else(|| "tokenizer.encoding absent".to_owned())?;
+                let encoding = tokenizer.encoding.as_deref().ok_or_else(|| {
+                    "encodage du découpage en jetons (`tokenizer.encoding`) absent".to_owned()
+                })?;
                 let cache_key = format!("tiktoken:{encoding}");
                 if !self.backends.contains_key(&cache_key) {
                     let backend = match encoding {
@@ -102,7 +102,7 @@ impl LocalTokenizer {
                 }
                 let Some(LocalTokenizerBackend::Tiktoken(bpe)) = self.backends.get(&cache_key)
                 else {
-                    return Err("backend tiktoken local incohérent".to_owned());
+                    return Err("moteur local tiktoken incohérent".to_owned());
                 };
                 (bpe.encode_ordinary(text).len() as u64, TokenPrecision::Exact, encoding.to_owned())
             }
@@ -110,13 +110,12 @@ impl LocalTokenizer {
                 let configured_file = tokenizer
                     .tokenizer_file
                     .as_deref()
-                    .ok_or_else(|| "fichier de tokenizer absent".to_owned())?;
+                    .ok_or_else(|| "fichier de découpage en jetons absent".to_owned())?;
                 let resolved_file = resolve_tokenizer_file(configured_file)?;
                 let file = resolved_file.to_string_lossy().into_owned();
-                let expected_hash = tokenizer
-                    .sha256
-                    .as_deref()
-                    .ok_or_else(|| "empreinte SHA-256 du tokenizer absente".to_owned())?;
+                let expected_hash = tokenizer.sha256.as_deref().ok_or_else(|| {
+                    "empreinte SHA-256 du fichier de découpage en jetons absente".to_owned()
+                })?;
                 let backend_name = if tokenizer.backend == ProviderTokenizerBackend::HuggingFace {
                     "hugging_face"
                 } else {
@@ -129,7 +128,7 @@ impl LocalTokenizer {
                     let backend = if tokenizer.backend == ProviderTokenizerBackend::HuggingFace {
                         LocalTokenizerBackend::HuggingFace(Box::new(
                             Tokenizer::from_bytes(&bytes).map_err(|error| {
-                                format!("chargement du tokenizer.json `{file}` impossible: {error}")
+                                format!("chargement du fichier de découpage en jetons `{file}` impossible : {error}")
                             })?,
                         ))
                     } else {
@@ -149,9 +148,11 @@ impl LocalTokenizer {
                         .len(),
                     Some(LocalTokenizerBackend::SentencePiece(processor)) => processor
                         .encode_to_ids(text)
-                        .map_err(|error| format!("tokenisation SentencePiece impossible: {error}"))?
+                        .map_err(|error| {
+                            format!("découpage en jetons SentencePiece impossible : {error}")
+                        })?
                         .len(),
-                    _ => return Err("backend tokenizer local incohérent".to_owned()),
+                    _ => return Err("moteur local de découpage en jetons incohérent".to_owned()),
                 };
                 (nominal as u64, TokenPrecision::Exact, backend_name.to_owned())
             }
@@ -203,7 +204,9 @@ fn resolve_tokenizer_file(file: &str) -> Result<PathBuf, String> {
         return Ok(path.to_path_buf());
     }
     let config_root = nemo_config::user_config_directory().map_err(|error| {
-        format!("répertoire de configuration Nemo indisponible pour le tokenizer : {error}")
+        format!(
+            "répertoire de configuration Nemo indisponible pour le fichier de découpage en jetons : {error}"
+        )
     })?;
     Ok(config_root.join(path))
 }

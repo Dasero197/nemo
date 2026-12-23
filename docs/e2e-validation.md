@@ -53,7 +53,7 @@ Les anciens chemins personnalisés doivent rester inactifs après migration.
 
 La CI Nemo compile et teste le workspace sur Linux x86-64, Windows x86-64,
 macOS Intel x86-64 et macOS Apple Silicon ARM64. Ces tests couvrent les contrats
-Rust, la factory, le protocole, les Transcribe Sets et la validation de résultats
+Rust, la factory, le protocole, les profils techniques et la validation de résultats
 sans télécharger de gros modèles. Ils ne prouvent pas que le worker externe ou
 une inférence réelle fonctionne sur chaque cible.
 

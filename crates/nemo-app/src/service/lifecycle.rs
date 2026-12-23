@@ -208,7 +208,7 @@ impl NemoApp {
         // Les constructeurs réservés aux tests ne doivent ni lire ni migrer la
         // configuration de l'utilisateur sur la machine qui exécute la suite.
         // Sinon une ancienne préférence réelle (par exemple transcription.threads=8)
-        // change le Transcribe Set actif et rend les tests dépendants de l'environnement.
+        // change le profil technique actif et rend les tests dépendants de l'environnement.
         // La migration réelle est couverte séparément dans nemo-asr::migration.
         let builtin_defaults = nemo_config::initialize()?;
         let mut preferences =
@@ -306,7 +306,7 @@ impl NemoApp {
     /// Utilise un autre moteur ASR pour cette instance seulement (une commande),
     /// sans toucher à la configuration. À appeler avant tout autre emploi de
     /// l'ASR : le runtime est alors construit avec ce moteur, et toutes les
-    /// vérifications (préflight, verrous de modèle, Transcribe Set) portent
+    /// vérifications (préflight, verrous de modèle, profil technique) portent
     /// sur lui. Retourne le moteur retenu.
     pub fn use_asr_engine_for_this_run(
         &self,
@@ -340,7 +340,7 @@ impl NemoApp {
         Ok(&self.asr()?.preferences)
     }
 
-    /// Charge le Transcribe Set par défaut et valide sa compatibilité moteur.
+    /// Charge le profil technique par défaut et valide sa compatibilité moteur.
     pub fn default_transcribe_set(&self) -> Result<TranscribeSet, AppError> {
         let runtime = self.asr()?;
         runtime

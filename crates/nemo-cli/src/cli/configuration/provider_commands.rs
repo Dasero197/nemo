@@ -353,13 +353,13 @@ pub(crate) fn run_provider_config(
                 |value: Option<u32>| format_provider_tokens(value.map(u64::from), "non déclarée");
             let sentences = vec![
                 format!(
-                    "Contrat du modèle de `{id}` : fenêtre {} tokens, entrée maximale {}, capacité de sortie {}.",
+                    "Contrat du modèle de `{id}` : fenêtre {} jetons, entrée maximale {}, capacité de sortie {}.",
                     tokens(updated.max_context_tokens),
                     tokens(updated.max_input_tokens),
                     tokens(updated.max_supported_output_tokens),
                 ),
                 format!(
-                    "Comptabilisation du contexte : {} ; réserve de sécurité de {} tokens en entrée et de {} en sortie.",
+                    "Comptabilisation du contexte : {} ; réserve de sécurité de {} jetons en entrée et de {} en sortie.",
                     label_of(&updated.model_contract.context_accounting),
                     format_provider_tokens(
                         Some(u64::from(updated.model_contract.context_safety_reserve_tokens)),
@@ -450,7 +450,7 @@ pub(crate) fn run_provider_config(
             let tokenizer = &updated.model_contract.tokenizer;
             let sentences = vec![
                 format!(
-                    "Tokenizer de `{id}` : {}, portée de comptage {}.",
+                    "Décompte des jetons de `{id}` : {}, portée de comptage {}.",
                     label_of(&tokenizer.backend),
                     label_of(&tokenizer.counting_scope),
                 ),
@@ -458,15 +458,15 @@ pub(crate) fn run_provider_config(
                     "Incertitude retenue : {} %.{}",
                     tokenizer.uncertainty_percent,
                     if tokenizer.allow_estimator_fallback {
-                        " Une estimation sert de repli si le tokenizer est indisponible."
+                        " Une estimation sert de repli si le décompte des jetons est indisponible."
                     } else {
-                        " Aucun repli sur une estimation si le tokenizer est indisponible."
+                        " Aucun repli sur une estimation si le décompte des jetons est indisponible."
                     }
                 ),
             ];
             emit_saved(
                 json,
-                "Tokenizer enregistré",
+                "Décompte des jetons enregistré",
                 sentences,
                 &serde_json::json!({
                     "status": "tokenizer_saved",
@@ -580,7 +580,7 @@ pub(crate) fn run_provider_config(
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
             let ratios = &updated.token_budget_ratios;
             let sentences = vec![format!(
-                "Ratios de budget de `{id}` : contexte réservé 1/{}, requête unique 1/{} du contexte en entrée, {} octet(s) pour {} token(s).",
+                "Ratios de budget de `{id}` : contexte réservé 1/{}, requête unique 1/{} du contexte en entrée, {} octet(s) pour {} jeton(s).",
                 ratios.context_overhead_divisor,
                 ratios.single_shot_input_context_divisor,
                 ratios.tokens_per_byte_denominator,
@@ -860,11 +860,17 @@ pub(crate) fn resolve_profile_connection(
     Ok(registry.connection(current).cloned())
 }
 
-/// Nom d'une valeur de réglage tel qu'on le saisit dans la commande (sans tiret bas).
+/// Libellé français d'une valeur de réglage ; une valeur que le vocabulaire ne connaît pas
+/// reste telle qu'on la saisit dans la commande (sans tiret bas).
 fn label_of<T: Serialize>(value: &T) -> String {
     serde_json::to_value(value)
         .ok()
-        .and_then(|value| value.as_str().map(|name| name.replace('_', "-")))
+        .and_then(|value| {
+            value.as_str().map(|name| {
+                crate::presentation::vocabulary::state_label(name)
+                    .map_or_else(|| name.replace('_', "-"), str::to_owned)
+            })
+        })
         .unwrap_or_else(|| "?".to_owned())
 }
 

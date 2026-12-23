@@ -141,7 +141,16 @@ fn remove(
     let removal = remove_voice_enhancement(method)
         .with_context(|| format!("suppression des ressources du débruiteur {name}"))?;
     let removal = removal.ok_or_else(not_installed)?;
-    emit(json, &serde_json::json!({ "status": "removed", "removed": removal }))
+    emit_outcome(
+        json,
+        "Ressources du débruiteur retirées",
+        nemo_core::PresentationBadge::success("RETIRÉES"),
+        vec![format!(
+            "Les ressources du débruiteur {name} installées par Nemo sont supprimées : {}.",
+            nemo_fs::ReadablePath::readable(removal.directory.as_path())
+        )],
+        &serde_json::json!({ "status": "removed", "removed": removal }),
+    )
 }
 
 #[cfg(test)]

@@ -718,7 +718,7 @@ pub(crate) enum ProviderConfigCommand {
     SetContextLimit {
         /// Identifiant du profil fournisseur
         id: String,
-        /// Taille de contexte déclarée, en tokens
+        /// Taille de contexte déclarée, en jetons
         #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
         tokens: Option<u32>,
         /// Efface la limite déclarée ; le profil n'a plus de taille de contexte connue
@@ -732,7 +732,7 @@ pub(crate) enum ProviderConfigCommand {
         /// Devise du tarif, code ISO à trois lettres (EUR, USD...)
         #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
         currency: Option<String>,
-        /// Prix d'un million de tokens d'entrée, dans cette devise (virgule ou point décimal)
+        /// Prix d'un million de jetons d'entrée, dans cette devise (virgule ou point décimal)
         #[arg(
             long,
             required_unless_present = "clear",
@@ -740,7 +740,7 @@ pub(crate) enum ProviderConfigCommand {
             value_parser = super::values::input_price_per_million()
         )]
         input_per_million: Option<f64>,
-        /// Prix d'un million de tokens de sortie, dans cette devise (virgule ou point décimal)
+        /// Prix d'un million de jetons de sortie, dans cette devise (virgule ou point décimal)
         #[arg(
             long,
             required_unless_present = "clear",
@@ -759,13 +759,13 @@ pub(crate) enum ProviderConfigCommand {
     SetModelLimits {
         /// Identifiant du profil fournisseur
         id: String,
-        /// Taille de la fenêtre de contexte du modèle, en tokens
+        /// Taille de la fenêtre de contexte du modèle, en jetons
         #[arg(long)]
         max_context_tokens: Option<u32>,
-        /// Capacité d'entrée maximale du modèle, en tokens (bornée par la fenêtre de contexte)
+        /// Capacité d'entrée maximale du modèle, en jetons (bornée par la fenêtre de contexte)
         #[arg(long)]
         max_input_tokens: Option<u32>,
-        /// Capacité de sortie maximale du modèle, en tokens
+        /// Capacité de sortie maximale du modèle, en jetons
         #[arg(long)]
         max_output_capacity_tokens: Option<u32>,
         /// shared-window ou separate-input-output.
@@ -787,7 +787,7 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long)]
         output_safety_reserve_tokens: Option<u32>,
     },
-    /// Configure le backend tokenizer et ses métadonnées locales pour un provider.
+    /// Configure le décompte des jetons et ses métadonnées locales pour un fournisseur.
     SetTokenizer {
         /// Identifiant du profil fournisseur
         id: String,
@@ -797,36 +797,36 @@ pub(crate) enum ProviderConfigCommand {
         /// Nom de l'encodage tiktoken ; obligatoire avec le backend tiktoken
         #[arg(long)]
         encoding: Option<String>,
-        /// Fichier tokenizer local, relatif au répertoire de configuration ; requis par hugging-face et sentencepiece
+        /// Fichier local de découpage en jetons, relatif au répertoire de configuration ; requis par hugging-face et sentencepiece
         #[arg(long)]
         tokenizer_file: Option<String>,
-        /// Révision déclarée du tokenizer, conservée comme métadonnée
+        /// Révision déclarée du découpage en jetons, conservée comme métadonnée
         #[arg(long)]
         revision: Option<String>,
-        /// Empreinte SHA-256 attendue du fichier tokenizer (64 caractères hexadécimaux) ; requise avec --tokenizer-file
+        /// Empreinte SHA-256 attendue du fichier de découpage (64 caractères hexadécimaux) ; requise avec --tokenizer-file
         #[arg(long)]
         sha256: Option<String>,
         /// Partie de la requête comptée : text-only, chat-messages, chat-messages-and-tools ou provider-specific
         #[arg(long)]
         counting_scope: Option<String>,
-        /// true ou false : autorise l'estimateur local si le tokenizer exact est indisponible
+        /// true ou false : autorise l'estimateur local si le décompte exact est indisponible
         #[arg(long, action = clap::ArgAction::Set)]
         allow_estimator_fallback: Option<bool>,
         /// Incertitude des estimations non exactes (0 à 100), plafonnée par max-estimation-error-percent
         #[arg(long, value_parser = super::values::uncertainty_percent())]
         uncertainty_percent: Option<u8>,
     },
-    /// Configure les surcoûts en tokens ajoutés par le format de requête.
+    /// Configure les surcoûts en jetons ajoutés par le format de requête.
     SetRequestAccounting {
         /// Identifiant du profil fournisseur
         id: String,
-        /// Surcoût fixe ajouté à chaque requête, en tokens
+        /// Surcoût fixe ajouté à chaque requête, en jetons
         #[arg(long)]
         fixed_overhead_tokens: Option<u32>,
-        /// Surcoût ajouté par message, en tokens
+        /// Surcoût ajouté par message, en jetons
         #[arg(long)]
         per_message_overhead_tokens: Option<u32>,
-        /// Surcoût ajouté par outil déclaré, en tokens
+        /// Surcoût ajouté par outil déclaré, en jetons
         #[arg(long)]
         per_tool_overhead_tokens: Option<u32>,
     },
@@ -843,7 +843,7 @@ pub(crate) enum ProviderConfigCommand {
         /// Plafond de sortie one-shot : sortie utilisable ÷ ce diviseur
         #[arg(long)]
         single_shot_output_capacity_divisor: Option<u32>,
-        /// Sortie one-shot attendue : tokens d'entrée ÷ ce diviseur (taux de compression)
+        /// Sortie one-shot attendue : jetons d'entrée ÷ ce diviseur (taux de compression)
         #[arg(long)]
         single_shot_output_compression_divisor: Option<u32>,
         /// Budget d'entrée d'une unité Map : entrée utilisable ÷ ce diviseur
@@ -867,10 +867,10 @@ pub(crate) enum ProviderConfigCommand {
         /// Multiplicateur du plafond de sortie quand une réponse tronquée est relancée (> 1)
         #[arg(long)]
         output_escalation_multiplier: Option<u32>,
-        /// Numérateur du ratio d'estimation tokens par octet UTF-8
+        /// Numérateur du ratio d'estimation jetons par octet UTF-8
         #[arg(long)]
         tokens_per_byte_numerator: Option<u32>,
-        /// Dénominateur du ratio d'estimation tokens par octet UTF-8
+        /// Dénominateur du ratio d'estimation jetons par octet UTF-8
         #[arg(long)]
         tokens_per_byte_denominator: Option<u32>,
     },
@@ -881,7 +881,7 @@ pub(crate) enum ProviderConfigCommand {
         /// Requêtes maximales sur une fenêtre glissante de 60 secondes
         #[arg(long)]
         rpm: Option<u32>,
-        /// Tokens maximaux sur une fenêtre glissante de 60 secondes
+        /// Jetons maximaux sur une fenêtre glissante de 60 secondes
         #[arg(long)]
         tpm: Option<u64>,
         /// Requêtes maximales par jour (quota journalier du fournisseur)

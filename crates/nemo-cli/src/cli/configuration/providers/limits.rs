@@ -37,7 +37,7 @@ pub(crate) fn ollama_presets_sentence() -> String {
 /// Ce qu'une grande fenêtre Ollama coûte, avant de la garder.
 pub(crate) fn large_window_warning(id: &str, tokens: u32) -> String {
     format!(
-        "Ollama réservera la mémoire de {} tokens au chargement du modèle de `{id}` ({}) : si la mémoire manque, le modèle charge lentement ou ne se charge plus",
+        "Ollama réservera la mémoire de {} jetons au chargement du modèle de `{id}` ({}) : si la mémoire manque, le modèle charge lentement ou ne se charge plus",
         format_provider_tokens(Some(u64::from(tokens)), "?"),
         ollama_presets_sentence()
     )
@@ -104,7 +104,7 @@ pub(crate) fn set_provider_context_limit(
     })?;
     let mut sentences = vec![match tokens {
         Some(window) => format!(
-            "Limite de contexte de `{id}` : {} tokens.",
+            "Limite de contexte de `{id}` : {} jetons.",
             format_provider_tokens(Some(u64::from(window)), "?")
         ),
         None => format!("Limite de contexte de `{id}` : retirée."),
@@ -177,7 +177,7 @@ pub(crate) fn set_provider_request_accounting(
     let updated = registry.get(&id).context("profil mis à jour introuvable")?;
     let accounting = &updated.model_contract.request_accounting;
     let sentences = vec![format!(
-        "Surcoûts de requête de `{id}` : {} tokens fixes, {} par message, {} par outil.",
+        "Surcoûts de requête de `{id}` : {} jetons fixes, {} par message, {} par outil.",
         format_provider_tokens(Some(u64::from(accounting.fixed_overhead_tokens)), "?"),
         format_provider_tokens(Some(u64::from(accounting.per_message_overhead_tokens)), "?"),
         format_provider_tokens(Some(u64::from(accounting.per_tool_overhead_tokens)), "?"),

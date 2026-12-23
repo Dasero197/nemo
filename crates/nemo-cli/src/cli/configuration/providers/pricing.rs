@@ -50,7 +50,7 @@ pub(crate) fn set_provider_pricing(
     })?;
     let sentence = match &pricing {
         Some(pricing) => format!(
-            "Tarif de `{id}` (barème {}) : {} par million de tokens d'entrée, {} par million de tokens de sortie ; `nemo ai usage` calcule maintenant le coût des prochains appels.",
+            "Tarif de `{id}` (barème {}) : {} par million de jetons d'entrée, {} par million de jetons de sortie ; `nemo ai usage` calcule maintenant le coût des prochains appels.",
             pricing.version,
             format_money(pricing.input_per_million, &pricing.currency),
             format_money(pricing.output_per_million, &pricing.currency),

@@ -19,6 +19,14 @@ fn state_label(value: &Value) -> String {
         .map_or_else(|| text(value, "state"), |state| state.label().to_owned())
 }
 
+/// Cause de l'échec de l'opération en français ; « — » quand elle n'a pas échoué.
+fn failure_text(value: &Value) -> String {
+    match value.get("failure_code").and_then(Value::as_str) {
+        Some(code) => crate::presentation::vocabulary::failure_code_label(code),
+        None => "—".to_owned(),
+    }
+}
+
 /// Horodatage RFC 3339 au format commun des fiches (minute, fuseau explicite).
 fn short_time(value: &Value, key: &str) -> String {
     super::format_instant_text(&text(value, key))
@@ -52,7 +60,7 @@ pub(crate) fn ai_runs_model(data: Value) -> PresentationModel {
             text(run, "operation_type"),
             state_label(run),
             text(run, "executions"),
-            text(run, "failure_code"),
+            failure_text(run),
             short_time(run, "created_at"),
             short_time(run, "updated_at"),
         ]);
@@ -77,7 +85,7 @@ pub(crate) fn ai_run_model(data: Value) -> PresentationModel {
         .add("Créée", short_time(&record, "created_at"))
         .add("Mise à jour", short_time(&record, "updated_at"));
     if record.get("failure_code").is_some_and(|code| !code.is_null()) {
-        summary.add("Échec", text(&record, "failure_code"));
+        summary.add("Échec", failure_text(&record));
     }
     model.add_key_values(summary);
     if checkpoints.is_empty() {
@@ -98,7 +106,7 @@ pub(crate) fn ai_run_model(data: Value) -> PresentationModel {
     for checkpoint in &sorted {
         let usage = checkpoint.get("usage").cloned().unwrap_or(Value::Null);
         table.add_row([
-            text(checkpoint, "stage"),
+            crate::presentation::vocabulary::state_text(&text(checkpoint, "stage")),
             text(checkpoint, "checkpoint_key"),
             text(checkpoint, "provider_profile_id"),
             text(&usage, "input_tokens"),
@@ -302,5 +310,133 @@ mod usage_tests {
         assert!(!text.contains("failed"), "{text}");
         assert_eq!(nemo_ai::AiRunState::Running.label(), "en cours");
         Ok(())
+    }
+}
+
+/// Pauses IA actives : un tableau français (profils, clé de quota, fin, reste, échecs
+/// consécutifs). Le document `--json` garde `cooldowns` tel quel.
+pub(crate) fn ai_cooldowns_model(data: Value) -> PresentationModel {
+    let cooldowns = data.get("cooldowns").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut model = PresentationModel::with_title("Pauses IA").with_data(data);
+    if cooldowns.is_empty() {
+        model.add_paragraph("Aucune pause IA active.");
+        return model;
+    }
+    let mut table = nemo_core::PresentationTable::new([
+        "Profils",
+        "Clé de quota",
+        "Fin",
+        "Reste",
+        "Échecs consécutifs",
+    ]);
+    for cooldown in &cooldowns {
+        let profiles = cooldown
+            .get("profiles")
+            .and_then(Value::as_array)
+            .map(|profiles| {
+                profiles.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+            })
+            .filter(|profiles| !profiles.is_empty())
+            .unwrap_or_else(|| "—".to_owned());
+        table.add_row([
+            profiles,
+            text(cooldown, "quota_key"),
+            short_time(cooldown, "until"),
+            text(cooldown, "remaining"),
+            text(cooldown, "consecutive_failures"),
+        ]);
+    }
+    model.add_table(table);
+    model.add_paragraph(
+        "Lever une pause : `nemo ai cooldowns clear <profil>` ou `nemo ai cooldowns clear --all`.",
+    );
+    model
+}
+
+/// Résultat de `nemo ai cooldowns clear` : une phrase, jamais l'identifiant interne de l'état.
+pub(crate) fn ai_cooldowns_cleared_model(
+    data: Value,
+    profile: Option<&str>,
+    cleared: usize,
+) -> PresentationModel {
+    let scope = profile.map_or_else(
+        || "pour tous les profils".to_owned(),
+        |profile| format!("du profil `{profile}`"),
+    );
+    let sentence = match cleared {
+        0 => format!("Aucune pause IA active {scope}."),
+        1 => format!("1 pause IA levée {scope}."),
+        count => format!("{count} pauses IA levées {scope}."),
+    };
+    let mut model = PresentationModel::with_title("Pauses IA levées")
+        .with_badge(nemo_core::PresentationBadge::success("LEVÉES"))
+        .with_data(data);
+    model.add_paragraph(sentence);
+    model
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rendered(model: &PresentationModel) -> String {
+        let mut output = std::io::Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut output, false, model, false).map_or_else(
+            |error| error.to_string(),
+            |()| String::from_utf8(output.into_inner()).unwrap_or_default(),
+        )
+    }
+
+    #[test]
+    fn cooldowns_are_a_french_table_with_a_year_and_no_internal_fields() {
+        let model = ai_cooldowns_model(serde_json::json!({"cooldowns": [{
+            "profiles": ["gemini", "autre"],
+            "quota_key": "google",
+            "until": "2026-12-23T14:43:41+00:00",
+            "until_local": "23/12 14:43:41",
+            "remaining": "10 min 00 s",
+            "remaining_ms": 600_000,
+            "consecutive_failures": 3
+        }]}));
+        let text = rendered(&model);
+        for expected in [
+            "Pauses IA",
+            "Clé de quota",
+            "Échecs consécutifs",
+            "gemini, autre",
+            "2026-12-23 14:43 UTC",
+            "10 min 00 s",
+        ] {
+            assert!(text.contains(expected), "« {expected} » absent de :\n{text}");
+        }
+        for banned in ["Consecutive", "Remaining ms", "Until local", "Quota key"] {
+            assert!(!text.contains(banned), "{banned} dans :\n{text}");
+        }
+    }
+
+    #[test]
+    fn clearing_cooldowns_says_how_many_in_a_sentence() {
+        let model = ai_cooldowns_cleared_model(serde_json::json!({}), Some("loc"), 1);
+        let text = rendered(&model);
+        assert!(text.contains("1 pause IA levée du profil `loc`"), "{text}");
+        assert!(!text.contains("cooldowns_cleared"), "{text}");
+        let none = rendered(&ai_cooldowns_cleared_model(serde_json::json!({}), None, 0));
+        assert!(none.contains("Aucune pause IA active pour tous les profils"), "{none}");
+    }
+
+    #[test]
+    fn an_operation_failure_is_explained_in_french() {
+        let table = ai_runs_model(serde_json::json!([{
+            "operation_id": "01a2b4738a310feb0000000000000000",
+            "operation_type": "digest",
+            "state": "failed",
+            "executions": 1,
+            "failure_code": "cannot_reduce",
+            "created_at": "2026-12-23T10:00:00Z",
+            "updated_at": "2026-12-23T10:00:00Z"
+        }]));
+        let text = rendered(&table);
+        assert!(!text.contains("cannot_reduce"), "{text}");
+        assert!(text.contains("synthèse impossible"), "{text}");
     }
 }

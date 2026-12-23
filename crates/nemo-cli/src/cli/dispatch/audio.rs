@@ -63,12 +63,19 @@ pub(super) fn dispatch(
                 AudioCommand::Play { reference, normalized } => {
                     let path = app.resolve_audio_playback_path(&reference, normalized)?;
                     let opened = open_in_system_app(&path)?;
-                    emit(
+                    let path_text = opened.readable();
+                    emit_outcome(
                         cli.json,
+                        "Audio ouvert",
+                        nemo_core::PresentationBadge::success("OUVERT"),
+                        vec![format!(
+                            "L'audio {} est ouvert dans l'application du système : {path_text}.",
+                            if normalized { "normalisé" } else { "d'origine" }
+                        )],
                         &serde_json::json!({
                             "status": "opened",
                             "kind": if normalized { "normalized" } else { "original" },
-                            "path": opened.readable(),
+                            "path": path_text,
                         }),
                     )?;
                 }
@@ -172,7 +179,7 @@ fn transcribe_material(
         crate::nemo_eprintln!("Transcription existante conservée pour {reference}.");
         return Ok(());
     }
-    // Le moteur, son runtime, le modèle et le Transcribe Set sont vérifiés
+    // Le moteur, son runtime, le modèle et le profil technique sont vérifiés
     // avant toute normalisation ou autre dérivation coûteuse de l'audio.
     let preflight =
         run_with_cli_operation_events("audio.transcribe.preflight", cli.json, |progress| {
@@ -473,7 +480,7 @@ fn preflight_engine_line(
     model_label: &str,
     transcribe_set: &str,
 ) -> String {
-    format!("Moteur retenu : {engine} · modèle {model_label} · Transcribe Set {transcribe_set}")
+    format!("Moteur retenu : {engine} · modèle {model_label} · profil technique {transcribe_set}")
 }
 
 #[cfg(test)]
@@ -504,7 +511,7 @@ mod preflight_summary_tests {
         assert_eq!(remote_audio_notice(&local()), None);
         assert_eq!(
             preflight_engine_line("whisper-cpp", "large-v3", "defaut"),
-            "Moteur retenu : whisper-cpp · modèle large-v3 · Transcribe Set defaut"
+            "Moteur retenu : whisper-cpp · modèle large-v3 · profil technique defaut"
         );
     }
 

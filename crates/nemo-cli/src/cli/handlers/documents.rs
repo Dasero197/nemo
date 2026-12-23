@@ -362,7 +362,7 @@ pub(crate) fn emit_doc_list(
                 sessions.add_row([
                     session.title.clone(),
                     session.session_date.clone(),
-                    session.status.clone(),
+                    session_status_label(&session.status),
                     session.pages.clone().unwrap_or_else(|| "toutes".to_owned()),
                     short_ref_from_str(&session.id).unwrap_or_else(|| session.id.clone()),
                 ]);
@@ -443,13 +443,15 @@ pub(crate) fn emit_ingest_next_actions(
         MediaKind::Audio => format!("Transcrire cet audio : `{}`", next_command(&reference)),
         _ => format!("Consulter la ressource : `{}`", next_command(&reference)),
     };
-    model.add_list(PresentationList::bullet(vec![main_action]));
+    // Toutes les étapes tiennent dans une seule liste à puces.
+    let mut actions = vec![main_action];
+    let mut others_section = None;
 
     if let Ok(result) = app.current_context_use_case(&CurrentContextInput {})
         && let Some(session_id) = result.data.session_id
     {
         let session_reference = session_id.short_ref();
-        model.add_paragraph(format!(
+        actions.push(format!(
             "Préparer le contexte de digest : `{}`",
             crate::cli::hints::digest_prepare(&session_reference)
         ));
@@ -482,12 +484,17 @@ pub(crate) fn emit_ingest_next_actions(
                 })
                 .collect::<Vec<_>>();
             if !others.is_empty() {
-                model.add_heading(format!("Autres ressources de la séance {session_reference}"));
-                model.add_list(PresentationList::bullet(others));
+                others_section =
+                    Some((format!("Autres ressources de la séance {session_reference}"), others));
             }
         }
     }
 
+    model.add_list(PresentationList::bullet(actions));
+    if let Some((heading, others)) = others_section {
+        model.add_heading(heading);
+        model.add_list(PresentationList::bullet(others));
+    }
     emit_presentation(false, &model)
 }
 
@@ -538,4 +545,23 @@ fn media_kind_text(raw: &str) -> String {
 fn source_kind_text(raw: &str) -> String {
     raw.parse::<nemo_domain::SourceKind>()
         .map_or_else(|_| raw.to_owned(), |kind| kind.label().to_owned())
+}
+
+/// Libellé français de l'état d'une séance (valeur stockée) ; le même que dans `nemo session list`.
+fn session_status_label(stored: &str) -> String {
+    stored
+        .parse::<nemo_domain::SessionStatus>()
+        .map_or_else(|_| stored.to_owned(), |status| status.label().to_owned())
+}
+
+#[cfg(test)]
+mod session_status_tests {
+    use super::session_status_label;
+
+    #[test]
+    fn a_session_state_reads_like_in_session_list() {
+        assert_eq!(session_status_label("sources_added"), "sources ajoutées");
+        assert_eq!(session_status_label("ready_for_revision"), "prête pour la révision");
+        assert_eq!(session_status_label("inconnu"), "inconnu");
+    }
 }

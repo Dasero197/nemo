@@ -810,7 +810,7 @@ pub(super) fn dispatch(
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: outcome.session_id.clone(),
                     })?;
-                    emit(cli.json, &outcome)?;
+                    emit_digest_review_outcome(cli.json, DigestReviewVerb::Approve, &outcome)?;
                 }
                 Some(ReviewAction::Reject { item_id, reason }) => {
                     let outcome = app
@@ -824,7 +824,7 @@ pub(super) fn dispatch(
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: outcome.session_id.clone(),
                     })?;
-                    emit(cli.json, &outcome)?;
+                    emit_digest_review_outcome(cli.json, DigestReviewVerb::Reject, &outcome)?;
                 }
                 Some(ReviewAction::Edit { item_id, content, latex, explanation }) => {
                     let outcome = app
@@ -839,7 +839,7 @@ pub(super) fn dispatch(
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: outcome.session_id.clone(),
                     })?;
-                    emit(cli.json, &outcome)?;
+                    emit_digest_review_outcome(cli.json, DigestReviewVerb::Edit, &outcome)?;
                 }
                 Some(ReviewAction::Adopt) => {
                     let outcome = app

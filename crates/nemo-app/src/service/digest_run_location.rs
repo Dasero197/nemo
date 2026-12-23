@@ -435,8 +435,16 @@ impl NemoApp {
             && let Some(status) = manifest_status.filter(|status| *status != "needs_review")
         {
             return Err(CoreError::Conflict(format!(
-                "le run {} n'est pas un digest en attente de revue (état : {status}) ; `nemo digest runs list` montre les runs reprenables",
-                run_id.short_ref()
+                "le run {} n'est pas un digest en attente de revue (état : {}) ; `nemo digest runs list` montre les runs reprenables",
+                run_id.short_ref(),
+                match status {
+                    "failed" => "échoué",
+                    "interrupted" => "interrompu",
+                    "running" => "en cours",
+                    "completed" => "terminé",
+                    "approved" => "approuvé",
+                    other => other,
+                }
             ))
             .into());
         }
