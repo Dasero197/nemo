@@ -102,7 +102,7 @@ impl NemoApp {
         Ok(PageRanges::union(links.iter().filter_map(|(_, ranges)| ranges.as_ref())))
     }
 
-    fn extract_pdf_with_page_progress<F>(
+    pub(super) fn extract_pdf_with_page_progress<F>(
         &self,
         reference: &str,
         ocr: bool,
@@ -114,7 +114,7 @@ impl NemoApp {
         F: FnOnce(
             &Path,
             nemo_docs::ExtractionOptions<'_>,
-            &mut dyn FnMut(usize, usize),
+            &mut dyn FnMut(usize, usize) -> std::ops::ControlFlow<()>,
         ) -> Result<nemo_docs::ExtractionOutput, AppError>,
     {
         let _activity = nemo_shutdown::activity("extraction PDF");
@@ -190,6 +190,7 @@ impl NemoApp {
                 let mut progress_error = None;
                 let mut extraction = {
                     let mut report_page_progress = |completed_pages: usize, total_pages: usize| {
+                        let mut flow = std::ops::ControlFlow::Continue(());
                         let completed = completed_pages.min(total_pages.max(1));
                         let percent = 10_usize
                             .saturating_add(completed.saturating_mul(75) / total_pages.max(1))
@@ -199,14 +200,19 @@ impl NemoApp {
                             &job_reference,
                             ProcessingStage::Extract,
                             f64::from(percent) / 100.0,
-                        ) && progress_error.is_none()
-                        {
-                            progress_error = Some(error.to_string());
+                        ) {
+                            // La mise à jour échoue sur un job annulé : l'extraction s'arrête là.
+                            if self.processing_job_is_cancelled(&job_reference) {
+                                flow = std::ops::ControlFlow::Break(());
+                            } else if progress_error.is_none() {
+                                progress_error = Some(error.to_string());
+                            }
                         }
                         progress(ExecutionProgress::percentage(
                             percent,
                             format!("Extraction PDF · page {completed_pages}/{total_pages}"),
                         ));
+                        flow
                     };
                     extractor(&source_path, options, &mut report_page_progress)?
                 };
@@ -289,6 +295,9 @@ impl NemoApp {
             Err(error) => {
                 let _remove_output = self.vault.remove_file(&output_relative);
                 let _remove_directory = self.vault.remove_empty_directory(&run_directory);
+                if self.processing_job_is_cancelled(&job_reference) {
+                    return Err(Self::cancelled_processing_error());
+                }
                 let failure_message = truncate_failure_message(&error.to_string());
                 if nemo_shutdown::token().is_requested() {
                     self.interrupt_after_shutdown(&job_reference, &failure_message)?;

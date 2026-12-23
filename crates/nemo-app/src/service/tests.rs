@@ -1440,6 +1440,48 @@ fn processing_job_commands_share_the_persisted_lifecycle() -> Result<(), Box<dyn
 }
 
 #[test]
+fn cancelling_a_running_extraction_stops_it_at_the_next_page()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Documents", None)?;
+    let source = dir.path().join("support.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nfixture PDF bytes\n")?;
+    let imported =
+        app.ingest_add(&source, "professor_material", Some(&course.id.short_ref()), None)?;
+    let mut no_progress = |_event: nemo_core::ExecutionProgress| {};
+    let mut pages_reported = 0_usize;
+    let result = app.extract_pdf_with_page_progress(
+        &imported.material.id.short_ref(),
+        true,
+        "fra",
+        &mut no_progress,
+        |_input, _options, on_page_progress| {
+            // La première page se termine, puis `nemo jobs cancel` arrive.
+            let jobs = app.list_processing_jobs(None, 10)?;
+            let job = jobs.first().ok_or_else(|| CoreError::Conflict("aucun job".to_owned()))?;
+            app.cancel_processing_job(&job.id.short_ref())?;
+            for page in 1..=40 {
+                pages_reported = page;
+                if on_page_progress(page, 40).is_break() {
+                    return Err(nemo_docs::DocumentError::Cancelled.into());
+                }
+            }
+            Err(CoreError::Conflict("l'extraction aurait dû s'arrêter".to_owned()).into())
+        },
+    );
+    let message = result.err().ok_or("l'extraction annulée doit échouer")?.to_string();
+    assert_eq!(pages_reported, 1, "l'arrêt est pris en compte à la page suivante");
+    assert!(message.contains("annulé par `nemo jobs cancel`"), "{message}");
+    assert!(!message.contains("dernière tentative"), "{message}");
+    let jobs = app.list_processing_jobs(None, 10)?;
+    assert_eq!(jobs.first().ok_or("aucun job")?.state, nemo_domain::JobState::Cancelled);
+    Ok(())
+}
+
+#[test]
 fn pdf_extraction_is_traced_persisted_and_indexed_without_mutating_source()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

@@ -6459,3 +6459,85 @@ fn question_limits_out_of_range_are_refused_by_the_option_itself() -> Result<()>
     }
     Ok(())
 }
+
+/// `extract --output` contrôle le fichier de sortie avant l'extraction : un fichier déjà
+/// présent ou un dossier absent est refusé tout de suite, sans job ni OCR perdu.
+#[test]
+fn extract_output_is_checked_before_the_extraction_starts() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let run = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    run(&["init", "--timezone", "UTC"])?;
+    run(&["year", "new", "2026-2027"])?;
+    run(&["course", "new", "Outils"])?;
+    let pdf = workspace.path().join("cours.pdf");
+    fs::write(&pdf, b"%PDF-1.4\n%%EOF\n")?;
+    let pdf_arg = pdf.to_string_lossy().into_owned();
+    let ingested =
+        run(&["ingest", "add", &pdf_arg, "--source", "professor_material", "--course", "Outils"])?;
+    let pdf_id = required_string(&ingested["material"], "id")?.to_owned();
+
+    let existing = workspace.path().join("sortie.txt");
+    fs::write(&existing, b"deja la")?;
+    let vault_arg = vault.to_string_lossy().into_owned();
+    let existing_arg = existing.to_string_lossy().into_owned();
+    let refused = run_nemo_raw(
+        &config_home,
+        &["--vault", &vault_arg, "extract", &pdf_id, "--no-ocr", "--output", &existing_arg],
+    )?;
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(stderr.contains("existe déjà") && stderr.contains("--output"), "{stderr}");
+    assert_eq!(fs::read(&existing)?, b"deja la");
+
+    let missing = workspace.path().join("absent").join("sortie.txt");
+    let missing_arg = missing.to_string_lossy().into_owned();
+    let refused = run_nemo_raw(
+        &config_home,
+        &["--vault", &vault_arg, "extract", &pdf_id, "--no-ocr", "--output", &missing_arg],
+    )?;
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(stderr.contains("n'existe pas"), "{stderr}");
+
+    let jobs = run(&["jobs", "list"])?;
+    let listed = jobs["jobs"].as_array().map_or(0, Vec::len);
+    assert_eq!(listed, 0, "aucun job ne doit avoir été créé : {jobs}");
+    Ok(())
+}
+
+/// Importer un lien symbolique ou un dossier dit ce qui est refusé et comment continuer.
+#[cfg(unix)]
+#[test]
+fn ingesting_a_link_or_a_directory_names_the_cause_and_the_way_out() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let run = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    run(&["init", "--timezone", "UTC"])?;
+    run(&["year", "new", "2026-2027"])?;
+    run(&["course", "new", "Maths"])?;
+    let target = workspace.path().join("cible.txt");
+    fs::write(&target, b"notes")?;
+    let link = workspace.path().join("lien.txt");
+    std::os::unix::fs::symlink(&target, &link)?;
+    let directory = workspace.path().join("dossier");
+    fs::create_dir(&directory)?;
+    let vault_arg = vault.to_string_lossy().into_owned();
+    for (source, expected) in [(&link, "lien symbolique"), (&directory, "est un dossier")] {
+        let source = source.to_string_lossy().into_owned();
+        let refused = run_nemo_raw(
+            &config_home,
+            &[
+                "--vault", &vault_arg, "ingest", "add", &source, "--source", "other", "--course",
+                "Maths",
+            ],
+        )?;
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!stderr.contains("relatif"), "{stderr}");
+    }
+    Ok(())
+}

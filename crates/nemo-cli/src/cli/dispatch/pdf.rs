@@ -14,6 +14,10 @@ pub(super) fn dispatch(
                         "--output n'accepte qu'une ressource : l'extraction de plusieurs PDF reste dans le vault"
                     );
                 }
+                // Le fichier demandé est contrôlé avant l'extraction, pas après un long OCR.
+                if let Some(path) = args.output.as_deref() {
+                    check_new_export_target(path)?;
+                }
                 let defaults = load_defaults(&defaults_config_path()?)?;
                 let ocr = resolve_boolean_option(
                     args.ocr,
@@ -65,10 +69,13 @@ pub(super) fn dispatch(
                                 .collect::<Vec<_>>()
                                 .join("\n\n");
                             let content = if page.blocks.is_empty() { &page.text } else { &blocks };
-                            format!(
-                                "--- Page {} ({:?}) ---\n{}\n",
-                                page.page_number, page.extraction_method, content
-                            )
+                            let method = match page.extraction_method {
+                                nemo_docs::ExtractionMethod::Native => "natif",
+                                nemo_docs::ExtractionMethod::Ocr => "OCR",
+                                nemo_docs::ExtractionMethod::Mixed => "mixte",
+                                nemo_docs::ExtractionMethod::Empty => "vide",
+                            };
+                            format!("--- Page {} ({method}) ---\n{}\n", page.page_number, content)
                         })
                         .collect::<Vec<_>>()
                         .join("\n");

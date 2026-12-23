@@ -283,6 +283,22 @@ impl NemoApp {
         self.cancel_processing_job(&input.reference).map(ApplicationResult::ok)
     }
 
+    /// Le job a-t-il été annulé par `nemo jobs cancel` ? Une lecture impossible compte pour non.
+    pub(super) fn processing_job_is_cancelled(&self, reference: &str) -> bool {
+        self.resolve_processing_job(reference).is_ok_and(|job| job.state == JobState::Cancelled)
+    }
+
+    /// Erreur rendue à l'appelant d'un traitement annulé en cours de route : l'état du job est
+    /// déjà `cancelled`, il n'est pas marqué échoué en plus.
+    pub(super) fn cancelled_processing_error() -> AppError {
+        CoreError::Conflict(
+            "le traitement a été annulé par `nemo jobs cancel` ; son résultat est écarté, relance \
+             la commande pour le refaire"
+                .to_owned(),
+        )
+        .into()
+    }
+
     pub(super) fn current_processing_run(&self, job_id: JobId) -> Result<ProcessingRun, AppError> {
         let runs = self.repository.list_processing_runs(job_id)?;
         let run = runs.into_iter().last().ok_or_else(|| {

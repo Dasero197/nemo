@@ -244,7 +244,7 @@ impl Vault {
             }
             match fs::symlink_metadata(&candidate) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
-                    return Err(VaultError::UnsafePath(relative.display().to_string()));
+                    return Err(VaultError::VaultSymlink(relative.display().to_string()));
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -286,7 +286,7 @@ impl Vault {
         let path = path.as_ref();
         let metadata = fs::symlink_metadata(path).map_err(|source| io_error(path, source))?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err(VaultError::UnsafePath(path.display().to_string()));
+            return Err(VaultError::refused_vault_file(path, &metadata));
         }
         let mut file = File::open(path).map_err(|source| io_error(path, source))?;
         let mut hasher = Sha256::new();
@@ -429,6 +429,31 @@ mod tests {
         let vault = Vault::initialize(temp.path().join("vault"), "Africa/Porto-Novo")?;
         assert!(vault.resolve_relative("../outside").is_err());
         assert!(vault.resolve_relative("/etc/passwd").is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlink_inside_the_vault_is_named_with_a_remedy() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::initialize(temp.path().join("vault"), "Africa/Porto-Novo")?;
+        std::fs::write(temp.path().join("outside.txt"), b"x")?;
+        std::os::unix::fs::symlink(temp.path().join("outside.txt"), vault.root().join("l.txt"))?;
+        let message = vault.resolve_relative("l.txt").err().ok_or("lien accepté")?.to_string();
+        assert!(message.contains("lien symbolique"), "{message}");
+        assert!(message.contains("nemo backup list"), "{message}");
+        let message =
+            Vault::fingerprint_file(vault.root().join("l.txt")).err().ok_or("lien")?.to_string();
+        assert!(
+            message.contains("lien symbolique") && message.contains("nemo restore"),
+            "{message}"
+        );
+        let traversal = vault.resolve_relative("../x").err().ok_or("..")?.to_string();
+        assert!(
+            traversal.contains("chemin non sûr") && !traversal.contains("relatif"),
+            "{traversal}"
+        );
         Ok(())
     }
 

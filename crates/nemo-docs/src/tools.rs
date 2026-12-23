@@ -70,7 +70,7 @@ pub(super) fn run_command_within(
     command: &mut Command,
     limits: Limits,
 ) -> Result<Output, DocumentError> {
-    use nemo_shutdown::process::{CapturePolicy, failure_message, spawn_capture};
+    use nemo_shutdown::process::{CapturePolicy, spawn_capture};
     use std::process::Stdio;
     use std::time::Duration;
 
@@ -153,13 +153,48 @@ pub(super) fn run_command_within(
     if !status.success() {
         return Err(DocumentError::ToolFailed {
             tool,
-            message: failure_message(&format!("l'outil {tool}"), status, &stderr),
+            message: tool_failure_message(tool, status, &stderr),
         });
     }
     if !stdout.is_complete() {
         return Err(DocumentError::ToolOutputTooLarge { tool, max: MAX_TOOL_STDOUT_BYTES });
     }
     Ok(Output { status, stdout: stdout.bytes(), stderr: stderr.bytes() })
+}
+
+/// Lignes de stderr qui disent qu'un PDF est illisible (poppler les répète souvent).
+const DAMAGED_PDF_MARKERS: [&str; 4] =
+    ["Syntax Error", "May not be a PDF file", "Couldn't read xref", "Document stream is empty"];
+
+/// Message d'échec d'un outil : son nom, sa fin, son stderr débarrassé des lignes
+/// consécutives identiques, et, quand il décrit un PDF illisible, la cause en clair
+/// avec la sortie qui convient.
+fn tool_failure_message(
+    tool: &str,
+    status: std::process::ExitStatus,
+    stderr: &nemo_shutdown::process::HeadTailCapture,
+) -> String {
+    let detail = stderr.render();
+    let mut lines: Vec<&str> = Vec::new();
+    for line in detail.lines() {
+        if lines.last() != Some(&line) {
+            lines.push(line);
+        }
+    }
+    let phrase = nemo_shutdown::process::exit_phrase(status);
+    let mut message = if lines.is_empty() {
+        format!("l'outil {tool} {phrase} (stderr vide)")
+    } else {
+        format!("l'outil {tool} {phrase} : {}", lines.join("\n"))
+    };
+    if DAMAGED_PDF_MARKERS.iter().any(|marker| detail.contains(marker)) {
+        message.push_str(
+            "\nle PDF est illisible ou endommagé ; réimporte une copie saine : retire celui-ci \
+             avec `nemo doc remove <référence> --yes`, puis lance `nemo ingest add <fichier> \
+             --source <type>`",
+        );
+    }
+    message
 }
 
 #[cfg(all(test, unix))]
@@ -188,14 +223,33 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let tool = fake_tool(
             dir.path(),
-            "#!/bin/sh\nhead -c 20480 /dev/zero | tr '\\0' 'x' >&2\necho >&2\necho 'Syntax Error: FINAL_ERROR' >&2\nexit 3\n",
+            "#!/bin/sh\nhead -c 20480 /dev/zero | tr '\\0' 'x' >&2\necho >&2\necho 'FINAL_ERROR' >&2\nexit 3\n",
         )?;
         let Err(error) = run_with("pdftotext", &tool, quick(60_000, 2_000)) else {
             return Err("l'outil aurait dû échouer".into());
         };
         let message = error.to_string();
         assert!(message.starts_with("l'outil pdftotext a terminé avec le code 3"), "{message}");
-        assert!(message.ends_with("Syntax Error: FINAL_ERROR"), "{message}");
+        assert!(message.ends_with("FINAL_ERROR"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_damaged_pdf_failure_is_deduplicated_and_explained()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = fake_tool(
+            dir.path(),
+            "#!/bin/sh\necho 'Syntax Error: Couldn'\\''t find trailer dictionary' >&2\necho 'Syntax Error: Couldn'\\''t find trailer dictionary' >&2\necho 'Syntax Error: Couldn'\\''t read xref table' >&2\nexit 1\n",
+        )?;
+        let Err(error) = run_with("pdftotext", &tool, quick(60_000, 2_000)) else {
+            return Err("l'outil aurait dû échouer".into());
+        };
+        let message = error.to_string();
+        assert_eq!(message.matches("find trailer dictionary").count(), 1, "{message}");
+        assert!(message.contains("read xref table"), "{message}");
+        assert!(message.contains("le PDF est illisible ou endommagé"), "{message}");
+        assert!(message.contains("`nemo doc remove <référence> --yes`"), "{message}");
         Ok(())
     }
 

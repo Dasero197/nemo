@@ -78,7 +78,7 @@ impl Vault {
         let metadata =
             fs::symlink_metadata(&existing).map_err(|error| io_error(&existing, error))?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err(VaultError::UnsafePath(existing.display().to_string()));
+            return Err(VaultError::refused_vault_file(&existing, &metadata));
         }
         let destination = self.resolve_relative(destination_relative)?;
         let parent = destination
@@ -116,7 +116,7 @@ impl Vault {
     ) -> Result<FileFingerprint, VaultError> {
         let metadata = fs::symlink_metadata(source).map_err(|error| io_error(source, error))?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err(VaultError::UnsafePath(source.display().to_string()));
+            return Err(VaultError::refused_source(source, &metadata));
         }
         let destination = self.resolve_relative(destination_relative)?;
         self.ensure_available_space(metadata.len())?;

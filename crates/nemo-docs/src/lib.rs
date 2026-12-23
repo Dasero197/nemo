@@ -61,6 +61,8 @@ pub enum DocumentError {
     Interrupted { tool: &'static str },
     #[error("outil {tool} arrêté après {seconds} s sans terminer")]
     ToolTimeout { tool: &'static str, seconds: u64 },
+    #[error("extraction arrêtée : le traitement a été annulé")]
+    Cancelled,
 }
 
 /// Délai maximal d'un outil qui parcourt tout le document (`pdftotext`, `pdfimages`).
@@ -187,17 +189,19 @@ impl PdfExtractor {
         input: &Path,
         options: ExtractionOptions<'_>,
     ) -> Result<ExtractionOutput, DocumentError> {
-        Self::extract_with_progress(input, options, |_, _| {})
+        Self::extract_with_progress(input, options, |_, _| std::ops::ControlFlow::Continue(()))
     }
 
     /// Extrait le document et signale chaque page terminée sans imposer de modèle de progression.
+    /// Le rappel rend `ControlFlow::Break(())` pour arrêter l'extraction à la fin de la page en
+    /// cours : le résultat est alors `DocumentError::Cancelled`.
     pub fn extract_with_progress<F>(
         input: &Path,
         options: ExtractionOptions<'_>,
         mut on_page_progress: F,
     ) -> Result<ExtractionOutput, DocumentError>
     where
-        F: FnMut(usize, usize),
+        F: FnMut(usize, usize) -> std::ops::ControlFlow<()>,
     {
         validate_pdf(input)?;
         let output = run_command(
@@ -294,9 +298,15 @@ impl PdfExtractor {
                         let _ = std::fs::remove_file(image_path);
                         ocr_candidates.push(OcrCandidate { image_index: Some(*image_index), text });
                     }
-                    // If Poppler listed an image but could not publish every expected file,
-                    // OCR the rendered page as a completeness fallback instead of losing text.
-                    if images.len() != expected_image_count {
+                    // Page render fallback: Poppler could not publish every expected image,
+                    // or the page text is neither native nor in its images (vector or outlined
+                    // text drawn next to a logo): OCR the rendered page instead of losing it.
+                    if rendered_page_ocr_needed(
+                        &native_page,
+                        &ocr_candidates,
+                        images.len(),
+                        expected_image_count,
+                    ) {
                         ocr_candidates.push(OcrCandidate {
                             image_index: None,
                             text: recognize_rendered_page(input, page_number, temp_dir, options)?,
@@ -311,7 +321,9 @@ impl PdfExtractor {
             }
 
             pages.push(assemble_page(page_number, &native_page, ocr_candidates, should_ocr));
-            on_page_progress(pages.len(), total_pages);
+            if on_page_progress(pages.len(), total_pages).is_break() {
+                return Err(DocumentError::Cancelled);
+            }
         }
 
         let count_pages = |method: ExtractionMethod| {
@@ -359,12 +371,49 @@ impl PdfExtractor {
     }
 }
 
+/// Faut-il aussi lire le rendu de la page quand elle contient des images ? Oui si Poppler n'a
+/// pas livré toutes les images, ou si le texte natif et celui des images ensemble restent sous
+/// le seuil : le texte de la page est alors dessiné autrement (vectoriel, courbes). Une page
+/// scannée, dont l'image donne assez de texte, n'est pas lue deux fois.
+fn rendered_page_ocr_needed(
+    native_text: &str,
+    image_candidates: &[OcrCandidate],
+    extracted_images: usize,
+    expected_images: usize,
+) -> bool {
+    if extracted_images != expected_images {
+        return true;
+    }
+    let mut combined = native_text.to_owned();
+    for candidate in image_candidates {
+        combined.push('\n');
+        combined.push_str(&candidate.text);
+    }
+    native_text_needs_page_ocr(&combined)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::poppler::{PageImageEntries, collect_extracted_images, extracted_image_file_index};
     use super::*;
+
+    #[test]
+    fn a_page_with_a_logo_and_outlined_text_is_also_read_from_its_rendering() {
+        let logo = [OcrCandidate { image_index: Some(1), text: "ACME".to_owned() }];
+        assert!(rendered_page_ocr_needed("", &logo, 1, 1));
+        // Une page scannée dont l'image donne assez de texte n'est pas lue deux fois.
+        let scan = [OcrCandidate {
+            image_index: Some(1),
+            text: "Un long texte reconnu dans l'image scannée de la page".to_owned(),
+        }];
+        assert!(!rendered_page_ocr_needed("", &scan, 1, 1));
+        // Texte natif suffisant : rien à ajouter ; image manquante : toujours le rendu.
+        let native = "Un texte natif assez long pour cette page";
+        assert!(!rendered_page_ocr_needed(native, &logo, 1, 1));
+        assert!(rendered_page_ocr_needed(native, &logo, 0, 1));
+    }
 
     #[test]
     fn splits_native_text_by_form_feed_and_keeps_page_numbers() {

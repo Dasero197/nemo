@@ -1840,6 +1840,35 @@
   avec une taille « — ». Il explique maintenant que la séance n'a aucune
   ressource exploitable (`nemo doc link`, `nemo transcribe`) ; la phrase sur la
   prochaine préparation n'apparaît que si des compactions existent.
+- Importer un lien symbolique ou un dossier, ou lire un fichier du vault
+  remplacé par un lien, affichait « chemin relatif non sûr » avec le chemin
+  absolu, sans dire ce qui était refusé. Nemo nomme maintenant la cause (lien
+  symbolique, dossier, fichier qui n'en est pas un) et la suite : indiquer le
+  fichier réel, importer les fichiers un par un avec `nemo ingest add`, ou, pour
+  un lien dans le vault, restaurer une sauvegarde (`nemo backup list`, puis
+  `nemo restore`).
+- Un PDF illisible ou tronqué faisait afficher telles quelles les lignes
+  d'erreur de `pdftotext`, parfois en double. Les lignes identiques consécutives
+  sont fusionnées et le message dit que le PDF est endommagé, en proposant de
+  le retirer (`nemo doc remove`) puis de réimporter une copie saine.
+- `nemo extract --ocr` ne lisait pas le rendu d'une page dont le texte est
+  dessiné en vectoriel ou en courbes dès que la page contenait une image (logo,
+  filet) : seule l'image était reconnue et la page ressortait vide, sans
+  avertissement. Quand le texte natif et celui des images restent sous le
+  seuil, Nemo lit aussi le rendu de la page ; une page scannée dont l'image
+  donne assez de texte n'est pas lue deux fois.
+- `nemo jobs cancel` sur une extraction PDF en cours ne l'arrêtait pas : l'OCR
+  allait jusqu'au bout, puis la commande échouait sur « la dernière tentative
+  n'est pas en cours d'exécution » et le résultat était perdu. L'extraction
+  s'arrête maintenant à la fin de la page en cours, avec un message qui dit
+  qu'elle a été annulée. La normalisation audio et la transcription, que l'outil
+  ne permet pas d'interrompre en route, terminent puis écartent leur résultat
+  avec le même message ; l'aide de `nemo jobs cancel` le précise.
+- `nemo extract --output FICHIER` ne contrôlait le fichier qu'après
+  l'extraction : avec un fichier déjà présent ou un dossier absent, tout l'OCR
+  était fait pour rien. Le fichier et son dossier sont contrôlés avant. Le texte
+  exporté écrit aussi « natif », « OCR », « mixte » ou « vide » pour chaque
+  page, au lieu du nom interne de la méthode (« Native », « Ocr »).
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

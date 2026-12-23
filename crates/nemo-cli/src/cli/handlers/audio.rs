@@ -347,6 +347,30 @@ pub(crate) fn export_open_error(
     }
 }
 
+/// Vérifie avant un long traitement que l'export demandé (`--output`) pourra être créé : le
+/// fichier n'existe pas et son dossier existe. La création définitive (`write_new_export`)
+/// reste exclusive, donc un fichier apparu entre-temps n'est jamais remplacé.
+pub(crate) fn check_new_export_target(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(export_open_error(
+            path,
+            &std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+            true,
+        ));
+    }
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(parent) = parent
+        && !parent.is_dir()
+    {
+        return Err(export_open_error(
+            path,
+            &std::io::Error::from(std::io::ErrorKind::NotFound),
+            true,
+        ));
+    }
+    Ok(())
+}
+
 /// Crée un export à un chemin donné par l'utilisateur (`--output`), sans écraser.
 pub(crate) fn write_new_export(path: &Path, contents: &[u8]) -> Result<()> {
     write_new_file(path, contents, true)
