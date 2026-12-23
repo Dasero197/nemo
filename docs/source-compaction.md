@@ -11,18 +11,21 @@ Elle a trois modes.
 
 | Mode | IA | Ce qui est retiré | Ce qui est gardé |
 |---|---|---|---|
-| `normalisation` | non | caractères invisibles et lignes vides multiples ; selon le format, voir ci-dessous | tous les autres mots, dans leur ordre |
+| `normalisation` | non | caractères invisibles sans valeur (césure conditionnelle, espace de largeur nulle ; les liants U+200C et U+200D restent) et lignes vides multiples ; fins de ligne `\r` ramenées à un saut de ligne ; selon le format, voir ci-dessous | tous les autres mots, dans leur ordre |
 | `nettoyage` | oui | en plus : faux départs, remplissage, apartés sans rapport avec le cours, restes d'en-têtes et de pieds de page | toutes les phrases de contenu, avec leurs mots |
 | `condensation` | oui | en plus : la redondance (reformulations d'une même idée, exemples répétés, transitions creuses) | tous les faits, définitions, formules, nombres, unités, noms, sigles, conditions, exceptions et exemples distincts |
 
 La normalisation ne touche qu'à ce qui est sûr pour chaque format :
 
 - transcription : espaces multiples, hésitations isolées (« euh », « hum »…),
-  mot répété à la suite (« le le » ; jamais un nombre ni un symbole), en-têtes
-  répétés à la suite ;
-- page PDF : espaces multiples, lignes et césures coupées par la mise en page,
-  en-têtes répétés à la suite ; une ligne de code ou de formule n'est pas
-  recollée, et une ligne courte répétée (tableau, chiffres) est gardée ;
+  en-têtes répétés à la suite ; les mots répétés restent (« had had », « nous
+  nous » sont corrects), le mode `nettoyage` en juge avec le contexte ;
+- page PDF : espaces multiples, lignes coupées par la mise en page, en-têtes
+  répétés à la suite ; une césure n'est recollée que si le texte de la page
+  prouve la coupure (la forme recollée apparaît ailleurs, jamais avec un trait
+  d'union), sinon le trait d'union reste (« peut-être », « week-end ») ; une
+  ligne de code ou de formule n'est pas recollée, et une ligne courte répétée
+  (tableau, chiffres) est gardée ;
 - fichier texte : espaces en fin de ligne seulement ; lignes, indentation et
   tabulations restent telles quelles (code, tableaux, formules).
 

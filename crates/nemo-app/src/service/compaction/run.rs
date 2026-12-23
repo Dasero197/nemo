@@ -576,7 +576,7 @@ mod tests {
         assert!(normalised.chunks.iter().all(|chunk| {
             chunk.compaction.as_ref().is_some_and(|compaction| {
                 compaction.mode == CompactionMode::Normalisation
-                    && compaction.mode_version == "normalisation@2"
+                    && compaction.mode_version == "normalisation@3"
             })
         }));
         assert!(normalised.chunks.iter().any(|chunk| chunk.content.starts_with("Alors euh, la")));

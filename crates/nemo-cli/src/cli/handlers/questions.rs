@@ -99,7 +99,7 @@ pub(crate) fn read_question_payload(path: &Path) -> Result<QuestionPayload> {
         anyhow::anyhow!(
             "le fichier question {} ne respecte pas le contrat JSON : {}. `{}` affiche des modèles valides",
             path.display(),
-            french_json_error(&error),
+            french_json_error(&error, &bytes),
             crate::cli::hints::questions_new_example()
         )
     })?;
@@ -149,7 +149,7 @@ fn french_invalid_type(message: &str) -> String {
     }
 }
 
-fn french_json_error(error: &serde_json::Error) -> String {
+fn french_json_error(error: &serde_json::Error, source: &[u8]) -> String {
     use serde_json::error::Category;
     let raw = error.to_string();
     let position = format!("ligne {}, colonne {}", error.line(), error.column());
@@ -164,6 +164,14 @@ fn french_json_error(error: &serde_json::Error) -> String {
     };
     match error.classify() {
         Category::Eof => format!("le JSON s'arrête trop tôt ({position})"),
+        // serde_json range sous « syntaxe » une valeur inattendue pour une
+        // énumération (`{"question_type": 3}`) : si le texte est un JSON bien
+        // formé, c'est la valeur qui n'a pas le bon type, pas la syntaxe.
+        Category::Syntax if serde_json::from_slice::<serde::de::IgnoredAny>(source).is_ok() => {
+            format!(
+                "une valeur n'a pas le bon type ({position}) : un champ à valeurs prédéfinies, comme `question_type`, attend un texte"
+            )
+        }
         Category::Syntax => format!("JSON invalide ({position})"),
         Category::Io => "lecture impossible".to_owned(),
         Category::Data => {
@@ -405,7 +413,7 @@ mod json_error_tests {
     fn message_for(json: &str) -> String {
         match serde_json::from_str::<QuestionInputFile>(json) {
             Ok(_) => String::new(),
-            Err(error) => french_json_error(&error),
+            Err(error) => french_json_error(&error, json.as_bytes()),
         }
     }
 
@@ -413,6 +421,18 @@ mod json_error_tests {
     fn type_translation_leaves_quoted_values_intact() {
         let text = french_invalid_type("invalid type: string \"mapping\", expected a map");
         assert_eq!(text, "reçu texte \"mapping\", attendu objet");
+    }
+
+    #[test]
+    fn a_wrong_type_for_an_enum_field_is_not_reported_as_invalid_json() {
+        let text = message_for(r#"{"question_type":3}"#);
+        assert!(text.contains("pas le bon type") && text.contains("`question_type`"), "{text}");
+        assert!(text.contains("ligne 1, colonne 18"), "{text}");
+        assert!(!text.contains("JSON invalide"), "{text}");
+        let syntax = message_for(r#"{"question_type":"#);
+        assert!(!syntax.contains("bon type"), "{syntax}");
+        let broken = message_for("{question_type}");
+        assert!(broken.contains("JSON invalide"), "{broken}");
     }
 
     #[test]

@@ -3,14 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 /// Version de la normalisation déterministe ; toute règle nouvelle l'incrémente.
-pub(super) const NORMALISATION_VERSION: &str = "normalisation@2";
+pub(super) const NORMALISATION_VERSION: &str = "normalisation@3";
 
 /// Hésitations retirées quand elles forment un mot isolé.
 ///
 /// « um » n'y figure pas : c'est un mot courant en portugais et en allemand.
 const HESITATIONS: &[&str] = &["euh", "heu", "hum", "hmm", "mmh", "uh", "erm"];
-/// Mots dont la répétition immédiate est grammaticale (« nous nous levons »).
-const ALLOWED_REPETITIONS: &[&str] = &["nous", "vous"];
 
 /// Sépare le préfixe temporel `[début-fin ms] ` d'un extrait de transcription.
 #[must_use]
@@ -41,7 +39,8 @@ pub(super) fn split_timestamp_prefix(content: &str) -> (&str, &str) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextLayout {
-    /// Transcription d'oral : hésitations et répétitions immédiates retirées.
+    /// Transcription d'oral : hésitations isolées retirées (les répétitions
+    /// de mots sont gardées : « had had », « nous nous » sont grammaticaux).
     Spoken,
     /// Page PDF : retours de mise en page et césures recollés.
     Paged,
@@ -69,18 +68,21 @@ const MIN_REPEATED_LINE_CHARS: usize = 20;
 /// Normalisation déterministe d'un texte selon sa mise en forme d'origine.
 ///
 /// Toujours : caractères invisibles et de contrôle retirés, lignes vides
-/// consécutives réduites à une. Les règles qui pourraient altérer un contenu
-/// sont limitées à la mise en forme qu'elles visent : hésitations et
-/// répétitions de mots pour l'oral, recollage des lignes et césures pour les
-/// pages PDF, en-têtes répétés pour l'oral et le PDF. Un fichier texte garde
-/// ses lignes et son indentation (code, tableaux, formules).
+/// consécutives réduites à une. Les fins de ligne (`\r\n`, `\r` seul) valent
+/// toutes un saut de ligne ; le joint de largeur nulle (U+200D) et le
+/// non-joint (U+200C) sont gardés, ils portent le sens (persan, emojis
+/// composés). Les règles qui pourraient altérer un contenu sont limitées à la
+/// mise en forme qu'elles visent : hésitations pour l'oral, recollage des
+/// lignes et des césures prouvées par le texte pour les pages PDF, en-têtes
+/// répétés pour l'oral et le PDF. Un fichier texte garde ses lignes et son
+/// indentation (code, tableaux, formules).
 #[must_use]
 pub fn normalize_text(text: &str, layout: TextLayout) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let cleaned = text
         .chars()
         .filter_map(|character| match character {
-            '\r' => None,
-            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{AD}' => None,
+            '\u{200B}' | '\u{2060}' | '\u{FEFF}' | '\u{AD}' => None,
             '\n' => Some('\n'),
             '\t' if layout == TextLayout::Plain => Some('\t'),
             character if character.is_whitespace() => Some(' '),
@@ -152,28 +154,20 @@ fn collapse_spaces(line: &str) -> String {
     collapsed
 }
 
-/// Lettres du mot, sans ponctuation attenante, en minuscules.
+/// Lettres du mot, sans ponctuation attenante, en minuscules ; vide s'il n'en
+/// reste rien.
 fn bare_word(word: &str) -> String {
     word.trim_matches(|character: char| !character.is_alphanumeric()).to_lowercase()
 }
 
-/// Retire d'une transcription les hésitations isolées et les répétitions
-/// immédiates d'un mot (seulement des mots d'au moins deux lettres : un
-/// nombre ou un symbole répété reste).
+/// Retire d'une transcription les hésitations isolées. Une répétition de mot
+/// reste : rien dans le texte ne distingue « had had » ou « nous nous » d'un
+/// bégaiement ; le mode `nettoyage` (IA) en juge avec le contexte.
 fn clean_spoken_words(line: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     for word in line.split(' ').filter(|word| !word.is_empty()) {
         let bare = bare_word(word);
         if HESITATIONS.contains(&bare.as_str()) {
-            continue;
-        }
-        let repeated = kept.last().is_some_and(|last| {
-            bare.chars().count() >= 2
-                && bare.chars().all(char::is_alphabetic)
-                && *last == word
-                && !ALLOWED_REPETITIONS.contains(&bare.as_str())
-        });
-        if repeated {
             continue;
         }
         kept.push(word);
@@ -197,6 +191,31 @@ fn looks_like_code_or_formula(line: &str) -> bool {
         || line.starts_with(['}', ')', ']'])
 }
 
+type Words = std::collections::HashSet<String>;
+
+/// Mots du document, pour décider si une césure est une coupure typographique.
+fn document_words(lines: &[String]) -> Words {
+    lines
+        .iter()
+        .flat_map(|line| line.split(' '))
+        .map(bare_word)
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+/// Une coupure de fin de ligne n'est recollée (sans trait d'union) que si le
+/// document lui-même la prouve : la forme recollée y apparaît ailleurs et la
+/// forme avec trait d'union n'y apparaît nulle part. Sinon le trait d'union
+/// reste (« peut-être », « week-end ») et seul le saut de ligne disparaît.
+fn hyphen_is_a_line_break(current: &str, next_line: &str, words: &Words) -> bool {
+    let head = current.rsplit(' ').next().map(bare_word).unwrap_or_default();
+    let tail = next_line.split(' ').next().map(bare_word).unwrap_or_default();
+    if head.is_empty() || tail.is_empty() {
+        return false;
+    }
+    words.contains(&format!("{head}{tail}")) && !words.contains(&format!("{head}-{tail}"))
+}
+
 /// Dernier mot (lettres seulement) avant un tiret de fin de ligne.
 fn letters_before_trailing_hyphen(line: &str) -> usize {
     line.trim_end_matches('-')
@@ -209,6 +228,7 @@ fn letters_before_trailing_hyphen(line: &str) -> usize {
 /// Recolle les lignes d'un même paragraphe (retours de mise en page) et les
 /// césures de fin de ligne ; une ligne vide reste une séparation.
 fn join_lines(lines: &[String]) -> Vec<String> {
+    let words = document_words(lines);
     let mut paragraphs: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut previous_line = "";
@@ -237,7 +257,9 @@ fn join_lines(lines: &[String]) -> Vec<String> {
             && next_word_letters >= 2
             && starts_lowercase;
         if hyphenated {
-            current.pop();
+            if hyphen_is_a_line_break(&current, line, &words) {
+                current.pop();
+            }
             current.push_str(line);
         } else if !structured
             && starts_lowercase
@@ -271,10 +293,10 @@ mod tests {
 
     #[test]
     fn normalisation_cleans_layout_without_touching_words() {
-        let text = "Le  théo-\nrème de\u{00A0}Pythagore\nrelie les côtés.\n\n\n\nEuh, le le carré\u{200B} de l'hypoténuse.\nNous nous levons.\nChapitre 3 — Les triangles\nChapitre 3 — Les triangles\n";
+        let text = "Le  théo-\nrème de\u{00A0}Pythagore\nrelie les côtés.\n\n\n\nLe théorème est utile.\nEuh, le le carré\u{200B} de l'hypoténuse.\nNous nous levons.\nChapitre 3 — Les triangles\nChapitre 3 — Les triangles\n";
         assert_eq!(
             normalize_text(text, TextLayout::Spoken),
-            "Le théorème de Pythagore relie les côtés.\n\nle carré de l'hypoténuse.\nNous nous levons.\nChapitre 3 — Les triangles"
+            "Le théorème de Pythagore relie les côtés.\n\nLe théorème est utile.\nle le carré de l'hypoténuse.\nNous nous levons.\nChapitre 3 — Les triangles"
         );
     }
 
@@ -304,6 +326,80 @@ mod tests {
             "def f(x):\n    if x:\n\treturn 1\n    return 0"
         );
         assert_eq!(normalize_text("1 1 0 0", TextLayout::Spoken), "1 1 0 0");
+    }
+
+    #[test]
+    fn compound_words_keep_their_hyphen_when_the_line_breaks_there() {
+        for (text, expected) in [
+            ("Il est peut-\nêtre là.", "Il est peut-être là."),
+            (
+                "Un porte-\nmonnaie rouge, un week-\nend entier.",
+                "Un porte-monnaie rouge, un week-end entier.",
+            ),
+            ("Les États-\nunis.", "Les États-unis."),
+        ] {
+            assert_eq!(normalize_text(text, TextLayout::Paged), expected);
+            assert_eq!(normalize_text(text, TextLayout::Spoken), expected);
+        }
+    }
+
+    #[test]
+    fn a_hyphen_is_removed_only_when_the_document_proves_the_break() {
+        // La forme recollée apparaît ailleurs : vraie césure.
+        assert_eq!(
+            normalize_text(
+                "La dé-\nfinie ici.\nLa notion est définie plus bas.",
+                TextLayout::Paged
+            ),
+            "La définie ici.\nLa notion est définie plus bas."
+        );
+        // Les deux formes apparaissent : le trait d'union est lexical.
+        assert_eq!(
+            normalize_text(
+                "Un porte-\nmonnaie.\nLe portemonnaie et le porte-monnaie.",
+                TextLayout::Paged
+            ),
+            "Un porte-monnaie.\nLe portemonnaie et le porte-monnaie."
+        );
+        // Aucune preuve : le trait d'union reste.
+        assert_eq!(normalize_text("Une dé-\nfinie ici.", TextLayout::Paged), "Une dé-finie ici.");
+    }
+
+    #[test]
+    fn every_line_ending_is_a_line_break() {
+        for text in ["un\r\ndeux\r\ntrois", "un\rdeux\rtrois", "un\r\ndeux\rtrois\n"] {
+            assert_eq!(normalize_text(text, TextLayout::Plain), "un\ndeux\ntrois");
+        }
+        assert_eq!(
+            normalize_text("Ligne un\rLigne deux\rfin.", TextLayout::Plain),
+            "Ligne un\nLigne deux\nfin."
+        );
+    }
+
+    #[test]
+    fn joiners_that_carry_meaning_are_kept() {
+        let persian = "می\u{200C}خواهم و کتاب\u{200C}ها.";
+        let emoji = "Emoji : \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} famille.";
+        for layout in [TextLayout::Plain, TextLayout::Paged, TextLayout::Spoken] {
+            assert_eq!(normalize_text(persian, layout), persian);
+            assert_eq!(normalize_text(emoji, layout), emoji);
+        }
+        assert_eq!(
+            normalize_text("a\u{200B}b\u{2060}c\u{FEFF}d\u{AD}e", TextLayout::Plain),
+            "abcde"
+        );
+    }
+
+    #[test]
+    fn spoken_text_keeps_repeated_words() {
+        assert_eq!(
+            normalize_text("He had had enough, bye bye.", TextLayout::Spoken),
+            "He had had enough, bye bye."
+        );
+        assert_eq!(
+            normalize_text("Nous nous levons, euh, vite.", TextLayout::Spoken),
+            "Nous nous levons, vite."
+        );
     }
 
     #[test]

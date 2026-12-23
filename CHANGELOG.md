@@ -1798,6 +1798,27 @@
   certaines écritures restent), et refusés dans les consignes, les réponses, les
   corrections et les motifs de rejet que tu saisis. Les caractères de contrôle
   restent refusés dans tous les champs du digest.
+- La normalisation d'une page PDF recollait les mots composés coupés en fin de
+  ligne en supprimant leur trait d'union (« porte-monnaie » devenait
+  « portemonnaie », « peut-être » devenait « peutêtre ») dans le paquet du
+  digest. Une césure n'est maintenant recollée que si le texte de la page prouve
+  la coupure (la forme recollée apparaît ailleurs, jamais avec un trait
+  d'union) ; sinon le trait d'union reste et seul le saut de ligne disparaît.
+- La normalisation supprimait le retour chariot isolé au lieu de le traiter
+  comme un saut de ligne : un fichier texte aux fins de ligne CR seules (ancien
+  Mac, certains exports) voyait ses lignes collées mot à mot. Les trois fins de
+  ligne (`\r\n`, `\r`, `\n`) valent désormais un saut de ligne.
+- La normalisation retirait aussi le non-joint et le joint de largeur nulle
+  (U+200C, U+200D) : le persan perdait ses demi-espaces et un émoji composé
+  (famille) se défaisait en plusieurs personnages. Seuls les caractères sans
+  valeur (césure conditionnelle, espace de largeur nulle, joint de mots,
+  marque d'ordre des octets) sont retirés.
+- Pour une transcription, la normalisation supprimait toute répétition
+  immédiate d'un mot, sauf « nous » et « vous » : « He had had enough »
+  devenait « He had enough ». Aucune liste de mots ne peut distinguer un
+  bégaiement d'une répétition grammaticale : les mots répétés restent, le mode
+  `nettoyage` (IA) en juge avec le contexte. Les hésitations isolées restent
+  retirées. La version de la normalisation passe à `normalisation@3`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

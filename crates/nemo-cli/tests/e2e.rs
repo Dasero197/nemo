@@ -6383,3 +6383,25 @@ fn digest_on_a_never_prepared_session_names_digest_prepare() -> Result<()> {
     session.finish()?;
     Ok(())
 }
+
+#[test]
+fn question_limits_out_of_range_are_refused_by_the_option_itself() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    for (args, max) in [
+        (vec!["questions", "compare", "--limit", "0"], "2000"),
+        (vec!["questions", "compare", "--limit", "2001"], "2000"),
+        (vec!["questions", "list", "--limit", "0"], "500"),
+        (vec!["questions", "list", "--limit", "501"], "500"),
+    ] {
+        let (code, _, stderr) = run_nemo_raw_human(&vault, &config_home, &args)?;
+        assert_eq!(code, Some(2), "{args:?} : {stderr}");
+        assert!(
+            stderr.contains(&format!("--limit doit être un entier compris entre 1 et {max}")),
+            "{args:?} : {stderr}"
+        );
+        assert!(!stderr.contains("conflit"), "{args:?} : {stderr}");
+    }
+    Ok(())
+}
