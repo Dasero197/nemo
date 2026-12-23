@@ -6,6 +6,7 @@ pub(crate) fn emit_pdf_extraction(
     json: bool,
     result: &nemo_app::PdfExtractionOutcome,
     exported_path: Option<&Path>,
+    ocr: bool,
 ) -> Result<()> {
     let extraction = &result.extraction;
     let mut model = if let Some(path) = exported_path {
@@ -43,6 +44,12 @@ pub(crate) fn emit_pdf_extraction(
     .add("Artefact Nemo", result.output_path.clone());
     model.add_key_values(kv);
 
+    if !ocr && extraction.native_pages == 0 && extraction.ocr_pages == 0 {
+        model.add_paragraph(format!(
+            "Attention : aucune page ne contient de texte natif ; si ce PDF est un scan, relance avec `{}`.",
+            crate::cli::hints::extract_with_ocr(&result.material_id.short_ref())
+        ));
+    }
     if exported_path.is_none() {
         model.add_paragraph(
             "Le texte complet est conservé dans l’artefact JSON et n’est pas réaffiché dans le terminal.",

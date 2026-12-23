@@ -144,7 +144,10 @@ impl NemoApp {
             .into());
         }
         progress(ExecutionProgress::activity("Vérification de la ressource audio"));
-        let inspection = self.audio_engine.inspect_with_progress(&source_path, progress)?;
+        let inspection = self
+            .audio_engine
+            .inspect_with_progress(&source_path, progress)
+            .map_err(|error| unreadable_audio_error(&material, error))?;
         Ok(AudioInspectOutcome {
             material_id: material.id,
             original_name: material.original_name,
@@ -201,4 +204,30 @@ impl NemoApp {
         }
         Ok(material)
     }
+}
+
+/// ffprobe qui refuse le fichier (en-tête tronqué, données aléatoires, aucun flux) :
+/// le message nomme la ressource et la sortie, sans l'erreur brute de l'outil ni le
+/// chemin interne du vault, qui restent dans le journal. Les autres erreurs (outil
+/// absent, délai, arrêt) gardent leur message.
+pub(super) fn unreadable_audio_error(material: &Material, error: CoreError) -> CoreError {
+    let CoreError::External { component: "ffprobe", operation, message } = &error else {
+        return error;
+    };
+    let rejected = match *operation {
+        "parse_output" => true,
+        "inspect" => message.contains(" a terminé avec le code "),
+        _ => false,
+    };
+    if !rejected {
+        return error;
+    }
+    tracing::warn!(material = %material.id, detail = %message, "audio illisible pour ffprobe");
+    CoreError::Conflict(format!(
+        "`{name}` n'est pas un audio lisible : ffprobe n'y trouve aucun flux audio exploitable ; \
+         retire-le avec `nemo doc remove {material_ref} --yes`, puis réimporte un fichier valide \
+         avec `nemo ingest add <fichier> --source <type>`",
+        name = material.original_name,
+        material_ref = material.id.short_ref(),
+    ))
 }

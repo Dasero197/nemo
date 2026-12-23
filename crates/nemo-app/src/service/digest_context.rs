@@ -1,7 +1,9 @@
 //! Préparation et inspection du contexte destiné au Digest.
 
 use super::digest_packet_store::PREPARED_PACKET_ACTIVE_FILE;
-use super::digest_sources::{CollectedDigestSources, DigestPacketSourceFingerprint};
+use super::digest_sources::{
+    CollectedDigestSources, DigestPacketSourceFingerprint, ExclusionOffer,
+};
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -120,6 +122,7 @@ impl NemoApp {
             ocr,
             ocr_languages,
             excluded_material_references,
+            ExclusionOffer::Offered,
         )?;
         let raw_chunks = std::mem::take(&mut collected.chunks);
         let (chunks, unusable_compactions) =
@@ -138,8 +141,13 @@ impl NemoApp {
         ocr: bool,
         ocr_languages: &str,
     ) -> Result<DigestPreparedPacket, AppError> {
-        let mut collected =
-            self.collect_digest_sources(session_reference, ocr, ocr_languages, &[])?;
+        let mut collected = self.collect_digest_sources(
+            session_reference,
+            ocr,
+            ocr_languages,
+            &[],
+            ExclusionOffer::NotOffered,
+        )?;
         let raw_chunks = std::mem::take(&mut collected.chunks);
         collected.chunks =
             compaction::apply_compaction(&self.vault, raw_chunks, CompactionSelection::Auto)?.0;

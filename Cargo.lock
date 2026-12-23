@@ -2734,6 +2734,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "hex",
+ "nemo-config",
  "nemo-fs",
  "serde",
  "sha2",

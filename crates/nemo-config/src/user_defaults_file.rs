@@ -81,16 +81,9 @@ fn unreadable(path: &Path, detail: String) -> UserDefaultsFileError {
     UserDefaultsFileError::Unreadable { path: path.to_path_buf(), detail }
 }
 
-/// Erreur TOML sur une ligne : message et numéro de ligne, sans l'extrait
-/// multiligne que `Display` ajoute.
+/// Erreur TOML sur une ligne : position et cause en français.
 fn toml_detail(text: &str, error: &toml::de::Error) -> String {
-    match error.span() {
-        Some(span) => {
-            let line = text.get(..span.start).map_or(1, |before| before.matches('\n').count() + 1);
-            format!("ligne {line} : {}", error.message())
-        }
-        None => error.message().to_owned(),
-    }
+    crate::describe_toml_error(text, error).to_string()
 }
 
 /// Vérifie seulement que le fichier est un TOML lisible. La migration ASR relit

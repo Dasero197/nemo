@@ -42,8 +42,12 @@ impl PdfTheme {
                 "le fichier dépasse la limite de {MAX_THEME_TOML_BYTES} octets"
             )));
         }
-        let theme: Self =
-            toml::from_str(source).map_err(|error| ExportError::InvalidTheme(error.to_string()))?;
+        let theme: Self = toml::from_str(source).map_err(|error| {
+            ExportError::InvalidTheme(format!(
+                "TOML illisible ({})",
+                nemo_config::describe_toml_error(source, &error)
+            ))
+        })?;
         theme.validate()?;
         Ok(theme)
     }
@@ -330,6 +334,20 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn a_broken_theme_file_is_explained_in_french_on_one_line() {
+        for (source, cause) in [
+            ("[theme\nname = 1", "syntaxe TOML invalide"),
+            ("[theme]\nname = 5\nversion = 1\n", "une valeur n'a pas le bon type"),
+            ("inconnu = 1\n", "le champ `inconnu` est inconnu"),
+        ] {
+            let message = PdfTheme::from_toml(source).expect_err("thème refusé").to_string();
+            assert!(message.contains("TOML illisible (ligne"), "{message}");
+            assert!(message.contains(cause), "{message}");
+            assert!(!message.contains("TOML parse error") && !message.contains('\n'), "{message}");
+        }
+    }
 
     #[test]
     fn default_theme_round_trips_as_toml() {

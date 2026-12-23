@@ -22,6 +22,16 @@ pub(super) struct DigestPacketSourceFingerprint {
     page_ranges: Option<String>,
 }
 
+/// La commande qui prépare les extraits accepte-t-elle `--exclude` ? Le conseil d'un
+/// PDF illisible ne nomme que ce que la commande en cours offre.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExclusionOffer {
+    /// `nemo digest prepare` et `nemo compact run`.
+    Offered,
+    /// Un usage annexe (suggestion de topics) : pas d'option `--exclude`.
+    NotOffered,
+}
+
 impl NemoApp {
     /// Extraits bruts de la séance (avant compaction), avec ce qui entre dans
     /// l'empreinte du paquet.
@@ -31,6 +41,7 @@ impl NemoApp {
         ocr: bool,
         ocr_languages: &str,
         excluded_material_references: &[String],
+        exclusion: ExclusionOffer,
     ) -> Result<CollectedDigestSources, AppError> {
         let _activity = nemo_shutdown::activity("préparation du digest");
         let session = self.resolve_session(session_reference)?;
@@ -95,7 +106,10 @@ impl NemoApp {
                         match self.load_reusable_pdf_extraction(&material, ocr, ocr_languages)? {
                             Some(extraction) => extraction,
                             None => {
-                                self.extract_pdf(&material.id.short_ref(), ocr, ocr_languages)?
+                                self.extract_pdf(&material.id.short_ref(), ocr, ocr_languages)
+                                    .map_err(|error| {
+                                        unreadable_pdf_error(&material, &session, exclusion, error)
+                                    })?
                                     .extraction
                             }
                         };
@@ -157,11 +171,22 @@ impl NemoApp {
                             source_id: source_id.clone(),
                             title: source_title.clone(),
                             media_kind: material.media_kind.as_str().to_owned(),
-                            reason: match selected_pages {
-                                Some(ranges) => format!(
-                                    "aucun texte exploitable dans les pages retenues ({ranges})"
-                                ),
-                                None => "aucun texte exploitable n'a été extrait du PDF".to_owned(),
+                            reason: {
+                                let base = match selected_pages {
+                                    Some(ranges) => format!(
+                                        "aucun texte exploitable dans les pages retenues ({ranges})"
+                                    ),
+                                    None => {
+                                        "aucun texte exploitable n'a été extrait du PDF".to_owned()
+                                    }
+                                };
+                                if ocr {
+                                    base
+                                } else {
+                                    format!(
+                                        "{base} ; s'il s'agit d'un scan, relance avec l'option --ocr"
+                                    )
+                                }
                             },
                             explicitly_excluded: false,
                         });
@@ -324,6 +349,49 @@ fn extraction_covers(extracted: Option<&[[u32; 2]]>, wanted: Option<&PageRanges>
     PageRanges::from_spans(extracted).is_some_and(|covered| covered.covers(wanted))
 }
 
+/// Un PDF protégé, vide ou abîmé fait échouer toute la préparation : l'erreur nomme le
+/// document fautif et les deux façons de continuer sans lui. Les autres échecs
+/// (annulation, arrêt, outil absent ou bloqué) gardent leur message, qui porte son
+/// propre conseil.
+fn unreadable_pdf_error(
+    material: &Material,
+    session: &Session,
+    exclusion: ExclusionOffer,
+    error: AppError,
+) -> AppError {
+    let material_ref = material.id.short_ref();
+    let session_ref = session.id.short_ref();
+    let wrapped =
+        wrap_unreadable_pdf(&material.original_name, &material_ref, &session_ref, exclusion, error);
+    if matches!(wrapped, AppError::Core(_)) {
+        tracing::warn!(material = %material.id, "lecture du PDF impossible");
+    }
+    wrapped
+}
+
+fn wrap_unreadable_pdf(
+    name: &str,
+    material_ref: &str,
+    session_ref: &str,
+    exclusion: ExclusionOffer,
+    error: AppError,
+) -> AppError {
+    let cause = match &error {
+        AppError::Document(document_error) => document_error.unusable_pdf_cause(),
+        _ => None,
+    };
+    let Some(cause) = cause else { return error };
+    let unlink = format!("`nemo doc unlink {material_ref} --session {session_ref}`");
+    let way_out = match exclusion {
+        ExclusionOffer::Offered => format!(
+            "relance la commande avec `--exclude {material_ref}` pour le laisser de côté, \
+             ou retire-le de la séance avec {unlink}"
+        ),
+        ExclusionOffer::NotOffered => format!("retire-le de la séance avec {unlink}"),
+    };
+    CoreError::Conflict(format!("le PDF `{name}` ne peut pas être lu : {cause} ; {way_out}")).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +404,42 @@ mod tests {
         assert!(!extraction_covers(Some(&[[2, 2]]), Some(&wanted)), "page 4 manquante");
         assert!(!extraction_covers(Some(&[[1, 4]]), None), "la séance veut tout le document");
         Ok(())
+    }
+
+    #[test]
+    fn only_a_pdf_defect_is_wrapped_other_tool_failures_keep_their_message() {
+        let stuck = nemo_docs::DocumentError::ToolFailed {
+            tool: "pdftoppm",
+            message: "le processus garde sa sortie ouverte".to_owned(),
+        };
+        let kept = wrap_unreadable_pdf(
+            "c.pdf",
+            "ab12",
+            "cd34",
+            ExclusionOffer::Offered,
+            AppError::Document(stuck),
+        );
+        assert!(kept.to_string().contains("garde sa sortie ouverte"), "{kept}");
+        assert!(!kept.to_string().contains("ne peut pas être lu"), "{kept}");
+
+        let damaged = || {
+            AppError::Document(nemo_docs::DocumentError::ToolFailed {
+                tool: "pdftotext",
+                message: "Syntax Error: boom".to_owned(),
+            })
+        };
+        let wrapped =
+            wrap_unreadable_pdf("c.pdf", "ab12", "cd34", ExclusionOffer::Offered, damaged());
+        let text = wrapped.to_string();
+        assert!(text.contains("`c.pdf` ne peut pas être lu"), "{text}");
+        assert!(text.contains("--exclude ab12"), "{text}");
+        assert!(text.contains("nemo doc unlink ab12 --session cd34"), "{text}");
+
+        // Sans option `--exclude` pour la commande, seul le retrait de la séance est proposé.
+        let without =
+            wrap_unreadable_pdf("c.pdf", "ab12", "cd34", ExclusionOffer::NotOffered, damaged())
+                .to_string();
+        assert!(!without.contains("--exclude"), "{without}");
+        assert!(without.contains("nemo doc unlink ab12 --session cd34"), "{without}");
     }
 }

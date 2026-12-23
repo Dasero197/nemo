@@ -128,8 +128,18 @@ impl NemoApp {
         let material = self.resolve_material(material_reference)?;
         ensure_course_accepts_sources(&self.course_of(material.course_id)?)?;
         let session = self.resolve_session(session_reference)?;
-        self.repository.unlink_material_from_session(material.id, session.id)?;
-        Ok(())
+        match self.repository.unlink_material_from_session(material.id, session.id) {
+            Err(CoreError::NotFound { entity: "association ressource-séance", .. }) => {
+                Err(CoreError::Conflict(format!(
+                    "`{}` n'est pas lié à la séance `{}` ; vois les séances qui le retiennent avec `nemo doc show {material_ref}`",
+                    material.original_name,
+                    session.title,
+                    material_ref = material.id.short_ref(),
+                ))
+                .into())
+            }
+            other => Ok(other?),
+        }
     }
 
     /// Retire une ressource du catalogue actif tout en conservant preuves, runs et artefacts.

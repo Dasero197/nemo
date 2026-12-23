@@ -1869,6 +1869,40 @@
   était fait pour rien. Le fichier et son dossier sont contrôlés avant. Le texte
   exporté écrit aussi « natif », « OCR », « mixte » ou « vide » pour chaque
   page, au lieu du nom interne de la méthode (« Native », « Ocr »).
+- `nemo digest prepare`, `nemo compact run` et la suggestion de topics échouaient
+  en bloc dès qu'un PDF de la séance était protégé par un mot de passe, vide ou
+  abîmé, avec l'erreur anglaise de `pdftotext` et sans nommer le fichier. Le
+  message nomme maintenant le PDF, dit en français que le PDF est protégé, sans
+  page ou illisible, et propose de le retirer de la séance avec `nemo doc unlink` ;
+  les deux premières commandes proposent aussi de relancer avec `--exclude`, que
+  la suggestion de topics n'a pas. L'erreur de `nemo extract` nomme les mêmes
+  cas. Un PDF scanné lu sans OCR conseille maintenant `nemo extract <réf> --ocr`
+  et, dans une préparation, le motif d'omission suggère l'option `--ocr`.
+- `nemo audio inspect` (et la normalisation avant transcription) sur un fichier
+  reconnu comme audio mais illisible affichait l'erreur brute de `ffprobe` en
+  anglais, avec une adresse mémoire et le chemin interne du vault. Le message
+  dit maintenant que le fichier n'est pas un audio lisible et propose
+  `nemo doc remove` puis un nouvel import ; le détail technique reste dans le
+  journal.
+- `nemo doc list --session` ou `--course` sans valeur, qui utilise la séance ou
+  le cours courant, finissait par un message d'erreur « Contexte non mis à jour
+  : séance introuvable : ». Une référence vide ne désigne plus d'objet à
+  sélectionner.
+- `nemo doc unlink` d'un document que la séance ne retient pas répondait par
+  deux identifiants complets illisibles. Le message nomme le document et la
+  séance et renvoie vers `nemo doc show`.
+- Un `nemo-vault.toml` invalide (date cassée, champ manquant, `vault_id` qui
+  n'est pas un UUID) montrait l'erreur brute, anglaise et sur plusieurs lignes,
+  du lecteur TOML. Nemo nomme le fichier, la ligne et la colonne, explique le
+  problème en français et vérifie que `vault_id` est un UUID à l'ouverture.
+  Un `nemo-vault.toml` qui n'est pas du texte UTF-8 donne le même message au
+  lieu de l'erreur système anglaise, et tous deux disent de restaurer le fichier
+  depuis une sauvegarde (`nemo backup list`, puis `nemo restore`).
+- Les autres fichiers TOML que Nemo lit (thème PDF, jeu de transcription,
+  `defaults.toml` lors de la migration des réglages ASR, registre des
+  fournisseurs IA et liaisons de clés) montraient eux aussi l'erreur brute du
+  lecteur TOML, anglaise et sur plusieurs lignes. Ils donnent maintenant la même
+  forme sur une ligne : la ligne, la colonne et la cause en français.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

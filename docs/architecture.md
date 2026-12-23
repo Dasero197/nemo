@@ -35,12 +35,12 @@ d'un même niveau, une dépendance reste possible quand elle suit le sens des co
 leurs invariants et leur correction, et les ports de `nemo-core` les exposent comme ceux de
 `nemo-domain`. `nemo-web` est un adaptateur d'entrée, comme `nemo-cli`.
 
-- `nemo-config` : parsing, validation et cache process-wide des defaults embarqués/installés ; aucune dépendance vers le domaine.
+- `nemo-config` : parsing, validation et cache process-wide des defaults embarqués/installés, et lecture en français des erreurs TOML (`describe_toml_error` : ligne, colonne, cause) que tous les lecteurs de fichiers TOML partagent ; aucune dépendance vers le domaine.
 - `nemo-deps` : catalogue déclaratif des dépendances externes, vérifications, plateformes, sources d'installation et graphe des prérequis ; crate pur consommé par la CLI.
 - `nemo-domain` : entités, identifiants et invariants. Il ne connaît ni SQLite, ni le système de fichiers, ni le terminal.
 - `nemo-core` : ports de persistance et contrats qui utilisent les types du domaine.
 - `nemo-store` : adaptateur SQLite qui implémente les ports de `nemo-core`.
-- `nemo-vault` : création et accès sûr au stockage de fichiers, configuration non secrète et empreintes.
+- `nemo-vault` : création et accès sûr au stockage de fichiers, configuration non secrète et empreintes. Il ne s'appuie que sur les primitives `nemo-fs` et `nemo-config` (pour dire en français l'erreur de lecture d'un fichier TOML).
 - `nemo-media` : adaptateur d'inspection et de normalisation audio via FFmpeg/FFprobe ; dépend du port `nemo-core`, jamais du domaine.
 - `nemo-asr` : adaptateurs de transcription locale (worker `nemo-faster-whisper-worker` par défaut, `whisper-cli` en alternative) et catalogue des modèles ASR ; ils traduisent la sortie du moteur vers les types de `nemo-core`, sans binding FFI ni type Whisper au-delà du port.
 - `nemo-quiz` : moteur métier pur de sélection, diversité et correction QCM ; il reçoit des candidats versionnés et des agrégats d’historique, sans dépendre du stockage ou de l’IA.

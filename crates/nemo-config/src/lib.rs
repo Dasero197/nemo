@@ -16,6 +16,7 @@ mod paths;
 mod schema_tests;
 #[cfg(test)]
 mod tests;
+mod toml_error;
 mod user_defaults;
 mod user_defaults_file;
 mod validate;
@@ -41,6 +42,7 @@ pub use model::{
 pub use paths::{
     user_cache_directory, user_config_directory, user_data_directory, user_resources_directory,
 };
+pub use toml_error::{TomlIssue, describe_toml_error};
 pub use user_defaults::{DefaultsRegistry, MAX_QUESTION_GENERATION_COUNT, UserDefaultsError};
 pub use user_defaults_file::{
     MAX_USER_DEFAULTS_BYTES, UserDefaultsFileError, check_user_defaults_syntax, load_user_defaults,

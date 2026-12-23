@@ -115,8 +115,9 @@ impl CredentialBindings {
         };
         let bindings: Self = toml::from_str(&raw).map_err(|error| {
             ProviderConfigError::Invalid(format!(
-                "registre des liaisons de clés {} illisible : {error}",
-                path.display()
+                "registre des liaisons de clés {} illisible ({})",
+                path.display(),
+                nemo_config::describe_toml_error(&raw, &error)
             ))
         })?;
         if bindings.schema_version != BINDINGS_SCHEMA_VERSION {

@@ -19,6 +19,7 @@ use super::strategy::{
     SOURCE_COMPACTION_SEMANTIC_VERSION, assemble_unit, stage_value,
 };
 use super::*;
+use crate::service::digest_sources::ExclusionOffer;
 
 /// Extrait écarté par les contrôles de fidélité : il garde sa normalisation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +100,7 @@ impl NemoApp {
             ocr,
             ocr_languages,
             excluded_material_references,
+            ExclusionOffer::Offered,
         )?;
         let candidates =
             merge_transcript_fragments(collected.chunks, COMPACTION_TRANSCRIPT_BLOCK_CHARS)

@@ -6331,6 +6331,27 @@ fn lexicon_files_ignore_byte_order_marks_and_titles_stay_on_one_line() -> Result
     Ok(())
 }
 
+/// Une configuration de coffre qui n'est pas de l'UTF-8 est expliquée en
+/// français avec la commande qui sort de l'impasse.
+#[test]
+fn a_vault_config_that_is_not_utf8_is_explained_in_french_with_the_way_out() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    fs::write(vault.join("nemo-vault.toml"), [0xff_u8, 0xfe])?;
+
+    let error = run_nemo(&vault, &config_home, string_args(&["year", "list"]))
+        .err()
+        .context("refus attendu")?
+        .to_string();
+    assert!(error.contains("nemo-vault.toml illisible"), "{error}");
+    assert!(error.contains("n'est pas du texte UTF-8"), "{error}");
+    assert!(error.contains("nemo backup list") && error.contains("nemo restore"), "{error}");
+    assert!(!error.contains("stream did not contain valid UTF-8"), "{error}");
+    Ok(())
+}
+
 /// Les refus de saisie parlent français, nomment ce qui était attendu et les
 /// avertissements d'une commande réussie arrivent sur stderr.
 #[test]
@@ -6539,5 +6560,127 @@ fn ingesting_a_link_or_a_directory_names_the_cause_and_the_way_out() -> Result<(
         assert!(stderr.contains(expected), "{stderr}");
         assert!(!stderr.contains("relatif"), "{stderr}");
     }
+    Ok(())
+}
+
+/// Un PDF protégé, un scan sans OCR, un audio illisible et une liaison absente : chaque
+/// message nomme la ressource et la commande qui permet de continuer ; `doc list
+/// --session` sans valeur ne laisse pas de message parasite sur le contexte.
+#[cfg(unix)]
+#[test]
+fn unreadable_resources_and_missing_links_are_explained_with_a_way_out() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let bin = workspace.path().join("bin");
+    fs::create_dir_all(&bin)?;
+    write_executable(
+        &bin.join("pdftotext"),
+        "#!/bin/sh\nfor a in \"$@\"; do\n[ -f \"$a\" ] || continue\nwhile read -r l; do\nif [ \"$l\" = '%scan' ]; then printf '\\n\\f\\n\\f'; exit 0; fi\ndone < \"$a\"\ndone\necho 'Command Line Error: Incorrect password' >&2\nexit 1\n",
+    )?;
+    write_executable(
+        &bin.join("ffprobe"),
+        "#!/bin/sh\necho \"[wav @ 0x557ecb3105c0] no 'data' tag found\" >&2\necho 'Invalid data found when processing input' >&2\nexit 1\n",
+    )?;
+    let run = |args: &[&str]| -> Result<(bool, String, String)> {
+        let output = isolated_nemo_command(&config_home)
+            .env("PATH", &bin)
+            .arg("--vault")
+            .arg(&vault)
+            .args(args)
+            .output()
+            .context("lancement du binaire Nemo")?;
+        Ok((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
+    };
+    let json = |args: &[&str]| -> Result<Value> {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let output = isolated_nemo_command(&config_home)
+            .env("PATH", &bin)
+            .arg("--vault")
+            .arg(&vault)
+            .args(&all)
+            .output()?;
+        if !output.status.success() {
+            bail!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        let envelope: Value = serde_json::from_slice(&output.stdout)?;
+        envelope.get("data").cloned().context("données absentes")
+    };
+    json(&["init", "--timezone", "UTC"])?;
+    json(&["year", "new", "2026-2027"])?;
+    let course = json(&["course", "new", "Outils"])?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let session = json(&["session", "new", "--course", &course_id, "--date", "2026-11-18"])?;
+    let session_id = required_string(&session, "id")?.to_owned();
+
+    let ingest = |name: &str, bytes: &[u8]| -> Result<String> {
+        let path = workspace.path().join(name);
+        fs::write(&path, bytes)?;
+        let path = path.to_string_lossy().into_owned();
+        let added = json(&[
+            "ingest",
+            "add",
+            &path,
+            "--source",
+            "professor_material",
+            "--session",
+            &session_id,
+        ])?;
+        Ok(required_string(&added["material"], "id")?.to_owned())
+    };
+    let locked = ingest("verrouille.pdf", b"%PDF-1.4\n%%EOF\n")?;
+
+    // PDF protégé : la préparation nomme le fichier et propose deux issues.
+    let (ok, _, stderr) = run(&["digest", "prepare", &session_id, "--no-ocr"])?;
+    assert!(!ok, "{stderr}");
+    assert!(stderr.contains("`verrouille.pdf`"), "{stderr}");
+    assert!(stderr.contains("protégé par un mot de passe"), "{stderr}");
+    assert!(stderr.contains("--exclude "), "{stderr}");
+    assert!(stderr.contains("`nemo doc unlink "), "{stderr}");
+    assert!(!stderr.contains("Command Line Error"), "{stderr}");
+
+    // Un document déjà délié ne l'est pas deux fois : le message nomme document et séance.
+    let (ok, _, _) = run(&["doc", "unlink", &locked, "--session", &session_id])?;
+    assert!(ok);
+    let (ok, _, stderr) = run(&["doc", "unlink", &locked, "--session", &session_id])?;
+    assert!(!ok);
+    assert!(stderr.contains("`verrouille.pdf` n'est pas lié à la séance"), "{stderr}");
+    assert!(stderr.contains("`nemo doc show "), "{stderr}");
+
+    // Scan sans OCR : l'extraction conseille --ocr.
+    let scan = ingest("scan.pdf", b"%PDF-1.4\n%scan\n%%EOF\n")?;
+    let (ok, stdout, stderr) = run(&["extract", &scan, "--no-ocr"])?;
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("`nemo extract ") && stdout.contains(" --ocr`"), "{stdout}");
+    let _ = &scan;
+
+    // Audio illisible : message français, sans erreur brute ni chemin du vault.
+    let wav = {
+        let mut bytes = b"RIFF\x24\x00\x00\x00WAVEfmt ".to_vec();
+        bytes.extend_from_slice(&[
+            16, 0, 0, 0, 1, 0, 1, 0, 0x80, 0x3e, 0, 0, 0, 0x7d, 0, 0, 2, 0, 16, 0,
+        ]);
+        bytes
+    };
+    let audio = ingest("cassee.wav", &wav)?;
+    let (ok, _, stderr) = run(&["audio", "inspect", &audio])?;
+    assert!(!ok, "{stderr}");
+    assert!(stderr.contains("`cassee.wav` n'est pas un audio lisible"), "{stderr}");
+    assert!(stderr.contains("`nemo doc remove "), "{stderr}");
+    let _ = &audio;
+    assert!(!stderr.contains("0x557e") && !stderr.contains("materials/"), "{stderr}");
+
+    // `doc list --session` sans valeur : aucun message parasite sur le contexte.
+    let (ok, _, stderr) = run(&["doc", "list", "--session"])?;
+    assert!(ok, "{stderr}");
+    assert!(!stderr.contains("Contexte non mis à jour"), "{stderr}");
+    let (ok, _, stderr) = run(&["doc", "list", "--course"])?;
+    assert!(ok, "{stderr}");
+    assert!(!stderr.contains("Contexte non mis à jour"), "{stderr}");
     Ok(())
 }

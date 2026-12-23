@@ -894,6 +894,11 @@ pub(crate) fn transcript_show(reference: &str) -> NemoCommand {
     NemoCommand::new(&["transcript", "show"]).value("référence", reference)
 }
 
+/// `nemo extract <ressource> --ocr` : relit un PDF scanné avec l'OCR.
+pub(crate) fn extract_with_ocr(material: &str) -> NemoCommand {
+    NemoCommand::new(&["extract"]).value("ressource", material).flag("--ocr")
+}
+
 /// `nemo compact run --mode`.
 pub(crate) fn compact_run(mode: &str, session: &str) -> NemoCommand {
     NemoCommand::new(&["compact", "run"])
@@ -1238,6 +1243,7 @@ mod tests {
             transcribe("a1b2c3"),
             transcript_show("a1b2c3"),
             compact_run("nettoyage", "a1b2c3"),
+            extract_with_ocr("a1b2c3"),
             digest_plan("a1b2c3"),
             jobs_show("a1b2c3"),
             ai_usage_of_operation("op-1"),

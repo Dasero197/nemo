@@ -166,8 +166,22 @@ pub(super) fn run_command_within(
 const DAMAGED_PDF_MARKERS: [&str; 4] =
     ["Syntax Error", "May not be a PDF file", "Couldn't read xref", "Document stream is empty"];
 
+/// Cause, en français, d'un échec de poppler d'après son stderr ; `None` quand il ne
+/// décrit pas un PDF inutilisable.
+pub(super) fn pdf_failure_cause(stderr: &str) -> Option<&'static str> {
+    if stderr.contains("Incorrect password") {
+        Some("le PDF est protégé par un mot de passe")
+    } else if stderr.contains("Wrong page range given") {
+        Some("le PDF ne contient aucune page")
+    } else if DAMAGED_PDF_MARKERS.iter().any(|marker| stderr.contains(marker)) {
+        Some("le PDF est illisible ou endommagé")
+    } else {
+        None
+    }
+}
+
 /// Message d'échec d'un outil : son nom, sa fin, son stderr débarrassé des lignes
-/// consécutives identiques, et, quand il décrit un PDF illisible, la cause en clair
+/// consécutives identiques, et, quand il décrit un PDF inutilisable, la cause en clair
 /// avec la sortie qui convient.
 fn tool_failure_message(
     tool: &str,
@@ -187,12 +201,11 @@ fn tool_failure_message(
     } else {
         format!("l'outil {tool} {phrase} : {}", lines.join("\n"))
     };
-    if DAMAGED_PDF_MARKERS.iter().any(|marker| detail.contains(marker)) {
-        message.push_str(
-            "\nle PDF est illisible ou endommagé ; réimporte une copie saine : retire celui-ci \
-             avec `nemo doc remove <référence> --yes`, puis lance `nemo ingest add <fichier> \
-             --source <type>`",
-        );
+    if let Some(cause) = pdf_failure_cause(&detail) {
+        message.push_str(&format!(
+            "\n{cause} ; réimporte une copie saine : retire celui-ci avec `nemo doc remove \
+             <référence> --yes`, puis lance `nemo ingest add <fichier> --source <type>`"
+        ));
     }
     message
 }
@@ -232,6 +245,36 @@ mod tests {
         assert!(message.starts_with("l'outil pdftotext a terminé avec le code 3"), "{message}");
         assert!(message.ends_with("FINAL_ERROR"), "{message}");
         Ok(())
+    }
+
+    #[test]
+    fn protected_and_empty_pdfs_are_named_in_french() {
+        assert_eq!(
+            pdf_failure_cause("Command Line Error: Incorrect password"),
+            Some("le PDF est protégé par un mot de passe")
+        );
+        assert_eq!(
+            pdf_failure_cause(
+                "Wrong page range given: the first page (1) can not be after the last page (0)."
+            ),
+            Some("le PDF ne contient aucune page")
+        );
+        assert_eq!(
+            pdf_failure_cause("Syntax Error: bad"),
+            Some("le PDF est illisible ou endommagé")
+        );
+        assert_eq!(pdf_failure_cause("autre chose"), None);
+        let error = crate::DocumentError::ToolFailed {
+            tool: "pdftotext",
+            message: "l'outil pdftotext a terminé avec le code 1 : Command Line Error: Incorrect password"
+                .to_owned(),
+        };
+        assert_eq!(error.unusable_pdf_cause(), Some("le PDF est protégé par un mot de passe"));
+        assert_eq!(
+            crate::DocumentError::EmptyDocument.unusable_pdf_cause(),
+            Some("le PDF ne contient aucune page")
+        );
+        assert_eq!(crate::DocumentError::Cancelled.unusable_pdf_cause(), None);
     }
 
     #[test]

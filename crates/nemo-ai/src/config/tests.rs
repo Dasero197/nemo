@@ -626,3 +626,28 @@ credential_env = "NEMO_TEST_LOAD_REGISTERED_TOKEN"
     assert_eq!(config.credential_variable_names(), vec!["NEMO_TEST_LOAD_REGISTERED_TOKEN"]);
     Ok(())
 }
+
+#[test]
+fn toml_errors_of_the_configuration_files_are_french_with_their_position()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let malformed = directory.path().join("providers.toml");
+    fs::write(&malformed, "schema_version = 4\nproviders = [\n")?;
+    let message = AiConfigStore::new(&malformed).load().err().ok_or("erreur attendue")?.to_string();
+    assert!(message.contains("configuration IA illisible (ligne"), "{message}");
+    assert!(message.contains("syntaxe TOML invalide"), "{message}");
+    assert!(!message.contains("TOML parse error") && !message.contains('\n'), "{message}");
+
+    fs::write(&malformed, "schema_version = \"quatre\"\n")?;
+    let message = AiConfigStore::new(&malformed).load().err().ok_or("erreur attendue")?.to_string();
+    assert!(message.contains("une valeur n'a pas le bon type"), "{message}");
+    assert!(!message.contains("invalid type"), "{message}");
+
+    let bindings = directory.path().join("bindings.toml");
+    fs::write(&bindings, "schema_version = 1\nslots = {\n")?;
+    let message =
+        bindings::CredentialBindings::load(&bindings).err().ok_or("erreur attendue")?.to_string();
+    assert!(message.contains("illisible (ligne"), "{message}");
+    assert!(!message.contains("TOML parse error") && !message.contains('\n'), "{message}");
+    Ok(())
+}

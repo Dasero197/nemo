@@ -45,8 +45,10 @@ pub enum AsrMigrationError {
         #[source]
         source: io::Error,
     },
-    #[error("configuration defaults TOML invalide : {0}")]
-    Parse(#[from] toml::de::Error),
+    #[error(
+        "defaults.toml illisible ({0}) ; corrige le fichier, ou repars des valeurs livrées avec `nemo config defaults reset`"
+    )]
+    Parse(String),
     #[error("sérialisation defaults TOML impossible : {0}")]
     Serialize(#[from] toml::ser::Error),
     #[error(transparent)]
@@ -168,7 +170,9 @@ fn migrate_locked(
     let source = std::str::from_utf8(&raw).map_err(|error| {
         AsrMigrationError::Invalid(format!("defaults.toml n'est pas un fichier UTF-8 : {error}"))
     })?;
-    let mut document: UserDefaultsFile = toml::from_str(source)?;
+    let mut document: UserDefaultsFile = toml::from_str(source).map_err(|error| {
+        AsrMigrationError::Parse(nemo_config::describe_toml_error(source, &error).to_string())
+    })?;
     if document.schema_version == CURRENT_DEFAULTS_SCHEMA_VERSION {
         if document.values.get("asr.default_model").is_some_and(|model| model == "large-v3-turbo") {
             document.values.insert("asr.default_model".to_owned(), "large-v3".to_owned());
@@ -872,6 +876,22 @@ mod tests {
         let second = migrate_legacy_configuration(directory.path(), &defaults_path)?;
         assert!(!second.migrated);
         assert!(second.migrated_fields.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_defaults_file_is_explained_in_french_with_the_recovery_command()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let defaults_path = directory.path().join("defaults.toml");
+        fs::write(&defaults_path, "schema_version = 2\n[values\n")?;
+        let message = migrate_legacy_configuration(directory.path(), &defaults_path)
+            .err()
+            .ok_or("erreur attendue")?
+            .to_string();
+        assert!(message.contains("defaults.toml illisible (ligne 2"), "{message}");
+        assert!(message.contains("nemo config defaults reset"), "{message}");
+        assert!(!message.contains("TOML parse error") && !message.contains('\n'), "{message}");
         Ok(())
     }
 }

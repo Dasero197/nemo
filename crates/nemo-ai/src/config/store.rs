@@ -75,14 +75,16 @@ impl AiConfigStore {
             // exclu de la sérialisation du schéma courant.
             let mut value: toml::Value = toml::from_str(&raw).map_err(|error| {
                 ProviderConfigError::Invalid(format!(
-                    "configuration fournisseur historique illisible : {error}"
+                    "configuration fournisseur historique illisible ({})",
+                    nemo_config::describe_toml_error(&raw, &error)
                 ))
             })?;
             strip_retired_profile_fields(&mut value);
             let legacy_output_tokens = extract_legacy_output_tokens(&mut value)?;
             let mut providers: ProviderRegistry = value.try_into().map_err(|error| {
                 ProviderConfigError::Invalid(format!(
-                    "configuration fournisseur historique invalide : {error}"
+                    "configuration fournisseur historique invalide ({})",
+                    nemo_config::describe_toml_error("", &error)
                 ))
             })?;
             restore_legacy_output_tokens(&mut providers, legacy_output_tokens)?;
@@ -100,7 +102,10 @@ impl AiConfigStore {
 
     pub(super) fn parse_current_config(&self, raw: &str) -> Result<AiConfig, ProviderConfigError> {
         let mut value: toml::Value = toml::from_str(raw).map_err(|error| {
-            ProviderConfigError::Invalid(format!("configuration IA illisible : {error}"))
+            ProviderConfigError::Invalid(format!(
+                "configuration IA illisible ({})",
+                nemo_config::describe_toml_error(raw, &error)
+            ))
         })?;
         let legacy_output_tokens =
             match value.as_table_mut().and_then(|table| table.get_mut("providers")) {
@@ -111,7 +116,10 @@ impl AiConfigStore {
                 None => Vec::new(),
             };
         let mut config: AiConfig = value.try_into().map_err(|error| {
-            ProviderConfigError::Invalid(format!("configuration IA invalide : {error}"))
+            ProviderConfigError::Invalid(format!(
+                "configuration IA invalide ({})",
+                nemo_config::describe_toml_error("", &error)
+            ))
         })?;
         restore_legacy_output_tokens(&mut config.providers, legacy_output_tokens)?;
         resolve_tokenizer_paths(&mut config.providers, config_parent(&self.path))?;

@@ -65,6 +65,19 @@ pub enum DocumentError {
     Cancelled,
 }
 
+impl DocumentError {
+    /// Cause en français quand l'échec vient du PDF lui-même (protégé, vide, abîmé),
+    /// donc qu'aucune nouvelle tentative ne le corrigera ; `None` sinon.
+    #[must_use]
+    pub fn unusable_pdf_cause(&self) -> Option<&'static str> {
+        match self {
+            Self::ToolFailed { message, .. } => tools::pdf_failure_cause(message),
+            Self::EmptyDocument => Some("le PDF ne contient aucune page"),
+            _ => None,
+        }
+    }
+}
+
 /// Délai maximal d'un outil qui parcourt tout le document (`pdftotext`, `pdfimages`).
 const DOCUMENT_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// Délai maximal d'un outil appliqué à une page ou une image (`pdftoppm`, `tesseract`).

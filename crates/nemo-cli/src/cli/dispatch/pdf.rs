@@ -86,12 +86,12 @@ pub(super) fn dispatch(
                             rendered.into_bytes()
                         };
                         write_new_export(path, &bytes)?;
-                        emit_pdf_extraction(cli.json, &result, Some(path))?;
+                        emit_pdf_extraction(cli.json, &result, Some(path), ocr)?;
                         if args.open {
                             try_open_created_file(path, cli.json);
                         }
                     } else {
-                        emit_pdf_extraction(cli.json, &result, None)?;
+                        emit_pdf_extraction(cli.json, &result, None, ocr)?;
                         if args.open {
                             let artifact = app.vault().resolve_relative(&result.output_path)?;
                             try_open_created_file(&artifact, cli.json);

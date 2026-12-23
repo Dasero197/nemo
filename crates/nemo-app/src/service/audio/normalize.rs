@@ -147,8 +147,10 @@ impl NemoApp {
             (|| -> Result<(AudioNormalizationResult, String, u64), AppError> {
                 self.vault.ensure_directory(&run_directory)?;
                 self.update_processing_progress(&job_reference, ProcessingStage::Inspect, 0.05)?;
-                let source_inspection =
-                    self.audio_engine.inspect_with_progress(&source_path, progress)?;
+                let source_inspection = self
+                    .audio_engine
+                    .inspect_with_progress(&source_path, progress)
+                    .map_err(|error| super::inspect::unreadable_audio_error(&material, error))?;
                 if source_inspection.audio_streams.is_empty() {
                     return Err(CoreError::Conflict(
                         "aucun flux audio exploitable dans la ressource".to_owned(),

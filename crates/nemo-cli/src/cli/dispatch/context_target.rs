@@ -31,17 +31,25 @@ fn digest_run(reference: &str) -> ContextTarget {
     ContextTarget::DigestRun(reference.to_owned())
 }
 
+/// Référence réellement saisie : une option à valeur facultative (`--session` seul)
+/// arrive vide et désigne le contexte courant, pas un objet à sélectionner.
+fn given(reference: Option<&String>) -> Option<&String> {
+    reference.filter(|value| !value.trim().is_empty())
+}
+
 /// Séance, sinon cours.
 fn session_or_course(
     session_ref: Option<&String>,
     course_ref: Option<&String>,
 ) -> Option<ContextTarget> {
-    session_ref.map(|value| session(value)).or_else(|| course_ref.map(|value| course(value)))
+    given(session_ref)
+        .map(|value| session(value))
+        .or_else(|| given(course_ref).map(|value| course(value)))
 }
 
 /// Séance, sinon run Digest unique (plusieurs runs : pas de choix arbitraire).
 fn session_or_single_run(session_ref: Option<&String>, runs: &[String]) -> Option<ContextTarget> {
-    session_ref.map(|value| session(value)).or(match runs {
+    given(session_ref).map(|value| session(value)).or(match runs {
         [only] => Some(digest_run(only)),
         _ => None,
     })
@@ -262,5 +270,28 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             Some(ContextTarget::ProcessingJob(reference.clone()))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_session_or_course_reference_selects_nothing() {
+        let empty = String::new();
+        let named = "cours-1".to_owned();
+        assert!(session_or_course(Some(&empty), None).is_none());
+        assert!(session_or_course(None, Some(&empty)).is_none());
+        assert!(session_or_course(Some(&empty), Some(&empty)).is_none());
+        assert!(matches!(
+            session_or_course(Some(&empty), Some(&named)),
+            Some(ContextTarget::Course(reference)) if reference == "cours-1"
+        ));
+        assert!(matches!(
+            session_or_course(Some(&named), None),
+            Some(ContextTarget::Session(reference)) if reference == "cours-1"
+        ));
+        assert!(session_or_single_run(Some(&empty), &[]).is_none());
     }
 }

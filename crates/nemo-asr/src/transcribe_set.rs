@@ -206,7 +206,7 @@ impl TranscribeSet {
             )));
         }
         let set: Self = toml::from_str(source)
-            .map_err(|source| TranscribeSetError::Parse { path: "<mémoire>".into(), source })?;
+            .map_err(|error| TranscribeSetError::parse("<mémoire>".into(), source, &error))?;
         set.validate()?;
         Ok(set)
     }
@@ -757,7 +757,7 @@ fn read_set_file(path: &Path) -> Result<TranscribeSet, TranscribeSetError> {
         ))
     })?;
     let set: TranscribeSet = toml::from_str(source)
-        .map_err(|source| TranscribeSetError::Parse { path: path.to_path_buf(), source })?;
+        .map_err(|error| TranscribeSetError::parse(path.to_path_buf(), source, &error))?;
     set.validate()?;
     Ok(set)
 }
@@ -829,6 +829,13 @@ fn io_error(path: &Path, source: io::Error) -> TranscribeSetError {
     TranscribeSetError::Io { path: path.to_path_buf(), cause: source }
 }
 
+impl TranscribeSetError {
+    /// Erreur de syntaxe ou de champ d'un fichier TOML, avec sa position et sa cause en français.
+    fn parse(path: PathBuf, text: &str, error: &toml::de::Error) -> Self {
+        Self::Parse { path, detail: nemo_config::describe_toml_error(text, error).to_string() }
+    }
+}
+
 /// Erreurs de lecture, validation et persistance des Transcribe Sets.
 #[derive(Debug, thiserror::Error)]
 pub enum TranscribeSetError {
@@ -844,12 +851,8 @@ pub enum TranscribeSetError {
         "Transcribe Set `{0}` introuvable ; liste les sets avec `nemo config asr local transcribe-set list`"
     )]
     NotFound(String),
-    #[error("TOML invalide dans {path} : {source}")]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
+    #[error("TOML invalide dans {path} ({detail})")]
+    Parse { path: PathBuf, detail: String },
     #[error("sérialisation TOML impossible : {0}")]
     Serialize(#[from] toml::ser::Error),
     #[error("le fichier existe déjà : {0}")]
@@ -866,6 +869,17 @@ mod tests {
 
     use super::{BUILTIN_STANDARD_ID, TranscribeSet, TranscribeSetStore};
     use crate::model_catalog::SILERO_VAD;
+
+    #[test]
+    fn a_broken_transcribe_set_is_explained_in_french_on_one_line() {
+        let message = TranscribeSet::parse("schema_version = [\n")
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("TOML invalide dans <mémoire> (ligne"), "{message}");
+        assert!(message.contains("syntaxe TOML invalide"), "{message}");
+        assert!(!message.contains("TOML parse error") && !message.contains('\n'), "{message}");
+    }
 
     #[test]
     fn builtin_standard_is_valid_for_both_engines() -> Result<(), Box<dyn std::error::Error>> {

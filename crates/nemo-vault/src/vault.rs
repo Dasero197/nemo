@@ -17,6 +17,9 @@ mod scratch;
 pub use scratch::{SCRATCH_RELATIVE, is_scratch_path};
 
 const CONFIG_FILE: &str = "nemo-vault.toml";
+/// Issue d'un `nemo-vault.toml` abîmé : le fichier ne se reconstruit pas, il se restaure.
+const CONFIG_REMEDY: &str = "restaure le fichier depuis une sauvegarde \
+     (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`)";
 const GITIGNORE: &str = "# Généré par Nemo.\n.nemo/\n**/*.partial\n.env\n.env.*\n!.env.example\n**/materials/**/original.*\n**/materials/**/extracted/\n**/materials/**/derived/audio/\nmodels/\n.cache/\n";
 const GITATTRIBUTES: &str = "* text=auto eol=lf\n*.png binary\n*.jpg binary\n*.jpeg binary\n*.m4a binary\n*.wav binary\n*.mp3 binary\n*.mp4 binary\n*.pdf binary\n";
 
@@ -90,10 +93,23 @@ impl Vault {
             Err(source) => return Err(io_error(&restore_marker, source)),
         }
         let config_path = root.join(CONFIG_FILE);
-        let raw =
-            fs::read_to_string(&config_path).map_err(|source| io_error(&config_path, source))?;
-        let config: VaultConfig =
-            toml::from_str(&raw).map_err(|error| VaultError::InvalidConfig(error.to_string()))?;
+        let raw = fs::read_to_string(&config_path).map_err(|source| {
+            if source.kind() == std::io::ErrorKind::InvalidData {
+                VaultError::InvalidConfig(format!(
+                    "{CONFIG_FILE} illisible : le fichier n'est pas du texte UTF-8 ; {CONFIG_REMEDY}"
+                ))
+            } else {
+                io_error(&config_path, source)
+            }
+        })?;
+        let config: VaultConfig = toml::from_str(&raw)
+            .map_err(|error| VaultError::InvalidConfig(describe_toml_error(&raw, &error)))?;
+        if Uuid::parse_str(&config.vault_id).is_err() {
+            return Err(VaultError::InvalidConfig(format!(
+                "{CONFIG_FILE} : `vault_id` doit être un identifiant UUID (reçu `{}`)",
+                config.vault_id
+            )));
+        }
         if config.schema_version != VaultConfig::CURRENT_SCHEMA_VERSION {
             return Err(VaultError::InvalidConfig(format!(
                 "version {} non prise en charge (attendue {})",
@@ -364,6 +380,19 @@ fn io_error(path: &Path, source: std::io::Error) -> VaultError {
     VaultError::Io { path: path.to_path_buf(), source }
 }
 
+/// Erreur de lecture de `nemo-vault.toml` en français, avec le fichier, la ligne et la
+/// colonne : le texte du crate `toml` est en anglais et sur plusieurs lignes.
+fn describe_toml_error(raw: &str, error: &toml::de::Error) -> String {
+    let issue = nemo_config::describe_toml_error(raw, error);
+    match issue.position() {
+        Some((line, column)) => format!(
+            "{CONFIG_FILE} illisible (ligne {line}, colonne {column}) : {} ; {CONFIG_REMEDY}",
+            issue.cause()
+        ),
+        None => format!("{CONFIG_FILE} illisible : {} ; {CONFIG_REMEDY}", issue.cause()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Vault, VaultError};
@@ -598,6 +627,53 @@ mod tests {
         // Les dossiers que Nemo crée au-dessus du vault le sont aussi.
         let parent = temp.path().join("nouveau");
         assert_eq!(std::fs::metadata(parent)?.permissions().mode() & 0o777, 0o700);
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_vault_config_is_explained_in_french() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("vault");
+        Vault::initialize(&root, "UTC")?;
+        let config = root.join("nemo-vault.toml");
+        let good = std::fs::read_to_string(&config)?;
+
+        let broken_date = good
+            .lines()
+            .map(|line| {
+                if line.starts_with("initialized_at") {
+                    "initialized_at = \"hier\"".to_owned()
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&config, broken_date)?;
+        let message = Vault::open(&root).err().ok_or("ouverture acceptée")?.to_string();
+        assert!(message.contains("nemo-vault.toml illisible (ligne"), "{message}");
+        assert!(!message.contains("TOML parse error"), "{message}");
+        assert!(!message.contains('\n'), "{message}");
+
+        std::fs::write(&config, [0xff_u8, 0xfe])?;
+        let message = Vault::open(&root).err().ok_or("ouverture acceptée")?.to_string();
+        assert!(message.contains("nemo-vault.toml illisible"), "{message}");
+        assert!(message.contains("n'est pas du texte UTF-8"), "{message}");
+        assert!(message.contains("nemo restore"), "{message}");
+        assert!(!message.contains("stream did not contain"), "{message}");
+
+        std::fs::write(&config, "")?;
+        let message = Vault::open(&root).err().ok_or("ouverture acceptée")?.to_string();
+        assert!(message.contains("le champ `schema_version` est absent"), "{message}");
+        assert!(!message.contains("missing field"), "{message}");
+
+        let bad_id = good.replace(
+            good.lines().find(|line| line.starts_with("vault_id")).ok_or("vault_id")?,
+            "vault_id = \"pas-un-uuid\"",
+        );
+        std::fs::write(&config, bad_id)?;
+        let message = Vault::open(&root).err().ok_or("ouverture acceptée")?.to_string();
+        assert!(message.contains("`vault_id` doit être un identifiant UUID"), "{message}");
         Ok(())
     }
 }
