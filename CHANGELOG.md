@@ -2232,6 +2232,35 @@
   d'une ligne qui disait « température 0,5 ». Le niveau de détail est en
   français (« détaillé ») et les décimaux de la liste prennent la virgule ; la
   sortie `--json` garde les valeurs enregistrées.
+- `scripts/gemini-nemo-config.sh` s'arrêtait après avoir créé les profils : il
+  appelait `nemo config providers use`, une sous-commande qui n'existe plus, et
+  ne choisissait jamais le profil par défaut ni ne supprimait les anciens
+  profils. Il passait aussi la liste des alternatives en une seule valeur
+  séparée par des virgules. Il utilise maintenant
+  `nemo config providers defaults set text_generation`, et passe chaque profil
+  alternatif par une option `--fallback` répétée. Un test lance le script
+  jusqu'au bout contre le vrai binaire.
+- `scripts/gemini-nemo-config.sh` lançait `set-model-limits` sans aucune limite
+  pour un modèle dont le rapport ne donne ni contexte ni sortie, ce qui faisait
+  échouer le script. La commande n'est plus lancée que si une limite est connue.
+- `scripts/git-finish-patch.sh` refusait de clôturer un patch touchant
+  `crates/nemo-shutdown/src/process/secrets.rs`, pris pour un fichier secret.
+  Un module Rust nommé `secrets.rs` n'est plus refusé ; tout autre fichier
+  `secrets.*` (y compris `.sh`, `.py`, `.ps1` ou `.md`) le reste.
+- `scripts/bootstrap-check.sh` exécutait `cargo generate-lockfile` au lieu de
+  l'afficher quand `Cargo.lock` manquait : un simple contrôle créait un fichier
+  (avec accès réseau) et affichait un message faux. Le message est maintenant
+  affiché tel quel.
+- `scripts/start-from-source.sh` et `scripts/start-from-source.ps1` se plaçaient
+  dans le dépôt avant de lancer Nemo : `-- transcribe enregistrement.wav`
+  cherchait le fichier dans le dépôt. Les scripts gardent le dossier d'appel et
+  désignent le projet par `--manifest-path`.
+- `scripts/find-whisper.sh` conseillait `nemo config defaults set
+  transcription.model`, une clé que Nemo refuse, et demandait un fichier modèle
+  que Nemo ne prend plus. Il propose `nemo config asr local
+  set-whisper-cpp-program` pour l'exécutable, renvoie vers `nemo deps
+  asr-models` pour les modèles, et ne signale plus l'absence de modèle comme un
+  état incomplet.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

@@ -279,9 +279,10 @@ while IFS=$'\t' read -r id model context output; do
   run_or_show "Ajouter/mettre à jour $id" "${args[@]}"
 
   limits=("${NEMO[@]}" set-model-limits "$id" --no-interactive --yes)
-  [[ "$context" =~ ^[0-9]+$ ]] && limits+=(--max-context-tokens "$context")
-  [[ "$output" =~ ^[0-9]+$ ]] && limits+=(--max-output-capacity-tokens "$output")
-  if ((${#limits[@]} > 6)); then
+  have_limits=0
+  if [[ "$context" =~ ^[0-9]+$ ]]; then limits+=(--max-context-tokens "$context"); have_limits=1; fi
+  if [[ "$output" =~ ^[0-9]+$ ]]; then limits+=(--max-output-capacity-tokens "$output"); have_limits=1; fi
+  if ((have_limits)); then
     run_or_show "Déclarer les limites techniques de $id" "${limits[@]}"
   fi
   if [[ "$context" =~ ^[0-9]+$ ]]; then
@@ -314,17 +315,20 @@ done < <(jq -r '.[] | [.nemo_id,.model,(.input_token_limit//""|tostring),(.outpu
 
 # Chaîne de fallback ordonnée.
 if ((${#FALLBACK_IDS[@]} > 0)); then
-  joined="$(IFS=,; echo "${FALLBACK_IDS[*]}")"
-  run_or_show "Définir les fallbacks de $MAIN_ID" "${NEMO[@]}" set-fallbacks "$MAIN_ID" --fallback "$joined" --no-interactive --yes
+  # L'option --fallback est répétable : un profil par occurrence, jamais une liste séparée par des virgules.
+  fallback_args=()
+  for fallback_id in "${FALLBACK_IDS[@]}"; do fallback_args+=(--fallback "$fallback_id"); done
+  run_or_show "Définir les fallbacks de $MAIN_ID" "${NEMO[@]}" set-fallbacks "$MAIN_ID" "${fallback_args[@]}" --no-interactive --yes
   for ((i=0; i<${#FALLBACK_IDS[@]}; i++)); do
     remaining=("${FALLBACK_IDS[@]:i+1}")
     if ((${#remaining[@]} > 0)); then
-      tail="$(IFS=,; echo "${remaining[*]}")"
-      run_or_show "Définir les fallbacks de ${FALLBACK_IDS[$i]}" "${NEMO[@]}" set-fallbacks "${FALLBACK_IDS[$i]}" --fallback "$tail" --no-interactive --yes
+      tail_args=()
+      for fallback_id in "${remaining[@]}"; do tail_args+=(--fallback "$fallback_id"); done
+      run_or_show "Définir les fallbacks de ${FALLBACK_IDS[$i]}" "${NEMO[@]}" set-fallbacks "${FALLBACK_IDS[$i]}" "${tail_args[@]}" --no-interactive --yes
     fi
   done
 fi
-run_or_show "Sélectionner le profil par défaut $MAIN_ID" "${NEMO[@]}" use "$MAIN_ID" --no-interactive --yes
+run_or_show "Sélectionner le profil par défaut $MAIN_ID" "${NEMO[@]}" defaults set text_generation "$MAIN_ID" --no-interactive --yes
 
 # Retrait explicite des profils alias redondants, seulement après configuration réussie.
 for remove_id in "${REMOVE_PROFILE_IDS[@]}"; do

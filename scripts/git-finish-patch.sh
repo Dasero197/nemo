@@ -96,9 +96,16 @@ is_protected_path() {
     *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|id_rsa|*/id_rsa|id_ed25519|*/id_ed25519|id_ecdsa|*/id_ecdsa|known_hosts|*/known_hosts)
       return 0
       ;;
-    credentials.json|*/credentials.json|service-account*.json|*/service-account*.json|secrets.*|*/secrets.*)
+    credentials.json|*/credentials.json|service-account*.json|*/service-account*.json)
       return 0
       ;;
+  esac
+
+  # Un fichier nommé secrets.* est refusé, sauf un module Rust (secrets.rs) :
+  # un secrets.sh, secrets.py, secrets.ps1 ou secrets.md peut contenir de vraies clés.
+  case "$path" in
+    *.rs) ;;
+    secrets.*|*/secrets.*) return 0 ;;
   esac
 
   # Médias sources et fichiers de poids/modèles volumineux.

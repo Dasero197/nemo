@@ -108,5 +108,5 @@ else
   printf 'Aucun override worker ; Nemo utilisera sa résolution normale.\n'
 fi
 
-cd "$ROOT_DIR"
-exec cargo run --bin nemo -- "${NEMO_ARGS[@]}"
+# Le dossier d'appel est conservé : les chemins relatifs passés à Nemo restent ceux de l'utilisateur.
+exec cargo run --manifest-path "$ROOT_DIR/Cargo.toml" --bin nemo -- "${NEMO_ARGS[@]}"

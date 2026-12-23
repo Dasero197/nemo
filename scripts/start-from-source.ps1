@@ -59,12 +59,6 @@ else {
     Write-Host 'No worker override; Nemo will use its normal worker discovery.'
 }
 
-Push-Location $RootDir
-try {
-    & cargo run --bin nemo -- @NemoArguments
-    $NemoExitCode = $LASTEXITCODE
-}
-finally {
-    Pop-Location
-}
-exit $NemoExitCode
+# Le dossier d'appel est conserve : les chemins relatifs passes a Nemo restent ceux de l'utilisateur.
+& cargo run --manifest-path (Join-Path $RootDir 'Cargo.toml') --bin nemo -- @NemoArguments
+exit $LASTEXITCODE

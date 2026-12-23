@@ -155,6 +155,7 @@ for task in "${TASKS[@]}"; do
       ./scripts/test-check-e2e-keyring-isolation.sh
       section "Développement local du worker faster-whisper"
       ./scripts/test-worker-source.sh
+      ./scripts/test-helper-scripts.sh
       ;;
     ai-architecture)
       section "Autonomie architecturale de nemo-ai"

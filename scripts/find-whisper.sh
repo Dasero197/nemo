@@ -182,7 +182,7 @@ else
       printf '  %q (déjà dans PATH)\n' "$binary"
     else
       printf '  %q\n' "$binary"
-      printf '  Pour le rendre accessible à Nemo : export PATH=%q:"$PATH"\n' "${binary%/*}"
+      printf '  Pour le déclarer à Nemo : nemo config asr local set-whisper-cpp-program %q\n' "$binary"
     fi
   done
 fi
@@ -193,13 +193,12 @@ if ((${#FOUND_MODELS[@]} == 0)); then
 else
   for model in "${FOUND_MODELS[@]}"; do
     printf '  %q\n' "$model"
-    printf '  Configuration Nemo : nemo config defaults set transcription.model '
-    printf '%q\n' "$model"
   done
+  printf '  Nemo ne prend pas de chemin de modèle : ses modèles se gèrent avec nemo deps asr-models.\n'
 fi
 
-if ((${#FOUND_BINARIES[@]} == 0 || ${#FOUND_MODELS[@]} == 0)); then
-  printf '\nÉtat incomplet : Nemo a besoin de whisper-cli dans PATH et d’un fichier modèle.\n' >&2
+if ((${#FOUND_BINARIES[@]} == 0)); then
+  printf '\nÉtat incomplet : aucun exécutable whisper-cli trouvé. Installe-le avec nemo deps tools install whisper-cli, ou déclare le tien avec nemo config asr local set-whisper-cpp-program <chemin>.\n' >&2
   if [[ "$SEARCH_HOME" == false ]]; then
     printf 'Pour élargir la recherche : scripts/find-whisper.sh --search-home\n' >&2
   fi
