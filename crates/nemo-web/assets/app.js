@@ -16,6 +16,7 @@
   let currentView = null;
   let questionStartedAt = 0;
   let locked = false;
+  let answerSent = false;
 
   // Le fragment n'est jamais envoyé au serveur dans la requête HTTP. Le jeton reste
   // dans le stockage de session de cet onglet (jamais dans l'URL ni l'historique),
@@ -63,10 +64,17 @@
         cache: "no-store",
       });
     } catch (_) {
-      const lost = new Error("Connexion perdue avec Nemo. Vérifie que ton téléphone et l'ordinateur sont sur le même réseau, puis réessaie.");
+      // Après l'envoi d'une réponse, la perte de la réponse HTTP ne dit pas si elle a
+      // été enregistrée : après la dernière question, Nemo s'arrête aussitôt et ne
+      // répond plus, alors que le quiz est terminé et noté dans le terminal.
+      const lost = new Error(answerSent
+        ? "Connexion perdue avec Nemo. Ta dernière réponse a peut-être été enregistrée : si c'était la dernière question, le quiz est terminé et le score est affiché dans le terminal Nemo. Sinon, vérifie que ton téléphone et l'ordinateur sont sur le même réseau, puis réessaie."
+        : "Connexion perdue avec Nemo. Vérifie que ton téléphone et l'ordinateur sont sur le même réseau, puis réessaie.");
       lost.network = true;
       throw lost;
     }
+    // Toute réponse HTTP prouve que Nemo répond encore : plus de doute sur l'envoi.
+    answerSent = false;
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       const failure = new Error(body.error || "La requête a échoué.");
@@ -201,6 +209,7 @@
     submit.disabled = true;
     pass.disabled = true;
     status.hidden = true;
+    answerSent = true;
     try {
       const feedbackResult = await api("/api/answer", {
         method: "POST",

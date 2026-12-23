@@ -46,7 +46,7 @@ pub use capture::{
     CapturePolicy, DIAGNOSTIC_HEAD_BYTES, DIAGNOSTIC_TAIL_BYTES, HeadTailCapture, exit_phrase,
     failure_message, spawn_capture,
 };
-pub use secrets::{is_secret_env_name, register_secret_env, scrub_secrets};
+pub use secrets::{is_secret_env_name, register_secret_env, restrict_environment, scrub_secrets};
 
 /// Place l'enfant dans son propre groupe de processus : Ctrl+C dans le terminal
 /// ne l'atteint plus. Réservé aux processus non interactifs ; l'appelant ne doit

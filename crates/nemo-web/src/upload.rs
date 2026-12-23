@@ -39,6 +39,11 @@ use crate::shared::{
 pub const MAX_DEVICE_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_DEVICE_UPLOAD_FILENAME_BYTES: usize = 255;
 
+/// Délai sans aucun octet reçu au-delà duquel un envoi est abandonné : un téléphone
+/// qui perd le Wi-Fi sans fermer la connexion ne garde pas le lien réservé jusqu'à
+/// son expiration.
+pub(super) const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Informations de disponibilité du serveur d'import temporaire.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceUploadReady {
@@ -239,6 +244,7 @@ impl BoundDeviceUpload {
             shutdown_sender,
             staging_directory: staging_directory.to_path_buf(),
             max_bytes: MAX_DEVICE_UPLOAD_BYTES,
+            idle_timeout: UPLOAD_IDLE_TIMEOUT,
             upload_state: AtomicU8::new(0),
             uploaded_name: Mutex::new(None),
         });
@@ -283,7 +289,8 @@ pub(super) async fn start_tunnel_program(
     program: impl AsRef<std::ffi::OsStr>,
     port: u16,
 ) -> Result<StartedCloudflareTunnel, WebUploadError> {
-    // Outil tiers exposé au réseau : il ne reçoit aucune clé d'API de l'environnement.
+    // Outil tiers exposé au réseau : il ne reçoit de l'environnement que le strict
+    // nécessaire (liste blanche), aucune clé, aucun jeton, aucun mot de passe.
     let mut command = std::process::Command::new(program);
     command
         .args(["tunnel", "--no-autoupdate", "--url"])
@@ -291,7 +298,7 @@ pub(super) async fn start_tunnel_program(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    nemo_shutdown::process::scrub_secrets(&mut command);
+    nemo_shutdown::process::restrict_environment(&mut command);
     let mut child = TokioCommand::from(command).spawn().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             WebUploadError::CloudflaredMissing
@@ -354,6 +361,8 @@ pub(super) struct DeviceUploadState {
     pub(super) shutdown_sender: watch::Sender<bool>,
     pub(super) staging_directory: PathBuf,
     pub(super) max_bytes: u64,
+    /// Silence toléré entre deux morceaux d'un envoi.
+    pub(super) idle_timeout: Duration,
     // 0 = idle, 1 = receiving, 2 = uploaded.
     pub(super) upload_state: AtomicU8,
     pub(super) uploaded_name: Mutex<Option<String>>,
@@ -388,22 +397,52 @@ pub(super) struct UploadApiError {
 
 impl UploadApiError {
     const fn unauthorized() -> Self {
-        Self { status: StatusCode::UNAUTHORIZED, message: "Lien d'import invalide." }
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Lien d'import invalide. Ouvre le lien complet affiché par Nemo dans le terminal, ou scanne de nouveau son QR code.",
+        }
     }
 
     const fn expired() -> Self {
         Self {
             status: StatusCode::GONE,
-            message: "Le lien d'import a expiré. Relance la commande dans Nemo.",
+            message: "Le lien d'import a expiré. Relance `nemo ingest add --upload --source <type>` dans le terminal et ouvre le nouveau lien.",
         }
     }
 
     const fn conflict() -> Self {
-        Self { status: StatusCode::CONFLICT, message: "Ce lien est réservé à un seul fichier." }
+        Self {
+            status: StatusCode::CONFLICT,
+            message: "Ce lien est réservé à un seul fichier, déjà en cours de réception ou reçu. Attends la fin du transfert ; s'il est terminé, relance `nemo ingest add --upload --source <type>` pour un autre fichier.",
+        }
     }
 
     const fn invalid_file() -> Self {
-        Self { status: StatusCode::BAD_REQUEST, message: "Nom de fichier invalide." }
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: "Nom de fichier invalide : 255 octets au plus, sans « / » ni « \\ », sans caractère de contrôle, invisible ou de direction. Renomme le fichier puis choisis-le de nouveau.",
+        }
+    }
+
+    const fn invalid_length() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: "La taille annoncée du fichier est illisible. Choisis de nouveau le fichier pour réessayer avec ce lien.",
+        }
+    }
+
+    const fn unreadable_body() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: "Le fichier n'est pas arrivé en entier. Choisis-le de nouveau pour réessayer avec ce lien.",
+        }
+    }
+
+    const fn stalled() -> Self {
+        Self {
+            status: StatusCode::REQUEST_TIMEOUT,
+            message: "L'envoi s'est arrêté : plus aucune donnée reçue depuis trente secondes. Choisis de nouveau le fichier pour réessayer avec ce lien.",
+        }
     }
 
     const fn too_large() -> Self {
@@ -444,7 +483,7 @@ async fn receive_upload(
             .to_str()
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
-            .ok_or_else(UploadApiError::invalid_file)?;
+            .ok_or_else(UploadApiError::invalid_length)?;
         if length > state.max_bytes {
             return Err(UploadApiError::too_large());
         }
@@ -474,11 +513,17 @@ async fn receive_upload(
     let mut bytes_received = 0_u64;
     let deadline = tokio::time::Instant::from_std(state.expires_at);
     let receive_result = async {
-        while let Some(frame) = tokio::time::timeout_at(deadline, body.frame())
-            .await
-            .map_err(|_| UploadApiError::expired())?
+        // Deux bornes : l'expiration du lien et le silence entre deux morceaux, pour
+        // qu'une connexion muette (Wi-Fi perdu sans fermeture TCP) libère le lien.
+        while let Some(frame) = tokio::time::timeout(
+            state.idle_timeout,
+            tokio::time::timeout_at(deadline, body.frame()),
+        )
+        .await
+        .map_err(|_| UploadApiError::stalled())?
+        .map_err(|_| UploadApiError::expired())?
         {
-            let frame = frame.map_err(|_| UploadApiError::invalid_file())?;
+            let frame = frame.map_err(|_| UploadApiError::unreadable_body())?;
             let Ok(chunk) = frame.into_data() else {
                 continue;
             };
@@ -551,6 +596,7 @@ pub(super) fn decode_upload_filename(value: &str) -> Result<String, UploadApiErr
     let path = Path::new(&filename);
     if filename.is_empty()
         || filename.chars().all(is_invisible)
+        || filename.chars().any(nemo_domain::is_invisible_format)
         || filename.len() > MAX_DEVICE_UPLOAD_FILENAME_BYTES
         || filename == "."
         || filename == ".."
@@ -565,6 +611,8 @@ pub(super) fn decode_upload_filename(value: &str) -> Result<String, UploadApiErr
 
 /// Espace ou caractère de format sans rendu (espace insécable, largeur nulle,
 /// marques de direction, BOM...) : un nom qui n'est fait que de cela ne désigne rien.
+/// Un nom qui en contient un parmi d'autres caractères est refusé aussi : une marque
+/// de direction fait afficher `gpj.exe` comme `exe.jpg`.
 fn is_invisible(character: char) -> bool {
     character.is_whitespace() || nemo_domain::is_without_glyph(character)
 }

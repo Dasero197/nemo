@@ -280,22 +280,31 @@ pub(super) struct ApiError {
 
 impl ApiError {
     const fn unauthorized() -> Self {
-        Self { status: StatusCode::UNAUTHORIZED, message: "Jeton absent ou invalide." }
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Jeton absent ou invalide. Ouvre le lien complet affiché par Nemo dans le terminal, ou scanne de nouveau son QR code.",
+        }
     }
 
     const fn expired() -> Self {
-        Self { status: StatusCode::GONE, message: "Cette session web a expiré." }
+        Self {
+            status: StatusCode::GONE,
+            message: "Cette session web a expiré. Relance `nemo quiz web` et ouvre le nouveau lien.",
+        }
     }
 
     const fn invalid_answer() -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
-            message: "La réponse ne correspond pas à la question attendue.",
+            message: "La réponse ne correspond pas à la question attendue. Recharge la page puis réponds de nouveau.",
         }
     }
 
     const fn finished() -> Self {
-        Self { status: StatusCode::CONFLICT, message: "Cette session de quiz est terminée." }
+        Self {
+            status: StatusCode::CONFLICT,
+            message: "Cette session de quiz est terminée : le score est affiché dans le terminal Nemo.",
+        }
     }
 
     const fn already_answered() -> Self {
@@ -308,28 +317,28 @@ impl ApiError {
     const fn bad_request() -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
-            message: "Le corps JSON de la réponse est invalide.",
+            message: "Ta réponse n'a pas pu être lue. Recharge la page puis réponds de nouveau.",
         }
     }
 
     const fn payload_too_large() -> Self {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,
-            message: "La réponse envoyée est trop volumineuse.",
+            message: "La réponse envoyée est trop volumineuse. Recharge la page puis réponds de nouveau.",
         }
     }
 
     const fn request_timeout() -> Self {
         Self {
             status: StatusCode::REQUEST_TIMEOUT,
-            message: "La réponse n'est pas arrivée en entier dans le délai imparti.",
+            message: "Ta réponse n'est pas arrivée en entier dans le délai imparti. Vérifie le réseau puis réponds de nouveau.",
         }
     }
 
     const fn internal() -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: "Opération impossible pour cette session.",
+            message: "Nemo n'a pas pu traiter cette réponse. Regarde le message dans le terminal Nemo ; si le problème persiste, relance `nemo quiz web`.",
         }
     }
 }

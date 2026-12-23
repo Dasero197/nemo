@@ -4,15 +4,69 @@
 //! de l'environnement de Nemo, donc des clés d'API que l'utilisateur y a posées
 //! pour ses fournisseurs. Aucun n'en a besoin. L'environnement n'est pas vidé
 //! pour autant (`PATH`, `HOME`, CUDA et les proxys restent) : seules sont
-//! retirées les variables dont le nom désigne un secret.
+//! retirées les variables dont le nom désigne un secret. Un outil tiers exposé au
+//! réseau (le tunnel `cloudflared`) va plus loin : [`restrict_environment`] ne lui
+//! laisse que les variables dont il a besoin.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
-/// Fins de nom qui désignent une clé secrète, en majuscules.
-const SECRET_SUFFIXES: [&str; 4] = ["_API_KEY", "_APIKEY", "_SECRET_KEY", "_SECRET_ACCESS_KEY"];
+/// Fins de nom qui désignent un secret (clé, jeton, mot de passe, identifiant), en
+/// majuscules. Un nom qui est exactement le mot (`TOKEN`, `PASSWORD`) en est un aussi.
+const SECRET_SUFFIXES: [&str; 13] = [
+    "_API_KEY",
+    "_APIKEY",
+    "_SECRET_KEY",
+    "_SECRET_ACCESS_KEY",
+    "_ACCESS_KEY",
+    "_PRIVATE_KEY",
+    "_TOKEN",
+    "_PASSWORD",
+    "_PASSWD",
+    "_PASSPHRASE",
+    "_SECRET",
+    "_CREDENTIAL",
+    "_CREDENTIALS",
+];
+
+/// Variables que garde un outil tiers exposé au réseau : de quoi se lancer, trouver
+/// ses fichiers, joindre Internet (proxys, certificats) et parler la langue de
+/// l'utilisateur. Tout le reste de l'environnement lui est retiré.
+const NETWORK_TOOL_ALLOWED: [&str; 28] = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "TZ",
+    "LANG",
+    "LANGUAGE",
+    "USER",
+    "LOGNAME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+];
+
+/// Préfixes gardés en plus : les paramètres régionaux (`LC_*`).
+const NETWORK_TOOL_ALLOWED_PREFIXES: [&str; 1] = ["LC_"];
 
 fn registered() -> &'static Mutex<BTreeSet<String>> {
     static NAMES: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
@@ -36,10 +90,52 @@ pub fn register_secret_env(name: &str) {
 #[must_use]
 pub fn is_secret_env_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    if SECRET_SUFFIXES.iter().any(|suffix| upper.ends_with(suffix)) {
+    if SECRET_SUFFIXES
+        .iter()
+        .any(|suffix| upper.ends_with(suffix) || upper == suffix.trim_start_matches('_'))
+    {
         return true;
     }
-    registered().lock().is_ok_and(|names| names.contains(name))
+    registered().lock().is_ok_and(|names| names.iter().any(|known| same_name(known, name)))
+}
+
+/// Les noms de variables ne distinguent pas la casse sous Windows.
+fn same_name(left: &str, right: &str) -> bool {
+    if cfg!(windows) { left.eq_ignore_ascii_case(right) } else { left == right }
+}
+
+fn is_network_tool_variable(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let exact = |known: &str| if cfg!(windows) { upper == known } else { name == known };
+    let lower_proxy = matches!(name, "http_proxy" | "https_proxy" | "all_proxy" | "no_proxy");
+    NETWORK_TOOL_ALLOWED.iter().any(|known| exact(known))
+        || lower_proxy
+        || NETWORK_TOOL_ALLOWED_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+/// Pour un outil tiers exposé au réseau : l'enfant ne garde que les variables de
+/// `NETWORK_TOOL_ALLOWED` (liste blanche), et celles que l'appelant a fixées lui-même
+/// sur la commande. Une variable de jeton ou de mot de passe au nom inattendu ne le
+/// suit donc jamais.
+pub fn restrict_environment(command: &mut Command) -> &mut Command {
+    let explicit: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = command
+        .get_envs()
+        .map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned)))
+        .collect();
+    command.env_clear();
+    for (key, value) in explicit {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    for (key, value) in std::env::vars_os() {
+        let keep = key.to_str().is_some_and(is_network_tool_variable);
+        if keep && !command.get_envs().any(|(known, _)| known == key.as_os_str()) {
+            command.env(key, value);
+        }
+    }
+    command
 }
 
 /// Retire de l'environnement de l'enfant les secrets hérités. Les variables
@@ -112,6 +208,44 @@ mod tests {
         command.args(["-c", "printf '%s' \"${NEMO_TEST_EXPLICIT_API_KEY-}\""]);
         command.env("NEMO_TEST_EXPLICIT_API_KEY", "voulu");
         assert_eq!(printed(scrub_secrets(&mut command)), "voulu");
+    }
+
+    #[test]
+    fn a_network_tool_keeps_only_the_allow_list_and_what_the_command_sets() {
+        // Variables héritées du processus de test : l'une autorisée, une au nom de jeton
+        // inattendu, une ordinaire absente de la liste blanche.
+        assert!(std::env::var_os("PATH").is_some());
+        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "printf '%s|%s|%s' \"${PATH:+path}\" \"${CARGO_PKG_NAME-absent}\" \
+                 \"${NEMO_TEST_SET_BY_CALLER-absent}\"",
+            ])
+            .env("NEMO_TEST_SET_BY_CALLER", "voulu");
+        restrict_environment(&mut command);
+        assert_eq!(printed(&mut command), "path|absent|voulu");
+    }
+
+    #[test]
+    fn tokens_passwords_and_secrets_are_secret_names() {
+        for name in [
+            "HF_TOKEN",
+            "GH_TOKEN",
+            "AWS_SESSION_TOKEN",
+            "MY_PASSWORD",
+            "DB_PASSWD",
+            "APP_SECRET",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "TOKEN",
+            "gh_token",
+        ] {
+            assert!(is_secret_env_name(name), "{name}");
+        }
+        for name in ["TOKENIZERS_PARALLELISM", "SSH_AUTH_SOCK", "LC_ALL", "SECRETARY"] {
+            assert!(!is_secret_env_name(name), "{name}");
+        }
     }
 
     #[test]

@@ -1370,6 +1370,10 @@
   quiz affiché avec un message français et un bouton « Réessayer », et conserve
   le lien dans le stockage de session de l'onglet (jamais dans l'adresse ni
   l'historique), donc un rechargement ne demande plus de rescanner le QR code.
+  Si la coupure survient juste après l'envoi d'une réponse du quiz, la page dit
+  que la réponse a peut-être été enregistrée et que, après la dernière
+  question, le score est dans le terminal ; celle de l'import dit que la
+  commande Nemo a pu s'arrêter.
 - Quiz web : envoyer deux fois la même question (second onglet ou second
   appareil) répondait « n'accepte plus de réponse » alors que la session
   continuait, et la page se masquait. Le serveur distingue « question déjà
@@ -2482,6 +2486,28 @@
   profil principal et sans nommer de commande. Le message cite maintenant
   `nemo config providers set-model-limits` et, quand le fournisseur publie ses
   limites, `nemo config providers refresh --profile <profil> --no-probe`.
+- Un envoi d'import depuis le téléphone interrompu sans que la connexion se
+  ferme (Wi-Fi perdu) gardait le lien réservé jusqu'à son expiration : tout
+  nouvel envoi recevait « Ce lien est réservé à un seul fichier » alors que la
+  page disait de réessayer. Nemo abandonne un envoi resté trente secondes sans
+  aucune donnée, retire le fichier partiel et libère le lien.
+- Les erreurs des pages web (quiz et import) disaient seulement ce qui
+  n'allait pas (« Jeton absent ou invalide », « Cette session web a expiré »,
+  « Nom de fichier invalide »). Chacune donne maintenant le geste à faire :
+  rouvrir le lien affiché, relancer `nemo quiz web` ou
+  `nemo ingest add --upload --source <type>`, renommer le fichier.
+- Un nom de fichier envoyé par la page d'import pouvait contenir une marque de
+  direction (U+202E) ou un autre caractère invisible parmi des caractères
+  visibles, ce qui fait lire « gpj.exe » comme « exe.jpg » ; seuls les noms
+  entièrement invisibles étaient refusés. Ces noms sont refusés dès l'envoi,
+  avec la consigne de renommer le fichier.
+- Les outils lancés par Nemo ne recevaient que des variables débarrassées des
+  clés d'API : un jeton (`GH_TOKEN`, `HF_TOKEN`, `AWS_SESSION_TOKEN`) ou un mot
+  de passe leur était transmis. Les noms qui finissent par `_TOKEN`,
+  `_PASSWORD`, `_SECRET`, `_CREDENTIALS` et voisins sont retirés eux aussi, et
+  `cloudflared`, outil tiers exposé au réseau, ne reçoit plus qu'une liste
+  blanche de variables (chemin, dossier personnel, proxys, certificats,
+  langue).
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

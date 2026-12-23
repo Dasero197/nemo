@@ -173,6 +173,7 @@ fn upload_test_router(
         shutdown_sender,
         staging_directory: directory.path().to_path_buf(),
         max_bytes,
+        idle_timeout: crate::upload::UPLOAD_IDLE_TIMEOUT,
         upload_state: AtomicU8::new(0),
         uploaded_name: Mutex::new(None),
     });
@@ -260,6 +261,12 @@ fn uploaded_filenames_are_decoded_but_cannot_escape_the_staging_directory() {
         "%C2%A0",
         "%E2%80%8B",
         "%EF%BB%BF%E2%80%8B%20",
+        // Marque de direction au milieu d'un nom visible : « gpj.exe » s'afficherait
+        // « exe.jpg ».
+        "%E2%80%AEgpj.exe",
+        "rapport%E2%80%AEfdp.txt",
+        "a%E2%81%A6b.txt",
+        "a%C2%ADb.txt",
     ] {
         assert!(decode_upload_filename(invalid).is_err(), "accepted invalid filename {invalid}");
     }
@@ -327,6 +334,78 @@ async fn oversized_upload_is_removed_and_the_same_link_can_be_retried() -> Resul
     Ok(())
 }
 
+#[tokio::test]
+async fn a_refused_file_name_says_how_to_repair_it() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (router, state, _shutdown_receiver) = upload_test_router(&directory, 1024);
+    let response = call(
+        router,
+        build_upload_request(Some(TEST_TOKEN), "rapport%E2%80%AEfdp.txt", Body::from("x"))?,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = read_json(response).await?;
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(message.contains("Renomme le fichier"), "{message}");
+    assert_eq!(state.upload_state.load(Ordering::Acquire), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_connection_frees_the_link_for_a_retry() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (router, state, _shutdown_receiver) = upload_test_router(&directory, 1024);
+    // Délai court pour le test : le comportement est celui de `UPLOAD_IDLE_TIMEOUT`.
+    let state = {
+        let (shutdown_sender, _receiver) = watch::channel(false);
+        Arc::new(DeviceUploadState {
+            token: state.token.clone(),
+            expires_at: state.expires_at,
+            shutdown_sender,
+            staging_directory: state.staging_directory.clone(),
+            max_bytes: state.max_bytes,
+            idle_timeout: Duration::from_millis(150),
+            upload_state: AtomicU8::new(0),
+            uploaded_name: Mutex::new(None),
+        })
+    };
+    drop(router);
+    let router = build_upload_router(Arc::clone(&state));
+
+    // Un morceau arrive, puis plus rien, sans que la connexion soit fermée.
+    let (mut sender, channel) = http_body_util::channel::Channel::<axum::body::Bytes>::new(4);
+    sender.send(hyper::body::Frame::data(axum::body::Bytes::from_static(b"debut"))).await?;
+    let stalled = call(
+        router.clone(),
+        build_upload_request(Some(TEST_TOKEN), "video.mp4", Body::new(channel))?,
+    )
+    .await;
+    assert_eq!(stalled.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(state.upload_state.load(Ordering::Acquire), 0, "le lien est libéré");
+    assert!(!directory.path().join("video.mp4").exists(), "le fichier partiel est retiré");
+    drop(sender);
+
+    let retry =
+        call(router, build_upload_request(Some(TEST_TOKEN), "video.mp4", Body::from("complet"))?)
+            .await;
+    assert_eq!(retry.status(), StatusCode::CREATED);
+    Ok(())
+}
+
+#[test]
+fn the_web_pages_and_errors_name_the_next_gesture() {
+    let quiz = include_str!("quiz.rs");
+    assert!(quiz.contains("Relance `nemo quiz web` et ouvre le nouveau lien."));
+    assert!(!quiz.contains("Le corps JSON"), "pas de jargon dans la page");
+    let app = include_str!("../assets/app.js");
+    assert!(
+        app.contains("le score est affiché dans le terminal Nemo"),
+        "une réponse perdue après la dernière question renvoie au terminal"
+    );
+    let upload = include_str!("../assets/upload.js");
+    assert!(upload.contains("la commande Nemo s’est arrêtée ou le lien a expiré"));
+}
+
 #[test]
 fn quick_tunnel_url_parser_accepts_trycloudflare_and_rejects_other_text() {
     assert_eq!(
@@ -341,7 +420,8 @@ fn quick_tunnel_url_parser_accepts_trycloudflare_and_rejects_other_text() {
 }
 
 /// Le tunnel est un programme tiers exposé au réseau : il ne reçoit pas les clés d'API
-/// de l'environnement de Nemo (variable de profil comprise), mais garde le reste.
+/// de l'environnement de Nemo (variable de profil comprise) et ne garde que sa liste
+/// blanche : ni jeton ni variable ordinaire.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_tunnel_program_does_not_inherit_secrets() -> Result<(), Box<dyn Error>> {
@@ -358,7 +438,8 @@ async fn the_tunnel_program_does_not_inherit_secrets() -> Result<(), Box<dyn Err
     std::fs::write(
         &program,
         format!(
-            "#!/bin/sh\nprintf 'secret=%s path=%s' \"${{{inherited}-absent}}\" \"${{PATH:+present}}\" > '{}'\necho 'https://calm.trycloudflare.com' >&2\nexec sleep 30\n",
+            "#!/bin/sh\nprintf 'secret=%s path=%s' \"${{{inherited}-absent}}\" \"${{PATH:+present}}\" > '{}'\nprintf ' other=%s' \"${{CARGO_MANIFEST_DIR-absent}}\" >> '{}'\necho 'https://calm.trycloudflare.com' >&2\nexec sleep 30\n",
+            log.display(),
             log.display()
         ),
     )?;
@@ -369,7 +450,7 @@ async fn the_tunnel_program_does_not_inherit_secrets() -> Result<(), Box<dyn Err
     let _ = started.child.wait().await;
 
     assert_eq!(started.url, "https://calm.trycloudflare.com");
-    assert_eq!(std::fs::read_to_string(&log)?, "secret=absent path=present");
+    assert_eq!(std::fs::read_to_string(&log)?, "secret=absent path=present other=absent");
     Ok(())
 }
 

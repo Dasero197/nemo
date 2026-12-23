@@ -5200,7 +5200,7 @@ fn a_custom_credential_variable_is_not_inherited_by_a_tool_launched_before_any_a
         let mut command = nemo_command(&config_home, &[]);
         let output = command
             .env("PATH", &bin)
-            .env("NEMO_E2E_CUSTOM_TOKEN", "valeur-factice")
+            .env("NEMO_E2E_CUSTOM_LOGIN", "valeur-factice")
             .env("NEMO_E2E_ORDINARY", "ordinaire")
             .arg("--vault")
             .arg(&vault)
@@ -5231,7 +5231,7 @@ fn a_custom_credential_variable_is_not_inherited_by_a_tool_launched_before_any_a
         "--max-supported-output-tokens",
         "4096",
         "--api-key-env",
-        "NEMO_E2E_CUSTOM_TOKEN",
+        "NEMO_E2E_CUSTOM_LOGIN",
     ])?;
     run(&["year", "new", "2026-2027"])?;
     let course = run(&["course", "new", "Outils"])?;
@@ -5257,7 +5257,7 @@ fn a_custom_credential_variable_is_not_inherited_by_a_tool_launched_before_any_a
     let names: Vec<&str> = names.lines().collect();
     assert!(names.contains(&"NEMO_E2E_ORDINARY"), "une variable ordinaire doit passer");
     assert!(
-        !names.contains(&"NEMO_E2E_CUSTOM_TOKEN"),
+        !names.contains(&"NEMO_E2E_CUSTOM_LOGIN"),
         "la variable d'identifiant du profil ne doit pas atteindre l'outil"
     );
     Ok(())

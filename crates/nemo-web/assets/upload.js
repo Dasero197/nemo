@@ -57,7 +57,7 @@
     });
     request.addEventListener("load", () => {
       if (request.status !== 201) {
-        let message = "L’envoi a échoué. Vérifie le réseau et choisis de nouveau le fichier ; si le lien a expiré, relance `nemo ingest add --upload --source <type>`.";
+        let message = "L’envoi a échoué. Vérifie le réseau et choisis de nouveau le fichier ; si rien ne répond, la commande Nemo s’est arrêtée ou le lien a expiré : relance `nemo ingest add --upload --source <type>`.";
         try {
           const response = JSON.parse(request.responseText);
           if (response.error) message = response.error;
@@ -79,7 +79,7 @@
       }, 400);
     });
     request.addEventListener("error", () => {
-      fail("Connexion interrompue. Choisis de nouveau le fichier pour réessayer avec ce lien ; s’il a expiré, relance `nemo ingest add --upload --source <type>`.");
+      fail("Connexion interrompue. Choisis de nouveau le fichier pour réessayer avec ce lien ; si rien ne répond, la commande Nemo s’est arrêtée ou le lien a expiré : relance `nemo ingest add --upload --source <type>`.");
     });
     request.send(file);
   });

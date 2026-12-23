@@ -453,17 +453,17 @@ mod credential_variable_tests {
             nemo_ai::ProviderKind::Ollama,
             "qwen-test".to_owned(),
         );
-        profile.credential_env = Some("NEMO_TEST_CLI_REGISTERED_TOKEN".to_owned());
+        profile.credential_env = Some("NEMO_TEST_CLI_REGISTERED_LOGIN".to_owned());
         registry.upsert(profile)?;
         store.update(|config| {
             config.providers = registry.clone();
             Ok::<_, anyhow::Error>(())
         })?;
-        assert!(!nemo_shutdown::process::is_secret_env_name("NEMO_TEST_CLI_REGISTERED_TOKEN"));
+        assert!(!nemo_shutdown::process::is_secret_env_name("NEMO_TEST_CLI_REGISTERED_LOGIN"));
 
         load_provider_registry(&store)?;
 
-        assert!(nemo_shutdown::process::is_secret_env_name("NEMO_TEST_CLI_REGISTERED_TOKEN"));
+        assert!(nemo_shutdown::process::is_secret_env_name("NEMO_TEST_CLI_REGISTERED_LOGIN"));
         Ok(())
     }
 }
