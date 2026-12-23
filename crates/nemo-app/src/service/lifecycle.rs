@@ -106,13 +106,31 @@ impl NemoApp {
     }
 
     /// Ouvre un vault et applique les migrations nécessaires.
+    ///
+    /// Les restes d'un arrêt brutal sont retirés ; le parcours de tout le vault n'a lieu
+    /// qu'à intervalle (voir [`Vault::sweep_crash_leftovers_if_due`]) pour ne pas coûter
+    /// à chaque commande sur un gros vault.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
+        Self::open_sweeping(path, false)
+    }
+
+    /// Comme [`NemoApp::open`], mais le parcours de tout le vault a toujours lieu :
+    /// pour `nemo doctor`, qui rend compte de ce qui a été retiré.
+    pub fn open_with_full_sweep(path: impl AsRef<Path>) -> Result<Self, AppError> {
+        Self::open_sweeping(path, true)
+    }
+
+    fn open_sweeping(path: impl AsRef<Path>, full_sweep: bool) -> Result<Self, AppError> {
         nemo_config::initialize()?;
         let vault = Vault::open(path)?;
         refuse_missing_database(&vault)?;
         // Un arrêt brutal (kill -9, coupure) laisse des fichiers de travail dont l'auteur est
         // mort : la commande suivante les retire, `nemo doctor` en rend compte.
-        let swept = vault.sweep_crash_leftovers();
+        let swept = if full_sweep {
+            vault.sweep_crash_leftovers()
+        } else {
+            vault.sweep_crash_leftovers_if_due()
+        };
         if swept.removed > 0 {
             tracing::info!(
                 target: "nemo::vault",
@@ -121,6 +139,9 @@ impl NemoApp {
                 "restes d'un arrêt brutal retirés"
             );
         }
+        // Les points de reprise d'une transcription distante abandonnée portent du texte
+        // transcrit : ils ne survivent pas à leur délai, même sans nouvelle transcription.
+        nemo_asr::purge_stale_remote_work(&vault.root().join(".nemo").join("asr-remote"));
         let mut app = Self::from_vault(vault)?;
         app.swept_crash_leftovers = swept;
         Ok(app)

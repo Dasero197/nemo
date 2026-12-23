@@ -8,14 +8,26 @@ impl NemoApp {
     /// orphelins). L'ouverture du vault retire ceux dont l'auteur est mort ; le contrôle
     /// dit ce qui a été retiré et ce qui reste.
     fn crash_leftovers_check(&self) -> DoctorCheck {
-        let remaining = self.vault.crash_leftover_inventory();
-        let swept = self.swept_crash_leftovers;
+        let vault = self.vault.crash_leftover_inventory();
+        let user = nemo_config::user_leftover_inventory();
+        let remaining = nemo_fs::scratch::SweepReport {
+            removed: vault.removed + user.removed,
+            bytes: vault.bytes.saturating_add(user.bytes),
+            kept: vault.kept + user.kept,
+        };
+        let vault_swept = self.swept_crash_leftovers;
+        let user_swept = nemo_config::swept_user_leftovers();
+        let swept = nemo_fs::scratch::SweepReport {
+            removed: vault_swept.removed + user_swept.removed,
+            bytes: vault_swept.bytes.saturating_add(user_swept.bytes),
+            kept: vault_swept.kept + user_swept.kept,
+        };
         if remaining.removed > 0 {
             return DoctorCheck {
                 name: "crash_leftovers".to_owned(),
                 status: CheckStatus::Warning,
                 detail: format!(
-                    "{} reste(s) d'un arrêt brutal ({}) n'ont pas pu être retirés ; la prochaine commande réessaiera (relance `nemo doctor`) ; sinon supprime à la main les fichiers `.nemo-*.partial` sous academic-years et les dossiers de `.nemo/work`",
+                    "{} reste(s) d'un arrêt brutal ({}) n'ont pas pu être retirés ; la prochaine commande réessaiera (relance `nemo doctor`) ; sinon supprime à la main les fichiers `.nemo-*.partial` du vault et des dossiers de Nemo, et les dossiers de `.nemo/work`",
                     remaining.removed,
                     nemo_core::format_size_bytes(remaining.bytes)
                 ),
@@ -25,13 +37,16 @@ impl NemoApp {
             return ok_check(
                 "crash_leftovers",
                 format!(
-                    "{} reste(s) d'un arrêt brutal retiré(s) à l'ouverture du vault ({} libérés)",
+                    "{} reste(s) d'un arrêt brutal retiré(s) au lancement de la commande ({} libérés)",
                     swept.removed,
                     nemo_core::format_size_bytes(swept.bytes)
                 ),
             );
         }
-        ok_check("crash_leftovers", "aucun reste d'un arrêt brutal")
+        ok_check(
+            "crash_leftovers",
+            "aucun reste d'un arrêt brutal dans le vault ni dans les dossiers de Nemo",
+        )
     }
 
     /// Contrôles du contenu du vault réservés à `doctor --full` : l'empreinte de chaque

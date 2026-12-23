@@ -48,7 +48,7 @@ pub use model_state::{InstalledModelState, inspect_installed_model};
 pub use prompt::{PromptNote, legacy_submitted_prompt_v1, prompt_delivery, prompt_delivery_note};
 pub use remote::{
     NemoAiTranscriptionService, RemoteAsrEngine, RemotePieceRequest, RemotePieceTranscript,
-    RemoteTranscriptionService,
+    RemoteTranscriptionService, purge_stale_remote_work,
 };
 pub use resources::{
     LegacyModels, legacy_models_directory, migrate_legacy_models, models_root, models_root_refusal,

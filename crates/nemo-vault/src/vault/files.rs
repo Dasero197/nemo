@@ -120,7 +120,24 @@ impl Vault {
         self.ensure_available_space(metadata.len())?;
         let parent =
             destination.parent().ok_or_else(|| VaultError::UnsafePath(destination.readable()))?;
+        let created_parent = fs::symlink_metadata(parent).is_err();
         nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, error))?;
+        let copied = Self::copy_into(source, &destination, parent, no_clobber);
+        if copied.is_err() && created_parent {
+            // Un échec (disque plein, destination existante) ne laisse pas le dossier
+            // de ressource que cette copie vient de créer : `remove_dir` refuse un
+            // dossier qui contient déjà autre chose.
+            let _removed = fs::remove_dir(parent);
+        }
+        copied
+    }
+
+    fn copy_into(
+        source: &Path,
+        destination: &Path,
+        parent: &Path,
+        no_clobber: bool,
+    ) -> Result<FileFingerprint, VaultError> {
         // Partiel reconnaissable et verrouillé tant que cette copie vit : après un arrêt
         // brutal, `sweep_crash_leftovers` le retire.
         let mut partial =
@@ -143,11 +160,9 @@ impl Vault {
         }
         partial.sync().map_err(|error| io_error(partial.path(), error))?;
         if no_clobber {
-            publish_new(partial, &destination)?;
+            publish_new(partial, destination)?;
         } else {
-            partial
-                .publish_replacing(&destination)
-                .map_err(|error| io_error(&destination, error))?;
+            partial.publish_replacing(destination).map_err(|error| io_error(destination, error))?;
         }
         if let Ok(directory) = File::open(parent) {
             let _ = directory.sync_all();

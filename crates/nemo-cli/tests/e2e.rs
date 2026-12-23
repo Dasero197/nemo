@@ -4779,6 +4779,120 @@ fn leftovers_of_a_killed_command_are_swept_by_the_next_command_and_reported_by_d
     Ok(())
 }
 
+/// Un `kill -9` pendant une écriture atomique, un appel IA, une copie de ressource ou une
+/// compilation laisse des restes que la commande suivante retire, que `nemo doctor` compte,
+/// et qui ne bloquent plus `nemo backup`.
+#[cfg(unix)]
+#[test]
+fn every_kind_of_leftover_of_a_killed_command_is_swept_reported_and_never_blocks_a_backup()
+-> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let age = |path: &Path| -> Result<()> {
+        fs::File::open(path)?.set_modified(long_ago)?;
+        Ok(())
+    };
+    let plant = |path: &Path, bytes: usize| -> Result<()> {
+        fs::create_dir_all(path.parent().context("dossier parent")?)?;
+        fs::write(path, vec![7_u8; bytes])?;
+        age(path)
+    };
+    let original = walk_files(&vault.join("academic-years"))?
+        .into_iter()
+        .find(|path| {
+            path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("original"))
+        })
+        .context("original importé")?;
+    let materials = original.parent().and_then(Path::parent).context("dossier des ressources")?;
+
+    // Écriture atomique tuée dans la configuration (forme actuelle) et dans le vault (forme de la 0.5.2).
+    let config_leftover =
+        config_home.join("nemo").join(".nemo-write-0198aabbccddeeff0011223344556611.partial");
+    plant(&config_leftover, 100)?;
+    let legacy_leftover =
+        vault.join("ai").join(".providers.toml.4242.01a2a31c76697293ac75281c8c1ade0f.partial");
+    plant(&legacy_leftover, 100)?;
+    // Appel IA tué avant sa publication : groupe de staging sans propriétaire.
+    let staging = vault.join("ai/operation-staging/0198-dead");
+    plant(&staging.join("lock"), 0)?;
+    plant(&staging.join("operation/operation.json"), 50)?;
+    // Copie de ressource tuée : le partiel est parti, le dossier vide reste.
+    let empty_material = materials.join("0198aabb-ccdd-7eef-8011-223344556677");
+    fs::create_dir_all(&empty_material)?;
+    age(&empty_material)?;
+    // Compilation PDF tuée : groupe de travail de l'utilisateur.
+    let build = config_home.join("data/nemo/work/build/0198-dead");
+    plant(&build.join("lock"), 0)?;
+    plant(&build.join("document.pdf"), 1000)?;
+
+    let doctor = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
+
+    for gone in [&config_leftover, &legacy_leftover, &staging, &empty_material, &build] {
+        assert!(!gone.exists(), "{} doit être retiré", gone.display());
+    }
+    let detail = doctor["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["name"] == "crash_leftovers"))
+        .and_then(|check| check["detail"].as_str())
+        .context("contrôle crash_leftovers")?
+        .to_owned();
+    assert!(detail.contains("5 reste(s) d'un arrêt brutal retiré(s)"), "{detail}");
+
+    // Le reste d'une écriture tuée ne bloque plus la sauvegarde.
+    plant(&legacy_leftover, 100)?;
+    run_nemo(&vault, &config_home, string_args(&["backup"]))?;
+    assert!(!legacy_leftover.exists());
+    Ok(())
+}
+
+/// Le parcours de tout le vault n'a pas lieu à chaque commande : une commande ordinaire le
+/// saute tant que le dernier est récent, la sauvegarde et `nemo doctor` le font toujours, et
+/// une commande ordinaire le refait quand le repère est ancien.
+#[cfg(unix)]
+#[test]
+fn the_whole_vault_walk_runs_at_most_once_per_interval_but_backup_and_doctor_always_sweep()
+-> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let age = |path: &Path, seconds: u64| -> Result<()> {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+        fs::File::open(path)?.set_modified(old)?;
+        Ok(())
+    };
+    let plant = |name: &str| -> Result<PathBuf> {
+        let path = vault.join("ai").join(name);
+        fs::create_dir_all(path.parent().context("dossier parent")?)?;
+        fs::write(&path, b"reste")?;
+        age(&path, 3600)?;
+        Ok(path)
+    };
+    let list = |config_home: &Path| run_nemo(&vault, config_home, string_args(&["year", "list"]));
+    // Le premier parcours a eu lieu à l'ouverture précédente : le repère est frais.
+    list(&config_home)?;
+    let stamp = vault.join(".nemo/work/sweep-stamp");
+    assert!(stamp.is_file(), "le repère du dernier parcours complet est écrit");
+
+    let skipped = plant(".nemo-write-0198aabbccddeeff0011223344556621.partial")?;
+    list(&config_home)?;
+    assert!(skipped.exists(), "un repère frais : une commande ordinaire ne parcourt pas le vault");
+
+    run_nemo(&vault, &config_home, string_args(&["backup"]))?;
+    assert!(!skipped.exists(), "la sauvegarde balaie toujours en entier avant de copier");
+
+    let due = plant(".nemo-write-0198aabbccddeeff0011223344556622.partial")?;
+    age(&stamp, 3600)?;
+    list(&config_home)?;
+    assert!(!due.exists(), "un repère ancien : la commande ordinaire parcourt de nouveau");
+
+    let by_doctor = plant(".nemo-write-0198aabbccddeeff0011223344556623.partial")?;
+    run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
+    assert!(!by_doctor.exists(), "doctor balaie toujours en entier");
+    Ok(())
+}
+
 #[test]
 fn export_refuses_an_existing_or_unreachable_destination_with_an_actionable_message() -> Result<()>
 {

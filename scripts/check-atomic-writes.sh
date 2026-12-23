@@ -29,7 +29,7 @@ FIXTURE = "fixture de test : publie un exécutable après chmod pour éviter ETX
 
 ALLOWED = {
     # Publication sans écrasement.
-    "crates/nemo-core/src/publish.rs": (2, NO_CLOBBER + " (repli quand le lien physique échoue, puis copie entre deux volumes)"),
+    "crates/nemo-core/src/publish.rs": (1, NO_CLOBBER + " (repli quand le lien physique échoue ; la copie entre deux volumes passe par un partiel verrouillé)"),
     # Dossiers et fichiers déjà vérifiés (les autres passent par `nemo_fs::rename_retrying`).
     "crates/nemo-ai/src/operations/store.rs": (1, MOVE_DIR),
     "crates/nemo-asr/src/migration.rs": (1, "restaure le fichier qu'une version précédente a laissé de côté pendant une migration interrompue (Windows)"),

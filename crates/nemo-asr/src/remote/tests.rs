@@ -382,3 +382,30 @@ fn the_raw_output_and_the_resume_lock_are_private() -> TestResult {
     assert_private_tree(&output)?;
     Ok(())
 }
+
+#[test]
+fn an_abandoned_lock_without_its_checkpoint_folder_is_purged_but_a_held_one_is_kept() -> TestResult
+{
+    let root = tempfile::tempdir()?;
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(15 * 24 * 3_600);
+    let age = |path: &Path| -> std::io::Result<()> {
+        std::fs::File::options().write(true).open(path)?.set_modified(old)
+    };
+    let orphan = root.path().join("aaaa.lock");
+    std::fs::write(&orphan, b"")?;
+    age(&orphan)?;
+    let held = root.path().join("bbbb.lock");
+    std::fs::write(&held, b"")?;
+    age(&held)?;
+    let guard = nemo_fs::lock::try_exclusive(&held)?.ok_or("verrou libre attendu")?;
+    let recent = root.path().join("cccc.lock");
+    std::fs::write(&recent, b"")?;
+
+    purge_stale_remote_work(root.path());
+
+    assert!(!orphan.exists(), "un verrou orphelin ancien est retiré");
+    assert!(held.exists(), "un verrou tenu n'est jamais touché");
+    assert!(recent.exists(), "un verrou récent reste");
+    drop(guard);
+    Ok(())
+}

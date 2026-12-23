@@ -31,10 +31,10 @@ pub(super) fn recognize_image(
 pub(super) fn recognize_rendered_page(
     input: &Path,
     page_number: u32,
-    temp: &TempDir,
+    temp: &Path,
     options: ExtractionOptions<'_>,
 ) -> Result<String, DocumentError> {
-    let prefix = temp.path().join(format!("page-{page_number}-rendered"));
+    let prefix = temp.join(format!("page-{page_number}-rendered"));
     let page = page_number.to_string();
     run_command(
         "pdftoppm",

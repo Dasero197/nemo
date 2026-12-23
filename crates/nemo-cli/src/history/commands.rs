@@ -518,7 +518,7 @@ pub(super) fn restore(
     }
     // Un arrêt brutal laisse un fichier partiel reconnaissable, retiré par le
     // prochain export ou restauration dans ce dossier.
-    let _swept = nemo_fs::scratch::partial::sweep(&parent);
+    let _swept = nemo_fs::scratch::partial::sweep_kind(&parent, "restore");
     let mut temporary = nemo_fs::scratch::partial::PartialFile::create(&parent, "restore")
         .with_context(|| format!("création du fichier temporaire dans {}", parent.readable()))?;
     temporary.file_mut().write_all(&content).context("écriture de l'artefact restauré")?;

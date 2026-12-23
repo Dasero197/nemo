@@ -41,6 +41,14 @@ use merge::{group_words, merge_pieces, primary_language};
 /// Recouvrement entre deux morceaux consécutifs.
 const OVERLAP_MS: u64 = 2_000;
 
+/// Supprime les points de reprise de transcription distante abandonnés depuis plus de
+/// quatorze jours (du texte transcrit qui ne servira plus), sans attendre la prochaine
+/// transcription distante. Un point de reprise verrouillé appartient à une transcription
+/// en cours et n'est jamais touché.
+pub fn purge_stale_remote_work(work_root: &Path) {
+    purge_stale_work_directories(work_root, Path::new(""));
+}
+
 /// Moteur ASR distant ; voir la documentation du module.
 pub struct RemoteAsrEngine {
     service: Arc<dyn RemoteTranscriptionService>,

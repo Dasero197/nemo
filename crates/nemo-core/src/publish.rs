@@ -66,38 +66,21 @@ fn finish_after_rename(
 }
 
 /// Repli entre deux volumes : copie dans le dossier de destination sous un nom
-/// de travail unique (`.nemo-*.partial`, écarté des sauvegardes), synchronise,
-/// puis publie sans écraser : lien physique, sinon contrôle d'absence juste
-/// avant le renommage. La destination n'apparaît jamais à moitié écrite.
+/// de travail unique et verrouillé (`.nemo-*.partial`, écarté des sauvegardes et
+/// balayé après un arrêt brutal), synchronise, puis publie sans écraser. La
+/// destination n'apparaît jamais à moitié écrite.
 fn copy_then_publish(source: &Path, destination: &Path) -> io::Result<()> {
-    let name = destination.file_name().and_then(|name| name.to_str()).unwrap_or("sortie");
-    let partial =
-        destination.with_file_name(format!(".nemo-{name}.{}.partial", std::process::id()));
-    let published = (|| {
-        let mut input = fs::File::open(source)?;
-        let mut output = nemo_fs::private_create_new().open(&partial)?;
-        io::copy(&mut input, &mut output)?;
-        output.sync_all()?;
-        drop(output);
-        match fs::hard_link(&partial, destination) {
-            Ok(()) => {
-                let _remove_partial = fs::remove_file(&partial);
-                Ok(())
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
-            Err(_no_hard_links) => {
-                if fs::symlink_metadata(destination).is_ok() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        format!("{} existe déjà", destination.readable()),
-                    ));
-                }
-                fs::rename(&partial, destination)
-            }
-        }
-    })();
-    let _remove_partial = fs::remove_file(&partial);
-    published?;
+    let directory = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut partial = nemo_fs::scratch::partial::PartialFile::create(directory, "publish")?;
+    let mut input = fs::File::open(source)?;
+    io::copy(&mut input, partial.file_mut())?;
+    partial.sync()?;
+    // Lien physique, sinon copie exclusive : jamais d'écrasement, même si la destination
+    // apparaît pendant l'opération. Le partiel est retiré dans tous les cas.
+    partial.publish_new(destination)?;
     let _remove_source = fs::remove_file(source);
     Ok(())
 }

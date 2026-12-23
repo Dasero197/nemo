@@ -1485,11 +1485,11 @@
 - La génération d'un PDF tuée en cours de compilation (kill -9) laissait le
   dossier de compilation (polices, sources) dans le dossier temporaire du
   système, ainsi qu'un PDF et un manifeste provisoires vides dans le dossier de
-  sortie. Tout vit maintenant dans un dossier de travail verrouillé `.nemo-work`
-  à côté du PDF, retiré à la fin, et balayé par le PDF suivant écrit dans ce
-  dossier. Le PDF provisoire reste privé (0600). Typst, lancé dans son propre
-  groupe de processus, n'est pas arrêté par un kill -9 de Nemo : il se termine
-  seul.
+  sortie. Tout vit maintenant dans un dossier de travail verrouillé du dossier
+  de données de Nemo (`work/build`), retiré à la fin et balayé par la commande
+  suivante ; `nemo doctor` le compte. Le PDF provisoire reste privé (0600).
+  Typst, lancé dans son propre groupe de processus, n'est pas arrêté par un
+  kill -9 de Nemo : il se termine seul.
 - Après un premier Ctrl+C confirmé puis un second (arrêt forcé) pendant la
   compilation d'un PDF, le dossier de compilation (polices, quelques Mio)
   restait dans le dossier temporaire du système. Il est retiré avant la sortie.
@@ -2384,6 +2384,40 @@
   téléchargé par `nemo update`, et les fichiers d'un export en ZIP ou en
   dossier. Tout est maintenant privé sous Unix (dossiers en 0700, fichiers en
   0600) dès la création.
+- Un arrêt brutal (kill -9, coupure de courant) pendant l'écriture d'un fichier
+  de configuration, de données ou du vault (réglages, fiches, transcriptions,
+  registres IA, reçus de `nemo deps`) laissait un temporaire caché
+  `.<nom>.<pid>.<uuid>.partial` que rien ne retirait. `nemo doctor` annonçait
+  « aucun reste d'un arrêt brutal » et `nemo backup` refusait la sauvegarde sans
+  dire comment s'en sortir. Tous les temporaires de Nemo portent maintenant le
+  même nom reconnaissable (`.nemo-<genre>-<uuid>.partial`) et restent verrouillés
+  tant que leur auteur vit : chaque commande retire, dans les dossiers de
+  configuration et de données de Nemo, ceux dont l'auteur n'existe plus et qui
+  n'ont pas été écrits depuis une minute (ceux de la 0.5.2 aussi). Dans le vault,
+  le parcours de tous les dossiers n'a lieu qu'une fois toutes les dix minutes au
+  plus, pour ne pas ralentir chaque commande sur un gros vault ; `nemo backup` et
+  `nemo doctor` le font toujours avant de travailler, `nemo doctor` compte ce qui
+  reste, et le message de `nemo backup` nomme `nemo doctor`.
+- Un appel IA tué avant sa publication laissait son dossier de préparation dans
+  `ai/operation-staging/`, que rien ne retirait et que `nemo backup` refusait. Ce
+  dossier est maintenant un groupe verrouillé : la commande suivante le retire
+  s'il n'a plus de propriétaire, et les sauvegardes et les exports l'ignorent.
+- D'autres restes d'un arrêt brutal n'étaient ni retirés ni signalés : les pages
+  rendues par l'OCR (`nemo extract --ocr`, y compris après un second Ctrl+C), la
+  copie de la base faite pour valider une restauration (`nemo restore`, même avec
+  `--dry-run`), les archives et fichiers `.partial` d'un `nemo export` en ZIP ou
+  en dossier, le dossier de compilation d'un PDF, les points de reprise d'une
+  transcription distante abandonnée, et le dossier vide d'un document dont
+  l'import avait échoué ou été interrompu. Ils vivent maintenant dans un dossier
+  de travail verrouillé (`.nemo/work/ocr` dans le vault, `work/` dans le dossier
+  de données de Nemo pour ce qui n'a pas de vault) ou portent le nom commun des
+  partiels ; la commande suivante retire ce dont l'auteur est mort, un import raté
+  retire le dossier qu'il vient de créer, et `nemo doctor` compte ce qui reste
+  dans les dossiers de Nemo. Les partiels laissés dans le dossier de sortie d'un
+  export ou d'un PDF (par exemple `~/Documents`) sont retirés par le prochain
+  export ou PDF écrit dans ce même dossier, et seulement les siens (ceux de son
+  propre nom, jamais le reste du dossier ni ses sous-dossiers) ; `nemo doctor` ne
+  les voit pas.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

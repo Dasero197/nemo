@@ -363,19 +363,26 @@ de travail, `fs2` dans le magasin de ressources de `nemo-deps`.
 Restes d'un arrêt brutal (kill -9, coupure) : un seul mécanisme, dans
 `nemo_fs::scratch`. Un travail volumineux écrit soit dans un groupe verrouillé
 (`ScratchGroup`, dossier `<uuid>/` dont le fichier `lock` tombe avec le
-processus : audio, réception `--upload` sous `.nemo/work/upload/`, compilation PDF
-dans `.nemo-work/` à côté de la sortie), soit dans un fichier partiel
-(`scratch::partial::PartialFile`, `.nemo-<genre>-<uuid>.partial`) que son auteur
-garde verrouillé : copie d'original dans le vault, archive `.nemo-pack` dans le
-dossier de sortie. Le balayage retire ce dont le verrou est libre. Pour un fichier
-partiel, il exige en plus une minute sans écriture : un fichier d'une version qui
-ne le verrouillait pas, ou d'un système de fichiers sans verrous, ne doit pas être
-pris à un processus vivant. `NemoApp::open` balaie `.nemo/work/*` et les
-`.nemo-*.partial` de `academic-years/` ; un export, une compilation PDF et une
-réception balaient leur propre dossier. `nemo doctor` rend compte de ce qui a été
-retiré (contrôle `crash_leftovers`). Un programme externe qui écrit dans un
-fichier (Typst) n'a jamais de verrou sur ses données : son fichier vit dans un
-groupe.
+processus : audio, pages rendues par l'OCR et réception `--upload` sous
+`.nemo/work/`, préparation d'un appel IA sous `ai/operation-staging/`, copie de
+validation d'une restauration et compilation PDF sous `work/` du dossier de
+données de Nemo), soit dans un fichier partiel (`scratch::partial::PartialFile`,
+`.nemo-<genre>-<uuid>.partial`) que son auteur garde verrouillé : copie d'original
+dans le vault, archive `.nemo-pack` ou ZIP dans le dossier de sortie. Tout
+temporaire de `nemo_fs::write_atomic` porte le même nom (`.nemo-write-<uuid>.partial`).
+Le balayage retire ce dont le verrou est libre. Pour un fichier partiel, il exige en
+plus une minute sans écriture : un fichier d'une version qui ne le verrouillait pas
+(dont le temporaire `.<nom>.<pid>.<uuid>.partial` de la 0.5.2), ou d'un système de
+fichiers sans verrous, ne doit pas être pris à un processus vivant. `NemoApp::open`
+balaie `.nemo/work/*`, `ai/operation-staging/` et tout le vault (sauf `.nemo/backups`
+et `.git`), retire les dossiers de ressource restés vides et purge les points de
+reprise de transcription distante périmés ; chaque commande balaie les dossiers de
+configuration, de données et de travail de l'utilisateur
+(`nemo_config::sweep_user_leftovers`). Un export, une compilation PDF et une réception
+balaient aussi leur propre dossier de sortie. `nemo doctor` rend compte de ce qui a
+été retiré et de ce qui reste (contrôle `crash_leftovers`). Un programme externe qui
+écrit dans un fichier (Typst) n'a jamais de verrou sur ses données : son fichier vit
+dans un groupe.
 
 La capture utilise le port `AudioCaptureEngine` et l'adaptateur CPAL.
 `nemo audio devices` énumère les entrées ; un callback convertit les formats

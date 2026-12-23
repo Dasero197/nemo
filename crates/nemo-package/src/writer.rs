@@ -216,7 +216,7 @@ impl PackageBuilder {
         };
         // Partiel reconnaissable, verrouillé tant que l'export vit : après un arrêt brutal,
         // le prochain export dans ce dossier le retire (`partial::sweep`).
-        let _swept = partial::sweep(&directory);
+        let _swept = partial::sweep_kind(&directory, "pack");
         let partial = PartialFile::create(&directory, "pack")?;
         let file = partial.try_clone_file()?;
         let sink = HashingWriter::new(BufWriter::with_capacity(1 << 20, file));

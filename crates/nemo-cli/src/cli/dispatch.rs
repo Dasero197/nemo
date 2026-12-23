@@ -96,6 +96,17 @@ pub(super) fn run() -> Result<ExitCode> {
             super::error_text(&error)
         );
     }
+    // Un arrêt brutal laisse des temporaires dans les dossiers de l'utilisateur (configuration,
+    // données, travail) : la commande suivante retire ceux dont l'auteur est mort.
+    let swept = nemo_config::sweep_user_leftovers();
+    if swept.removed > 0 {
+        tracing::info!(
+            target: "nemo::config",
+            removed = swept.removed,
+            bytes = swept.bytes,
+            "restes d'un arrêt brutal retirés des dossiers de l'utilisateur"
+        );
+    }
     super::shutdown::install(cli.json, cli.no_interactive);
     super::notifications::install(
         !cli.json

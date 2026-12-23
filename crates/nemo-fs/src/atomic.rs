@@ -7,8 +7,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use uuid::Uuid;
-
 /// Droits du fichier publié.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -23,9 +21,11 @@ pub enum Mode {
 
 /// Remplace `path` par `contents`, entièrement ou pas du tout.
 ///
-/// Le fichier temporaire porte un nom unique (`.{nom}.{pid}.{uuid}.partial`) :
-/// deux écrivains concurrents ne se mélangent jamais, le dernier renommage gagne.
-/// Il est créé sans jamais suivre un lien, écrit, synchronisé puis renommé ;
+/// Le fichier temporaire porte le nom unique que tout temporaire de Nemo reçoit
+/// (`.nemo-write-<uuid>.partial`, voir [`crate::scratch::partial`]) et reste verrouillé
+/// tant qu'il s'écrit : deux écrivains concurrents ne se mélangent jamais, le
+/// dernier renommage gagne, et si Nemo meurt en route le prochain balayage retire
+/// le reste. Il est créé sans jamais suivre un lien, écrit, synchronisé puis renommé ;
 /// le dossier est ensuite synchronisé quand le système le permet. En cas d'échec,
 /// le fichier temporaire est supprimé et la destination reste intacte.
 ///
@@ -61,6 +61,9 @@ fn write_and_publish(
     #[cfg(not(unix))]
     let _ = mode;
     let mut file = options.open(temporary)?;
+    // Un verrou indisponible (système de fichiers sans verrous) ne fait pas échouer
+    // l'écriture : le temporaire reste alors protégé par son âge seulement.
+    let _lock = crate::lock::try_lock_file(&file);
     file.write_all(contents)?;
     file.sync_all()?;
     drop(file);
@@ -189,18 +192,13 @@ pub(crate) fn parent_of(path: &Path) -> &Path {
 }
 
 fn temporary_path(path: &Path) -> io::Result<PathBuf> {
-    let name = path.file_name().ok_or_else(|| {
-        io::Error::new(
+    if path.file_name().is_none() {
+        return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("chemin sans nom de fichier : {}", path.readable()),
-        )
-    })?;
-    let name = name.to_string_lossy();
-    Ok(parent_of(path).join(format!(
-        ".{name}.{}.{}.partial",
-        std::process::id(),
-        Uuid::now_v7().simple()
-    )))
+        ));
+    }
+    Ok(parent_of(path).join(crate::scratch::partial::new_name("write")))
 }
 
 /// Rend durable l'entrée renommée. Certains systèmes de fichiers (et Windows)
@@ -292,5 +290,26 @@ mod replace_retry_tests {
         );
         assert!(matches!(result, Err(ref error) if error.kind() == io::ErrorKind::NotFound));
         assert_eq!(calls, 1);
+    }
+}
+
+#[cfg(test)]
+mod temporary_name_tests {
+    use super::*;
+
+    #[test]
+    fn the_temporary_of_an_atomic_write_has_the_name_every_sweep_recognises() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let destination = directory.path().join("config.toml");
+        let temporary = temporary_path(&destination)?;
+        let name = temporary.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        assert!(crate::scratch::partial::is_partial_name(name), "{name}");
+        assert_eq!(temporary.parent(), Some(directory.path()));
+        write_atomic(&destination, b"a = 1\n", Mode::Private)?;
+        write_atomic(&destination, b"a = 2\n", Mode::Shared)?;
+        assert_eq!(fs::read(&destination)?, b"a = 2\n");
+        let entries = fs::read_dir(directory.path())?.count();
+        assert_eq!(entries, 1, "aucun temporaire ne reste après une écriture réussie");
+        Ok(())
     }
 }

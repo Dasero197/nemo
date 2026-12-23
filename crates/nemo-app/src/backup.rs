@@ -140,7 +140,7 @@ pub enum BackupError {
     #[error("sauvegarde refusée : des traitements sont encore actifs ({0})")]
     ActiveJobs(String),
     #[error(
-        "fichier incomplet détecté : `{}` ; termine ou récupère ce traitement avant la sauvegarde", .0.readable()
+        "fichier incomplet détecté : `{}` ; termine ou récupère ce traitement avant la sauvegarde ; si aucun traitement n'est en cours, c'est le reste d'un arrêt brutal. La prochaine commande Nemo le retire dès qu'il a plus d'une minute et que son auteur n'existe plus ; `nemo doctor` dit s'il en reste. Sinon, supprime ce fichier à la main", .0.readable()
     )]
     IncompleteFile(PathBuf),
     #[error("entrée non prise en charge ou chemin dangereux dans le vault : `{}`", .0.readable())]

@@ -385,11 +385,18 @@ fn write_zip(
         ))
         .into());
     }
-    let mut partial = archive.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    let result = (|| -> Result<(), AppError> {
-        let file = create_partial(&partial)?;
+    let directory = archive
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // Un arrêt brutal laisse un partiel reconnaissable (`.nemo-export-<id>.partial`), que le
+    // prochain export dans ce dossier retire si son auteur est mort.
+    let _swept = nemo_fs::scratch::partial::sweep_kind(directory, "export");
+    let staged = nemo_fs::scratch::partial::PartialFile::create(directory, "export")
+        .map_err(|error| io_error(directory, &error))?;
+    let partial = staged.path().to_path_buf();
+    {
+        let file = staged.try_clone_file().map_err(|error| io_error(&partial, &error))?;
         let mut writer = zip::ZipWriter::new(io::BufWriter::new(file));
         let shutdown = nemo_shutdown::token();
         for (index, (file, source)) in planned.iter().zip(sources).enumerate() {
@@ -427,13 +434,8 @@ fn write_zip(
             .map_err(|error| io_error(&partial, error.error()))?
             .sync_all()
             .map_err(|error| io_error(&partial, &error))?;
-        nemo_fs::replace_file(&partial, archive).map_err(|error| publish_error(archive, &error))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&partial);
     }
-    result
+    staged.publish_replacing(archive).map_err(|error| publish_error(archive, &error))
 }
 
 fn write_folder(
@@ -459,6 +461,16 @@ fn write_folder(
             .into());
         }
     }
+    // Les partiels d'un export précédent tué (`.nemo-export-<id>.partial`) sont retirés, mais
+    // seulement dans les dossiers où cet export écrit : le dossier choisi peut être une
+    // grande arborescence existante (clé USB, dossier personnel) que Nemo ne parcourt pas.
+    let folders = planned
+        .iter()
+        .filter_map(|file| root.join(&file.relative).parent().map(Path::to_path_buf))
+        .collect::<std::collections::BTreeSet<_>>();
+    for folder in &folders {
+        let _swept = nemo_fs::scratch::partial::sweep_kind(folder, "export");
+    }
     let shutdown = nemo_shutdown::token();
     for (index, (file, source)) in planned.iter().zip(sources).enumerate() {
         if shutdown.is_requested() {
@@ -471,43 +483,30 @@ fn write_folder(
         if let Some(parent) = target.parent() {
             nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, &error))?;
         }
-        let mut partial = target.as_os_str().to_owned();
-        partial.push(".partial");
-        let partial = PathBuf::from(partial);
-        let copied = copy_document(source, &partial, file.material.size_bytes).and_then(|()| {
-            nemo_fs::replace_file(&partial, &target).map_err(|error| publish_error(&target, &error))
-        });
-        if copied.is_err() {
-            let _ = fs::remove_file(&partial);
-        }
-        copied?;
+        let directory = target.parent().unwrap_or(root);
+        let mut staged = nemo_fs::scratch::partial::PartialFile::create(directory, "export")
+            .map_err(|error| io_error(directory, &error))?;
+        copy_document(source, &mut staged, file.material.size_bytes)?;
+        staged.publish_replacing(&target).map_err(|error| publish_error(&target, &error))?;
         report_file(progress, index, planned.len(), &file.relative);
     }
     Ok(())
 }
 
-/// Crée un fichier `.partial` neuf : un fichier ou un lien symbolique laissé à ce
-/// chemin est d'abord retiré (le lien, pas sa cible), puis la création est exclusive.
-fn create_partial(partial: &Path) -> Result<File, AppError> {
-    match fs::remove_file(partial) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error(partial, &error)),
-    }
-    nemo_fs::private_create_new().open(partial).map_err(|error| io_error(partial, &error))
-}
-
 /// Copie un document du vault ; les permissions du vault ne sont pas reprises.
-fn copy_document(source: &Path, partial: &Path, expected: u64) -> Result<(), AppError> {
+fn copy_document(
+    source: &Path,
+    staged: &mut nemo_fs::scratch::partial::PartialFile,
+    expected: u64,
+) -> Result<(), AppError> {
+    let partial = staged.path().to_path_buf();
     let mut input = File::open(source).map_err(|error| io_error(source, &error))?;
-    let mut output = io::BufWriter::new(create_partial(partial)?);
-    let copied = io::copy(&mut input, &mut output).map_err(|error| io_error(partial, &error))?;
+    let mut output = io::BufWriter::new(staged.file_mut());
+    let copied = io::copy(&mut input, &mut output).map_err(|error| io_error(&partial, &error))?;
     ensure_complete_copy(source, copied, expected)?;
-    output
-        .into_inner()
-        .map_err(|error| io_error(partial, error.error()))?
-        .sync_all()
-        .map_err(|error| io_error(partial, &error))
+    output.flush().map_err(|error| io_error(&partial, &error))?;
+    drop(output);
+    staged.sync().map_err(|error| io_error(&partial, &error))
 }
 
 /// Vérifie l'original d'un document avant l'export : absent, illisible ou modifié,
@@ -758,6 +757,56 @@ mod tests {
                 mode(&folder.join(format!("{base}/Documents du cours/lexique.txt")))?,
                 0o600
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_export_sweeps_only_its_own_partials_in_the_folders_it_writes_to()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Chimie", None)?;
+        let source = directory.path().join("notes.txt");
+        std::fs::write(&source, "Notes.")?;
+        app.ingest_add(&source, "external_reference", Some(&course.id.short_ref()), None)?;
+        let folder = directory.path().join("export");
+        let input = ExportDocumentsInput {
+            scope: ExchangeScope::Course,
+            reference: course.id.short_ref(),
+            output: folder.clone(),
+            format: DocumentsExportFormat::Folder,
+            overwrite: true,
+        };
+        let first = app.export_documents(&input, &mut |_| {})?;
+        let written = folder.join(&first.entries[0]);
+        let planned_folder = written.parent().ok_or("dossier")?.to_path_buf();
+
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(300);
+        let plant = |directory: &Path, name: &str| -> std::io::Result<PathBuf> {
+            std::fs::create_dir_all(directory)?;
+            let path = directory.join(name);
+            std::fs::write(&path, b"x")?;
+            File::options().write(true).open(&path)?.set_modified(old)?;
+            Ok(path)
+        };
+        let export_name = ".nemo-export-0198aabbccddeeff0011223344556601.partial";
+        let other_kind = ".nemo-pack-0198aabbccddeeff0011223344556602.partial";
+        let legacy = ".notes.4242.01a2a31c76697293ac75281c8c1ade0f.partial";
+        let previous = plant(&planned_folder, export_name)?;
+        let unrelated_deep = folder.join("autre/profond/encore");
+        let deep_export = plant(&unrelated_deep, export_name)?;
+        let deep_legacy = plant(&unrelated_deep, legacy)?;
+        let beside_legacy = plant(&planned_folder, legacy)?;
+        let beside_other = plant(&planned_folder, other_kind)?;
+
+        app.export_documents(&input, &mut |_| {})?;
+
+        assert!(!previous.exists(), "le partiel d'un export précédent est retiré");
+        for kept in [&deep_export, &deep_legacy, &beside_legacy, &beside_other] {
+            assert!(kept.exists(), "{} n'est pas à Nemo dans ce dossier", kept.display());
         }
         Ok(())
     }

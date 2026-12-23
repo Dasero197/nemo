@@ -11,6 +11,10 @@ pub(crate) fn create_backup(
         return Err(BackupError::ActiveJobs(active_jobs.join(", ")));
     }
 
+    // Un reste mort d'un arrêt brutal ferait refuser la sauvegarde : le balayage ordinaire
+    // ne parcourt le vault qu'à intervalle, la sauvegarde le fait toujours d'abord.
+    let _swept = vault.sweep_crash_leftovers();
+
     let internal_directory = vault.root().join(".nemo");
     let internal_metadata = fs::symlink_metadata(&internal_directory)
         .map_err(|source| io_error(&internal_directory, source))?;

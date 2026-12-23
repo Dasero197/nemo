@@ -833,3 +833,34 @@ fn list_ignores_legacy_checkpoint_only_directories_but_not_corrupt_operations()
     assert!(store.list().is_err());
     Ok(())
 }
+
+#[test]
+fn the_staging_of_an_execution_call_is_a_swept_group_and_leaves_nothing_behind()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let vault = vault(temp.path())?;
+    let identity = AiOperationIdentity {
+        run_id: Uuid::now_v7().to_string(),
+        operation_type: "planning-test".to_owned(),
+        stage: "map".to_owned(),
+        unit_id: "map-000001".to_owned(),
+        input_fingerprint: "input-sha256-a".to_owned(),
+        semantic_version: "v1".to_owned(),
+        request_fingerprint: "request-sha256-a".to_owned(),
+    };
+    let record = AiOperationStore::open(&vault).create_execution_call(identity, None, None)?;
+    assert!(vault.root().join("operations").join(&record.operation_id).is_dir());
+    let staging = vault.root().join("ai/operation-staging");
+    assert_eq!(fs::read_dir(&staging)?.count(), 0, "le groupe de staging est retiré");
+
+    // Un appel tué avant sa publication laisse un groupe sans propriétaire : le balayage du
+    // vault le retire, un groupe tenu par un processus vivant reste.
+    let dead = staging.join("0198-dead");
+    fs::create_dir_all(dead.join("operation"))?;
+    fs::write(dead.join("lock"), b"")?;
+    fs::write(dead.join("operation/operation.json"), b"{}")?;
+    let live = nemo_fs::scratch::ScratchGroup::create(&staging)?;
+    assert_eq!(vault.sweep_crash_leftovers().removed, 1);
+    assert!(!dead.exists() && live.path().exists());
+    Ok(())
+}

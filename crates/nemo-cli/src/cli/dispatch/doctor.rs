@@ -89,7 +89,7 @@ fn inspect_vault_path(path: &Path, full: bool) -> nemo_app::DoctorReport {
                     path.readable()
                 ),
             ),
-            Ok(_) => match NemoApp::open(path) {
+            Ok(_) => match NemoApp::open_with_full_sweep(path) {
                 Ok(app) => app.doctor_use_case(&DoctorInput { full }).data,
                 Err(error) => report_with_vault_check(
                     full,

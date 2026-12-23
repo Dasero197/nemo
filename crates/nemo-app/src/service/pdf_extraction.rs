@@ -143,11 +143,14 @@ impl NemoApp {
         let selected_ranges = selection.as_ref().map(|ranges| {
             ranges.ranges().iter().map(|range| range.start..=range.end).collect::<Vec<_>>()
         });
+        // Rendus de pages de l'OCR : dans la zone de travail du vault, balayée après un arrêt brutal.
+        let ocr_scratch_root = self.vault.scratch_root("ocr");
         let options = nemo_docs::ExtractionOptions {
             ocr,
             ocr_languages,
             tesseract: &tesseract,
             pages: selected_ranges.as_deref(),
+            scratch_root: Some(&ocr_scratch_root),
         };
         let selection_label = selection.as_ref().map(ToString::to_string);
         let run_options = serde_json::json!({

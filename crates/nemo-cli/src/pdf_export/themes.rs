@@ -178,10 +178,10 @@ pub fn list_themes(directory: &Path) -> Result<ThemeListing> {
     Ok(ThemeListing { themes, ignored })
 }
 
-/// Dossier fixe de la validation, à côté du dossier des thèmes : le dossier de
-/// travail de la compilation (`.nemo-work`) y vit, et le prochain PDF compilé
-/// ici balaie ce qu'un arrêt brutal y a laissé (un dossier temporaire du système
-/// ne serait jamais balayé).
+/// Dossier de sortie fixe de la validation, à côté du dossier des thèmes : le
+/// dossier de compilation vit dans le dossier de travail de l'utilisateur, et
+/// le prochain PDF écrit ici balaie les partiels qu'un arrêt brutal y a laissés
+/// (un dossier temporaire du système ne serait jamais balayé).
 const VALIDATION_DIRECTORY: &str = "validation";
 
 pub fn validate_theme(directory: &Path, name: &str) -> Result<()> {

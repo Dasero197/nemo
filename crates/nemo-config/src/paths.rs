@@ -74,6 +74,14 @@ pub fn user_data_directory() -> Result<PathBuf, DefaultsError> {
     }
 }
 
+/// Renvoie le dossier de travail de Nemo hors du vault, sous les données utilisateur :
+/// `<données>/work/<genre>/<uuid>/`. Y vivent les copies et compilations que Nemo fait
+/// sans vault (validation d'une restauration, construction d'un PDF). Chaque groupe est
+/// verrouillé tant que son auteur vit ; `sweep_user_leftovers` retire les autres.
+pub fn user_work_directory() -> Result<PathBuf, DefaultsError> {
+    Ok(user_data_directory()?.join("work"))
+}
+
 /// Renvoie la racine du magasin de ressources externes gérées par Nemo
 /// (exécutables téléchargés ou compilés, modèles), sous les données utilisateur.
 ///

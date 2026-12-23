@@ -11,12 +11,18 @@ use super::*;
 /// exports. Chaque traitement y range ses fichiers dans `<genre>/<uuid>/`.
 pub const SCRATCH_RELATIVE: &str = ".nemo/work";
 
+/// Staging des appels IA, relatif à la racine du vault : un groupe verrouillé par appel.
+const STAGING_RELATIVE: &str = "ai/operation-staging";
+
+/// Nom du repère de dernier balayage complet, dans `.nemo/work`.
+const SWEEP_STAMP_FILE: &str = "sweep-stamp";
+
 /// Dossier de travail de repli, à côté d'une sortie, quand aucun dossier du vault
 /// n'est donné (tests, usages sans vault).
 const FALLBACK_SCRATCH_NAME: &str = ".nemo-work";
 
 /// Vrai si ce chemin relatif au vault désigne un fichier de travail de Nemo : le
-/// dossier `.nemo/work`, ou un reste que la 0.5.2 et les versions de travail
+/// dossier `.nemo/work`, le staging des appels IA (`ai/operation-staging`), ou un reste que la 0.5.2 et les versions de travail
 /// suivantes laissaient dans les dossiers de ressources (WAV partiel de
 /// normalisation, dossier de DeepFilterNet3, fichier temporaire d'écriture).
 ///
@@ -30,7 +36,10 @@ pub fn is_scratch_path(relative: &Path) -> bool {
         _ => None,
     });
     let first = names.next();
-    if first == Some(".nemo") && names.next() == Some("work") {
+    let second = names.next();
+    if (first == Some(".nemo") && second == Some("work"))
+        || (first == Some("ai") && second == Some("operation-staging"))
+    {
         return true;
     }
     relative.components().any(|component| match component {
@@ -87,42 +96,108 @@ impl Vault {
     }
 
     /// Retire ce qu'un arrêt brutal a laissé dans le vault : les dossiers de travail
-    /// de `.nemo/work` dont le propriétaire est mort (audio, réception depuis un
-    /// appareil) et les fichiers partiels (`.nemo-*.partial`) de `academic-years`
-    /// dont l'auteur n'existe plus, copies d'originaux et d'extractions comprises.
+    /// de `.nemo/work` et du staging des appels IA dont le propriétaire est mort,
+    /// les fichiers partiels (`.nemo-*.partial`, et les temporaires d'écriture des
+    /// versions antérieures) de tout le vault dont l'auteur n'existe plus, puis les dossiers de
+    /// ressource que ce balayage a laissés vides.
     /// Un élément dont le verrou est tenu par un autre processus n'est jamais touché.
+    ///
+    /// Le parcours est toujours complet : c'est celui qu'appellent la sauvegarde et
+    /// les commandes qui exigent un vault propre. À l'ouverture ordinaire, voir
+    /// [`Vault::sweep_crash_leftovers_if_due`].
     #[must_use]
     pub fn sweep_crash_leftovers(&self) -> SweepReport {
-        self.crash_leftovers(true)
+        let report = self.crash_leftovers(true, true);
+        self.record_full_sweep();
+        report
+    }
+
+    /// Comme [`Vault::sweep_crash_leftovers`], mais le parcours de tout le vault (le
+    /// seul qui coûte avec des dizaines de milliers de fichiers) n'a lieu que si le
+    /// dernier remonte à [`scratch::stamp::SWEEP_INTERVAL`] ou plus. Les dossiers de
+    /// travail, peu nombreux, sont toujours examinés. Un reste mort peut donc vivre
+    /// jusqu'à l'intervalle de plus ; `nemo doctor` l'inventorie toujours en entier et la
+    /// sauvegarde balaie d'abord en entier.
+    #[must_use]
+    pub fn sweep_crash_leftovers_if_due(&self) -> SweepReport {
+        let full = self.sweep_stamp().is_due(scratch::stamp::SWEEP_INTERVAL);
+        let report = self.crash_leftovers(true, full);
+        if full {
+            self.record_full_sweep();
+        }
+        report
     }
 
     /// Comme [`Vault::sweep_crash_leftovers`], sans rien retirer : `removed` compte
     /// les restes orphelins.
     #[must_use]
     pub fn crash_leftover_inventory(&self) -> SweepReport {
-        self.crash_leftovers(false)
+        self.crash_leftovers(false, true)
     }
 
-    fn crash_leftovers(&self, remove: bool) -> SweepReport {
+    /// Repère du dernier balayage complet, dans `.nemo/work` : exclu des sauvegardes
+    /// et des exports comme tout le dossier de travail.
+    fn sweep_stamp(&self) -> scratch::stamp::SweepStamp {
+        scratch::stamp::SweepStamp::new(self.root.join(SCRATCH_RELATIVE).join(SWEEP_STAMP_FILE))
+    }
+
+    fn record_full_sweep(&self) {
+        // Meilleur effort : sans repère, le prochain balayage complet a lieu plus tôt.
+        let _unrecorded = self.sweep_stamp().record();
+    }
+
+    fn crash_leftovers(&self, remove: bool, full: bool) -> SweepReport {
         let mut total = SweepReport::default();
         let mut add = |report: SweepReport| {
             total.removed += report.removed;
             total.bytes = total.bytes.saturating_add(report.bytes);
             total.kept += report.kept;
         };
-        for kind in child_directories(&self.root.join(SCRATCH_RELATIVE)) {
+        let mut group_roots = child_directories(&self.root.join(SCRATCH_RELATIVE));
+        group_roots.push(self.root.join(STAGING_RELATIVE));
+        for root in group_roots {
             add(if remove {
-                scratch::sweep(&kind, scratch::UNLOCKED_GROUP_MIN_AGE)
+                scratch::sweep(&root, scratch::UNLOCKED_GROUP_MIN_AGE)
             } else {
-                scratch::inspect(&kind, scratch::UNLOCKED_GROUP_MIN_AGE)
+                scratch::inspect(&root, scratch::UNLOCKED_GROUP_MIN_AGE)
             });
         }
-        let mut pending = vec![self.root.join("academic-years")];
-        while let Some(directory) = pending.pop() {
-            add(if remove { partial::sweep(&directory) } else { partial::inspect(&directory) });
-            pending.extend(child_directories(&directory));
+        // Le repère de balayage s'écrit à la racine de `.nemo/work` : un temporaire
+        // d'écriture laissé là par un arrêt brutal n'est dans aucun groupe.
+        let work_root = self.root.join(SCRATCH_RELATIVE);
+        add(if remove { partial::sweep(&work_root) } else { partial::inspect(&work_root) });
+        if !full {
+            return total;
         }
+        // Tout le vault : un temporaire d'écriture atomique peut dormir dans `ai/`, `.nemo/`
+        // ou n'importe quel dossier d'année. Les dossiers à verrou propre, les sauvegardes
+        // (leur payload est une copie) et un dépôt Git éventuel ne sont pas parcourus.
+        let skip = |path: &Path| self.is_unswept_directory(path);
+        add(if remove {
+            partial::sweep_tree(&self.root, usize::MAX, &skip)
+        } else {
+            partial::inspect_tree(&self.root, usize::MAX, &skip)
+        });
+        let materials = self.material_directories();
+        add(if remove {
+            scratch::sweep_empty_directories(&materials, partial::MIN_AGE)
+        } else {
+            scratch::inspect_empty_directories(&materials, partial::MIN_AGE)
+        });
         total
+    }
+
+    /// Dossiers que le balayage des partiels ne parcourt pas : `.nemo/work` et le
+    /// staging IA (groupes à verrou propre), `.nemo/backups` et un dépôt Git.
+    fn is_unswept_directory(&self, path: &Path) -> bool {
+        if path.file_name().is_some_and(|name| name == ".git") {
+            return true;
+        }
+        path.strip_prefix(&self.root).is_ok_and(|relative| {
+            [SCRATCH_RELATIVE, STAGING_RELATIVE, ".nemo/backups"]
+                .iter()
+                .any(|skipped| relative == Path::new(skipped))
+        })
     }
 
     /// Retire les restes de travail audio laissés dans les dossiers de ressources
@@ -232,6 +307,7 @@ mod tests {
         for scratch in [
             ".nemo/work/audio/x/lock",
             ".nemo/work",
+            "ai/operation-staging/0198-x/operation/operation.json",
             "academic-years/a/courses/c/materials/m/derived/audio/run-x/.nemo-audio-1.partial.wav",
             "run-x/.nemo-audio-1.partial.deepfilter/source.wav",
             "m/.nemo-0198.partial",
@@ -317,6 +393,24 @@ mod tests {
         let report = vault.sweep_legacy_audio_scratch(Duration::from_secs(3600));
         assert_eq!((report.removed, report.bytes), (1, 5));
         assert!(!normalized.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_dead_temporary_loose_in_the_work_root_is_swept_even_without_a_full_walk() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path(), "Europe/Paris")?;
+        let work = vault.root.join(SCRATCH_RELATIVE);
+        fs::create_dir_all(&work)?;
+        let loose = work.join(partial::new_name("write"));
+        fs::write(&loose, b"")?;
+        age(&loose, Duration::from_secs(120))?;
+        vault.record_full_sweep();
+
+        assert_eq!(vault.crash_leftover_inventory().removed, 1);
+        assert!(loose.exists(), "l'inventaire ne retire rien");
+        assert_eq!(vault.sweep_crash_leftovers_if_due().removed, 1);
+        assert!(!loose.exists());
         Ok(())
     }
 
@@ -436,6 +530,131 @@ mod tests {
         let relative = root.strip_prefix(vault.root())?;
         assert!(is_scratch_path(relative));
         assert_eq!(relative, Path::new(".nemo/work/audio"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_due_sweep_walks_the_whole_vault_at_most_once_per_interval() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path(), "Europe/Paris")?;
+        let minute = Duration::from_secs(120);
+        let plant = |name: &str| -> std::io::Result<PathBuf> {
+            let path = vault.root().join("ai").join(name);
+            fs::create_dir_all(path.parent().unwrap_or(vault.root()))?;
+            fs::write(&path, b"12")?;
+            age(&path, minute)?;
+            Ok(path)
+        };
+        let first = plant(".nemo-write-0198aabbccddeeff0011223344556611.partial")?;
+        let stamp = vault.root().join(SCRATCH_RELATIVE).join(SWEEP_STAMP_FILE);
+        assert!(!stamp.exists());
+
+        assert_eq!(vault.sweep_crash_leftovers_if_due().removed, 1, "pas de repère : parcours");
+        assert!(!first.exists() && stamp.exists());
+
+        let second = plant(".nemo-write-0198aabbccddeeff0011223344556612.partial")?;
+        assert_eq!(
+            vault.sweep_crash_leftovers_if_due().removed,
+            0,
+            "repère frais : pas de parcours"
+        );
+        assert!(second.exists());
+        assert_eq!(vault.crash_leftover_inventory().removed, 1, "doctor compte toujours en entier");
+
+        // Un groupe de travail mort est retiré même quand le parcours complet est sauté.
+        let dead_group = vault.scratch_root("audio").join("0198-dead");
+        fs::create_dir_all(&dead_group)?;
+        fs::write(dead_group.join("lock"), b"")?;
+        age(&dead_group, minute)?;
+        assert_eq!(vault.sweep_crash_leftovers_if_due().removed, 1);
+        assert!(!dead_group.exists() && second.exists());
+
+        // Le parcours complet explicite (sauvegarde) ignore le repère.
+        assert_eq!(vault.sweep_crash_leftovers().removed, 1);
+        assert!(!second.exists());
+
+        // Un repère trop ancien rend le parcours à nouveau dû.
+        let third = plant(".nemo-write-0198aabbccddeeff0011223344556613.partial")?;
+        age(&stamp, 2 * scratch::stamp::SWEEP_INTERVAL)?;
+        assert_eq!(vault.sweep_crash_leftovers_if_due().removed, 1);
+        assert!(!third.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn the_crash_sweep_covers_the_whole_vault_the_ai_staging_and_empty_resource_folders()
+    -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path(), "Europe/Paris")?;
+        let minute = Duration::from_secs(120);
+        let plant = |relative: &str, bytes: &[u8]| -> std::io::Result<PathBuf> {
+            let path = vault.root().join(relative);
+            fs::create_dir_all(path.parent().unwrap_or(vault.root()))?;
+            fs::write(&path, bytes)?;
+            age(&path, minute)?;
+            Ok(path)
+        };
+        let current = plant("ai/.nemo-write-0198aabbccddeeff0011223344556601.partial", b"123")?;
+        let legacy =
+            plant("ai/.providers.toml.4242.01a2a31c76697293ac75281c8c1ade0f.partial", b"1234")?;
+        let at_root = plant(".nemo/.nemo-write-0198aabbccddeeff0011223344556602.partial", b"12")?;
+        let backups = plant(
+            ".nemo/backups/x/payload/.nemo-write-0198aabbccddeeff0011223344556603.partial",
+            b"1",
+        )?;
+        let git = plant(".git/objects/.nemo-write-0198aabbccddeeff0011223344556604.partial", b"1")?;
+        let staging = vault.root().join("ai/operation-staging/0198-dead");
+        fs::create_dir_all(staging.join("operation"))?;
+        fs::write(staging.join("lock"), b"")?;
+        fs::write(staging.join("operation/operation.json"), b"{}")?;
+        let live_staging =
+            scratch::ScratchGroup::create(&vault.root().join("ai/operation-staging"))?;
+        let empty = vault.root().join("academic-years/2026/courses/c1/materials/m-empty");
+        fs::create_dir_all(&empty)?;
+        age(&empty, minute)?;
+        let fresh_empty = vault.root().join("academic-years/2026/courses/c1/materials/m-fresh");
+        fs::create_dir_all(&fresh_empty)?;
+
+        let inventory = vault.crash_leftover_inventory();
+        assert_eq!(inventory.removed, 5, "{inventory:?}");
+        assert!(current.exists() && staging.exists(), "l'inventaire ne retire rien");
+
+        let report = vault.sweep_crash_leftovers();
+
+        assert_eq!(report.removed, 5);
+        assert_eq!(report.bytes, 3 + 4 + 2 + 2);
+        for gone in [&current, &legacy, &at_root, &staging, &empty] {
+            assert!(!gone.exists(), "{} doit être retiré", gone.display());
+        }
+        assert!(backups.exists() && git.exists(), "sauvegardes et dépôt Git ne sont pas parcourus");
+        assert!(live_staging.path().exists() && fresh_empty.exists());
+        assert_eq!(vault.sweep_crash_leftovers().removed, 0);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_does_not_leave_the_resource_folder_it_created() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path(), "Europe/Paris")?;
+        let source = directory.path().join("source.bin");
+        fs::write(&source, b"contenu")?;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o000))?;
+        let relative = "academic-years/2026/courses/c1_algo/materials/m-new/original.bin";
+        let readable = fs::File::open(&source).is_ok();
+
+        let result = vault.copy_file_new(&source, relative);
+
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o600))?;
+        if readable {
+            return Ok(()); // exécuté avec des droits qui ignorent le mode 000 (root)
+        }
+        assert!(result.is_err());
+        assert!(
+            !vault.root().join("academic-years/2026/courses/c1_algo/materials/m-new").exists(),
+            "le dossier créé par la copie ratée est retiré"
+        );
         Ok(())
     }
 }

@@ -69,9 +69,12 @@ pub(super) fn compile_pdf_document_with_binary(
     ensure_minimum_typst_version(&typst_version)?;
 
     // Tout ce que la compilation écrit (polices, sources, PDF et manifeste provisoires) vit dans
-    // un dossier de travail verrouillé, à côté de la sortie (même volume : la publication est un
-    // renommage). Un arrêt brutal le laisse ; le prochain PDF écrit dans ce dossier le balaie.
-    let work_root = parent.join(WORK_DIRECTORY);
+    // un dossier de travail verrouillé du dossier de travail de l'utilisateur. Un arrêt brutal
+    // le laisse ; la commande suivante le balaie et `nemo doctor` le signale. Les partiels de
+    // publication d'un PDF tué, eux, restent dans le dossier de sortie : le prochain PDF
+    // écrit là les retire.
+    let _swept_publication = nemo_fs::scratch::partial::sweep_kind(&parent, "publish");
+    let work_root = build_work_root(&parent);
     let _swept = nemo_fs::scratch::sweep(&work_root, nemo_fs::scratch::UNLOCKED_GROUP_MIN_AGE);
     let group = nemo_fs::scratch::ScratchGroup::create(&work_root).with_context(|| {
         format!("création du dossier de travail de la compilation Typst dans {}", parent.readable())
@@ -95,9 +98,21 @@ pub(super) fn compile_pdf_document_with_binary(
     result
 }
 
-/// Dossier de travail créé à côté du PDF : `.nemo-work`, déjà reconnu comme reste de Nemo par
-/// les sauvegardes et les exports.
+/// Dossier de travail de repli, à côté du PDF : `.nemo-work`, déjà reconnu comme reste de Nemo
+/// par les sauvegardes et les exports.
 const WORK_DIRECTORY: &str = ".nemo-work";
+
+/// Où compiler : `<données>/work/build`, balayé comme tout le dossier de travail de
+/// l'utilisateur. À défaut de dossier de données (et dans les tests unitaires, qui ne
+/// touchent jamais aux dossiers de l'utilisateur), `.nemo-work` à côté de la sortie.
+fn build_work_root(output_directory: &Path) -> PathBuf {
+    let fallback = || output_directory.join(WORK_DIRECTORY);
+    if cfg!(test) {
+        return fallback();
+    }
+    nemo_config::user_work_directory()
+        .map_or_else(|_| fallback(), |directory| directory.join("build"))
+}
 
 /// Où compiler et où publier.
 struct StagedOutput<'a> {

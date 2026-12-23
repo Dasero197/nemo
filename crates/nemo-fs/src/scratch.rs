@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::lock::{self, LockGuard};
 
 pub mod partial;
+pub mod stamp;
 
 /// Nom du fichier de verrou d'un groupe.
 const LOCK_FILE: &str = "lock";
@@ -254,6 +255,43 @@ fn stale_scan(
     report
 }
 
+/// Retire, parmi `directories`, ceux qui sont vides et que rien n'a touchés depuis
+/// `min_age` : le dossier d'une ressource dont l'écriture a été tuée, une fois son
+/// partiel balayé. Un dossier non vide ou récent reste (`kept` compte les vides trop récents).
+#[must_use]
+pub fn sweep_empty_directories(directories: &[PathBuf], min_age: Duration) -> SweepReport {
+    empty_directories(directories, min_age, true)
+}
+
+/// Comme [`sweep_empty_directories`], sans rien retirer.
+#[must_use]
+pub fn inspect_empty_directories(directories: &[PathBuf], min_age: Duration) -> SweepReport {
+    empty_directories(directories, min_age, false)
+}
+
+fn empty_directories(directories: &[PathBuf], min_age: Duration, remove: bool) -> SweepReport {
+    let mut report = SweepReport::default();
+    for path in directories {
+        if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+            continue;
+        }
+        if fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some()) {
+            continue;
+        }
+        if !is_older_than(path, min_age) {
+            report.kept += 1;
+            continue;
+        }
+        // `remove_dir` refuse un dossier devenu non vide entre-temps.
+        if remove && fs::remove_dir(path).is_err() {
+            report.kept += 1;
+            continue;
+        }
+        report.removed += 1;
+    }
+    report
+}
+
 /// Vrai si rien dans l'arbre de `path` n'a été modifié depuis `min_age`.
 fn is_older_than(path: &Path, min_age: Duration) -> bool {
     let Some(cutoff) = SystemTime::now().checked_sub(min_age) else {
@@ -477,6 +515,29 @@ mod tests {
         let report = sweep_stale_files(directory.path(), |_| true, 2 * HOUR);
         assert_eq!(report, SweepReport { removed: 0, bytes: 0, kept: 1 });
         assert!(group.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn only_old_empty_directories_are_removed() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let old_empty = root.path().join("old-empty");
+        let fresh_empty = root.path().join("fresh-empty");
+        let full = root.path().join("full");
+        for directory in [&old_empty, &fresh_empty, &full] {
+            fs::create_dir(directory)?;
+        }
+        fs::write(full.join("original.pdf"), b"x")?;
+        age(&old_empty, HOUR)?;
+        age(&full, HOUR)?;
+        let all =
+            vec![old_empty.clone(), fresh_empty.clone(), full.clone(), root.path().join("absent")];
+
+        assert_eq!(inspect_empty_directories(&all, Duration::from_secs(60)).removed, 1);
+        assert!(old_empty.exists(), "l'inventaire ne retire rien");
+        let report = sweep_empty_directories(&all, Duration::from_secs(60));
+        assert_eq!((report.removed, report.kept), (1, 1));
+        assert!(!old_empty.exists() && fresh_empty.exists() && full.exists());
         Ok(())
     }
 }

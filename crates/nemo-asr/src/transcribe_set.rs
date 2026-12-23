@@ -5,11 +5,9 @@
 
 use nemo_fs::ReadablePath;
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use nemo_core::{
@@ -24,7 +22,6 @@ pub const TRANSCRIBE_SET_SCHEMA_VERSION: u32 = 1;
 pub const MAX_TRANSCRIBE_SET_BYTES: u64 = 256 * 1024;
 pub const BUILTIN_STANDARD_ID: &str = "standard";
 const BUILTIN_STANDARD_TOML: &str = include_str!("../profiles/standard.toml");
-static TEMPORARY_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// Un Transcribe Set sépare les options communes des options propres à chaque moteur.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -784,31 +781,17 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), TranscribeSetError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(io_error(path, source)),
     }
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|source| {
-            TranscribeSetError::Invalid(format!("horloge système indisponible : {source}"))
-        })?
-        .as_nanos();
-    let sequence = TEMPORARY_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let temporary =
-        parent.join(format!(".transcribe-set-{}-{nonce}-{sequence}.partial", std::process::id()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut owns_temporary = false;
-    let result = (|| -> Result<(), TranscribeSetError> {
-        let mut file = options.open(&temporary).map_err(|source| io_error(&temporary, source))?;
-        owns_temporary = true;
-        file.write_all(bytes).map_err(|source| io_error(&temporary, source))?;
-        file.sync_all().map_err(|source| io_error(&temporary, source))?;
+    // Le temporaire porte le nom commun des partiels de Nemo : verrouillé tant qu'il
+    // s'écrit, il est retiré par le balayage si le processus meurt en route.
+    (|| -> Result<(), TranscribeSetError> {
+        let mut partial = nemo_fs::scratch::partial::PartialFile::create(parent, "transcribe-set")
+            .map_err(|source| io_error(parent, source))?;
+        let temporary = partial.path().to_path_buf();
+        partial.file_mut().write_all(bytes).map_err(|source| io_error(&temporary, source))?;
+        partial.sync().map_err(|source| io_error(&temporary, source))?;
         // Publication sans jamais remplacer un fichier créé en course (lien
-        // physique, ou renommage contrôlé sur une clé exFAT/FAT).
-        nemo_core::publish_file_new(&temporary, path).map_err(|source| {
+        // physique, ou copie exclusive sur une clé exFAT/FAT).
+        partial.publish_new(path).map_err(|source| {
             if source.kind() == io::ErrorKind::AlreadyExists {
                 TranscribeSetError::AlreadyExists(path.to_path_buf())
             } else {
@@ -819,11 +802,7 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), TranscribeSetError> {
             let _sync_directory = directory.sync_all();
         }
         Ok(())
-    })();
-    if result.is_err() && owns_temporary {
-        let _remove_temporary = fs::remove_file(&temporary);
-    }
-    result
+    })()
 }
 
 fn io_error(path: &Path, source: io::Error) -> TranscribeSetError {

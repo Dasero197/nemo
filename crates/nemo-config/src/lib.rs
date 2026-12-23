@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod keys;
+mod leftovers;
 mod legacy;
 mod load;
 mod model;
@@ -29,6 +30,7 @@ pub use keys::{
     TRANSCRIPT_HESITATIONS_KEY, VOICE_ENHANCEMENT_METHODS, ValueRule, key_spec, list_items,
     normalize_decimal, parse_decimal, parse_word_list,
 };
+pub use leftovers::{sweep_user_leftovers, swept_user_leftovers, user_leftover_inventory};
 pub use legacy::RetiredAudioProfile;
 pub use load::{defaults, initialize, load_from_path, load_user_default_overrides};
 pub use model::{
@@ -43,6 +45,7 @@ pub use model::{
 };
 pub use paths::{
     user_cache_directory, user_config_directory, user_data_directory, user_resources_directory,
+    user_work_directory,
 };
 pub use toml_error::{TomlIssue, describe_toml_error};
 pub use user_defaults::{DefaultsRegistry, MAX_QUESTION_GENERATION_COUNT, UserDefaultsError};

@@ -99,7 +99,14 @@ impl AiOperationStore {
         })?;
         Self::ensure_real_directory_if_present(&ai_root, "le dossier des données IA")?;
         Self::ensure_real_directory_if_present(&staging_root, "le staging des opérations IA")?;
-        let staging_dir = staging_root.join(format!("{}-{}", operation_id, Uuid::now_v7()));
+        // Le staging vit dans un groupe verrouillé : si Nemo meurt avant la publication,
+        // le balayage du vault retire le groupe (`Vault::sweep_crash_leftovers`). Le
+        // dossier publié est un sous-dossier du groupe, le fichier de verrou reste derrière.
+        let staging_group =
+            nemo_fs::scratch::ScratchGroup::create(&staging_root).map_err(|error| {
+                AiStorageError::Persistence(format!("création du staging d'un appel IA : {error}"))
+            })?;
+        let staging_dir = staging_group.path().join("operation");
         nemo_fs::create_dir_private(&staging_dir).map_err(|error| {
             AiStorageError::Persistence(format!("création du staging d'un appel IA : {error}"))
         })?;

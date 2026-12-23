@@ -128,7 +128,14 @@ pub(super) fn purge_stale_work_directories(work_root: &Path, current: &Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path == current || path.extension().is_some() {
+        if path == current {
+            continue;
+        }
+        if path.extension().is_some_and(|extension| extension == "lock") {
+            remove_orphan_lock(&path);
+            continue;
+        }
+        if path.extension().is_some() {
             continue;
         }
         let stale = entry
@@ -150,5 +157,25 @@ pub(super) fn purge_stale_work_directories(work_root: &Path, current: &Path) {
             let _removed = fs::remove_dir_all(&path);
             let _unlocked = fs::remove_file(&lock_path);
         }
+    }
+}
+
+/// Retire le fichier de verrou d'un point de reprise dont le dossier n'existe plus
+/// (supprimé, ou tué entre la création du verrou et celle du dossier), quand
+/// personne ne le tient et que rien n'y a été écrit depuis quatorze jours.
+fn remove_orphan_lock(lock_path: &Path) {
+    if lock_path.with_extension("").exists() {
+        return;
+    }
+    let old = fs::metadata(lock_path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age.as_secs() > STALE_WORK_SECONDS);
+    let free = nemo_fs::private_lock_file()
+        .open(lock_path)
+        .is_ok_and(|lock| fs2::FileExt::try_lock_exclusive(&lock).is_ok());
+    if old && free {
+        let _removed = fs::remove_file(lock_path);
     }
 }

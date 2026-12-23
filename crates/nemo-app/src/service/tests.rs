@@ -1723,6 +1723,33 @@ fn a_partial_scanned_extraction_follows_the_published_schema()
     assert_follows_schema(include_str!("../../../../schemas/pdf-extraction.schema.json"), &artifact)
 }
 
+/// Les rendus de pages de l'OCR vont dans la zone de travail du vault (`.nemo/work/ocr`),
+/// que le balayage retire après un arrêt brutal, jamais dans le dossier temporaire du système.
+#[test]
+fn the_ocr_renders_get_the_vault_scratch_root() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Documents", None)?;
+    let source = dir.path().join("prive.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nfixture PDF bytes\n")?;
+    let imported =
+        app.ingest_add(&source, "professor_material", Some(&course.id.short_ref()), None)?;
+
+    let seen = std::cell::RefCell::new(None);
+    let result =
+        app.extract_pdf_with(&imported.material.id.short_ref(), true, "fra", |_input, options| {
+            *seen.borrow_mut() = Some(options.scratch_root.map(Path::to_path_buf));
+            Err(AppError::Refused("arrêt du test après lecture des options".to_owned()))
+        });
+
+    assert!(result.is_err());
+    let expected = app.vault().root().join(".nemo/work/ocr");
+    assert_eq!(seen.into_inner(), Some(Some(expected)));
+    Ok(())
+}
+
 #[test]
 fn pdf_extraction_failure_is_kept_in_job_and_run_history() -> Result<(), Box<dyn std::error::Error>>
 {

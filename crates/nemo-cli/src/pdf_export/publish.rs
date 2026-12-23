@@ -58,7 +58,10 @@ pub(super) fn resolve_pdf_output(path: &Path) -> Result<(PathBuf, PathBuf)> {
 /// Publie le fichier provisoire `temporary` sous `output` sans jamais remplacer un fichier existant
 /// (lien physique, ou copie exclusive sans liens), puis synchronise le dossier.
 pub(super) fn publish_without_overwrite(temporary: &Path, output: &Path) -> Result<()> {
-    nemo_fs::rename_no_replace(temporary, output)
+    // Le dossier de travail peut être sur un autre volume que la sortie : `publish_file_new`
+    // copie alors à côté de la destination sous un nom de partiel reconnaissable, sans jamais
+    // montrer un PDF à moitié écrit ni écraser un fichier existant.
+    nemo_core::publish_file_new(temporary, output)
         .with_context(|| format!("publication atomique du PDF {}", output.readable()))?;
     #[cfg(unix)]
     File::open(output.parent().unwrap_or(Path::new(".")))

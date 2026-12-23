@@ -170,6 +170,11 @@ pub struct ExtractionOptions<'a> {
     /// tout le document. Le texte natif est lu en une passe (`pdftotext`, rapide) ;
     /// les autres pages ne sont ni traitées, ni rendues, ni passées à l'OCR.
     pub pages: Option<&'a [RangeInclusive<u32>]>,
+    /// Dossier où ranger le travail de l'OCR (rendus de pages, images extraites) :
+    /// un groupe verrouillé y est créé, que le balayage retire si le processus meurt
+    /// (le vault donne `.nemo/work/ocr`). `None` : dossier temporaire du système, retiré
+    /// à la fin de l'extraction seulement.
+    pub scratch_root: Option<&'a Path>,
 }
 
 impl Default for ExtractionOptions<'static> {
@@ -180,6 +185,33 @@ impl Default for ExtractionOptions<'static> {
             ocr_languages: defaults.ocr_languages.as_str(),
             tesseract: Path::new("tesseract"),
             pages: None,
+            scratch_root: None,
+        }
+    }
+}
+
+/// Dossier de travail de l'OCR : retiré à la destruction, ou par le balayage après un arrêt brutal.
+enum OcrScratch {
+    Group(nemo_fs::scratch::ScratchGroup),
+    Temporary(TempDir),
+}
+
+impl OcrScratch {
+    fn create(root: Option<&Path>) -> Result<Self, DocumentError> {
+        match root {
+            Some(root) => nemo_fs::scratch::ScratchGroup::create(root)
+                .map(Self::Group)
+                .map_err(|source| DocumentError::Io { path: root.to_path_buf(), source }),
+            None => nemo_fs::private_tempdir("nemo-ocr-")
+                .map(Self::Temporary)
+                .map_err(|source| DocumentError::Io { path: std::env::temp_dir(), source }),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Group(group) => group.path(),
+            Self::Temporary(directory) => directory.path(),
         }
     }
 }
@@ -258,14 +290,7 @@ impl PdfExtractor {
             (HashMap::new(), 0)
         };
 
-        let temp = if options.ocr {
-            Some(
-                nemo_fs::private_tempdir("nemo-ocr-")
-                    .map_err(|source| DocumentError::Io { path: std::env::temp_dir(), source })?,
-            )
-        } else {
-            None
-        };
+        let temp = if options.ocr { Some(OcrScratch::create(options.scratch_root)?) } else { None };
 
         let total_pages = (1..=document_pages).filter(|page| is_selected(*page)).count();
         let mut pages = Vec::with_capacity(total_pages);
@@ -285,7 +310,8 @@ impl PdfExtractor {
             if should_ocr {
                 let temp_dir = temp
                     .as_ref()
-                    .ok_or_else(|| DocumentError::InvalidInput(input.to_path_buf()))?;
+                    .ok_or_else(|| DocumentError::InvalidInput(input.to_path_buf()))?
+                    .path();
                 if has_embedded_images {
                     let images = match page_images {
                         Some(entries) => {
@@ -450,6 +476,7 @@ mod tests {
                 ocr_languages: "fra+eng",
                 tesseract: Path::new("tesseract"),
                 pages: None,
+                scratch_root: None,
             }
         );
     }
@@ -476,7 +503,7 @@ mod tests {
         std::fs::write(&image, b"image").unwrap();
         std::fs::write(&mask, b"mask").unwrap();
         let entries = PageImageEntries { output_file_count: 2, image_output_indices: vec![(0, 1)] };
-        let images = collect_extracted_images(&temp, &prefix, &entries).unwrap();
+        let images = collect_extracted_images(temp.path(), &prefix, &entries).unwrap();
         assert_eq!(images, vec![(1, image)]);
     }
 
@@ -595,5 +622,34 @@ mod tests {
         std::fs::write(&target, b"%PDF-1.7").unwrap();
         symlink(&target, &link).unwrap();
         assert!(matches!(validate_pdf(&link), Err(DocumentError::InvalidInput(_))));
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    #[test]
+    fn the_ocr_scratch_is_a_locked_group_that_a_sweep_removes_once_its_owner_is_gone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let held = OcrScratch::create(Some(root.path()))?;
+        assert!(held.path().starts_with(root.path()));
+        std::fs::write(held.path().join("page-1-rendered.png"), b"png")?;
+        let dead = root.path().join("0198-dead");
+        std::fs::create_dir(&dead)?;
+        std::fs::write(dead.join("lock"), b"")?;
+        std::fs::write(dead.join("page-2-rendered.png"), b"png")?;
+
+        let report = nemo_fs::scratch::sweep(root.path(), nemo_fs::scratch::UNLOCKED_GROUP_MIN_AGE);
+
+        assert_eq!(report.removed, 1, "seul le groupe sans propriétaire part");
+        assert!(!dead.exists() && held.path().exists());
+        let path = held.path().to_path_buf();
+        drop(held);
+        assert!(!path.exists());
+        let temporary = OcrScratch::create(None)?;
+        assert!(temporary.path().is_dir());
+        Ok(())
     }
 }
