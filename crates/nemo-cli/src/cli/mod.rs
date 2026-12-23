@@ -75,6 +75,7 @@ use nemo_export::{
 use serde::Serialize;
 
 mod child;
+mod clap_text;
 pub(crate) mod commands;
 mod configuration;
 mod dependency_commands;
@@ -132,6 +133,8 @@ pub(crate) fn run() -> Result<ExitCode> {
 mod claims_scan_tests;
 #[cfg(test)]
 mod command_scan_tests;
+#[cfg(test)]
+mod plural_scan_tests;
 #[cfg(test)]
 #[path = "../tests.rs"]
 mod tests;

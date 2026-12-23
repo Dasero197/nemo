@@ -78,11 +78,8 @@ fn undeclared_model_limits_name_the_commands_that_declare_them() {
     let text = error.to_string();
     assert!(text.contains("`p1`"), "{text}");
     assert!(!text.contains("providers refresh"), "{text}");
-    assert!(
-        text.contains("nemo config providers set-context-limit <profil> --tokens <n>"),
-        "{text}"
-    );
-    assert!(text.contains("nemo config providers set-model-limits <profil>"), "{text}");
+    assert!(text.contains("nemo config providers set-context-limit p1 --tokens <n>"), "{text}");
+    assert!(text.contains("nemo config providers set-model-limits p1"), "{text}");
 }
 
 #[test]
@@ -92,14 +89,14 @@ fn undeclared_model_limits_offer_refresh_only_where_the_provider_publishes_them(
         panic!("a profile without limits has no budgets");
     };
     let text = error.to_string();
-    assert!(text.contains("nemo config providers refresh --profile <profil> --no-probe"), "{text}");
+    assert!(text.contains("nemo config providers refresh --profile g1 --no-probe"), "{text}");
     let profile = ProviderProfile::new("o1".to_owned(), ProviderKind::OpenAi, "m".to_owned());
     let Err(error) = profile.token_budgets() else {
         panic!("a profile without limits has no budgets");
     };
     let text = error.to_string();
     assert!(!text.contains("providers refresh"), "{text}");
-    assert!(text.contains("nemo config providers set-model-limits <profil>"), "{text}");
+    assert!(text.contains("nemo config providers set-model-limits o1"), "{text}");
 }
 
 #[test]

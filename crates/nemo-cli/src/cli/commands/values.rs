@@ -41,6 +41,77 @@ impl TypedValueParser for Checked {
     }
 }
 
+/// Pourcentage entier borné par la règle métier (`1 à 100`, `0 à 100`), pas par le type
+/// qui le porte : une valeur refusée nomme l'option, la valeur reçue et les bornes.
+#[derive(Clone, Copy)]
+pub(crate) struct Percent {
+    option: &'static str,
+    minimum: u8,
+    maximum: u8,
+}
+
+impl Percent {
+    pub(crate) fn check(self, text: &str) -> Result<u8> {
+        let Self { option, minimum, maximum } = self;
+        let value = text.trim().parse::<i64>().map_err(|_| {
+            anyhow::anyhow!(
+                "{option} attend un nombre entier de {minimum} à {maximum}, reçu `{text}`"
+            )
+        })?;
+        match u8::try_from(value) {
+            Ok(value) if (minimum..=maximum).contains(&value) => Ok(value),
+            _ => anyhow::bail!(
+                "{option} doit être compris entre {minimum} et {maximum}, reçu {value}"
+            ),
+        }
+    }
+}
+
+impl TypedValueParser for Percent {
+    type Value = u8;
+
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        _argument: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<u8, clap::Error> {
+        let Some(text) = value.to_str() else {
+            return Err(clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(command));
+        };
+        self.check(text).map_err(|error| {
+            let mut refused = clap::Error::raw(ErrorKind::InvalidValue, format!("{error:#}\n"));
+            refused.insert(ContextKind::InvalidValue, ContextValue::String(text.to_owned()));
+            refused
+        })
+    }
+}
+
+/// `--context-utilization-percent` : 1 à 100.
+pub(crate) fn context_utilization_percent() -> Percent {
+    Percent { option: "--context-utilization-percent", minimum: 1, maximum: 100 }
+}
+
+/// `--output-utilization-percent` : 1 à 100.
+pub(crate) fn output_utilization_percent() -> Percent {
+    Percent { option: "--output-utilization-percent", minimum: 1, maximum: 100 }
+}
+
+/// `--max-estimation-error-percent` : 0 à 100.
+pub(crate) fn max_estimation_error_percent() -> Percent {
+    Percent { option: "--max-estimation-error-percent", minimum: 0, maximum: 100 }
+}
+
+/// `--uncertainty-percent` : 0 à 100.
+pub(crate) fn uncertainty_percent() -> Percent {
+    Percent { option: "--uncertainty-percent", minimum: 0, maximum: 100 }
+}
+
+/// `--jitter-percent` : 0 à 50.
+pub(crate) fn jitter_percent() -> Percent {
+    Percent { option: "--jitter-percent", minimum: 0, maximum: 50 }
+}
+
 /// Date civile au format AAAA-MM-JJ ; une saisie refusée dit le format attendu et, pour
 /// une date qui n'existe pas au calendrier, le dit aussi.
 #[derive(Clone, Copy)]
@@ -197,5 +268,38 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(arguments).is_ok(), "{arguments:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod percent_tests {
+    use super::*;
+
+    fn refusal(parser: Percent, text: &str) -> Result<String> {
+        match parser.check(text) {
+            Ok(value) => anyhow::bail!("`{text}` accepté comme {value}"),
+            Err(error) => Ok(error.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_refused_percentage_names_the_option_the_value_and_the_business_bounds() -> Result<()> {
+        let message = refusal(context_utilization_percent(), "150")?;
+        assert_eq!(
+            message,
+            "--context-utilization-percent doit être compris entre 1 et 100, reçu 150"
+        );
+        let message = refusal(context_utilization_percent(), "300")?;
+        assert!(message.contains("entre 1 et 100, reçu 300"), "{message}");
+        let message = refusal(output_utilization_percent(), "0")?;
+        assert!(message.contains("--output-utilization-percent"), "{message}");
+        assert_eq!(max_estimation_error_percent().check("0")?, 0);
+        assert!(refusal(uncertainty_percent(), "abc")?.contains("`abc`"));
+        assert_eq!(context_utilization_percent().check("100")?, 100);
+        let message = refusal(jitter_percent(), "300")?;
+        assert_eq!(message, "--jitter-percent doit être compris entre 0 et 50, reçu 300");
+        assert!(refusal(jitter_percent(), "51")?.contains("entre 0 et 50, reçu 51"));
+        assert_eq!(jitter_percent().check("50")?, 50);
+        Ok(())
     }
 }

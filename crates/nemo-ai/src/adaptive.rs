@@ -347,11 +347,12 @@ pub struct BudgetEngine;
 impl BudgetEngine {
     pub fn usable(profile: &ProviderProfile) -> Result<UsableBudgets, String> {
         profile.validate().map_err(|error| error.to_string())?;
-        let context =
-            profile.max_context_tokens.ok_or_else(|| "max_context_tokens requis".to_owned())?;
+        let context = profile
+            .max_context_tokens
+            .ok_or_else(|| profile.missing_limit_error("max_context_tokens"))?;
         let output = profile
             .max_supported_output_tokens
-            .ok_or_else(|| "max_supported_output_tokens requis".to_owned())?;
+            .ok_or_else(|| profile.missing_limit_error("max_supported_output_tokens"))?;
         let contract = &profile.model_contract;
         let safe_context = percent(context, contract.context_utilization_percent)
             .saturating_sub(contract.context_safety_reserve_tokens);
@@ -385,7 +386,7 @@ impl BudgetEngine {
             ProviderContextAccounting::SharedWindow => {
                 let context = profile
                     .max_context_tokens
-                    .ok_or_else(|| "max_context_tokens requis".to_owned())?;
+                    .ok_or_else(|| profile.missing_limit_error("max_context_tokens"))?;
                 let safe_context =
                     percent(context, profile.model_contract.context_utilization_percent)
                         .saturating_sub(profile.model_contract.context_safety_reserve_tokens);
@@ -419,14 +420,14 @@ impl BudgetEngine {
         let budgets = Self::usable(profile)?;
         let output_capacity = profile
             .max_supported_output_tokens
-            .ok_or_else(|| "max_supported_output_tokens requis".to_owned())?;
+            .ok_or_else(|| profile.missing_limit_error("max_supported_output_tokens"))?;
         let safe = request.max_output_tokens <= budgets.safe_output_tokens
             && request.max_output_tokens <= output_capacity
             && match profile.model_contract.context_accounting {
                 ProviderContextAccounting::SharedWindow => {
                     let context = profile
                         .max_context_tokens
-                        .ok_or_else(|| "max_context_tokens requis".to_owned())?;
+                        .ok_or_else(|| profile.missing_limit_error("max_context_tokens"))?;
                     accounting.upper_bound_total_tokens <= u64::from(budgets.safe_input_tokens)
                         && accounting
                             .upper_bound_total_tokens

@@ -726,13 +726,13 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long)]
         context_accounting: Option<String>,
         /// Pourcentage maximal de contexte utilisable (1 à 100).
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::context_utilization_percent())]
         context_utilization_percent: Option<u8>,
         /// Pourcentage maximal de sortie utilisable (1 à 100).
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::output_utilization_percent())]
         output_utilization_percent: Option<u8>,
         /// Incertitude maximale autorisée pour un estimateur non exact.
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::max_estimation_error_percent())]
         max_estimation_error_percent: Option<u8>,
         /// Réserve fixe non allouable côté contexte/entrée.
         #[arg(long)]
@@ -767,7 +767,7 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long, action = clap::ArgAction::Set)]
         allow_estimator_fallback: Option<bool>,
         /// Incertitude des estimations non exactes (0 à 100), plafonnée par max-estimation-error-percent
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::uncertainty_percent())]
         uncertainty_percent: Option<u8>,
     },
     /// Configure les surcoûts en tokens ajoutés par le format de requête.
@@ -888,7 +888,7 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long)]
         max_retry_after_seconds: Option<u64>,
         /// Réduction aléatoire du délai, en pourcentage (0 à 50)
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::jitter_percent())]
         jitter_percent: Option<u8>,
         /// Revient à la politique par défaut de Nemo avant d'appliquer les autres options.
         #[arg(long)]

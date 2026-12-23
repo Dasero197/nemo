@@ -8,7 +8,10 @@ fn compaction_saving(source_chars: usize, compacted_chars: usize) -> String {
     }
     let kept = u64::try_from(compacted_chars).unwrap_or(u64::MAX).saturating_mul(100)
         / u64::try_from(source_chars).unwrap_or(u64::MAX).max(1);
-    format!("{compacted_chars} / {source_chars} caractères ({kept} % du texte normalisé)")
+    format!(
+        "{compacted_chars} / {} ({kept} % du texte normalisé)",
+        count_noun(source_chars as u64, "caractère", "caractères")
+    )
 }
 
 pub(crate) fn emit_source_compaction_outcome(

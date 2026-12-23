@@ -12,6 +12,14 @@ pub(crate) fn format_duration_ms(duration_ms: u64) -> String {
     }
 }
 
+pub(crate) use nemo_core::count_noun;
+
+/// Horodatage RFC 3339 au format commun des fiches ; une valeur illisible reste telle quelle.
+pub(crate) fn format_instant_text(raw: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map_or_else(|_| raw.to_owned(), |instant| format_instant(&instant))
+}
+
 /// Formate un nombre à une décimale, avec la virgule du français.
 pub(crate) fn format_decimal(value: f64) -> String {
     format!("{value:.1}").replace('.', ",")
@@ -36,36 +44,21 @@ pub(crate) fn format_percent(value: f64) -> String {
     format!("{value:.2}\u{a0}%").replace('.', ",")
 }
 
-/// Formate une taille en octets avec des unités binaires lisibles.
+/// Formate une taille en octets : le format commun de `nemo-core`.
 pub(crate) fn format_size_bytes(size_bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["Kio", "Mio", "Gio", "Tio", "Pio", "Eio"];
-    if size_bytes < 1_024 {
-        return format!("{size_bytes} o");
-    }
+    nemo_core::format_size_bytes(size_bytes)
+}
 
-    let mut divisor = 1_u128;
-    let bytes = u128::from(size_bytes);
-    for unit in UNITS {
-        divisor *= 1_024;
-        let tenths = bytes.saturating_mul(10) / divisor;
-        if bytes < divisor.saturating_mul(1_024) || unit == "Eio" {
-            let whole = tenths / 10;
-            let tenth = tenths % 10;
-            return if tenth == 0 {
-                format!("{whole} {unit}")
-            } else {
-                format!("{whole},{tenth} {unit}")
-            };
-        }
-    }
-
-    format!("{size_bytes} o")
+/// Formate un instant : le format commun de `nemo-core`, à la minute et en UTC.
+pub(crate) fn format_instant<Tz: chrono::TimeZone>(instant: &chrono::DateTime<Tz>) -> String {
+    nemo_core::format_instant(instant)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        format_decimal, format_duration_ms, format_money, format_percent, format_size_bytes,
+        count_noun, format_decimal, format_duration_ms, format_money, format_percent,
+        format_size_bytes,
     };
 
     #[test]
@@ -73,6 +66,14 @@ mod tests {
         assert_eq!(format_money(0.000_246, "EUR"), "0,000246\u{a0}EUR");
         assert_eq!(format_money(1_234_567.891, "USD"), "1\u{202f}234\u{202f}567,891\u{a0}USD");
         assert_eq!(format_money(2.0, "EUR"), "2,00\u{a0}EUR");
+    }
+
+    #[test]
+    fn counted_nouns_agree_in_number() {
+        assert_eq!(count_noun(0, "appel", "appels"), "0 appel");
+        assert_eq!(count_noun(1, "élément traité", "éléments traités"), "1 élément traité");
+        assert_eq!(count_noun(2, "appel", "appels"), "2 appels");
+        assert_eq!(count_noun(1_500, "appel", "appels"), "1\u{202f}500 appels");
     }
 
     #[test]

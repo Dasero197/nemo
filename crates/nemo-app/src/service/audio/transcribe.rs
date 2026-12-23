@@ -441,7 +441,7 @@ impl NemoApp {
             self.vault.write_atomic(&transcript_relative, &bytes)?;
 
             // Les transcriptions approuvables restent des artefacts versionnés ;
-            // leur texte est aussi indexé localement pour `nemo find`. Comme pour
+            // leur texte est aussi indexé localement pour `nemo search`. Comme pour
             // l'indexation des textes importés, les contenus volumineux ne sont
             // pas copiés intégralement dans FTS5.
             const MAX_INDEXED_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;

@@ -357,10 +357,11 @@
   `model set-default` devient `nemo config asr local set-model` ;
   `nemo course transcription-profile-set|reset` devient
   `nemo config asr course-profile set|reset` ; `nemo pdf theme …` devient
-  `nemo config pdf theme …`. Les anciennes formes restent reconnues, cachées de
-  l'aide et de `nemo discover`, et échouent en nommant la nouvelle commande,
-  sans lire ni écrire aucun réglage. La documentation ne les cite plus que
-  comme anciennes formes.
+  `nemo config pdf theme …` (toute autre sous-commande de `nemo pdf` répond que
+  la commande n'existe plus et cite `nemo build` et `nemo extract`). Les
+  anciennes formes restent reconnues, cachées de l'aide et de `nemo discover`,
+  et échouent en nommant la nouvelle commande, sans lire ni écrire aucun
+  réglage. La documentation ne les cite plus que comme anciennes formes.
 - `--enhance` n'a plus de valeur figée dans l'aide : sans l'option, le profil
   vient de `nemo config audio` (livré : `speech`, comme avant). Les champs
   `cli.audio_enhancement` et `audio.normalization.enhancement` sont retirés du
@@ -2018,6 +2019,56 @@
   préfixe est retiré : chaque message est une phrase complète qui nomme la
   commande qui règle le problème. Les messages trop brefs pour se passer de ce
   préfixe (« nouveau topic absent », « référence de job vide »…) sont reformulés.
+- Les refus de limites d'un profil IA ne disaient ni quelle option était en cause
+  ni la valeur reçue, et mélangeaient plusieurs règles dans une seule phrase
+  (« les pourcentages d'utilisation doivent être compris entre 1 et 100 et
+  l'incertitude entre 0 et 100 », « les quotas et l'attente maximale doivent être
+  positifs »). Chaque règle a maintenant son message, qui nomme l'option, la
+  valeur et la borne : `--context-utilization-percent doit être compris entre 1
+  et 100, reçu 150`, `--rpm … doit être strictement positif, reçu 0 ; pour
+  retirer la limite, utilise --clear-rpm`. Les pourcentages sont contrôlés avec
+  leur borne métier (1 à 100) et non plus avec celle du type (« 300 is not in
+  0..=255 »). `nemo config providers inspect` n'écrit plus « Erreur:
+  max_context_tokens requis » dans ses tableaux pour des limites non déclarées :
+  il écrit « non déclaré » avec la commande qui les déclare, et cette commande
+  porte maintenant l'identifiant du profil au lieu de `<profil>`.
+- Des messages accordaient mal un seul élément (« 1 éléments traités », « 1
+  étapes déjà validées… 1 appels », « Quiz : 1 questions », « 1 jour(s) »). Une
+  règle commune accorde le nombre dans les confirmations de revue, la reprise
+  d'un digest, l'estimation de charge IA, `nemo config defaults show`, les
+  confirmations d'archivage et de retrait, la correction d'un quiz et les
+  messages de nettoyage de transcription. Un test de balayage des sources
+  refuse désormais un nombre devant un nom au pluriel figé.
+- Une même date ou une même taille s'écrivait de plusieurs façons selon la
+  commande : `2026-12-22 09:26 UTC`, RFC 3339 à la nanoseconde, octets bruts
+  (`496485`, `5872652288 octets disponibles`) à côté de `22,5 Kio`. Les dates
+  s'affichent partout à la minute et en UTC, les tailles dans une seule unité
+  lisible (`nemo backup list`, `nemo backup`, `nemo restore`, `nemo import
+  inspect`, `nemo doctor`, téléchargements de modèles ASR), et un seul formateur
+  sert toutes les commandes au lieu de quatre copies.
+- `nemo doctor` nommait ses vérifications avec des identifiants techniques
+  anglais (`vault_writable`, `disk_space`, `sqlite_integrity`…) et écrivait
+  `PRAGMA integrity_check: ok`. Chaque vérification a un libellé français
+  (« Écriture dans le vault », « Espace disque », « Intégrité de la base »…) ;
+  l'identifiant technique reste dans `--json`.
+- Les pages d'aide restaient en anglais pour leur structure (`Usage:`,
+  `Commands:`, `Print help`, `Print version`, la sous-commande `help`, les
+  annotations `[default: …]` et `[possible values: …]`) alors que les
+  descriptions étaient en français. Elles s'affichent maintenant en français
+  (« Utilisation : », « Commandes : », « Affiche l'aide »…), pour `nemo --help`,
+  `nemo help <commande>` et les erreurs d'arguments, y compris la valeur
+  refusée (`valeur invalide 'zzz' pour '--format <FORMAT>'`), les messages des
+  nombres mal écrits, trop grands ou hors bornes et le nombre négatif donné à
+  une option (« les valeurs négatives ne sont pas admises ») ;
+  `docs/cli-reference.md` reproduit ce rendu. Le préfixe `error:` de clap reste
+  inchangé.
+- `nemo backup list` et `nemo import list` affichaient l'identifiant complet
+  (`01a2a1a2-c2af-779d-…`) alors que le reste de la CLI donne une référence
+  courte, et `nemo backup verify`, `nemo restore`, `nemo import apply` et
+  `nemo import abandon` ne l'acceptaient pas. Les deux listes montrent la
+  référence courte, que ces commandes acceptent comme l'identifiant complet ou
+  un préfixe ; une référence qui en désigne plusieurs est refusée avec les
+  références courtes des candidats.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

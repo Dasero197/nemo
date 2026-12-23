@@ -91,9 +91,22 @@ pub(super) fn guard_workload(
                         false,
                         super::output::PresentationEventClass::Notification,
                         &format!(
-                            "{} étapes déjà validées ne sont pas rejouées ; il en reste environ {} appels.",
-                            crate::cli::handlers::format_count(resume.validated_steps),
-                            crate::cli::handlers::format_count(resume.remaining_calls),
+                            "{} {} ; il en reste environ {}.",
+                            crate::cli::handlers::count_noun(
+                                resume.validated_steps,
+                                "étape déjà validée",
+                                "étapes déjà validées"
+                            ),
+                            if resume.validated_steps <= 1 {
+                                "n'est pas rejouée"
+                            } else {
+                                "ne sont pas rejouées"
+                            },
+                            crate::cli::handlers::count_noun(
+                                resume.remaining_calls,
+                                "appel",
+                                "appels"
+                            ),
                         ),
                         "Reprise",
                         nemo_core::BadgeTone::Info,

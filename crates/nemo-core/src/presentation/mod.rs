@@ -8,6 +8,7 @@ mod models;
 mod pretty;
 #[cfg(test)]
 mod tests;
+mod units;
 
 pub use json::JsonRenderer;
 pub use models::{
@@ -15,6 +16,7 @@ pub use models::{
     PresentationPanel, PresentationSection, PresentationTable, PresentationTree, TreeNode,
 };
 pub use pretty::PrettyRenderer;
+pub use units::{count_noun, format_count, format_instant, format_size_bytes};
 
 /// Trait unifié de rendu pour les interfaces utilisateur (CLI, Web, GUI, etc.).
 pub trait PresentationRenderer {

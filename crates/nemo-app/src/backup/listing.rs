@@ -111,7 +111,8 @@ pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, Backup
     Ok(backups)
 }
 
-/// Résout une référence UUID complète ou un préfixe non ambigu dans le catalogue du vault.
+/// Résout une référence dans le catalogue du vault : UUID complet, préfixe ou référence courte
+/// (celle de `nemo backup list`), si elle ne désigne qu'une sauvegarde.
 pub(crate) fn resolve_backup_reference(
     vault: &Vault,
     reference: &str,
@@ -154,7 +155,8 @@ pub(crate) fn resolve_backup_reference(
         let metadata = fs::symlink_metadata(&path).map_err(|source| io_error(&path, source))?;
         if metadata.is_dir()
             && !metadata.file_type().is_symlink()
-            && name.to_ascii_lowercase().starts_with(&normalized)
+            && Uuid::parse_str(name).is_ok()
+            && crate::reference_match::id_matches(name, &normalized)
         {
             matches.push((name.to_owned(), path));
         }
@@ -164,7 +166,11 @@ pub(crate) fn resolve_backup_reference(
         1 => Ok(matches.remove(0).1),
         _ => Err(BackupError::AmbiguousReference {
             reference: reference.to_owned(),
-            matches: matches.into_iter().map(|(name, _)| name).collect::<Vec<_>>().join(", "),
+            matches: matches
+                .into_iter()
+                .map(|(name, _)| nemo_domain::short_ref_from_str(&name).unwrap_or(name))
+                .collect::<Vec<_>>()
+                .join(", "),
         }),
     }
 }

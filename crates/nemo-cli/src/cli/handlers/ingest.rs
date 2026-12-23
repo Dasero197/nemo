@@ -45,7 +45,7 @@ pub(crate) fn run_ingest_add(
                     .add("Adresse", ready.access_url.clone())
                     .add("Transport", transport)
                     .add("Expiration", format!("{} seconde(s)", ready.expires_in_seconds))
-                    .add("Taille maximale", format!("{} octets", ready.max_bytes));
+                    .add("Taille maximale", crate::cli::format_size_bytes(ready.max_bytes));
                 model.add_key_values(details);
                 if let Some(qr_code) = ready.qr_code {
                     model.add_heading("QR code");

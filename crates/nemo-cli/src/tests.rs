@@ -343,7 +343,8 @@ fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities(
     assert!(rendered.contains("Map"));
     assert!(rendered.contains("1 000 000"));
     assert!(rendered.contains("65 536"));
-    assert!(rendered.contains("Erreur:"));
+    assert!(!rendered.contains("Erreur:"));
+    assert!(rendered.contains("non déclaré : déclare-le avec `nemo config providers set-model-limits openai-missing-limits"));
     assert!(rendered.contains("Trousseau système"));
     assert!(rendered.contains("Profils et capacités"));
     assert!(rendered.contains("Défaut pour"));
@@ -352,7 +353,8 @@ fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities(
     // aucun tableau de budgets : seule l'erreur du profil texte incomplet subsiste.
     assert!(rendered.contains("sans objet pour gemini-transcribe"));
     assert!(!rendered.contains("`gemini-transcribe` doit déclarer"));
-    assert_eq!(rendered.matches("max_context_tokens requis").count(), 1);
+    assert!(!rendered.contains("max_context_tokens requis"));
+    assert!(!rendered.contains("<profil>"));
 }
 
 #[test]

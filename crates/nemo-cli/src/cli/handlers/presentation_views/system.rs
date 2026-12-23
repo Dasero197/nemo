@@ -26,9 +26,12 @@ pub(crate) fn emit_restore_report(
     let mut model = presentation_from_data(title, report)?
         .with_badge(PresentationBadge::success(if report.dry_run { "DRY-RUN" } else { "OK" }));
     let mut kv = KeyValueGroup::new();
-    kv.add("Sauvegarde", report.backup_id.clone())
+    kv.add("Sauvegarde", short_or_full(&report.backup_id))
         .add("Destination", report.destination.display().to_string())
-        .add("Fichiers", format!("{} · {} octets", report.files_count, report.total_bytes))
+        .add(
+            "Fichiers",
+            format!("{} · {}", report.files_count, format_size_bytes(report.total_bytes)),
+        )
         .add("Médias", if report.media_included { "inclus" } else { "exclus" })
         .add(
             "SQLite",
@@ -45,6 +48,59 @@ pub(crate) fn emit_restore_report(
         model.add_paragraph("Aucun fichier n'a été restauré ; la destination n'a pas été créée.");
     }
     emit_presentation(json, &model)
+}
+
+/// Libellé français d'une vérification de `doctor`. L'identifiant technique
+/// (`vault_writable`…) reste dans `--json` ; un identifiant inconnu s'affiche tel quel.
+pub(crate) fn doctor_check_label(name: &str) -> String {
+    if let Some(resource) = nemo_deps::ResourceId::parse(name) {
+        return resource.display_name().to_owned();
+    }
+    let fixed = match name {
+        "nemo" => "Version de Nemo",
+        "vault" => "Vault",
+        "vault_configuration" => "Configuration du vault",
+        "vault_writable" => "Écriture dans le vault",
+        "vault_privacy" => "Confidentialité du vault",
+        "vault_originals" => "Originaux du vault",
+        "vault_orphan_folders" => "Dossiers de documents orphelins",
+        "material_originals" => "Originaux des documents",
+        "disk_space" => "Espace disque",
+        "audio_scratch" => "Dossiers de travail audio",
+        "crash_leftovers" => "Restes d'un arrêt brutal",
+        "sqlite_integrity" => "Intégrité de la base",
+        "sqlite_foreign_keys" => "Liens entre les tables de la base",
+        "sqlite_fts5" => "Recherche plein texte (FTS5)",
+        "sqlite_migrations" => "Version de la base",
+        "full_mode" => "Mode complet",
+        "user_defaults" => "Préférences",
+        "dependency_target" => "Plateforme des dépendances",
+        "dependency_plan" => "Plan des dépendances",
+        "tesseract_languages" => "Langues OCR",
+        "asr_engine" => "Moteur de transcription",
+        "asr_default_model" => "Modèle de transcription par défaut",
+        "asr_transcribe_set" | "asr_transcribe_sets" => "Transcribe Set par défaut",
+        "asr_remote_profile" => "Profil de transcription distante",
+        "voice_enhancement" => "Débruiteur audio",
+        "ai_providers" => "Fournisseurs IA",
+        "ai_defaults" => "Profils IA par défaut",
+        "ai_credential_bindings" => "Liaisons des clés IA",
+        _ => "",
+    };
+    if !fixed.is_empty() {
+        return fixed.to_owned();
+    }
+    for (prefix, label) in [
+        ("voice_enhancement_", "Débruiteur audio"),
+        ("asr_auxiliary_", "Composant de transcription"),
+        ("ai_connection_", "Connexion IA"),
+        ("ai_profile_", "Profil IA"),
+    ] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            return format!("{label} {rest}");
+        }
+    }
+    name.to_owned()
 }
 
 pub(crate) fn emit_doctor_report(json: bool, report: &nemo_app::DoctorReport) -> Result<()> {
@@ -70,7 +126,7 @@ pub(crate) fn emit_doctor_report(json: bool, report: &nemo_app::DoctorReport) ->
             nemo_app::CheckStatus::Warning => "ATTENTION",
             nemo_app::CheckStatus::Error => "ERREUR",
         };
-        table.add_row([marker.to_owned(), check.name.clone(), check.detail.clone()]);
+        table.add_row([marker.to_owned(), doctor_check_label(&check.name), check.detail.clone()]);
     }
     model.add_table(table);
     emit_presentation(json, &model)
@@ -202,7 +258,7 @@ pub(crate) fn emit_backups_list(json: bool, backups: &[nemo_app::BackupListEntry
 
     model.add_paragraph("Le contenu n'est pas intégralement vérifié par cette liste.");
     let mut table =
-        PresentationTable::new(["Réf.", "Créée le", "Fichiers", "Octets", "Médias", "Manifest"])
+        PresentationTable::new(["Réf.", "Créée le", "Fichiers", "Taille", "Médias", "Manifest"])
             .with_status_columns([5]);
     let mut issues = Vec::new();
     for backup in backups {
@@ -213,19 +269,19 @@ pub(crate) fn emit_backups_list(json: bool, backups: &[nemo_app::BackupListEntry
         };
         let created_at = backup
             .created_at
-            .map(|value| value.to_rfc3339())
+            .map(|value| format_instant(&value))
             .unwrap_or_else(|| "date inconnue".to_owned());
         let files =
             backup.files_count.map(|value| value.to_string()).unwrap_or_else(|| "?".to_owned());
-        let bytes =
-            backup.total_bytes.map(|value| value.to_string()).unwrap_or_else(|| "?".to_owned());
+        let bytes = backup.total_bytes.map(format_size_bytes).unwrap_or_else(|| "?".to_owned());
         let media = match backup.media_included {
             Some(true) => "médias inclus",
             Some(false) => "médias exclus",
             None => "médias inconnus",
         };
+        let reference = short_or_full(&backup.backup_id);
         table.add_row([
-            backup.backup_id.clone(),
+            reference.clone(),
             created_at,
             files,
             bytes,
@@ -233,7 +289,7 @@ pub(crate) fn emit_backups_list(json: bool, backups: &[nemo_app::BackupListEntry
             status.to_owned(),
         ]);
         if let Some(issue) = &backup.issue {
-            issues.push(format!("{} : {issue}", backup.backup_id));
+            issues.push(format!("{reference} : {issue}"));
         }
     }
     model.add_table(table);
@@ -251,10 +307,14 @@ pub(crate) fn emit_backup_verification(
     let mut model = presentation_from_data("Intégrité de la sauvegarde vérifiée", verification)?
         .with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Référence", verification.backup_id.clone())
+    kv.add("Référence", short_or_full(&verification.backup_id))
         .add(
             "Fichiers contrôlés",
-            format!("{} · {} octets", verification.files_checked, verification.total_bytes),
+            format!(
+                "{} · {}",
+                verification.files_checked,
+                format_size_bytes(verification.total_bytes)
+            ),
         )
         .add("Base SQLite", "présente");
     model.add_key_values(kv);
@@ -275,8 +335,11 @@ pub(crate) fn emit_backup_created(
         .with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
     kv.add("Fichier", summary.path.display().to_string())
-        .add("Identifiant", summary.backup_id.clone())
-        .add("Fichiers", format!("{} · {} octets", summary.files_count, summary.total_bytes))
+        .add("Identifiant", short_or_full(&summary.backup_id))
+        .add(
+            "Fichiers",
+            format!("{} · {}", summary.files_count, format_size_bytes(summary.total_bytes)),
+        )
         .add(
             "Médias",
             if summary.media_included {
@@ -294,4 +357,24 @@ pub(crate) fn emit_backup_created(
     model.add_key_values(kv);
     add_missing_originals_notice(&mut model, &summary.missing_originals);
     emit_presentation(json, &model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::doctor_check_label;
+
+    #[test]
+    fn doctor_checks_are_labelled_in_french() {
+        for (id, label) in [
+            ("vault_writable", "Écriture dans le vault"),
+            ("disk_space", "Espace disque"),
+            ("sqlite_integrity", "Intégrité de la base"),
+            ("nemo_faster_whisper_worker", "worker faster-whisper Nemo"),
+            ("audio_scratch", "Dossiers de travail audio"),
+            ("ai_profile_local", "Profil IA local"),
+            ("inconnu_demain", "inconnu_demain"),
+        ] {
+            assert_eq!(doctor_check_label(id), label);
+        }
+    }
 }

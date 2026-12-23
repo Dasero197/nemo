@@ -54,16 +54,27 @@ impl RetryPolicy {
     /// Valide les paramètres pour éviter les boucles, attentes ou débits excessifs.
     pub fn validate(&self) -> Result<(), String> {
         if self.max_attempts == 0 {
-            return Err("retry.max_attempts doit être strictement positif".to_owned());
-        }
-        if self.base_delay_ms == 0 || self.base_delay_ms > self.max_delay_ms {
             return Err(
-                "retry.base_delay_ms doit être positif et inférieur ou égal à retry.max_delay_ms"
+                "--max-attempts (retry.max_attempts) doit être au moins 1, reçu 0".to_owned()
+            );
+        }
+        if self.base_delay_ms == 0 {
+            return Err(
+                "--base-delay-ms (retry.base_delay_ms) doit être strictement positif, reçu 0"
                     .to_owned(),
             );
         }
+        if self.base_delay_ms > self.max_delay_ms {
+            return Err(format!(
+                "--base-delay-ms (retry.base_delay_ms) ne peut pas dépasser --max-delay-ms (retry.max_delay_ms) : reçu {} ms et {} ms",
+                self.base_delay_ms, self.max_delay_ms
+            ));
+        }
         if self.jitter_percent > 50 {
-            return Err("retry.jitter_percent doit être compris entre 0 et 50".to_owned());
+            return Err(format!(
+                "--jitter-percent (retry.jitter_percent) doit être compris entre 0 et 50, reçu {}",
+                self.jitter_percent
+            ));
         }
         Ok(())
     }
@@ -509,6 +520,27 @@ mod tests {
             };
             assert!(!error.is_retryable());
         }
+    }
+
+    #[test]
+    fn retry_policy_refusals_name_one_option_and_the_received_values() {
+        let refusal = |policy: RetryPolicy| policy.validate().err().unwrap_or_default();
+        let base = RetryPolicy::default();
+        let message = refusal(RetryPolicy { max_attempts: 0, ..base });
+        assert!(message.starts_with("--max-attempts") && message.contains("reçu 0"), "{message}");
+        let message = refusal(RetryPolicy { base_delay_ms: 0, ..base });
+        assert!(message.starts_with("--base-delay-ms") && message.contains("reçu 0"), "{message}");
+        assert!(!message.contains("--max-delay-ms"), "{message}");
+        let message = refusal(RetryPolicy { base_delay_ms: 100, max_delay_ms: 10, ..base });
+        assert!(
+            message.contains("--max-delay-ms") && message.contains("100 ms et 10 ms"),
+            "{message}"
+        );
+        let message = refusal(RetryPolicy { jitter_percent: 150, ..base });
+        assert!(
+            message.starts_with("--jitter-percent") && message.contains("reçu 150"),
+            "{message}"
+        );
     }
 
     #[test]

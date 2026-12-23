@@ -11,7 +11,7 @@ fn job_target(job: &nemo_domain::ProcessingJob) -> String {
 }
 
 fn job_started(job: &nemo_domain::ProcessingJob) -> String {
-    job.started_at.unwrap_or(job.created_at).format("%Y-%m-%d %H:%M UTC").to_string()
+    crate::cli::format_instant(&job.started_at.unwrap_or(job.created_at))
 }
 
 /// Durée d'un traitement terminé ou, à défaut, « — ».

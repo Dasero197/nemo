@@ -422,7 +422,7 @@ fn confirm_transcription_recompute(
         "Une transcription existe déjà pour {reference} : run {} ({}{model}) du {}, {state}.",
         existing.run_reference,
         existing.engine,
-        existing.created_at.format("%Y-%m-%d %H:%M UTC"),
+        crate::cli::format_instant(&existing.created_at),
     );
     let show = crate::cli::hints::transcript_show(reference);
     let consequence = recompute_consequence(reference, existing.approved_in_any_run);

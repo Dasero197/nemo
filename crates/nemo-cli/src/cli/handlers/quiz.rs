@@ -187,9 +187,9 @@ fn scripted_answers_problem(
         .collect();
     if scripted_answers.len() > unanswered.len() {
         return Some(format!(
-            "{} réponses fournies pour seulement {} question(s) sans réponse",
-            scripted_answers.len(),
-            unanswered.len()
+            "{} pour seulement {} sans réponse",
+            count_noun(scripted_answers.len() as u64, "réponse fournie", "réponses fournies"),
+            count_noun(unanswered.len() as u64, "question", "questions")
         ));
     }
     for ((index, planned), raw) in unanswered.into_iter().zip(scripted_answers) {
@@ -274,7 +274,7 @@ pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetai
 
 /// Date lisible, comme les autres tableaux de la ligne de commande.
 fn format_session_instant(instant: &chrono::DateTime<chrono::Utc>) -> String {
-    instant.format("%Y-%m-%d %H:%M UTC").to_string()
+    crate::cli::format_instant(instant)
 }
 
 pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession]) -> Result<()> {

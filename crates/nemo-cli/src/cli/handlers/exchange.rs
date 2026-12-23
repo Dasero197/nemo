@@ -52,8 +52,9 @@ pub(crate) fn emit_documents_export_report(
             report.documents.to_string()
         } else {
             format!(
-                "{} ({} fichiers : un document lié à plusieurs séances figure dans chacune)",
-                report.documents, report.files
+                "{} ({} : un document lié à plusieurs séances figure dans chacune)",
+                report.documents,
+                count_noun(report.files as u64, "fichier", "fichiers")
             )
         },
     )
@@ -148,7 +149,10 @@ pub(crate) fn emit_package_inspection(
             inspection.label.clone().unwrap_or_else(|| "sans titre".to_owned())
         ),
     )
-    .add("Créé le", format!("{} par {}", inspection.created_at, inspection.created_by))
+    .add(
+        "Créé le",
+        format!("{} par {}", format_instant_text(&inspection.created_at), inspection.created_by),
+    )
     .add("Format", format!("nemo-package {}", inspection.format_version))
     .add("Enregistrements", counts_line(&inspection.records))
     .add(
@@ -186,7 +190,7 @@ pub(crate) fn emit_package_inspection(
             inspection
                 .previous_imports
                 .first()
-                .map(|import| import.imported_at.clone())
+                .map(|import| format_instant_text(&import.imported_at))
                 .unwrap_or_default()
         ));
     }
@@ -207,7 +211,7 @@ pub(crate) fn emit_import_plan(json: bool, plan: &nemo_app::ImportPlanReport) ->
     };
     let mut model = presentation_from_data("Plan d'import", plan)?.with_badge(badge);
     let mut kv = KeyValueGroup::new();
-    kv.add("Plan", plan.plan_id.clone())
+    kv.add("Plan", short_or_full(&plan.plan_id))
         .add(
             "Package",
             format!(
@@ -291,7 +295,7 @@ pub(crate) fn emit_import_outcome(
     let mut model = presentation_from_data("Import appliqué", outcome)?
         .with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Plan", outcome.plan_id.clone())
+    kv.add("Plan", short_or_full(&outcome.plan_id))
         .add(
             "Lignes",
             format!("{} créée(s) · {} déjà présente(s)", outcome.inserted, outcome.already_present),
@@ -334,7 +338,7 @@ pub(crate) fn emit_import_plans(json: bool, plans: &[nemo_app::ImportPlanReport]
             other => other,
         };
         table.add_row([
-            plan.plan_id.clone(),
+            short_or_full(&plan.plan_id),
             state.to_owned(),
             format!("{} « {} »", plan.scope.label(), plan.label.clone().unwrap_or_default()),
             plan.destination.clone(),
@@ -343,4 +347,10 @@ pub(crate) fn emit_import_plans(json: bool, plans: &[nemo_app::ImportPlanReport]
     }
     model.add_table(table);
     emit_presentation(json, &model)
+}
+
+/// Référence courte d'un identifiant UUID, comme dans le reste de la CLI ; une valeur qui n'est
+/// pas un UUID reste telle quelle.
+pub(crate) fn short_or_full(id: &str) -> String {
+    nemo_domain::short_ref_from_str(id).unwrap_or_else(|| id.to_owned())
 }

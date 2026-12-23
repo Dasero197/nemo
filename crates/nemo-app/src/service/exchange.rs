@@ -363,21 +363,11 @@ fn percent(done: u64, total: u64) -> u8 {
     u8::try_from(done.saturating_mul(100) / total).unwrap_or(100).min(100)
 }
 
-/// Taille lisible en unités binaires, avec la virgule du français (`12,3 Mio`).
+/// Taille lisible en unités binaires, avec la virgule du français (`12,3 Mio`) : le
+/// format commun de `nemo-core`.
 #[must_use]
 pub fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["o", "Kio", "Mio", "Gio"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} o")
-    } else {
-        format!("{value:.1} {}", UNITS[unit]).replace('.', ",")
-    }
+    nemo_core::format_size_bytes(bytes)
 }
 
 /// Traduit l'avancement du package en progression applicative ; retourne `false` si un
@@ -689,13 +679,17 @@ impl NemoApp {
         Ok(())
     }
 
-    /// Résout un plan par identifiant complet ou préfixe non ambigu.
+    /// Résout un plan par identifiant complet, préfixe ou référence courte (celle de
+    /// `nemo import list`) ; une référence qui en désigne plusieurs est refusée.
     fn resolve_plan_id(&self, reference: &str) -> Result<String, AppError> {
         let reference = reference.trim();
         let plans = self.list_import_plans()?;
         let matches = plans
             .iter()
-            .filter(|plan| plan.plan_id == reference || plan.plan_id.starts_with(reference))
+            .filter(|plan| {
+                plan.plan_id == reference
+                    || crate::reference_match::id_matches(&plan.plan_id, reference)
+            })
             .map(|plan| plan.plan_id.clone())
             .collect::<Vec<_>>();
         match matches.as_slice() {
@@ -706,10 +700,20 @@ impl NemoApp {
             }
             .into()),
             _ => {
+                let matches = matches
+                    .into_iter()
+                    .map(|id| nemo_domain::short_ref_from_str(&id).unwrap_or(id))
+                    .collect();
                 Err(CoreError::AmbiguousReference { reference: reference.to_owned(), matches }
                     .into())
             }
         }
+    }
+
+    /// Le plan d'import que désigne une référence (identifiant, préfixe ou référence courte).
+    pub fn find_import_plan(&self, reference: &str) -> Result<ImportPlanReport, AppError> {
+        let plan_id = self.resolve_plan_id(reference)?;
+        Ok(self.load_plan(&plan_id)?.report)
     }
 
     /// Abandonne un plan non appliqué et libère son extraction de travail.

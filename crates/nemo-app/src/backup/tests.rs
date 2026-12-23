@@ -328,6 +328,33 @@ fn backup_reference_verification_accepts_unique_prefix_and_rejects_paths()
 }
 
 #[test]
+fn backup_reference_accepts_the_short_reference_shown_by_the_list()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupError, resolve_backup_reference};
+
+    let (_directory, vault, _store) = fixture()?;
+    let backups = vault.root().join(".nemo/backups");
+    fs::create_dir(&backups)?;
+    let first = "12345678-0000-7000-8000-000000000001";
+    let second = "12345678-0000-7000-8000-000000000002";
+    fs::create_dir(backups.join(first))?;
+    fs::create_dir(backups.join(second))?;
+    let short = nemo_domain::short_ref_from_str(first).ok_or("référence courte")?;
+    assert_eq!(short, "1234000000000001");
+    assert_eq!(resolve_backup_reference(&vault, &short)?, backups.join(first));
+    assert_eq!(resolve_backup_reference(&vault, &short.to_uppercase())?, backups.join(first));
+    match resolve_backup_reference(&vault, "12345678") {
+        Err(BackupError::AmbiguousReference { matches, .. }) => {
+            assert!(matches.contains("1234000000000001"), "{matches}");
+            assert!(matches.contains("1234000000000002"), "{matches}");
+            assert!(!matches.contains(first), "{matches}");
+        }
+        other => panic!("ambiguïté attendue, obtenu {other:?}"),
+    }
+    Ok(())
+}
+
+#[test]
 fn backup_reference_rejects_ambiguous_prefixes() -> Result<(), Box<dyn std::error::Error>> {
     use super::{BackupError, resolve_backup_reference};
 

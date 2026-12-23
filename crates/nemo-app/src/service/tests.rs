@@ -830,7 +830,7 @@ fn question_list_and_compare_warn_when_truncated_and_stale_review_names_the_way_
         limit: 1,
     })?;
     assert_eq!(listed.data.len(), 1);
-    assert!(listed.warnings[0].contains("1 questions affichées sur 2"), "{:?}", listed.warnings);
+    assert!(listed.warnings[0].contains("1 question affichée sur 2"), "{:?}", listed.warnings);
     let full = app.list_questions_use_case(&crate::ListQuestionsInput {
         course_reference: course_ref.clone(),
         state: None,
@@ -842,7 +842,11 @@ fn question_list_and_compare_warn_when_truncated_and_stale_review_names_the_way_
             course_reference: course_ref.clone(),
             limit: 1,
         })?;
-    assert!(compared.warnings[0].contains("1 questions sur 2"), "{:?}", compared.warnings);
+    assert!(
+        compared.warnings[0].contains("seule 1 question sur 2 a été comparée"),
+        "{:?}",
+        compared.warnings
+    );
 
     // Une question révisée après le début de la revue : message actionnable, rien d'appliqué.
     let iteration = app.start_question_review_iteration(Some(&course.id.short_ref()))?;
@@ -4458,7 +4462,7 @@ fn doctor_reports_orphan_audio_scratch_without_removing_it()
 
     let warning = check(&app)?;
     assert_eq!(warning.status, crate::CheckStatus::Warning);
-    assert!(warning.detail.contains("1 dossier(s)") && warning.detail.contains("6 octets"));
+    assert!(warning.detail.contains("1 dossier(s)") && warning.detail.contains("6 o"));
     assert!(warning.detail.contains("`nemo audio normalize`"), "{}", warning.detail);
     assert!(orphan.join("output.partial.wav").exists(), "le diagnostic ne retire rien");
     Ok(())
@@ -4487,7 +4491,7 @@ fn opening_a_vault_sweeps_the_leftovers_of_a_killed_process_and_doctor_reports_t
     // `initialize` ne balaie pas : seule la commande suivante le fait.
     let warning = check(&app)?;
     assert_eq!(warning.status, crate::CheckStatus::Warning);
-    assert!(warning.detail.contains("1 reste(s)") && warning.detail.contains("8 octets"));
+    assert!(warning.detail.contains("1 reste(s)") && warning.detail.contains("8 o"));
     assert!(warning.detail.contains("`nemo doctor`"), "{}", warning.detail);
     assert!(stale.exists(), "le diagnostic ne retire rien");
     drop(app);
@@ -4498,7 +4502,7 @@ fn opening_a_vault_sweeps_the_leftovers_of_a_killed_process_and_doctor_reports_t
     assert!(live.exists(), "un fichier récent n'est jamais retiré");
     let report = check(&reopened)?;
     assert_eq!(report.status, crate::CheckStatus::Ok);
-    assert!(report.detail.contains("1 reste(s)") && report.detail.contains("8 octets"));
+    assert!(report.detail.contains("1 reste(s)") && report.detail.contains("8 o"));
     Ok(())
 }
 

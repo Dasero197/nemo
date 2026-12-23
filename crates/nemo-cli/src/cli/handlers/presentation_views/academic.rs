@@ -98,8 +98,8 @@ pub(crate) fn emit_course(
     if !profile.lexicon_terms.is_empty() {
         kv.add("Lexique ASR", profile.lexicon_terms.join(", "));
     }
-    kv.add("Créé le", course.created_at.format("%Y-%m-%d %H:%M UTC").to_string())
-        .add("Modifié le", course.updated_at.format("%Y-%m-%d %H:%M UTC").to_string());
+    kv.add("Créé le", crate::cli::format_instant(&course.created_at))
+        .add("Modifié le", crate::cli::format_instant(&course.updated_at));
     model.add_key_values(kv);
     if let Some(hint) = course_status_hint(course.status) {
         model.add_paragraph(hint);

@@ -99,7 +99,7 @@ pub(crate) fn provider_summary_presentation(
                         Some(budgets.safe_input_tokens),
                         Some(budgets.safe_output_tokens),
                     ),
-                    Err(error) => format!("Erreur: {error}"),
+                    Err(error) => budget_problem(profile, &error.to_string()),
                 },
                 format!(
                     "{} / {}",
@@ -128,14 +128,14 @@ pub(crate) fn provider_summary_presentation(
                         Some(budgets.single_shot_input_tokens),
                         Some(budgets.single_shot_output_tokens),
                     ),
-                    Err(error) => format!("Erreur: {error}"),
+                    Err(error) => budget_problem(profile, &error.to_string()),
                 },
                 match &budgets {
                     Ok(budgets) => format_provider_token_pair(
                         Some(budgets.map_input_tokens),
                         Some(budgets.map_output_tokens),
                     ),
-                    Err(error) => format!("Erreur: {error}"),
+                    Err(error) => budget_problem(profile, &error.to_string()),
                 },
                 match &budgets {
                     Ok(budgets) => format_provider_token_pair(
@@ -414,4 +414,15 @@ pub(crate) fn list_providers(
         emit_presentation(false, &model)?;
     }
     Ok(())
+}
+
+/// Cellule d'un budget qui n'a pas pu être calculé : des limites non déclarées se
+/// disent « non déclaré » avec la commande qui les déclare ; toute autre cause est
+/// donnée telle quelle.
+fn budget_problem(profile: &ProviderProfile, error: &str) -> String {
+    if profile.max_context_tokens.is_none() || profile.max_supported_output_tokens.is_none() {
+        format!("non déclaré : {}", profile.declare_limits_advice())
+    } else {
+        format!("non calculable : {error}")
+    }
 }

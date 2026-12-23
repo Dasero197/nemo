@@ -227,8 +227,8 @@ fn run_capture_until_stop(
             let mut model = PresentationModel::with_title("Mesure du bruit ambiant")
                 .with_badge(PresentationBadge::info("Préambule en cours"));
             model.add_paragraph(format!(
-                "Reste silencieux pendant {} secondes. Le préambule sera conservé dans l'enregistrement et servira uniquement à calibrer la réduction du bruit.",
-                sample_duration_ms / 1_000
+                "Reste silencieux pendant {}. Le préambule sera conservé dans l'enregistrement et servira uniquement à calibrer la réduction du bruit.",
+                count_noun(sample_duration_ms / 1_000, "seconde", "secondes")
             ));
             emit_presentation(false, &model)?;
         }

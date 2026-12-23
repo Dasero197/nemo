@@ -235,10 +235,7 @@ fn human_field(key: &str, value: &Value) -> String {
                 return reference;
             }
             if let Ok(instant) = chrono::DateTime::parse_from_rfc3339(text) {
-                return instant
-                    .with_timezone(&chrono::Utc)
-                    .format("%Y-%m-%d %H:%M UTC")
-                    .to_string();
+                return crate::cli::format_instant(&instant);
             }
             if is_vocabulary_key(key)
                 && let Some(label) = vocabulary::state_label(text)

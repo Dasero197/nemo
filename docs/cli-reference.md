@@ -341,7 +341,7 @@ Le débruiteur appliqué par défaut se choisit avec `nemo config audio` (voir [
 
 ### Commandes déplacées
 
-Les anciennes formes restent reconnues, cachées de l'aide, et échouent en nommant leur remplaçante : `nemo deps install|remove|upgrade` (→ `nemo deps tools …`), `nemo config asr local model …` (→ `nemo deps asr-models …`, ou `nemo config asr local set-model` pour `set-default`), `nemo course transcription-profile-set` et `nemo course transcription-profile-reset` (→ `nemo config asr course-profile set|reset`) et `nemo pdf theme …` (→ `nemo config pdf theme …`).
+Les anciennes formes restent reconnues, cachées de l'aide, et échouent en nommant leur remplaçante : `nemo deps install|remove|upgrade` (→ `nemo deps tools …`), `nemo config asr local model …` (→ `nemo deps asr-models …`, ou `nemo config asr local set-model` pour `set-default`), `nemo course transcription-profile-set` et `nemo course transcription-profile-reset` (→ `nemo config asr course-profile set|reset`) et `nemo pdf theme …` (→ `nemo config pdf theme …`). Toute autre sous-commande de `nemo pdf` répond que la commande n'existe plus et cite `nemo build` et `nemo extract`.
 
 ## Aide de chaque commande
 
@@ -354,9 +354,9 @@ Les blocs suivants reproduisent l’aide Clap de toutes les commandes et sous-co
 ```text
 Assistant académique local-first
 
-Usage: nemo [OPTIONS] <COMMAND>
+Utilisation : nemo [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   onboarding  Accueil pas à pas : le guide, la configuration de chaque fonction, puis les téléchargements
   guide       Guide court de Nemo : le vault, l'organisation, chaque fonction et les commandes du quotidien
   setup       Configure Nemo pas à pas : vault, IA, transcription, audio, documents et premier cours
@@ -404,9 +404,9 @@ Commands:
 ```text
 Accueil pas à pas : le guide, la configuration de chaque fonction, puis les téléchargements
 
-Usage: nemo onboarding [OPTIONS]
+Utilisation : nemo onboarding [OPTIONS]
 
-Options:
+Options :
       --restart         Recommence l'accueil depuis le guide, même s'il a déjà été suivi ou interrompu
 ```
 
@@ -415,9 +415,9 @@ Options:
 ```text
 Guide court de Nemo : le vault, l'organisation, chaque fonction et les commandes du quotidien
 
-Usage: nemo guide [OPTIONS] [PAGE]
+Utilisation : nemo guide [OPTIONS] [PAGE]
 
-Arguments:
+Arguments :
   [PAGE]  Page à afficher seule : bienvenue, vault, organisation, fonctions, quotidien ou aide
 ```
 
@@ -426,9 +426,9 @@ Arguments:
 ```text
 Configure Nemo pas à pas : vault, IA, transcription, audio, documents et premier cours
 
-Usage: nemo setup [OPTIONS]
+Utilisation : nemo setup [OPTIONS]
 
-Options:
+Options :
       --timezone <TIMEZONE>
           Fuseau horaire IANA du nouveau vault ; les vaults existants conservent le leur
 
@@ -456,7 +456,7 @@ Options:
       --section <SECTIONS>
           Section à configurer, option répétable ; sans elle, toutes les sections. Hors terminal, seules vault et ai s'appliquent, avec les options ci-dessus
 
-          Possible values:
+          Valeurs possibles :
           - vault:         Emplacement du vault et fuseau horaire
           - ai:            Fournisseur IA : connexion, clé, modèles et profil par défaut
           - transcription: Transcription : moteur, langue et modèle
@@ -470,9 +470,9 @@ Options:
 ```text
 Initialise un nouveau vault
 
-Usage: nemo init [OPTIONS]
+Utilisation : nemo init [OPTIONS]
 
-Options:
+Options :
       --timezone <TIMEZONE>  Fuseau horaire IANA (défaut : Africa/Porto-Novo)
 ```
 
@@ -481,9 +481,9 @@ Options:
 ```text
 Diagnostique l'environnement et, s'il existe, le vault
 
-Usage: nemo doctor [OPTIONS]
+Utilisation : nemo doctor [OPTIONS]
 
-Options:
+Options :
       --full            Contrôle en plus l'empreinte de chaque original et les dossiers inconnus de la base (lecture complète des fichiers)
 ```
 
@@ -530,9 +530,9 @@ annoncé avant l'envoi.
 ```text
 Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux
 
-Usage: nemo deps [OPTIONS] <COMMAND>
+Utilisation : nemo deps [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list               Vue d'ensemble : outils, modèles ASR et débruiteurs vocaux, avec leur état
   verify             Vérifie hors ligne l'intégrité de ce que Nemo a installé : outils, modèles, débruiteurs
   tools              Outils externes : FFmpeg, moteurs ASR, Typst, Tesseract, Node…
@@ -545,7 +545,7 @@ Commands:
 ```text
 Vue d'ensemble : outils, modèles ASR et débruiteurs vocaux, avec leur état
 
-Usage: nemo deps list [OPTIONS]
+Utilisation : nemo deps list [OPTIONS]
 ```
 
 ## `nemo deps verify`
@@ -553,7 +553,7 @@ Usage: nemo deps list [OPTIONS]
 ```text
 Vérifie hors ligne l'intégrité de ce que Nemo a installé : outils, modèles, débruiteurs
 
-Usage: nemo deps verify [OPTIONS]
+Utilisation : nemo deps verify [OPTIONS]
 ```
 
 ## `nemo deps tools`
@@ -561,9 +561,9 @@ Usage: nemo deps verify [OPTIONS]
 ```text
 Outils externes : FFmpeg, moteurs ASR, Typst, Tesseract, Node…
 
-Usage: nemo deps tools [OPTIONS] <COMMAND>
+Utilisation : nemo deps tools [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list     Liste les outils, leur statut et les méthodes de résolution connues
   install  Installe les outils manquants après affichage du plan
   upgrade  Met à jour les outils installés par Nemo vers la version du catalogue
@@ -575,7 +575,7 @@ Commands:
 ```text
 Liste les outils, leur statut et les méthodes de résolution connues
 
-Usage: nemo deps tools list [OPTIONS]
+Utilisation : nemo deps tools list [OPTIONS]
 ```
 
 ## `nemo deps tools install`
@@ -583,12 +583,12 @@ Usage: nemo deps tools list [OPTIONS]
 ```text
 Installe les outils manquants après affichage du plan
 
-Usage: nemo deps tools install [OPTIONS] [OUTIL]...
+Utilisation : nemo deps tools install [OPTIONS] [OUTIL]...
 
-Arguments:
+Arguments :
   [OUTIL]...  Outils à installer, avec leurs prérequis (identifiants de `nemo deps tools list --json`, par exemple typst ou tesseract)
 
-Options:
+Options :
       --needed          Installe les outils requis par les fonctionnalités disponibles
       --all             Installe aussi les outils optionnels
 ```
@@ -598,9 +598,9 @@ Options:
 ```text
 Met à jour les outils installés par Nemo vers la version du catalogue
 
-Usage: nemo deps tools upgrade [OPTIONS] [RESOURCES]...
+Utilisation : nemo deps tools upgrade [OPTIONS] [RESOURCES]...
 
-Arguments:
+Arguments :
   [RESOURCES]...  Outils à mettre à jour ; tous ceux installés par Nemo si omis
 ```
 
@@ -609,12 +609,12 @@ Arguments:
 ```text
 Supprime un outil installé par Nemo, ou tous (jamais un paquet système)
 
-Usage: nemo deps tools remove [OPTIONS] [RESOURCE]
+Utilisation : nemo deps tools remove [OPTIONS] [RESOURCE]
 
-Arguments:
+Arguments :
   [RESOURCE]  Identifiant de l'outil, tel qu'affiché par `nemo deps tools list --json`
 
-Options:
+Options :
       --all             Supprime tous les outils installés par Nemo (modèles et débruiteurs restent)
 ```
 
@@ -623,9 +623,9 @@ Options:
 ```text
 Modèles de transcription des moteurs locaux (faster-whisper, whisper.cpp)
 
-Usage: nemo deps asr-models [OPTIONS] <COMMAND>
+Utilisation : nemo deps asr-models [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list      Liste les modèles logiques d'un moteur, l'état de leurs artefacts et ceux qu'ils partagent
   show      Affiche les métadonnées et le chemin résolu d'un modèle
   download  Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
@@ -638,9 +638,9 @@ Commands:
 ```text
 Liste les modèles logiques d'un moteur, l'état de leurs artefacts et ceux qu'ils partagent
 
-Usage: nemo deps asr-models list [OPTIONS]
+Utilisation : nemo deps asr-models list [OPTIONS]
 
-Options:
+Options :
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
@@ -649,12 +649,12 @@ Options:
 ```text
 Affiche les métadonnées et le chemin résolu d'un modèle
 
-Usage: nemo deps asr-models show [OPTIONS] <MODEL>
+Utilisation : nemo deps asr-models show [OPTIONS] <MODEL>
 
-Arguments:
+Arguments :
   <MODEL>  Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD partagé des modèles whisper.cpp
 
-Options:
+Options :
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
@@ -663,12 +663,12 @@ Options:
 ```text
 Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
 
-Usage: nemo deps asr-models download [OPTIONS] <MODEL>
+Utilisation : nemo deps asr-models download [OPTIONS] <MODEL>
 
-Arguments:
+Arguments :
   <MODEL>  Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD partagé des modèles whisper.cpp
 
-Options:
+Options :
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
@@ -677,12 +677,12 @@ Options:
 ```text
 Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu. silero-vad est vérifié hors ligne contre l'empreinte épinglée dans Nemo
 
-Usage: nemo deps asr-models verify [OPTIONS] <MODEL>
+Utilisation : nemo deps asr-models verify [OPTIONS] <MODEL>
 
-Arguments:
+Arguments :
   <MODEL>  Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD partagé des modèles whisper.cpp
 
-Options:
+Options :
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
@@ -691,12 +691,12 @@ Options:
 ```text
 Supprime un modèle ASR installé, après confirmation ; le dernier modèle whisper.cpp emmène silero-vad
 
-Usage: nemo deps asr-models remove [OPTIONS] <MODEL>
+Utilisation : nemo deps asr-models remove [OPTIONS] <MODEL>
 
-Arguments:
+Arguments :
   <MODEL>  Modèle logique (tiny, base, small, medium ou large-v3), ou silero-vad, le VAD partagé des modèles whisper.cpp
 
-Options:
+Options :
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
@@ -705,9 +705,9 @@ Options:
 ```text
 Débruiteurs vocaux : modèles RNNoise et exécutable DeepFilterNet
 
-Usage: nemo deps voice-enhancement [OPTIONS] <COMMAND>
+Utilisation : nemo deps voice-enhancement [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list     Affiche l'état des débruiteurs vocaux et de leurs ressources
   install  Installe ou met à jour les ressources d'un débruiteur (téléchargements épinglés et vérifiés)
   remove   Supprime les ressources d'un débruiteur installées par Nemo
@@ -718,7 +718,7 @@ Commands:
 ```text
 Affiche l'état des débruiteurs vocaux et de leurs ressources
 
-Usage: nemo deps voice-enhancement list [OPTIONS]
+Utilisation : nemo deps voice-enhancement list [OPTIONS]
 ```
 
 ## `nemo deps voice-enhancement install`
@@ -726,12 +726,12 @@ Usage: nemo deps voice-enhancement list [OPTIONS]
 ```text
 Installe ou met à jour les ressources d'un débruiteur (téléchargements épinglés et vérifiés)
 
-Usage: nemo deps voice-enhancement install [OPTIONS] <METHOD>
+Utilisation : nemo deps voice-enhancement install [OPTIONS] <METHOD>
 
-Arguments:
-  <METHOD>  Débruiteur : rnnoise ou deep-filter [possible values: rnnoise, deep-filter]
+Arguments :
+  <METHOD>  Débruiteur : rnnoise ou deep-filter [valeurs possibles : rnnoise, deep-filter]
 
-Options:
+Options :
       --managed  Installe la copie épinglée de Nemo même si un deep-filter du système est déjà présent (deep-filter seulement)
 ```
 
@@ -740,10 +740,10 @@ Options:
 ```text
 Supprime les ressources d'un débruiteur installées par Nemo
 
-Usage: nemo deps voice-enhancement remove [OPTIONS] <METHOD>
+Utilisation : nemo deps voice-enhancement remove [OPTIONS] <METHOD>
 
-Arguments:
-  <METHOD>  Débruiteur : rnnoise ou deep-filter [possible values: rnnoise, deep-filter]
+Arguments :
+  <METHOD>  Débruiteur : rnnoise ou deep-filter [valeurs possibles : rnnoise, deep-filter]
 ```
 
 ## `nemo config`
@@ -751,9 +751,9 @@ Arguments:
 ```text
 Configure Nemo : ASR, audio, PDF, fournisseurs IA, defaults et vault
 
-Usage: nemo config [OPTIONS] <COMMAND>
+Utilisation : nemo config [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show       Affiche la configuration du vault courant (`nemo-vault.toml`)
   asr        Configure toute la transcription : moteur, langue, moteurs locaux et moteur distant
   audio      Configure la préparation audio : profil de normalisation et débruitage vocal par défaut
@@ -767,7 +767,7 @@ Commands:
 ```text
 Affiche la configuration du vault courant (`nemo-vault.toml`)
 
-Usage: nemo config show [OPTIONS]
+Utilisation : nemo config show [OPTIONS]
 ```
 
 ## `nemo config asr`
@@ -775,9 +775,9 @@ Usage: nemo config show [OPTIONS]
 ```text
 Configure toute la transcription : moteur, langue, moteurs locaux et moteur distant
 
-Usage: nemo config asr [OPTIONS] <COMMAND>
+Utilisation : nemo config asr [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show            Affiche toute la configuration ASR effective : moteur, langue, moteurs locaux et distant
   engine          Choisit le moteur de transcription par défaut
   set-language    Définit la langue parlée, commune à tous les moteurs
@@ -791,7 +791,7 @@ Commands:
 ```text
 Affiche toute la configuration ASR effective : moteur, langue, moteurs locaux et distant
 
-Usage: nemo config asr show [OPTIONS]
+Utilisation : nemo config asr show [OPTIONS]
 ```
 
 ## `nemo config asr engine`
@@ -799,9 +799,9 @@ Usage: nemo config asr show [OPTIONS]
 ```text
 Choisit le moteur de transcription par défaut
 
-Usage: nemo config asr engine [OPTIONS] <COMMAND>
+Utilisation : nemo config asr engine [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show  Affiche le moteur par défaut et sa compatibilité avec le set actif
   set   Sélectionne faster-whisper, whisper.cpp ou remote
 ```
@@ -811,7 +811,7 @@ Commands:
 ```text
 Affiche le moteur par défaut et sa compatibilité avec le set actif
 
-Usage: nemo config asr engine show [OPTIONS]
+Utilisation : nemo config asr engine show [OPTIONS]
 ```
 
 ## `nemo config asr engine set`
@@ -819,9 +819,9 @@ Usage: nemo config asr engine show [OPTIONS]
 ```text
 Sélectionne faster-whisper, whisper.cpp ou remote
 
-Usage: nemo config asr engine set [OPTIONS] <ENGINE>
+Utilisation : nemo config asr engine set [OPTIONS] <ENGINE>
 
-Arguments:
+Arguments :
   <ENGINE>  Moteur : faster-whisper, whisper.cpp ou remote (transcription par un profil fournisseur)
 ```
 
@@ -830,9 +830,9 @@ Arguments:
 ```text
 Définit la langue parlée, commune à tous les moteurs
 
-Usage: nemo config asr set-language [OPTIONS] <LANGUAGE>
+Utilisation : nemo config asr set-language [OPTIONS] <LANGUAGE>
 
-Arguments:
+Arguments :
   <LANGUAGE>  auto (détection) ou code de langue ISO de deux ou trois lettres (fr, en…)
 ```
 
@@ -841,9 +841,9 @@ Arguments:
 ```text
 Configure les moteurs locaux : modèles, profils techniques, délai et exécutable
 
-Usage: nemo config asr local [OPTIONS] <COMMAND>
+Utilisation : nemo config asr local [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show                     Affiche la configuration des moteurs locaux et l'état du modèle par défaut
   set-model                Choisit le modèle logique par défaut des moteurs locaux
   transcribe-set           Gère les profils techniques versionnés de transcription (threads, décodage)
@@ -857,7 +857,7 @@ Commands:
 ```text
 Affiche la configuration des moteurs locaux et l'état du modèle par défaut
 
-Usage: nemo config asr local show [OPTIONS]
+Utilisation : nemo config asr local show [OPTIONS]
 ```
 
 ## `nemo config asr local set-model`
@@ -865,9 +865,9 @@ Usage: nemo config asr local show [OPTIONS]
 ```text
 Choisit le modèle logique par défaut des moteurs locaux
 
-Usage: nemo config asr local set-model [OPTIONS] <MODEL>
+Utilisation : nemo config asr local set-model [OPTIONS] <MODEL>
 
-Arguments:
+Arguments :
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3 (pour le moteur par défaut)
 ```
 
@@ -876,9 +876,9 @@ Arguments:
 ```text
 Gère les profils techniques versionnés de transcription (threads, décodage)
 
-Usage: nemo config asr local transcribe-set [OPTIONS] <COMMAND>
+Utilisation : nemo config asr local transcribe-set [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list         Liste le profil intégré et les profils personnalisés
   show         Affiche un profil complet
   clone        Clone un profil existant vers un nouvel identifiant utilisateur
@@ -893,7 +893,7 @@ Commands:
 ```text
 Liste le profil intégré et les profils personnalisés
 
-Usage: nemo config asr local transcribe-set list [OPTIONS]
+Utilisation : nemo config asr local transcribe-set list [OPTIONS]
 ```
 
 ## `nemo config asr local transcribe-set show`
@@ -901,9 +901,9 @@ Usage: nemo config asr local transcribe-set list [OPTIONS]
 ```text
 Affiche un profil complet
 
-Usage: nemo config asr local transcribe-set show [OPTIONS] <ID>
+Utilisation : nemo config asr local transcribe-set show [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil de transcription
 ```
 
@@ -912,9 +912,9 @@ Arguments:
 ```text
 Clone un profil existant vers un nouvel identifiant utilisateur
 
-Usage: nemo config asr local transcribe-set clone [OPTIONS] <SOURCE> <ID>
+Utilisation : nemo config asr local transcribe-set clone [OPTIONS] <SOURCE> <ID>
 
-Arguments:
+Arguments :
   <SOURCE>  Identifiant du profil à copier
   <ID>      Identifiant du nouveau profil
 ```
@@ -924,12 +924,12 @@ Arguments:
 ```text
 Valide un profil et sa compatibilité avec le moteur demandé ou actif
 
-Usage: nemo config asr local transcribe-set validate [OPTIONS] <ID>
+Utilisation : nemo config asr local transcribe-set validate [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil de transcription
 
-Options:
+Options :
       --engine <ENGINE>  Moteur à vérifier : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
@@ -938,9 +938,9 @@ Options:
 ```text
 Sélectionne le profil technique par défaut
 
-Usage: nemo config asr local transcribe-set set-default [OPTIONS] <ID>
+Utilisation : nemo config asr local transcribe-set set-default [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil, compatible avec le moteur par défaut
 ```
 
@@ -949,9 +949,9 @@ Arguments:
 ```text
 Exporte un profil vers un nouveau fichier TOML
 
-Usage: nemo config asr local transcribe-set export [OPTIONS] <ID> <OUTPUT>
+Utilisation : nemo config asr local transcribe-set export [OPTIONS] <ID> <OUTPUT>
 
-Arguments:
+Arguments :
   <ID>      Identifiant du profil à exporter
   <OUTPUT>  Chemin du fichier TOML à créer
 ```
@@ -961,9 +961,9 @@ Arguments:
 ```text
 Importe un profil TOML sans écraser un profil existant
 
-Usage: nemo config asr local transcribe-set import [OPTIONS] <INPUT>
+Utilisation : nemo config asr local transcribe-set import [OPTIONS] <INPUT>
 
-Arguments:
+Arguments :
   <INPUT>  Fichier TOML du profil à importer
 ```
 
@@ -972,9 +972,9 @@ Arguments:
 ```text
 Choisit le moteur local (celui de `transcribe --engine local` quand le moteur par défaut est distant)
 
-Usage: nemo config asr local set-engine [OPTIONS] <ENGINE>
+Utilisation : nemo config asr local set-engine [OPTIONS] <ENGINE>
 
-Arguments:
+Arguments :
   <ENGINE>  Moteur local : faster-whisper ou whisper.cpp
 ```
 
@@ -986,9 +986,9 @@ distant, ce réglage désigne le moteur de `nemo transcribe --engine local`.
 ```text
 Définit le délai maximal d'une transcription locale
 
-Usage: nemo config asr local set-timeout [OPTIONS] <SECONDS>
+Utilisation : nemo config asr local set-timeout [OPTIONS] <SECONDS>
 
-Arguments:
+Arguments :
   <SECONDS>  Délai en secondes (1 à 86400)
 ```
 
@@ -997,9 +997,9 @@ Arguments:
 ```text
 Définit l'exécutable whisper.cpp à lancer
 
-Usage: nemo config asr local set-whisper-cpp-program [OPTIONS] <PROGRAM>
+Utilisation : nemo config asr local set-whisper-cpp-program [OPTIONS] <PROGRAM>
 
-Arguments:
+Arguments :
   <PROGRAM>  Nom ou chemin de l'exécutable (whisper-cli par défaut)
 ```
 
@@ -1008,9 +1008,9 @@ Arguments:
 ```text
 Configure le moteur distant : profil fournisseur et découpage de l'audio
 
-Usage: nemo config asr remote [OPTIONS] <COMMAND>
+Utilisation : nemo config asr remote [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show                 Affiche le profil de transcription résolu, son modèle et la durée des morceaux
   set-provider         Choisit le profil fournisseur de transcription (défaut de la capacité `transcription`)
   set-segment-seconds  Définit la durée des morceaux d'audio envoyés au fournisseur
@@ -1021,7 +1021,7 @@ Commands:
 ```text
 Affiche le profil de transcription résolu, son modèle et la durée des morceaux
 
-Usage: nemo config asr remote show [OPTIONS]
+Utilisation : nemo config asr remote show [OPTIONS]
 ```
 
 ## `nemo config asr remote set-provider`
@@ -1029,9 +1029,9 @@ Usage: nemo config asr remote show [OPTIONS]
 ```text
 Choisit le profil fournisseur de transcription (défaut de la capacité `transcription`)
 
-Usage: nemo config asr remote set-provider [OPTIONS] <ID>
+Utilisation : nemo config asr remote set-provider [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant d'un profil qui déclare la capacité transcription
 ```
 
@@ -1040,9 +1040,9 @@ Arguments:
 ```text
 Définit la durée des morceaux d'audio envoyés au fournisseur
 
-Usage: nemo config asr remote set-segment-seconds [OPTIONS] <SECONDS>
+Utilisation : nemo config asr remote set-segment-seconds [OPTIONS] <SECONDS>
 
-Arguments:
+Arguments :
   <SECONDS>  Durée en secondes (60 à 1800)
 ```
 
@@ -1051,9 +1051,9 @@ Arguments:
 ```text
 Profil ASR d'un cours : langue, prompt et lexique propres au cours
 
-Usage: nemo config asr course-profile [OPTIONS] <COMMAND>
+Utilisation : nemo config asr course-profile [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   set    Modifie les champs fournis du profil ASR persistant d'un cours
   reset  Efface le profil ASR du cours explicite ou du cours courant
 ```
@@ -1063,12 +1063,12 @@ Commands:
 ```text
 Modifie les champs fournis du profil ASR persistant d'un cours
 
-Usage: nemo config asr course-profile set [OPTIONS] [REFERENCE]
+Utilisation : nemo config asr course-profile set [OPTIONS] [REFERENCE]
 
-Arguments:
+Arguments :
   [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
 
-Options:
+Options :
       --language <LANGUAGE>  Langue prioritaire unique du cours : auto, fr, en, pt, etc
       --clear-language       Efface la langue du cours et rétablit l'héritage global
       --prompt <PROMPT>      Contexte permanent du prompt initial de Whisper. Avec le set `standard`, faster-whisper ne l'applique qu'aux 30 premières secondes de parole, whisper.cpp ne le reçoit pas, et le moteur distant ne reçoit que le lexique
@@ -1082,9 +1082,9 @@ Options:
 ```text
 Efface le profil ASR du cours explicite ou du cours courant
 
-Usage: nemo config asr course-profile reset [OPTIONS] [REFERENCE]
+Utilisation : nemo config asr course-profile reset [OPTIONS] [REFERENCE]
 
-Arguments:
+Arguments :
   [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
 ```
 
@@ -1093,9 +1093,9 @@ Arguments:
 ```text
 Configure la préparation audio : profil de normalisation et débruitage vocal par défaut
 
-Usage: nemo config audio [OPTIONS] <COMMAND>
+Utilisation : nemo config audio [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show               Affiche le profil audio, le débruitage par défaut et l'état de ses ressources
   set-profile        Choisit le profil de normalisation appliqué sans `--enhance`
   voice-enhancement  Débruitage vocal : débruiteur appliqué par défaut et réglages de chaque débruiteur
@@ -1106,7 +1106,7 @@ Commands:
 ```text
 Affiche le profil audio, le débruitage par défaut et l'état de ses ressources
 
-Usage: nemo config audio show [OPTIONS]
+Utilisation : nemo config audio show [OPTIONS]
 ```
 
 ## `nemo config audio set-profile`
@@ -1114,10 +1114,10 @@ Usage: nemo config audio show [OPTIONS]
 ```text
 Choisit le profil de normalisation appliqué sans `--enhance`
 
-Usage: nemo config audio set-profile [OPTIONS] <PROFILE>
+Utilisation : nemo config audio set-profile [OPTIONS] <PROFILE>
 
-Arguments:
-  <PROFILE>  Profil : minimal, speech ou lecture-room [possible values: minimal, speech, lecture-room]
+Arguments :
+  <PROFILE>  Profil : minimal, speech ou lecture-room [valeurs possibles : minimal, speech, lecture-room]
 ```
 
 ## `nemo config audio voice-enhancement`
@@ -1125,9 +1125,9 @@ Arguments:
 ```text
 Débruitage vocal : débruiteur appliqué par défaut et réglages de chaque débruiteur
 
-Usage: nemo config audio voice-enhancement [OPTIONS] <COMMAND>
+Utilisation : nemo config audio voice-enhancement [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show         Affiche le débruiteur par défaut et les réglages de chaque débruiteur
   set          Choisit le débruiteur appliqué à chaque normalisation ; none le désactive
   rnnoise      Règle RNNoise ; sans option, affiche ses réglages
@@ -1139,7 +1139,7 @@ Commands:
 ```text
 Affiche le débruiteur par défaut et les réglages de chaque débruiteur
 
-Usage: nemo config audio voice-enhancement show [OPTIONS]
+Utilisation : nemo config audio voice-enhancement show [OPTIONS]
 ```
 
 ## `nemo config audio voice-enhancement set`
@@ -1147,10 +1147,10 @@ Usage: nemo config audio voice-enhancement show [OPTIONS]
 ```text
 Choisit le débruiteur appliqué à chaque normalisation ; none le désactive
 
-Usage: nemo config audio voice-enhancement set [OPTIONS] <METHOD>
+Utilisation : nemo config audio voice-enhancement set [OPTIONS] <METHOD>
 
-Arguments:
-  <METHOD>  Débruiteur : none, rnnoise ou deep-filter [possible values: none, rnnoise, deep-filter]
+Arguments :
+  <METHOD>  Débruiteur : none, rnnoise ou deep-filter [valeurs possibles : none, rnnoise, deep-filter]
 ```
 
 ## `nemo config audio voice-enhancement rnnoise`
@@ -1158,10 +1158,10 @@ Arguments:
 ```text
 Règle RNNoise ; sans option, affiche ses réglages
 
-Usage: nemo config audio voice-enhancement rnnoise [OPTIONS]
+Utilisation : nemo config audio voice-enhancement rnnoise [OPTIONS]
 
-Options:
-      --model <MODEL>          Modèle : std (Xiph), sh, bd, cb, lq ou mp (Gregor Richards) [possible values: std, sh, bd, cb, lq, mp]
+Options :
+      --model <MODEL>          Modèle : std (Xiph), sh, bd, cb, lq ou mp (Gregor Richards) [valeurs possibles : std, sh, bd, cb, lq, mp]
       --mix-percent <PERCENT>  Part du signal débruité dans la sortie, de 1 à 100 %
 ```
 
@@ -1170,11 +1170,11 @@ Options:
 ```text
 Règle DeepFilterNet3 ; sans option, affiche ses réglages
 
-Usage: nemo config audio voice-enhancement deep-filter [OPTIONS]
+Utilisation : nemo config audio voice-enhancement deep-filter [OPTIONS]
 
-Options:
+Options :
       --attenuation-limit-db <DB>  Réduction maximale du bruit, de 1 à 100 dB (100 : sans limite)
-      --post-filter <BOOL>         Post-filtre qui atténue davantage les trames bruitées : true ou false [possible values: true, false]
+      --post-filter <BOOL>         Post-filtre qui atténue davantage les trames bruitées : true ou false [valeurs possibles : true, false]
 ```
 
 ## `nemo config pdf`
@@ -1182,9 +1182,9 @@ Options:
 ```text
 Configure les documents PDF : thèmes Typst
 
-Usage: nemo config pdf [OPTIONS] <COMMAND>
+Utilisation : nemo config pdf [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   theme  Gère les thèmes Typst stockés dans la configuration utilisateur
 ```
 
@@ -1193,9 +1193,9 @@ Commands:
 ```text
 Gère les thèmes Typst stockés dans la configuration utilisateur
 
-Usage: nemo config pdf theme [OPTIONS] <COMMAND>
+Utilisation : nemo config pdf theme [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list      Liste les thèmes installés
   init      Crée un nouveau thème de départ sans écraser un thème existant
   validate  Valide le thème et compile un document de fixture complet
@@ -1207,7 +1207,7 @@ Commands:
 ```text
 Liste les thèmes installés
 
-Usage: nemo config pdf theme list [OPTIONS]
+Utilisation : nemo config pdf theme list [OPTIONS]
 ```
 
 ## `nemo config pdf theme init`
@@ -1215,9 +1215,9 @@ Usage: nemo config pdf theme list [OPTIONS]
 ```text
 Crée un nouveau thème de départ sans écraser un thème existant
 
-Usage: nemo config pdf theme init [OPTIONS] <NAME>
+Utilisation : nemo config pdf theme init [OPTIONS] <NAME>
 
-Arguments:
+Arguments :
   <NAME>  Nom du thème à créer (ASCII alphanumérique, `-` et `_`)
 ```
 
@@ -1226,9 +1226,9 @@ Arguments:
 ```text
 Valide le thème et compile un document de fixture complet
 
-Usage: nemo config pdf theme validate [OPTIONS] <NAME>
+Utilisation : nemo config pdf theme validate [OPTIONS] <NAME>
 
-Arguments:
+Arguments :
   <NAME>  Nom du thème installé
 ```
 
@@ -1237,12 +1237,12 @@ Arguments:
 ```text
 Génère un PDF de démonstration avec toutes les catégories et données Typst
 
-Usage: nemo config pdf theme demo [OPTIONS] [NAME]
+Utilisation : nemo config pdf theme demo [OPTIONS] [NAME]
 
-Arguments:
+Arguments :
   [NAME]  Thème installé à prévisualiser ; absent, le renderer intégré est utilisé
 
-Options:
+Options :
       --output <OUTPUT>  Chemin du PDF à créer ; sans cette option, un nom Nemo est choisi
       --open             Ouvre le PDF après sa création
 ```
@@ -1252,9 +1252,9 @@ Options:
 ```text
 Consulte et modifie les choix par défaut, séparés du contexte courant
 
-Usage: nemo config defaults [OPTIONS] <COMMAND>
+Utilisation : nemo config defaults [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show   Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
   list   Liste les clés prises en charge, leurs types et leurs contraintes
   set    Définit un default (voir `nemo config defaults list`)
@@ -1266,7 +1266,7 @@ Commands:
 ```text
 Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
 
-Usage: nemo config defaults show [OPTIONS]
+Utilisation : nemo config defaults show [OPTIONS]
 ```
 
 ## `nemo config defaults list`
@@ -1274,7 +1274,7 @@ Usage: nemo config defaults show [OPTIONS]
 ```text
 Liste les clés prises en charge, leurs types et leurs contraintes
 
-Usage: nemo config defaults list [OPTIONS]
+Utilisation : nemo config defaults list [OPTIONS]
 ```
 
 Cette commande fonctionne sans vault initialisé et affiche les clés modifiables,
@@ -1286,9 +1286,9 @@ et `digest.max_output_tokens` y sont signalées comme obsolètes et non modifiab
 ```text
 Définit un default (voir `nemo config defaults list`)
 
-Usage: nemo config defaults set [OPTIONS] <KEY> <VALUE>
+Utilisation : nemo config defaults set [OPTIONS] <KEY> <VALUE>
 
-Arguments:
+Arguments :
   <KEY>    Clé à définir (voir `nemo config defaults list`)
   <VALUE>  Valeur, validée selon le type et les contraintes de la clé
 ```
@@ -1298,9 +1298,9 @@ Arguments:
 ```text
 Efface un default ; sans clé, efface toute la table
 
-Usage: nemo config defaults reset [OPTIONS] [KEY]
+Utilisation : nemo config defaults reset [OPTIONS] [KEY]
 
-Arguments:
+Arguments :
   [KEY]  Clé à effacer ; absente, toutes les valeurs sont effacées
 ```
 
@@ -1309,9 +1309,9 @@ Arguments:
 ```text
 Gère les profils LLM dans la configuration utilisateur, hors du vault
 
-Usage: nemo config providers [OPTIONS] <COMMAND>
+Utilisation : nemo config providers [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list                    Liste les profils sans tester leur connectivité
   inspect                 Inspecte le contrat de capacités complet d'un profil
   add                     Ajoute ou met à jour un profil fournisseur
@@ -1342,7 +1342,7 @@ Commands:
 ```text
 Liste les profils sans tester leur connectivité
 
-Usage: nemo config providers list [OPTIONS]
+Utilisation : nemo config providers list [OPTIONS]
 ```
 
 ## `nemo config providers inspect`
@@ -1350,9 +1350,9 @@ Usage: nemo config providers list [OPTIONS]
 ```text
 Inspecte le contrat de capacités complet d'un profil
 
-Usage: nemo config providers inspect [OPTIONS] <PROVIDER>
+Utilisation : nemo config providers inspect [OPTIONS] <PROVIDER>
 
-Arguments:
+Arguments :
   <PROVIDER>  Identifiant du profil (casse ignorée)
 ```
 
@@ -1361,12 +1361,12 @@ Arguments:
 ```text
 Ajoute ou met à jour un profil fournisseur
 
-Usage: nemo config providers add [OPTIONS] --model <MODEL> <ID>
+Utilisation : nemo config providers add [OPTIONS] --model <MODEL> <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant local stable (par exemple openai-main ou ollama-local)
 
-Options:
+Options :
       --kind <KIND>
           Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp ; facultatif avec --connection, qui le fixe
       --model <MODEL>
@@ -1376,7 +1376,7 @@ Options:
       --base-url <BASE_URL>
           URL racine facultative ; utile pour les API compatibles OpenAI et les serveurs locaux. Omise, celle du profil existant de même type
       --allow-insecure-http
-          Autorise HTTP non chiffré pour cet endpoint distant de confiance. Omise, l'autorisation du profil existant reste tant que son type et son adresse ne changent pas [alias: --force-http]
+          Autorise HTTP non chiffré pour cet endpoint distant de confiance. Omise, l'autorisation du profil existant reste tant que son type et son adresse ne changent pas [alias : --force-http]
       --https-only
           Retire l'autorisation HTTP non chiffré du profil existant : HTTPS redevient obligatoire
       --api-key-env <API_KEY_ENV>
@@ -1402,12 +1402,12 @@ Options:
 ```text
 Supprime un profil ; sa clé reste dans le trousseau, et la commande le signale, sauf avec --with-credential
 
-Usage: nemo config providers remove [OPTIONS] <ID>
+Utilisation : nemo config providers remove [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --with-credential  Retire aussi la clé propre du profil du trousseau
 ```
 
@@ -1416,14 +1416,14 @@ Options:
 ```text
 Liste les modèles visibles avec une clé et ce que le fournisseur en publie (contexte, sortie, capacités), sans rien générer ni consommer de quota
 
-Usage: nemo config providers models [OPTIONS]
+Utilisation : nemo config providers models [OPTIONS]
 
-Options:
+Options :
       --connection <CONNECTION>    Connexion partagée dont l'adresse et la clé sont utilisées
       --profile <PROFILE>          Profil dont l'adresse et la clé sont utilisées
       --kind <KIND>                Type de fournisseur, sans rien enregistrer : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
       --base-url <BASE_URL>        URL racine, avec --kind ; sinon l'URL du type
-      --allow-insecure-http        Autorise HTTP non chiffré pour cet endpoint distant de confiance, avec --kind [alias: --force-http]
+      --allow-insecure-http        Autorise HTTP non chiffré pour cet endpoint distant de confiance, avec --kind [alias : --force-http]
       --api-key-env <API_KEY_ENV>  Variable d'environnement contenant la clé API, avec --kind
       --capability <CAPABILITY>    Ne garde que les modèles qui peuvent remplir cette capacité (annoncée ou à vérifier) : text_generation, decision, transcription ou embeddings
       --search <SEARCH>            Ne garde que les modèles dont l'identifiant contient ce texte (casse ignorée)
@@ -1434,17 +1434,17 @@ Options:
 ```text
 Vérifie qu'un modèle répond comme Nemo l'attend, par une requête minimale ; le coût est annoncé avant tout envoi (--yes l'accepte sans question)
 
-Usage: nemo config providers test [OPTIONS] [ID]
+Utilisation : nemo config providers test [OPTIONS] [ID]
 
-Arguments:
+Arguments :
   [ID]  Profil à tester : son modèle, son adresse, sa clé et ses capacités
 
-Options:
+Options :
       --connection <CONNECTION>    Connexion partagée dont l'adresse et la clé sont utilisées
       --profile <PROFILE>          Profil dont l'adresse et la clé sont utilisées
       --kind <KIND>                Type de fournisseur, sans rien enregistrer : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
       --base-url <BASE_URL>        URL racine, avec --kind ; sinon l'URL du type
-      --allow-insecure-http        Autorise HTTP non chiffré pour cet endpoint distant de confiance, avec --kind [alias: --force-http]
+      --allow-insecure-http        Autorise HTTP non chiffré pour cet endpoint distant de confiance, avec --kind [alias : --force-http]
       --api-key-env <API_KEY_ENV>  Variable d'environnement contenant la clé API, avec --kind
       --model <MODELS>             Modèle à tester ; option répétable. Obligatoire avec --connection ou --kind
       --capability <CAPABILITIES>  Capacité à tester ; option répétable. Par défaut, celles du profil, sinon text_generation (le même test vaut pour decision)
@@ -1455,9 +1455,9 @@ Options:
 ```text
 Relit la liste des modèles et teste les modèles configurés, puis propose les mises à jour ; une valeur choisie à la main n'est jamais remplacée
 
-Usage: nemo config providers refresh [OPTIONS]
+Utilisation : nemo config providers refresh [OPTIONS]
 
-Options:
+Options :
       --connection <CONNECTION>  Rafraîchit les profils de cette connexion
       --kind <KIND>              Rafraîchit tous les profils de ce type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
       --profile <PROFILES>       Rafraîchit ce profil ; option répétable. Sans cible, tous les profils
@@ -1470,9 +1470,9 @@ Options:
 ```text
 Connexions partagées : une adresse et une clé communes à plusieurs profils
 
-Usage: nemo config providers connections [OPTIONS] <COMMAND>
+Utilisation : nemo config providers connections [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list               Liste les connexions, l'état de leur clé et les profils qui les utilisent
   add                Ajoute ou met à jour une connexion ; ses profils reprennent sa nouvelle adresse, après confirmation (ou --yes) quand elle change
   remove             Supprime une connexion qu'aucun profil n'utilise, avec sa clé du trousseau
@@ -1488,7 +1488,7 @@ Commands:
 ```text
 Liste les connexions, l'état de leur clé et les profils qui les utilisent
 
-Usage: nemo config providers connections list [OPTIONS]
+Utilisation : nemo config providers connections list [OPTIONS]
 ```
 
 ## `nemo config providers connections add`
@@ -1496,15 +1496,15 @@ Usage: nemo config providers connections list [OPTIONS]
 ```text
 Ajoute ou met à jour une connexion ; ses profils reprennent sa nouvelle adresse, après confirmation (ou --yes) quand elle change
 
-Usage: nemo config providers connections add [OPTIONS] --kind <KIND> <ID>
+Utilisation : nemo config providers connections add [OPTIONS] --kind <KIND> <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant local stable (par exemple google ou ollama-local)
 
-Options:
+Options :
       --kind <KIND>                Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
       --base-url <BASE_URL>        URL racine ; obligatoire pour openai-compatible, sinon l'URL du type. Omise, celle de la connexion existante de même type
-      --allow-insecure-http        Autorise HTTP non chiffré pour cet endpoint distant de confiance. Omise, l'autorisation de la connexion existante reste tant que son adresse ne change pas [alias: --force-http]
+      --allow-insecure-http        Autorise HTTP non chiffré pour cet endpoint distant de confiance. Omise, l'autorisation de la connexion existante reste tant que son adresse ne change pas [alias : --force-http]
       --https-only                 Retire l'autorisation HTTP non chiffré de la connexion : HTTPS redevient obligatoire
       --api-key-env <API_KEY_ENV>  Nom de variable d'environnement contenant la clé API, jamais la clé elle-même. Omise, celle de la connexion existante reste tant que son adresse ne change pas
       --no-api-key-env             Retire la variable d'environnement de la connexion : seule la clé du trousseau sert
@@ -1517,9 +1517,9 @@ Avec `--json`, le résultat porte aussi `retargeted_profiles`, `target_changes`,
 ```text
 Supprime une connexion qu'aucun profil n'utilise, avec sa clé du trousseau
 
-Usage: nemo config providers connections remove [OPTIONS] <ID>
+Utilisation : nemo config providers connections remove [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant de la connexion
 ```
 
@@ -1528,12 +1528,12 @@ Arguments:
 ```text
 Enregistre la clé de la connexion dans le trousseau, par saisie masquée
 
-Usage: nemo config providers connections set-credential [OPTIONS] <ID>
+Utilisation : nemo config providers connections set-credential [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant de la connexion
 
-Options:
+Options :
       --from-profile <FROM_PROFILE>  Reprend la clé déjà enregistrée pour ce profil, s'il vise la même adresse, sans la ressaisir
 ```
 
@@ -1542,9 +1542,9 @@ Options:
 ```text
 Supprime la clé de la connexion du trousseau
 
-Usage: nemo config providers connections remove-credential [OPTIONS] <ID>
+Utilisation : nemo config providers connections remove-credential [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant de la connexion
 ```
 
@@ -1553,9 +1553,9 @@ Arguments:
 ```text
 Garde la clé déjà enregistrée pour l'adresse actuelle de la connexion, après confirmation
 
-Usage: nemo config providers connections rebind-credential [OPTIONS] <ID>
+Utilisation : nemo config providers connections rebind-credential [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant de la connexion
 ```
 
@@ -1568,9 +1568,9 @@ un accord explicite (question, ou `--yes`). Voir
 ```text
 Rattache des profils à la connexion : ils utilisent son adresse et sa clé
 
-Usage: nemo config providers connections attach [OPTIONS] <ID> <PROFILES>...
+Utilisation : nemo config providers connections attach [OPTIONS] <ID> <PROFILES>...
 
-Arguments:
+Arguments :
   <ID>           Identifiant de la connexion
   <PROFILES>...  Profils à rattacher, du même type que la connexion
 ```
@@ -1580,17 +1580,17 @@ Arguments:
 ```text
 Détache des profils de leur connexion ; chacun garde son adresse et une clé propre valable pour elle
 
-Usage: nemo config providers connections detach [OPTIONS] <PROFILES>...
+Utilisation : nemo config providers connections detach [OPTIONS] <PROFILES>...
 
-Arguments:
+Arguments :
   <PROFILES>...
           Profils à détacher
 
-Options:
+Options :
       --key <KEY>
           Clé que garde chaque profil quand la sienne et celle de la connexion valent et diffèrent ; sans elle, la question est posée, ou la commande s'arrête hors terminal
 
-          Possible values:
+          Valeurs possibles :
           - own:        Sa clé propre, liée à l'adresse qu'il garde même si elle a été saisie pour une autre
           - connection: La clé de la connexion, recopiée dans son entrée propre
 ```
@@ -1600,9 +1600,9 @@ Options:
 ```text
 Consulte et choisit le profil par défaut de chaque capacité
 
-Usage: nemo config providers defaults [OPTIONS] <COMMAND>
+Utilisation : nemo config providers defaults [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show   Affiche, pour chaque capacité, le profil par défaut et l'origine du choix
   set    Fait d'un profil le défaut d'une capacité qu'il déclare
   clear  Retire le défaut d'une capacité
@@ -1613,7 +1613,7 @@ Commands:
 ```text
 Affiche, pour chaque capacité, le profil par défaut et l'origine du choix
 
-Usage: nemo config providers defaults show [OPTIONS]
+Utilisation : nemo config providers defaults show [OPTIONS]
 ```
 
 ## `nemo config providers defaults set`
@@ -1621,9 +1621,9 @@ Usage: nemo config providers defaults show [OPTIONS]
 ```text
 Fait d'un profil le défaut d'une capacité qu'il déclare
 
-Usage: nemo config providers defaults set [OPTIONS] <CAPABILITY> <ID>
+Utilisation : nemo config providers defaults set [OPTIONS] <CAPABILITY> <ID>
 
-Arguments:
+Arguments :
   <CAPABILITY>  Capacité : text_generation, decision, transcription ou embeddings
   <ID>          Identifiant du profil fournisseur
 ```
@@ -1633,9 +1633,9 @@ Arguments:
 ```text
 Retire le défaut d'une capacité
 
-Usage: nemo config providers defaults clear [OPTIONS] <CAPABILITY>
+Utilisation : nemo config providers defaults clear [OPTIONS] <CAPABILITY>
 
-Arguments:
+Arguments :
   <CAPABILITY>  Capacité : text_generation, decision, transcription ou embeddings
 ```
 
@@ -1644,12 +1644,12 @@ Arguments:
 ```text
 Remplace les capacités déclarées d'un profil
 
-Usage: nemo config providers set-capabilities [OPTIONS] --capability <CAPABILITIES> <ID>
+Utilisation : nemo config providers set-capabilities [OPTIONS] --capability <CAPABILITIES> <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --capability <CAPABILITIES>  Capacité : text_generation, decision, transcription ou embeddings ; option répétable
 ```
 
@@ -1658,12 +1658,12 @@ Options:
 ```text
 Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne
 
-Usage: nemo config providers set-fallbacks [OPTIONS] <ID>
+Utilisation : nemo config providers set-fallbacks [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --fallback <FALLBACK_PROFILES>  Profil alternatif, essayé dans l'ordre donné ; option répétable
 ```
 
@@ -1672,12 +1672,12 @@ Options:
 ```text
 Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil
 
-Usage: nemo config providers set-context-limit [OPTIONS] <ID>
+Utilisation : nemo config providers set-context-limit [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --tokens <TOKENS>  Taille de contexte déclarée, en tokens
       --clear            Efface la limite déclarée ; le profil n'a plus de taille de contexte connue
 ```
@@ -1687,12 +1687,12 @@ Options:
 ```text
 Déclare les capacités techniques du modèle associé au profil
 
-Usage: nemo config providers set-model-limits [OPTIONS] <ID>
+Utilisation : nemo config providers set-model-limits [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --max-context-tokens <MAX_CONTEXT_TOKENS>
           Taille de la fenêtre de contexte du modèle, en tokens
       --max-input-tokens <MAX_INPUT_TOKENS>
@@ -1718,12 +1718,12 @@ Options:
 ```text
 Configure le backend tokenizer et ses métadonnées locales pour un provider
 
-Usage: nemo config providers set-tokenizer [OPTIONS] <ID>
+Utilisation : nemo config providers set-tokenizer [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --backend <BACKEND>
           Backend : provider-estimate, tiktoken, hugging-face, sentencepiece ou provider-reported
       --encoding <ENCODING>
@@ -1737,7 +1737,7 @@ Options:
       --counting-scope <COUNTING_SCOPE>
           Partie de la requête comptée : text-only, chat-messages, chat-messages-and-tools ou provider-specific
       --allow-estimator-fallback <ALLOW_ESTIMATOR_FALLBACK>
-          true ou false : autorise l'estimateur local si le tokenizer exact est indisponible [possible values: true, false]
+          true ou false : autorise l'estimateur local si le tokenizer exact est indisponible [valeurs possibles : true, false]
       --uncertainty-percent <UNCERTAINTY_PERCENT>
           Incertitude des estimations non exactes (0 à 100), plafonnée par max-estimation-error-percent
 ```
@@ -1747,12 +1747,12 @@ Options:
 ```text
 Configure les surcoûts en tokens ajoutés par le format de requête
 
-Usage: nemo config providers set-request-accounting [OPTIONS] <ID>
+Utilisation : nemo config providers set-request-accounting [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --fixed-overhead-tokens <FIXED_OVERHEAD_TOKENS>
           Surcoût fixe ajouté à chaque requête, en tokens
       --per-message-overhead-tokens <PER_MESSAGE_OVERHEAD_TOKENS>
@@ -1766,12 +1766,12 @@ Options:
 ```text
 Modifie les ratios de budget one-shot/Map-Reduce du profil, communs à toutes les opérations IA
 
-Usage: nemo config providers set-budget-ratios [OPTIONS] <ID>
+Utilisation : nemo config providers set-budget-ratios [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --context-overhead-divisor <CONTEXT_OVERHEAD_DIVISOR>
           Réserve pour instructions, schémas et métadonnées : contexte ÷ ce diviseur
       --single-shot-input-context-divisor <SINGLE_SHOT_INPUT_CONTEXT_DIVISOR>
@@ -1805,12 +1805,12 @@ Options:
 ```text
 Configure les limites RPM/TPM/RPD, la concurrence et le cooldown d'un profil
 
-Usage: nemo config providers set-runtime [OPTIONS] <ID>
+Utilisation : nemo config providers set-runtime [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --rpm <RPM>
           Requêtes maximales sur une fenêtre glissante de 60 secondes
       --tpm <TPM>
@@ -1842,12 +1842,12 @@ Options:
 ```text
 Configure les nouvelles tentatives d'un profil après une erreur transitoire (délai dépassé, transport, HTTP 408/425/429/500/502/503/504/529)
 
-Usage: nemo config providers set-retry [OPTIONS] <ID>
+Utilisation : nemo config providers set-retry [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 
-Options:
+Options :
       --max-attempts <MAX_ATTEMPTS>
           Nombre total d'appels, tentative initiale incluse (au moins 1)
       --base-delay-ms <BASE_DELAY_MS>
@@ -1867,9 +1867,9 @@ Options:
 ```text
 Enregistre un identifiant dans le trousseau système via une saisie masquée
 
-Usage: nemo config providers set-credential [OPTIONS] <ID>
+Utilisation : nemo config providers set-credential [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 ```
 
@@ -1878,9 +1878,9 @@ Arguments:
 ```text
 Vérifie la disponibilité de l'identifiant sans afficher sa valeur
 
-Usage: nemo config providers credential-status [OPTIONS] <ID>
+Utilisation : nemo config providers credential-status [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 ```
 
@@ -1889,9 +1889,9 @@ Arguments:
 ```text
 Supprime l'identifiant d'un profil du trousseau système
 
-Usage: nemo config providers remove-credential [OPTIONS] <ID>
+Utilisation : nemo config providers remove-credential [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 ```
 
@@ -1900,9 +1900,9 @@ Arguments:
 ```text
 Garde la clé déjà enregistrée pour l'adresse actuelle du profil, après confirmation
 
-Usage: nemo config providers rebind-credential [OPTIONS] <ID>
+Utilisation : nemo config providers rebind-credential [OPTIONS] <ID>
 
-Arguments:
+Arguments :
   <ID>  Identifiant du profil fournisseur
 ```
 
@@ -1915,9 +1915,9 @@ un accord explicite (question, ou `--yes`). Voir
 ```text
 Supprime du trousseau toutes les clés de Nemo (profils, connexions, clés restées sans propriétaire), après un aperçu et une confirmation (--yes hors terminal)
 
-Usage: nemo config providers remove-all-credentials [OPTIONS]
+Utilisation : nemo config providers remove-all-credentials [OPTIONS]
 
-Options:
+Options :
       --dry-run  Montre les clés qui seraient retirées, sans rien retirer
 ```
 
@@ -1926,7 +1926,7 @@ Options:
 ```text
 Vérifie et installe explicitement la dernière version de Nemo
 
-Usage: nemo upgrade [OPTIONS]
+Utilisation : nemo upgrade [OPTIONS]
 ```
 
 La commande `upgrade` n'accepte pas `--json`, car les sorties de l'installateur
@@ -1940,9 +1940,9 @@ binaire en cours d'utilisation.
 ```text
 Gère les années académiques
 
-Usage: nemo year [OPTIONS] <COMMAND>
+Utilisation : nemo year [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   new      Crée une année académique
   list     Liste les années académiques
   use      Active une année
@@ -1956,12 +1956,12 @@ Commands:
 ```text
 Crée une année académique
 
-Usage: nemo year new [OPTIONS] <LABEL>
+Utilisation : nemo year new [OPTIONS] <LABEL>
 
-Arguments:
+Arguments :
   <LABEL>  Libellé de l'année (par exemple 2025-2026)
 
-Options:
+Options :
       --start <START>        Date de début (AAAA-MM-JJ)
       --end <END>            Date de fin (AAAA-MM-JJ), postérieure ou égale au début
       --timezone <TIMEZONE>  Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault. Il fixe la date du jour des séances de l'année
@@ -1972,7 +1972,7 @@ Options:
 ```text
 Liste les années académiques
 
-Usage: nemo year list [OPTIONS]
+Utilisation : nemo year list [OPTIONS]
 ```
 
 ## `nemo year use`
@@ -1980,9 +1980,9 @@ Usage: nemo year list [OPTIONS]
 ```text
 Active une année
 
-Usage: nemo year use [OPTIONS] <REFERENCE>
+Utilisation : nemo year use [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Année : libellé, identifiant complet ou court
 ```
 
@@ -1991,9 +1991,9 @@ Arguments:
 ```text
 Affiche une année
 
-Usage: nemo year show [OPTIONS] <REFERENCE>
+Utilisation : nemo year show [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Année : libellé, identifiant complet ou court
 ```
 
@@ -2002,9 +2002,9 @@ Arguments:
 ```text
 Renomme une année sans modifier ses dépendances
 
-Usage: nemo year rename [OPTIONS] <REFERENCE> <LABEL>
+Utilisation : nemo year rename [OPTIONS] <REFERENCE> <LABEL>
 
-Arguments:
+Arguments :
   <REFERENCE>  Année : libellé, identifiant complet ou court
   <LABEL>      Nouveau libellé
 ```
@@ -2014,9 +2014,9 @@ Arguments:
 ```text
 Retire une année de la sélection active sans supprimer ses ressources ; `year use` la réactive
 
-Usage: nemo year archive [OPTIONS] <YEAR>...
+Utilisation : nemo year archive [OPTIONS] <YEAR>...
 
-Arguments:
+Arguments :
   <YEAR>...  Années : libellé, identifiant complet ou court ; plusieurs références archivent chacune
 ```
 
@@ -2025,9 +2025,9 @@ Arguments:
 ```text
 Gère les cours (matières) d'une année
 
-Usage: nemo course [OPTIONS] <COMMAND>
+Utilisation : nemo course [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   new      Crée un cours dans l'année active ou avec --year
   list     Liste les cours
   show     Affiche un cours
@@ -2042,12 +2042,12 @@ Commands:
 ```text
 Crée un cours dans l'année active ou avec --year
 
-Usage: nemo course new [OPTIONS] <NAME>
+Utilisation : nemo course new [OPTIONS] <NAME>
 
-Arguments:
+Arguments :
   <NAME>  Nom du cours
 
-Options:
+Options :
       --year <YEAR>     Année : libellé, identifiant complet ou court ; sinon année active
 ```
 
@@ -2056,9 +2056,9 @@ Options:
 ```text
 Liste les cours
 
-Usage: nemo course list [OPTIONS]
+Utilisation : nemo course list [OPTIONS]
 
-Options:
+Options :
       --year <YEAR>     Année : libellé, identifiant complet ou court ; sinon toutes les années
 ```
 
@@ -2067,9 +2067,9 @@ Options:
 ```text
 Affiche un cours
 
-Usage: nemo course show [OPTIONS] <REFERENCE>
+Utilisation : nemo course show [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Cours : nom, identifiant complet ou court
 ```
 
@@ -2078,9 +2078,9 @@ Arguments:
 ```text
 Renomme un cours sans changer son identifiant
 
-Usage: nemo course rename [OPTIONS] <REFERENCE> <NAME>
+Utilisation : nemo course rename [OPTIONS] <REFERENCE> <NAME>
 
-Arguments:
+Arguments :
   <REFERENCE>  Cours : nom, identifiant complet ou court
   <NAME>       Nouveau nom
 ```
@@ -2090,9 +2090,9 @@ Arguments:
 ```text
 Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et séances sont figés ; traitements, lecture et quiz restent possibles
 
-Usage: nemo course end [OPTIONS] <COURSE>...
+Utilisation : nemo course end [OPTIONS] <COURSE>...
 
-Arguments:
+Arguments :
   <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références terminent chacune
 ```
 
@@ -2101,9 +2101,9 @@ Arguments:
 ```text
 Remet en cours un ou plusieurs cours terminés ou archivés
 
-Usage: nemo course reopen [OPTIONS] <COURSE>...
+Utilisation : nemo course reopen [OPTIONS] <COURSE>...
 
-Arguments:
+Arguments :
   <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références rouvrent chacune
 ```
 
@@ -2112,13 +2112,13 @@ Arguments:
 ```text
 Archive un ou plusieurs cours sans supprimer leur historique : lecture seule, quiz exceptés. Réversible avec `course reopen` ou `course end`
 
-Usage: nemo course archive [OPTIONS] <COURSE>...
+Utilisation : nemo course archive [OPTIONS] <COURSE>...
 
-Arguments:
+Arguments :
   <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références archivent chacune
 
-Options:
-      --jobs <ACTION>   Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt ceux en cours (un digest se relance, une transcription se refait avec `--recompute`). Sans option, l'archivage est refusé tant qu'un traitement est actif [possible values: cancel, interrupt]
+Options :
+      --jobs <ACTION>   Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt ceux en cours (un digest se relance, une transcription se refait avec `--recompute`). Sans option, l'archivage est refusé tant qu'un traitement est actif [valeurs possibles : cancel, interrupt]
 ```
 
 ## `nemo session`
@@ -2126,9 +2126,9 @@ Options:
 ```text
 Gère les séances, occurrences datées d'un cours
 
-Usage: nemo session [OPTIONS] <COMMAND>
+Utilisation : nemo session [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   new        Crée une séance pour un cours
   list       Liste les séances du cours courant ou de --course
   show       Affiche une séance
@@ -2142,9 +2142,9 @@ Commands:
 ```text
 Crée une séance pour un cours
 
-Usage: nemo session new [OPTIONS]
+Utilisation : nemo session new [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active
       --date <DATE>      Date de la séance (AAAA-MM-JJ) ; sinon date du jour dans le fuseau de l'année du cours
       --title <TITLE>    Titre ; sinon « Séance du `DATE` »
@@ -2155,9 +2155,9 @@ Options:
 ```text
 Liste les séances du cours courant ou de --course
 
-Usage: nemo session list [OPTIONS]
+Utilisation : nemo session list [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>  Cours : nom, identifiant complet ou court ; sinon cours courant, ou toutes les séances
 ```
 
@@ -2166,9 +2166,9 @@ Options:
 ```text
 Affiche une séance
 
-Usage: nemo session show [OPTIONS] <REFERENCE>
+Utilisation : nemo session show [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Séance : titre, identifiant complet ou court
 ```
 
@@ -2177,9 +2177,9 @@ Arguments:
 ```text
 Renomme une séance
 
-Usage: nemo session rename [OPTIONS] <REFERENCE> <TITLE>
+Utilisation : nemo session rename [OPTIONS] <REFERENCE> <TITLE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Séance : titre, identifiant complet ou court
   <TITLE>      Nouveau titre
 ```
@@ -2189,9 +2189,9 @@ Arguments:
 ```text
 Archive une ou plusieurs séances sans supprimer leurs ressources. Réversible avec `session unarchive`
 
-Usage: nemo session archive [OPTIONS] <SESSION>...
+Utilisation : nemo session archive [OPTIONS] <SESSION>...
 
-Arguments:
+Arguments :
   <SESSION>...  Séances : titre, identifiant complet ou court ; plusieurs références archivent chacune
 ```
 
@@ -2200,9 +2200,9 @@ Arguments:
 ```text
 Désarchive une ou plusieurs séances ; leur cours doit être en cours
 
-Usage: nemo session unarchive [OPTIONS] <SESSION>...
+Utilisation : nemo session unarchive [OPTIONS] <SESSION>...
 
-Arguments:
+Arguments :
   <SESSION>...  Séances : titre, identifiant complet ou court ; plusieurs références désarchivent chacune
 ```
 
@@ -2211,9 +2211,9 @@ Arguments:
 ```text
 Consulte et gère le contexte académique courant
 
-Usage: nemo context [OPTIONS] <COMMAND>
+Utilisation : nemo context [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   show   Affiche le contexte courant et l'état de la journée
   use    Sélectionne un cours ou une séance par référence
   set    Configure une ou plusieurs dimensions du contexte actif
@@ -2225,9 +2225,9 @@ Commands:
 ```text
 Affiche le contexte courant et l'état de la journée
 
-Usage: nemo context show [OPTIONS]
+Utilisation : nemo context show [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>  Filtre les informations sur un cours
 ```
 
@@ -2236,9 +2236,9 @@ Options:
 ```text
 Sélectionne un cours ou une séance par référence
 
-Usage: nemo context use [OPTIONS] <REFERENCE>
+Utilisation : nemo context use [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Cours ou séance : nom, identifiant complet ou court, préfixe course:/session:, last ou @N
 ```
 
@@ -2247,9 +2247,9 @@ Arguments:
 ```text
 Configure une ou plusieurs dimensions du contexte actif
 
-Usage: nemo context set [OPTIONS]
+Utilisation : nemo context set [OPTIONS]
 
-Options:
+Options :
       --year <YEAR>        Année académique à sélectionner
       --course <COURSE>    Cours à sélectionner
       --session <SESSION>  Séance à sélectionner
@@ -2260,7 +2260,7 @@ Options:
 ```text
 Efface le contexte actif sans supprimer l'historique des sélections récentes
 
-Usage: nemo context clear [OPTIONS]
+Utilisation : nemo context clear [OPTIONS]
 ```
 
 ## `nemo today`
@@ -2268,7 +2268,7 @@ Usage: nemo context clear [OPTIONS]
 ```text
 Affiche la vue locale de la journée
 
-Usage: nemo today [OPTIONS]
+Utilisation : nemo today [OPTIONS]
 ```
 
 ## `nemo ingest`
@@ -2276,9 +2276,9 @@ Usage: nemo today [OPTIONS]
 ```text
 Importe des fichiers sources (PDF, texte, audio) dans la bibliothèque d'un cours
 
-Usage: nemo ingest [OPTIONS] <COMMAND>
+Utilisation : nemo ingest [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   add      Importe un fichier et calcule signature, SHA-256 et taille
   record   Enregistre le microphone dans une séance avec des contrôles adaptés au terminal
   recover  Liste les captures récupérables ; l'import nécessite une sélection explicite
@@ -2290,12 +2290,12 @@ Commands:
 ```text
 Importe un fichier et calcule signature, SHA-256 et taille
 
-Usage: nemo ingest add [OPTIONS] --source <SOURCE> [PATH]
+Utilisation : nemo ingest add [OPTIONS] --source <SOURCE> [PATH]
 
-Arguments:
+Arguments :
   [PATH]  Fichier source local à importer ; l'original n'est jamais modifié
 
-Options:
+Options :
       --upload                          Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local
       --upload-tunnel                   Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
       --source <SOURCE>                 Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
@@ -2310,12 +2310,12 @@ Options:
 ```text
 Enregistre le microphone dans une séance avec des contrôles adaptés au terminal
 
-Usage: nemo ingest record [OPTIONS] [COMMAND]
+Utilisation : nemo ingest record [OPTIONS] [COMMAND]
 
-Commands:
+Commandes :
   devices  Liste les périphériques d'entrée audio locaux
 
-Options:
+Options :
       --session <SESSION>               Séance cible ; défaut : séance active ou séance unique du contexte
       --source <SOURCE>                 Provenance intellectuelle ; demandée interactivement si elle est absente
       --device <DEVICE>                 Identifiant exact d'un périphérique listé par `nemo audio devices`
@@ -2328,7 +2328,7 @@ Options:
 ```text
 Liste les périphériques d'entrée audio locaux
 
-Usage: nemo ingest record devices [OPTIONS]
+Utilisation : nemo ingest record devices [OPTIONS]
 ```
 
 ## `nemo ingest recover`
@@ -2336,9 +2336,9 @@ Usage: nemo ingest record devices [OPTIONS]
 ```text
 Liste les captures récupérables ; l'import nécessite une sélection explicite
 
-Usage: nemo ingest recover [OPTIONS]
+Utilisation : nemo ingest recover [OPTIONS]
 
-Options:
+Options :
       --session <SESSION>    Filtre les captures sur une séance
       --import <CAPTURE_ID>  Importe explicitement une capture par son identifiant exact
 ```
@@ -2348,9 +2348,9 @@ Options:
 ```text
 Supprime une ou plusieurs captures récupérables encore présentes en staging
 
-Usage: nemo ingest discard [OPTIONS] <CAPTURE_ID>...
+Utilisation : nemo ingest discard [OPTIONS] <CAPTURE_ID>...
 
-Arguments:
+Arguments :
   <CAPTURE_ID>...  Identifiants UUID exacts des captures (voir `nemo ingest recover`)
 ```
 
@@ -2359,9 +2359,9 @@ Arguments:
 ```text
 Gère les ressources importées et leurs associations aux séances
 
-Usage: nemo doc [OPTIONS] <COMMAND>
+Utilisation : nemo doc [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   add      Ajoute un support (alias de ingest add)
   list     Liste les ressources
   show     Affiche les métadonnées d'une ressource
@@ -2377,12 +2377,12 @@ Commands:
 ```text
 Ajoute un support (alias de ingest add)
 
-Usage: nemo doc add [OPTIONS] --source <SOURCE> [PATH]
+Utilisation : nemo doc add [OPTIONS] --source <SOURCE> [PATH]
 
-Arguments:
+Arguments :
   [PATH]  Fichier source local à importer ; l'original n'est jamais modifié
 
-Options:
+Options :
       --upload                          Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local
       --upload-tunnel                   Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
       --source <SOURCE>                 Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
@@ -2397,9 +2397,9 @@ Options:
 ```text
 Liste les ressources
 
-Usage: nemo doc list [OPTIONS]
+Utilisation : nemo doc list [OPTIONS]
 
-Options:
+Options :
       --all                  Affiche toutes les ressources actives du vault, même celles qui ne sont liées à aucune séance
       --archived             Affiche uniquement les ressources archivées ; peut être combiné avec --course ou --session
       --course [<COURSE>]    Limite à un cours ; sans valeur, utilise le cours courant
@@ -2411,9 +2411,9 @@ Options:
 ```text
 Affiche les métadonnées d'une ressource
 
-Usage: nemo doc show [OPTIONS] <REFERENCE>
+Utilisation : nemo doc show [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
@@ -2422,9 +2422,9 @@ Arguments:
 ```text
 Ouvre le fichier original d'une ressource dans l'application système
 
-Usage: nemo doc open [OPTIONS] <REFERENCE>
+Utilisation : nemo doc open [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
@@ -2433,12 +2433,12 @@ Arguments:
 ```text
 Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours
 
-Usage: nemo doc link [OPTIONS] <RESOURCE>...
+Utilisation : nemo doc link [OPTIONS] <RESOURCE>...
 
-Arguments:
+Arguments :
   <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
-Options:
+Options :
       --session <SESSION>  Séance cible, répétable ; défaut : séance active
       --pages <PAGES>      Pages d'un PDF retenues pour ces séances, répétable : `--pages 3 --pages 7-9` ou `--pages 1-5,12` ; `--pages all` rend tout le document. Sans --pages, un nouveau lien couvre tout le document et un lien existant garde sa portion
 ```
@@ -2448,12 +2448,12 @@ Options:
 ```text
 Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier
 
-Usage: nemo doc unlink [OPTIONS] <RESOURCE>...
+Utilisation : nemo doc unlink [OPTIONS] <RESOURCE>...
 
-Arguments:
+Arguments :
   <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
-Options:
+Options :
       --session <SESSION>  Séance cible ; défaut : séance active
 ```
 
@@ -2462,9 +2462,9 @@ Options:
 ```text
 Accepte un original modifié à la main : enregistre son contenu actuel ; extractions et digests faits sur l'ancien contenu ne sont plus réutilisés
 
-Usage: nemo doc refresh [OPTIONS] <RESOURCE>...
+Utilisation : nemo doc refresh [OPTIONS] <RESOURCE>...
 
-Arguments:
+Arguments :
   <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
@@ -2473,9 +2473,9 @@ Arguments:
 ```text
 Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés
 
-Usage: nemo doc remove [OPTIONS] <RESOURCE>...
+Utilisation : nemo doc remove [OPTIONS] <RESOURCE>...
 
-Arguments:
+Arguments :
   <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
@@ -2484,9 +2484,9 @@ Arguments:
 ```text
 Inspecte et prépare les ressources audio locales
 
-Usage: nemo audio [OPTIONS] <COMMAND>
+Utilisation : nemo audio [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   devices    Liste les périphériques d'entrée audio locaux
   list       Liste les ressources audio persistées
   show       Affiche les métadonnées et l'état de traitement d'une ressource audio
@@ -2500,7 +2500,7 @@ Commands:
 ```text
 Liste les périphériques d'entrée audio locaux
 
-Usage: nemo audio devices [OPTIONS]
+Utilisation : nemo audio devices [OPTIONS]
 ```
 
 ## `nemo audio list`
@@ -2508,9 +2508,9 @@ Usage: nemo audio devices [OPTIONS]
 ```text
 Liste les ressources audio persistées
 
-Usage: nemo audio list [OPTIONS]
+Utilisation : nemo audio list [OPTIONS]
 
-Options:
+Options :
       --session <SESSION>  Limite aux ressources liées à cette séance ; combinable avec --course et --year, qui doivent la contenir
       --course <COURSE>    Limite aux ressources de ce cours ; combinable avec --year, qui doit le contenir
       --year <YEAR>        Limite aux ressources des cours de cette année
@@ -2521,12 +2521,12 @@ Options:
 ```text
 Affiche les métadonnées et l'état de traitement d'une ressource audio
 
-Usage: nemo audio show [OPTIONS] <AUDIO_ID>
+Utilisation : nemo audio show [OPTIONS] <AUDIO_ID>
 
-Arguments:
+Arguments :
   <AUDIO_ID>  Identifiant complet ou court exact de la ressource audio
 
-Options:
+Options :
       --session <SESSION>  Exige que la ressource soit liée à cette séance ; combinable avec --course et --year, qui doivent la contenir
       --course <COURSE>    Exige que la ressource appartienne à ce cours ; combinable avec --year, qui doit le contenir
       --year <YEAR>        Exige que la ressource appartienne à un cours de cette année
@@ -2537,9 +2537,9 @@ Options:
 ```text
 Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées
 
-Usage: nemo audio inspect [OPTIONS] <RESOURCE>...
+Utilisation : nemo audio inspect [OPTIONS] <RESOURCE>...
 
-Arguments:
+Arguments :
   <RESOURCE>...  Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
@@ -2548,12 +2548,12 @@ Arguments:
 ```text
 Ouvre l'original ou la dernière dérivation normalisée dans l'application système
 
-Usage: nemo audio play [OPTIONS] <REFERENCE>
+Utilisation : nemo audio play [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
-Options:
+Options :
       --normalized      Ouvre la dernière dérivation WAV normalisée au lieu du fichier original
 ```
 
@@ -2562,16 +2562,16 @@ Options:
 ```text
 Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original
 
-Usage: nemo audio normalize [OPTIONS] <RESOURCE>...
+Utilisation : nemo audio normalize [OPTIONS] <RESOURCE>...
 
-Arguments:
+Arguments :
   <RESOURCE>...  Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
-Options:
-      --enhance <ENHANCE>               Chaîne déterministe appliquée avant la conversion mono 16 kHz ; à défaut, profil de `nemo config audio` [possible values: minimal, speech, lecture-room]
+Options :
+      --enhance <ENHANCE>               Chaîne déterministe appliquée avant la conversion mono 16 kHz ; à défaut, profil de `nemo config audio` [valeurs possibles : minimal, speech, lecture-room]
       --open                            Ouvre la dérivation produite avec l'application système
       --noise-sample-seconds <SECONDS>  Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes)
-      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio` [possible values: none, rnnoise, deep-filter]
+      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio` [valeurs possibles : none, rnnoise, deep-filter]
 ```
 
 ## `nemo transcribe`
@@ -2579,21 +2579,21 @@ Options:
 ```text
 Transcrit une ou plusieurs ressources audio importées avec le moteur ASR configuré (local ou distant)
 
-Usage: nemo transcribe [OPTIONS] <RESOURCE>...
+Utilisation : nemo transcribe [OPTIONS] <RESOURCE>...
 
-Arguments:
+Arguments :
   <RESOURCE>...  Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre
 
-Options:
-      --engine <ENGINE>                 Moteur ASR pour cette commande seulement, sans changer la configuration : local (moteur local préféré), remote, faster-whisper ou whisper.cpp [possible values: local, remote, faster-whisper, whisper.cpp]
+Options :
+      --engine <ENGINE>                 Moteur ASR pour cette commande seulement, sans changer la configuration : local (moteur local préféré), remote, faster-whisper ou whisper.cpp [valeurs possibles : local, remote, faster-whisper, whisper.cpp]
       --model <MODEL_ID>                ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré
       --threads <THREADS>               Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du Transcribe Set
       --language <LANGUAGE>             Langue prioritaire de cette exécution ; remplace celle du cours
       --prompt <PROMPT>                 Contexte additionnel du prompt Whisper (400 caractères max après composition). Avec le set `standard`, faster-whisper ne l'applique qu'aux 30 premières secondes de parole et whisper.cpp ne le reçoit pas ; le résultat indique ce qu'il en a été
       --lexicon <LEXICON>               Fichier UTF-8 contenant un terme du lexique par ligne
-      --enhance <ENHANCE>               Profil audio préparé avant l'ASR ; à défaut, profil de `nemo config audio` [possible values: minimal, speech, lecture-room]
+      --enhance <ENHANCE>               Profil audio préparé avant l'ASR ; à défaut, profil de `nemo config audio` [valeurs possibles : minimal, speech, lecture-room]
       --noise-sample-seconds <SECONDS>  Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes)
-      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio` [possible values: none, rnnoise, deep-filter]
+      --voice-enhancement <METHOD>      Débruitage vocal neuronal, à la place de la réduction de bruit du profil : none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio` [valeurs possibles : none, rnnoise, deep-filter]
       --replace-prompt                  Remplace le prompt permanent du cours au lieu de le compléter
       --replace-lexicon                 Remplace le lexique permanent du cours au lieu de le compléter
       --recompute                       Retranscrit même si une transcription réussie existe déjà (en attente de validation ou approuvée) ; sans cette option, Nemo demande confirmation en terminal et refuse sinon
@@ -2604,9 +2604,9 @@ Options:
 ```text
 Consulte, récupère et corrige les transcriptions
 
-Usage: nemo transcript [OPTIONS] <COMMAND>
+Utilisation : nemo transcript [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   recover    Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence
   show       Affiche ou exporte la révision approuvée du run le plus récent (ou son brut s'il n'en a pas)
   edit       Prépare ou ouvre le document de travail du run le plus récent ; enregistrer/fermer ne valide jamais
@@ -2620,9 +2620,9 @@ Commands:
 ```text
 Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence
 
-Usage: nemo transcript recover [OPTIONS] <JOB_REFERENCE>
+Utilisation : nemo transcript recover [OPTIONS] <JOB_REFERENCE>
 
-Arguments:
+Arguments :
   <JOB_REFERENCE>  Référence courte ou complète du job de transcription échoué/interrompu
 ```
 
@@ -2631,26 +2631,26 @@ Arguments:
 ```text
 Affiche ou exporte la révision approuvée du run le plus récent (ou son brut s'il n'en a pas)
 
-Usage: nemo transcript show [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
+Utilisation : nemo transcript show [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
-Arguments:
+Arguments :
   <REFERENCE>
           Référence du matériau audio ; pour compatibilité, le job peut précéder le run
 
   [LEGACY_RUN_REFERENCE]
           Référence courte ou complète du run Whisper (ancienne syntaxe job run)
 
-Options:
+Options :
       --format <FORMAT>
           Format du fichier exporté (avec --output)
 
-          Possible values:
+          Valeurs possibles :
           - text: Texte lisible avec horodatages
           - srt:  Sous-titres SubRip
           - vtt:  Sous-titres WebVTT
           - json: Objet JSON complet (brouillon courant et métadonnées de provenance)
 
-          [default: text]
+          [défaut : text]
 
       --output <OUTPUT>
           Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé
@@ -2664,13 +2664,13 @@ Options:
 ```text
 Prépare ou ouvre le document de travail du run le plus récent ; enregistrer/fermer ne valide jamais
 
-Usage: nemo transcript edit [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
+Utilisation : nemo transcript edit [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
-Arguments:
+Arguments :
   <REFERENCE>             Référence du matériau audio ; pour compatibilité, le job peut précéder le run
   [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
 
-Options:
+Options :
       --editor <EDITOR>           Exécutable de l'éditeur ; sinon NEMO_EDITOR, VISUAL, EDITOR puis l'application système sont consultés
       --editor-arg <EDITOR_ARGS>  Argument répété transmis à l'éditeur (par exemple --editor-arg=--wait pour VS Code/Zed)
       --quarantine                Ouvre le document de quarantaine au lieu du brouillon principal
@@ -2687,13 +2687,13 @@ l'application système associée. `--editor` choisit l'exécutable et
 ```text
 Affiche le chemin absolu d'un document de travail, sans ouvrir d'éditeur
 
-Usage: nemo transcript path [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
+Utilisation : nemo transcript path [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
-Arguments:
+Arguments :
   <REFERENCE>             Référence du matériau audio ; pour compatibilité, le job peut précéder le run
   [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
 
-Options:
+Options :
       --quarantine      Retourne le chemin du fichier de quarantaine plutôt que celui du brouillon principal
 ```
 
@@ -2705,12 +2705,12 @@ manuellement dans n'importe quel éditeur compatible.
 ```text
 Valide explicitement le brouillon du run le plus récent et crée une nouvelle révision approuvée
 
-Usage: nemo transcript validate [OPTIONS] <RESOURCE>...
+Utilisation : nemo transcript validate [OPTIONS] <RESOURCE>...
 
-Arguments:
+Arguments :
   <RESOURCE>...  Ressources audio dont la transcription est validée, l'une après l'autre ; pour compatibilité, `<job> <run>` reste accepté
 
-Options:
+Options :
       --document <DOCUMENT>  Document édité ; par défaut, le brouillon Nemo associé au run (une seule ressource)
 ```
 
@@ -2726,9 +2726,9 @@ terminal, `--yes` confirme. En JSON, `pending_removals` les compte.
 ```text
 Réévalue la quarantaine du run le plus récent et ajoute les blocs valides au brouillon principal sans l'approuver
 
-Usage: nemo transcript reconcile [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
+Utilisation : nemo transcript reconcile [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
-Arguments:
+Arguments :
   <REFERENCE>             Référence du matériau audio ; pour compatibilité, le job peut précéder le run
   [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
 ```
@@ -2747,12 +2747,12 @@ principal.
 ```text
 Extrait le texte natif d'un PDF, avec OCR facultatif
 
-Usage: nemo extract [OPTIONS] <RESOURCE>...
+Utilisation : nemo extract [OPTIONS] <RESOURCE>...
 
-Arguments:
+Arguments :
   <RESOURCE>...  Ressources PDF importées ; plusieurs références sont extraites l'une après l'autre
 
-Options:
+Options :
       --ocr                            Active l'OCR complémentaire des images intégrées et des pages à texte natif très faible
       --no-ocr                         Désactive l'OCR même si un default l'active
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
@@ -2765,9 +2765,9 @@ Options:
 ```text
 Compacte les extraits d'une séance par l'IA avant le Digest (nettoyage, condensation)
 
-Usage: nemo compact [OPTIONS] <COMMAND>
+Utilisation : nemo compact [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   run   Compacte par l'IA les extraits d'une séance (nettoyage ou condensation) ; les extraits déjà compactés dans ce mode sont gardés (`--recompute` pour les refaire)
   show  Affiche, extrait par extrait, les compactions disponibles d'une séance, sans appel IA (les PDF peuvent être extraits)
 ```
@@ -2779,17 +2779,17 @@ La normalisation déterministe s'applique à chaque `nemo digest prepare` ; `nem
 ```text
 Compacte par l'IA les extraits d'une séance (nettoyage ou condensation) ; les extraits déjà compactés dans ce mode sont gardés (`--recompute` pour les refaire)
 
-Usage: nemo compact run [OPTIONS] --mode <MODE> [SESSION]
+Utilisation : nemo compact run [OPTIONS] --mode <MODE> [SESSION]
 
-Arguments:
+Arguments :
   [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
 
-Options:
+Options :
       --ocr                            Active l'OCR complémentaire, comme `nemo digest prepare --ocr`
       --no-ocr                         Désactive l'OCR même si un default l'active
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
       --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
-      --mode <MODE>                    nettoyage : retire le bruit, garde tout le contenu ; condensation : retire aussi la redondance, garde tous les faits [possible values: nettoyage, condensation]
+      --mode <MODE>                    nettoyage : retire le bruit, garde tout le contenu ; condensation : retire aussi la redondance, garde tous les faits [valeurs possibles : nettoyage, condensation]
       --provider <PROVIDER>            Profil fournisseur ; défaut : profil par défaut de la capacité `text_generation`
       --model <MODEL>                  Modèle attendu ; doit correspondre à celui du profil
       --recompute                      Recompacte aussi les extraits qui ont déjà une compaction dans ce mode
@@ -2802,12 +2802,12 @@ Chaque extrait compacté est contrôlé contre sa source (taille, termes clés, 
 ```text
 Affiche, extrait par extrait, les compactions disponibles d'une séance, sans appel IA (les PDF peuvent être extraits)
 
-Usage: nemo compact show [OPTIONS] [SESSION]
+Utilisation : nemo compact show [OPTIONS] [SESSION]
 
-Arguments:
+Arguments :
   [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
 
-Options:
+Options :
       --ocr                            Active l'OCR complémentaire, comme `nemo digest prepare --ocr`
       --no-ocr                         Désactive l'OCR même si un default l'active
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
@@ -2819,9 +2819,9 @@ Options:
 ```text
 Prépare, planifie et génère les digests de séance avec le moteur nemo-ai
 
-Usage: nemo digest [OPTIONS] <COMMAND>
+Utilisation : nemo digest [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   prepare   Prépare les documents et transcriptions approuvées ; aucun LLM n'est appelé
   plan      Plan à blanc du moteur nemo-ai : mode, budgets et unités Map, sans appel fournisseur
   estimate  Estime les jetons d'entrée et de sortie du run, sans appel fournisseur
@@ -2835,17 +2835,17 @@ Commands:
 ```text
 Prépare les documents et transcriptions approuvées ; aucun LLM n'est appelé
 
-Usage: nemo digest prepare [OPTIONS] [SESSION]
+Utilisation : nemo digest prepare [OPTIONS] [SESSION]
 
-Arguments:
+Arguments :
   [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
 
-Options:
+Options :
       --ocr                            Active l'OCR complémentaire des images intégrées et des pages PDF à texte natif très faible
       --no-ocr                         Désactive l'OCR même si un default l'active
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
       --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
-      --compaction <COMPACTION>        Compaction des extraits : auto (compaction IA la plus récente de chaque extrait, sinon normalisation), normalisation, nettoyage ou condensation ; défaut : `digest.compaction` [possible values: auto, normalisation, nettoyage, condensation]
+      --compaction <COMPACTION>        Compaction des extraits : auto (compaction IA la plus récente de chaque extrait, sinon normalisation), normalisation, nettoyage ou condensation ; défaut : `digest.compaction` [valeurs possibles : auto, normalisation, nettoyage, condensation]
 ```
 
 Voir [Compaction des sources](./source-compaction.md).
@@ -2855,16 +2855,16 @@ Voir [Compaction des sources](./source-compaction.md).
 ```text
 Plan à blanc du moteur nemo-ai : mode, budgets et unités Map, sans appel fournisseur
 
-Usage: nemo digest plan [OPTIONS] [SESSION]
+Utilisation : nemo digest plan [OPTIONS] [SESSION]
 
-Arguments:
+Arguments :
   [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
 
-Options:
+Options :
       --explain                      Détaille chaque unité Map (éléments regroupés, jetons estimés)
       --provider <PROVIDER>          Profil fournisseur à inspecter ; défaut : fournisseur digest sélectionné
       --model <MODEL>                Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil)
-      --detail-level <DETAIL_LEVEL>  Niveau de détail planifié : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
+      --detail-level <DETAIL_LEVEL>  Niveau de détail planifié : concise, standard ou detailed ; défaut global Nemo [valeurs possibles : concise, standard, detailed]
       --packet <PACKET>              Paquet préparé facultatif ; défaut : dernier paquet de la séance
       --instructions <INSTRUCTIONS>  Consigne ponctuelle qui complète le prompt Nemo
       --instructions-file <FILE>     Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
@@ -2877,15 +2877,15 @@ Le plan compte aussi la charge du run : appels IA (Map, Reduce par le modèle, q
 ```text
 Estime les jetons d'entrée et de sortie du run, sans appel fournisseur
 
-Usage: nemo digest estimate [OPTIONS] [SESSION]
+Utilisation : nemo digest estimate [OPTIONS] [SESSION]
 
-Arguments:
+Arguments :
   [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
 
-Options:
+Options :
       --provider <PROVIDER>          Profil fournisseur à estimer ; défaut : fournisseur digest sélectionné
       --model <MODEL>                Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil)
-      --detail-level <DETAIL_LEVEL>  Niveau de détail planifié : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
+      --detail-level <DETAIL_LEVEL>  Niveau de détail planifié : concise, standard ou detailed ; défaut global Nemo [valeurs possibles : concise, standard, detailed]
       --packet <PACKET>              Paquet préparé facultatif ; défaut : dernier paquet de la séance
       --instructions <INSTRUCTIONS>  Consigne ponctuelle qui complète le prompt Nemo
       --instructions-file <FILE>     Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
@@ -2898,19 +2898,19 @@ L'estimation affiche la même ligne « Charge » et le même avis que `nemo dige
 ```text
 Génère un digest à relire ; reprend un run incomplet ou réutilise un run terminé aux mêmes entrées (`--recompute`, `--resume`, `--abandon` pour décider autrement)
 
-Usage: nemo digest run [OPTIONS] [SESSION]
+Utilisation : nemo digest run [OPTIONS] [SESSION]
 
-Arguments:
+Arguments :
   [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
 
-Options:
+Options :
       --provider <PROVIDER>          Identifiant du profil dans `nemo config providers`; défaut : profil sélectionné
       --model <MODEL>                Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil)
-      --detail-level <DETAIL_LEVEL>  Niveau de détail : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
+      --detail-level <DETAIL_LEVEL>  Niveau de détail : concise, standard ou detailed ; défaut global Nemo [valeurs possibles : concise, standard, detailed]
       --packet <PACKET_REFERENCE>    Référence complète ou courte du paquet préparé ; défaut : paquet actif (le dernier choisi par `digest prepare`)
       --instructions <INSTRUCTIONS>  Consigne ponctuelle qui complète le prompt Nemo
       --instructions-file <FILE>     Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
-      --no-fallback                  Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias: --primary-only]
+      --no-fallback                  Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias : --primary-only]
       --recompute                    Recalcule entièrement, même si un run terminé existe aux mêmes entrées
       --abandon                      Abandonne les runs incomplets de la séance, puis recalcule sur les entrées actuelles
       --resume <RUN>                 Reprend ce run incomplet avec ses entrées, son profil et son modèle d'origine ; si les limites du modèle ont changé, aucune étape validée n'est réutilisable et tout est rejoué
@@ -2944,13 +2944,13 @@ Avant toute génération, `digest run` calcule sans appel IA l'empreinte métier
 ```text
 Reprend un run Digest échoué ou interrompu : seules les étapes non validées sont rejouées
 
-Usage: nemo digest resume [OPTIONS] <RUN_REFERENCE>
+Utilisation : nemo digest resume [OPTIONS] <RUN_REFERENCE>
 
-Arguments:
+Arguments :
   <RUN_REFERENCE>  Référence courte ou complète du run Digest échoué ou interrompu
 
-Options:
-      --no-fallback     Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias: --primary-only]
+Options :
+      --no-fallback     Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias : --primary-only]
 ```
 
 ## `nemo digest runs`
@@ -2958,9 +2958,9 @@ Options:
 ```text
 Liste, inspecte et sélectionne les runs Digest (reprenables, à vérifier ou valides)
 
-Usage: nemo digest runs [OPTIONS] <COMMAND>
+Utilisation : nemo digest runs [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list    Liste les derniers runs Digest reprenables ou nécessitant une vérification
   show    Affiche le diagnostic d'un run : étapes, budgets, usage IA enregistré et opération nemo-ai
   select  Sélectionne un run digest précis ou le dernier run valide d'une séance
@@ -2971,10 +2971,10 @@ Commands:
 ```text
 Liste les derniers runs Digest reprenables ou nécessitant une vérification
 
-Usage: nemo digest runs list [OPTIONS]
+Utilisation : nemo digest runs list [OPTIONS]
 
-Options:
-      --limit <LIMIT>   Nombre maximal de runs affichés [default: 20]
+Options :
+      --limit <LIMIT>   Nombre maximal de runs affichés [défaut : 20]
 ```
 
 ## `nemo digest runs show`
@@ -2982,12 +2982,12 @@ Options:
 ```text
 Affiche le diagnostic d'un run : étapes, budgets, usage IA enregistré et opération nemo-ai
 
-Usage: nemo digest runs show [OPTIONS] <RUN_REF>
+Utilisation : nemo digest runs show [OPTIONS] <RUN_REF>
 
-Arguments:
+Arguments :
   <RUN_REF>  Référence du run Digest (identifiant complet ou court)
 
-Options:
+Options :
       --budget          Limite l'affichage au profil, au modèle, au mode et au rapport de budget
 ```
 
@@ -2996,9 +2996,9 @@ Options:
 ```text
 Sélectionne un run digest précis ou le dernier run valide d'une séance
 
-Usage: nemo digest runs select [OPTIONS]
+Utilisation : nemo digest runs select [OPTIONS]
 
-Options:
+Options :
       --session <SESSION>  Référence de séance ; sinon contexte courant ou séance unique du contexte
       --run <RUN>          Run Digest à sélectionner ; absent, le dernier run valide de la séance
 ```
@@ -3008,15 +3008,15 @@ Options:
 ```text
 Consulte, corrige, approuve ou adopte les éléments d'un digest
 
-Usage: nemo review [OPTIONS] <RUN_REFERENCE> [COMMAND]
+Utilisation : nemo review [OPTIONS] <RUN_REFERENCE> [COMMAND]
 
-Commands:
+Commandes :
   approve  Approuve un élément après vérification humaine
   reject   Rejette un élément avec un motif conservé dans l'historique
   edit     Corrige le contenu, le LaTeX et/ou l'explication ; l'élément repasse en attente
   adopt    Adopte uniquement les éléments approuvés en notes Markdown versionnées
 
-Arguments:
+Arguments :
   <RUN_REFERENCE>  Référence courte ou complète du run digest
 ```
 
@@ -3025,9 +3025,9 @@ Arguments:
 ```text
 Approuve un élément après vérification humaine
 
-Usage: nemo review <RUN_REFERENCE> approve [OPTIONS] <ITEM_ID>
+Utilisation : nemo review <RUN_REFERENCE> approve [OPTIONS] <ITEM_ID>
 
-Arguments:
+Arguments :
   <ITEM_ID>  Identifiant exact de l'élément dans le digest du run
 ```
 
@@ -3036,12 +3036,12 @@ Arguments:
 ```text
 Rejette un élément avec un motif conservé dans l'historique
 
-Usage: nemo review <RUN_REFERENCE> reject [OPTIONS] <ITEM_ID>
+Utilisation : nemo review <RUN_REFERENCE> reject [OPTIONS] <ITEM_ID>
 
-Arguments:
+Arguments :
   <ITEM_ID>  Identifiant exact de l'élément dans le digest du run
 
-Options:
+Options :
       --reason <REASON>  Motif du rejet (2 000 caractères max) ; défaut : « rejeté lors de la revue humaine »
 ```
 
@@ -3050,12 +3050,12 @@ Options:
 ```text
 Corrige le contenu, le LaTeX et/ou l'explication ; l'élément repasse en attente
 
-Usage: nemo review <RUN_REFERENCE> edit [OPTIONS] <ITEM_ID>
+Utilisation : nemo review <RUN_REFERENCE> edit [OPTIONS] <ITEM_ID>
 
-Arguments:
+Arguments :
   <ITEM_ID>  Identifiant exact de l'élément dans le digest du run
 
-Options:
+Options :
       --content <CONTENT>          Contenu corrigé (20 000 caractères max)
       --latex <LATEX>              LaTeX corrigé (20 000 caractères max)
       --explanation <EXPLANATION>  Explication corrigée (20 000 caractères max)
@@ -3066,7 +3066,7 @@ Options:
 ```text
 Adopte uniquement les éléments approuvés en notes Markdown versionnées
 
-Usage: nemo review <RUN_REFERENCE> adopt [OPTIONS]
+Utilisation : nemo review <RUN_REFERENCE> adopt [OPTIONS]
 ```
 
 ## `nemo runs`
@@ -3074,9 +3074,9 @@ Usage: nemo review <RUN_REFERENCE> adopt [OPTIONS]
 ```text
 Compare les runs Digest immuables d'une même séance
 
-Usage: nemo runs [OPTIONS] <COMMAND>
+Utilisation : nemo runs [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   diff  Compare le run indiqué au précédent run réussi de sa séance ou à une base explicite
 ```
 
@@ -3085,12 +3085,12 @@ Commands:
 ```text
 Compare le run indiqué au précédent run réussi de sa séance ou à une base explicite
 
-Usage: nemo runs diff [OPTIONS] <REFERENCE>
+Utilisation : nemo runs diff [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Run cible à comparer
 
-Options:
+Options :
       --against <RUN>   Run de base antérieur ; sans cette option, le précédent run valide est choisi
 ```
 
@@ -3099,9 +3099,9 @@ Options:
 ```text
 Gère la taxonomie des notions et leurs associations
 
-Usage: nemo topics [OPTIONS] <COMMAND>
+Utilisation : nemo topics [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list         Liste les notions du cours courant ou de --course
   compare      Signale les doublons exacts ou formulations similaires sans les supprimer
   accumulate   Accumule les notions validées sur plusieurs runs d'une séance en conservant la provenance
@@ -3125,9 +3125,9 @@ Commands:
 ```text
 Liste les notions du cours courant ou de --course
 
-Usage: nemo topics list [OPTIONS]
+Utilisation : nemo topics list [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3136,9 +3136,9 @@ Options:
 ```text
 Signale les doublons exacts ou formulations similaires sans les supprimer
 
-Usage: nemo topics compare [OPTIONS]
+Utilisation : nemo topics compare [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3147,9 +3147,9 @@ Options:
 ```text
 Accumule les notions validées sur plusieurs runs d'une séance en conservant la provenance
 
-Usage: nemo topics accumulate [OPTIONS]
+Utilisation : nemo topics accumulate [OPTIONS]
 
-Options:
+Options :
       --session <SESSION>  Référence de séance ; sinon contexte courant ou séance unique du contexte
       --run <RUNS>         Run à inclure (préfixe d'identifiant) ; option répétable ; absent, tous les runs de la séance
 ```
@@ -3159,12 +3159,12 @@ Options:
 ```text
 Crée une notion canonique manuelle
 
-Usage: nemo topics new [OPTIONS] <NAME>
+Utilisation : nemo topics new [OPTIONS] <NAME>
 
-Arguments:
+Arguments :
   <NAME>  Nom de la notion
 
-Options:
+Options :
       --course <COURSE>            Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active
       --parent <PARENT>            Topic parent facultatif, obligatoirement du même cours
       --alias <ALIASES>            Alias de recherche ; l'option peut être répétée
@@ -3176,13 +3176,13 @@ Options:
 ```text
 Renomme une notion et conserve l'ancien nom comme alias
 
-Usage: nemo topics rename [OPTIONS] <REFERENCE> <NAME>
+Utilisation : nemo topics rename [OPTIONS] <REFERENCE> <NAME>
 
-Arguments:
+Arguments :
   <REFERENCE>  Notion : nom, slug, alias, identifiant complet ou court
   <NAME>       Nouveau nom ; l'ancien est conservé comme alias
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3191,13 +3191,13 @@ Options:
 ```text
 Fusionne une notion source dans une notion cible du même cours
 
-Usage: nemo topics merge [OPTIONS] <SOURCE> <TARGET>
+Utilisation : nemo topics merge [OPTIONS] <SOURCE> <TARGET>
 
-Arguments:
+Arguments :
   <SOURCE>  Notion absorbée : nom, slug, alias, identifiant complet ou court
   <TARGET>  Notion conservée : nom, slug, alias, identifiant complet ou court
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3206,13 +3206,13 @@ Options:
 ```text
 Ajoute une relation orientée entre deux notions du même cours
 
-Usage: nemo topics relate [OPTIONS] --kind <KIND> <SOURCE> <TARGET>
+Utilisation : nemo topics relate [OPTIONS] --kind <KIND> <SOURCE> <TARGET>
 
-Arguments:
+Arguments :
   <SOURCE>  Notion d'origine de la relation : nom, slug, alias, identifiant complet ou court
   <TARGET>  Notion de destination de la relation : nom, slug, alias, identifiant complet ou court
 
-Options:
+Options :
       --kind <KIND>      related_to, prerequisite_of, part_of ou contrasts_with
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
@@ -3222,13 +3222,13 @@ Options:
 ```text
 Retire une relation orientée entre deux notions du même cours
 
-Usage: nemo topics unrelate [OPTIONS] --kind <KIND> <SOURCE> <TARGET>
+Utilisation : nemo topics unrelate [OPTIONS] --kind <KIND> <SOURCE> <TARGET>
 
-Arguments:
+Arguments :
   <SOURCE>  Notion d'origine de la relation : nom, slug, alias, identifiant complet ou court
   <TARGET>  Notion de destination de la relation : nom, slug, alias, identifiant complet ou court
 
-Options:
+Options :
       --kind <KIND>      related_to, prerequisite_of, part_of ou contrasts_with
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
@@ -3238,9 +3238,9 @@ Options:
 ```text
 Gère les alias d'une notion
 
-Usage: nemo topics alias [OPTIONS] <COMMAND>
+Utilisation : nemo topics alias [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   add     Ajoute un alias à une notion (32 au plus ; au-delà, retire-en un d'abord)
   remove  Retire un alias d'une notion (le nom et le slug ne se retirent pas)
 ```
@@ -3250,13 +3250,13 @@ Commands:
 ```text
 Ajoute un alias à une notion (32 au plus ; au-delà, retire-en un d'abord)
 
-Usage: nemo topics alias add [OPTIONS] <REFERENCE> <ALIAS>
+Utilisation : nemo topics alias add [OPTIONS] <REFERENCE> <ALIAS>
 
-Arguments:
+Arguments :
   <REFERENCE>  Notion : nom, slug, alias, identifiant complet ou court
   <ALIAS>      Alias à ajouter
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3265,13 +3265,13 @@ Options:
 ```text
 Retire un alias d'une notion (le nom et le slug ne se retirent pas)
 
-Usage: nemo topics alias remove [OPTIONS] <REFERENCE> <ALIAS>
+Utilisation : nemo topics alias remove [OPTIONS] <REFERENCE> <ALIAS>
 
-Arguments:
+Arguments :
   <REFERENCE>  Notion : nom, slug, alias, identifiant complet ou court
   <ALIAS>      Alias à retirer
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3280,12 +3280,12 @@ Options:
 ```text
 Liste les relations entrantes et sortantes d'une notion
 
-Usage: nemo topics relations [OPTIONS] <REFERENCE>
+Utilisation : nemo topics relations [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Notion : nom, slug, alias, identifiant complet ou court
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3294,12 +3294,12 @@ Options:
 ```text
 Associe une notion à une séance ou à une ressource
 
-Usage: nemo topics attach [OPTIONS] <TOPIC>
+Utilisation : nemo topics attach [OPTIONS] <TOPIC>
 
-Arguments:
+Arguments :
   <TOPIC>  Notion : nom, slug, alias, identifiant complet ou court
 
-Options:
+Options :
       --session <SESSION>    Séance cible ; défaut : séance active ; exclusif avec --material
       --material <MATERIAL>  Ressource cible ; exclusif avec --session
 ```
@@ -3309,12 +3309,12 @@ Options:
 ```text
 Retire une association sans supprimer la notion
 
-Usage: nemo topics detach [OPTIONS] <TOPIC>
+Utilisation : nemo topics detach [OPTIONS] <TOPIC>
 
-Arguments:
+Arguments :
   <TOPIC>  Notion : nom, slug, alias, identifiant complet ou court
 
-Options:
+Options :
       --session <SESSION>    Séance cible ; défaut : séance active ; exclusif avec --material
       --material <MATERIAL>  Ressource cible ; exclusif avec --session
 ```
@@ -3324,12 +3324,12 @@ Options:
 ```text
 Propose des rattachements de topics pour une séance ; sur des entrées identiques, renvoie les suggestions précédentes sans appel IA (`--recompute` pour recalculer)
 
-Usage: nemo topics suggest [OPTIONS] [SESSION]
+Utilisation : nemo topics suggest [OPTIONS] [SESSION]
 
-Arguments:
+Arguments :
   [SESSION]  Séance cible ; sinon séance active ou séance unique du contexte
 
-Options:
+Options :
       --provider <PROVIDER>  Profil fournisseur ; défaut : fournisseur `text_generation` sélectionné
       --model <MODEL>        Modèle attendu ; doit correspondre à celui du profil
       --recompute            Recalcule même si les entrées sont identiques ; une proposition de même cible remplace la suggestion encore en attente
@@ -3340,9 +3340,9 @@ Options:
 ```text
 Liste les suggestions en attente ou déjà décidées
 
-Usage: nemo topics suggestions [OPTIONS]
+Utilisation : nemo topics suggestions [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
       --state <STATE>    pending, accepted ou rejected
 ```
@@ -3352,9 +3352,9 @@ Options:
 ```text
 Accepte une ou plusieurs suggestions et crée/associe le topic si nécessaire
 
-Usage: nemo topics accept [OPTIONS] <SUGGESTION>...
+Utilisation : nemo topics accept [OPTIONS] <SUGGESTION>...
 
-Arguments:
+Arguments :
   <SUGGESTION>...  Suggestions : identifiant complet ou court
 ```
 
@@ -3363,9 +3363,9 @@ Arguments:
 ```text
 Rejette une ou plusieurs suggestions sans modifier la taxonomie
 
-Usage: nemo topics reject [OPTIONS] <SUGGESTION>...
+Utilisation : nemo topics reject [OPTIONS] <SUGGESTION>...
 
-Arguments:
+Arguments :
   <SUGGESTION>...  Suggestions : identifiant complet ou court
 ```
 
@@ -3374,9 +3374,9 @@ Arguments:
 ```text
 Gère la banque de questions et ses versions immuables
 
-Usage: nemo questions [OPTIONS] <COMMAND>
+Utilisation : nemo questions [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   generate    Génère des questions brouillon depuis les éléments approuvés d'un digest
   new         Crée une question en brouillon depuis un fichier JSON validé ou affiche un exemple
   list        Liste les questions du cours courant ou de --course
@@ -3393,15 +3393,15 @@ Commands:
 ```text
 Génère des questions brouillon depuis les éléments approuvés d'un digest
 
-Usage: nemo questions generate [OPTIONS] --run <RUN>
+Utilisation : nemo questions generate [OPTIONS] --run <RUN>
 
-Options:
+Options :
       --run <RUN>                      Run digest dont les éléments approuvés serviront de base
       --topic <TOPICS>                 Topics acceptés à utiliser ; sinon ceux acceptés pour la séance du run
       --provider <PROVIDER>            Profil fournisseur ; défaut : fournisseur `text_generation` sélectionné
       --model <MODEL>                  Modèle du profil pour cette génération uniquement
       --max-questions <MAX_QUESTIONS>  Nombre maximal de questions candidates ; défaut global Nemo
-      --no-fallback                    Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias: --primary-only]
+      --no-fallback                    Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias : --primary-only]
       --recompute                      Recalcule même si les entrées sont identiques ; les énoncés déjà présents ne sont pas recréés
 ```
 
@@ -3410,9 +3410,9 @@ Options:
 ```text
 Crée une question en brouillon depuis un fichier JSON validé ou affiche un exemple
 
-Usage: nemo questions new [OPTIONS]
+Utilisation : nemo questions new [OPTIONS]
 
-Options:
+Options :
       --input <INPUT>    Fichier JSON UTF-8 décrivant le contenu de la question (requis sauf avec --example)
       --example          Affiche des exemples valides pour chaque type de question
       --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
@@ -3423,12 +3423,12 @@ Options:
 ```text
 Liste les questions du cours courant ou de --course
 
-Usage: nemo questions list [OPTIONS]
+Utilisation : nemo questions list [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
       --state <STATE>    draft, active, disabled ou archived
-      --limit <LIMIT>    Nombre maximal de questions (1 à 500) [default: 50]
+      --limit <LIMIT>    Nombre maximal de questions (1 à 500) [défaut : 50]
 ```
 
 ## `nemo questions compare`
@@ -3436,11 +3436,11 @@ Options:
 ```text
 Signale les doublons exacts ou formulations similaires sans suppression
 
-Usage: nemo questions compare [OPTIONS]
+Utilisation : nemo questions compare [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
-      --limit <LIMIT>    Nombre maximal de questions comparées (1 à 2000) [default: 500]
+      --limit <LIMIT>    Nombre maximal de questions comparées (1 à 2000) [défaut : 500]
 ```
 
 ## `nemo questions accumulate`
@@ -3448,9 +3448,9 @@ Options:
 ```text
 Accumule les questions validées sur plusieurs runs d'une séance en conservant la provenance
 
-Usage: nemo questions accumulate [OPTIONS]
+Utilisation : nemo questions accumulate [OPTIONS]
 
-Options:
+Options :
       --session <SESSION>  Référence de séance ; sinon contexte courant ou séance unique du contexte
       --run <RUNS>         Run à inclure (préfixe d'identifiant) ; option répétable ; absent, tous les runs de la séance
 ```
@@ -3460,12 +3460,12 @@ Options:
 ```text
 Affiche une question et toutes ses versions
 
-Usage: nemo questions show [OPTIONS] <REFERENCE>
+Utilisation : nemo questions show [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Question : identifiant complet ou court
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3474,12 +3474,12 @@ Options:
 ```text
 Liste les versions immuables d'une question
 
-Usage: nemo questions versions [OPTIONS] <REFERENCE>
+Utilisation : nemo questions versions [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Question : identifiant complet ou court
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3488,12 +3488,12 @@ Options:
 ```text
 Crée une nouvelle version brouillon ou affiche un exemple de fichier
 
-Usage: nemo questions revise [OPTIONS] [REFERENCE]
+Utilisation : nemo questions revise [OPTIONS] [REFERENCE]
 
-Arguments:
+Arguments :
   [REFERENCE]  Référence de la question (requise sauf avec --example)
 
-Options:
+Options :
       --input <INPUT>    Fichier JSON UTF-8 contenant le nouveau contenu complet (requis sauf avec --example)
       --example          Affiche des exemples valides pour chaque type de question
       --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
@@ -3504,12 +3504,12 @@ Options:
 ```text
 Archive une ou plusieurs questions et toutes leurs versions sans les supprimer
 
-Usage: nemo questions archive [OPTIONS] <QUESTION>...
+Utilisation : nemo questions archive [OPTIONS] <QUESTION>...
 
-Arguments:
+Arguments :
   <QUESTION>...  Questions : identifiant complet ou court
 
-Options:
+Options :
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
 ```
 
@@ -3518,9 +3518,9 @@ Options:
 ```text
 Revue humaine itérative, élément par élément, des propositions de digest, topics ou questions
 
-Usage: nemo iter [OPTIONS] [COMMAND]
+Utilisation : nemo iter [OPTIONS] [COMMAND]
 
-Commands:
+Commandes :
   start    Démarre une itération de revue depuis un type de propositions
   show     Affiche l'itération courante et ses derniers choix
   history  Consulte les dernières itérations, réponses et corrections humaines
@@ -3540,12 +3540,12 @@ Commands:
 ```text
 Démarre une itération de revue depuis un type de propositions
 
-Usage: nemo iter start [OPTIONS] <KIND>
+Utilisation : nemo iter start [OPTIONS] <KIND>
 
-Arguments:
+Arguments :
   <KIND>  Adaptateur à revoir : topics, digest ou questions
 
-Options:
+Options :
       --session <SESSION>  Séance dont revoir les suggestions (`kind=topics` uniquement)
       --course <COURSE>    Cours ciblé (`kind=topics` ou `questions`) ; sinon cours courant ou cours unique de l'année active
       --run <RUN>          Run de digest pour `kind=digest`
@@ -3556,7 +3556,7 @@ Options:
 ```text
 Affiche l'itération courante et ses derniers choix
 
-Usage: nemo iter show [OPTIONS]
+Utilisation : nemo iter show [OPTIONS]
 ```
 
 ## `nemo iter history`
@@ -3564,10 +3564,10 @@ Usage: nemo iter show [OPTIONS]
 ```text
 Consulte les dernières itérations, réponses et corrections humaines
 
-Usage: nemo iter history [OPTIONS]
+Utilisation : nemo iter history [OPTIONS]
 
-Options:
-      --limit <LIMIT>   Nombre maximal d'itérations à afficher (1 à 100) [default: 10]
+Options :
+      --limit <LIMIT>   Nombre maximal d'itérations à afficher (1 à 100) [défaut : 10]
 ```
 
 ## `nemo iter resume`
@@ -3575,7 +3575,7 @@ Options:
 ```text
 Reprend l'itération suspendue à sa position sauvegardée
 
-Usage: nemo iter resume [OPTIONS]
+Utilisation : nemo iter resume [OPTIONS]
 ```
 
 ## `nemo iter pause`
@@ -3583,7 +3583,7 @@ Usage: nemo iter resume [OPTIONS]
 ```text
 Suspend l'itération courante pour la reprendre plus tard
 
-Usage: nemo iter pause [OPTIONS]
+Utilisation : nemo iter pause [OPTIONS]
 ```
 
 ## `nemo iter choose`
@@ -3591,9 +3591,9 @@ Usage: nemo iter pause [OPTIONS]
 ```text
 Enregistre ou remplace le choix d'un élément sans l'appliquer
 
-Usage: nemo iter choose [OPTIONS] <ITEM> <OPTION>
+Utilisation : nemo iter choose [OPTIONS] <ITEM> <OPTION>
 
-Arguments:
+Arguments :
   <ITEM>    Élément de l'itération courante : référence complète ou courte
   <OPTION>  Clé d'option proposée : accept ou approve, reject, defer, respond ; correct pour un digest
 ```
@@ -3603,9 +3603,9 @@ Arguments:
 ```text
 Enregistre une réponse ou un avis libre pour un élément
 
-Usage: nemo iter respond [OPTIONS] <ITEM> <TEXT>
+Utilisation : nemo iter respond [OPTIONS] <ITEM> <TEXT>
 
-Arguments:
+Arguments :
   <ITEM>  Élément de l'itération courante : référence complète ou courte
   <TEXT>  Réponse ou avis libre (8 000 caractères max)
 ```
@@ -3615,12 +3615,12 @@ Arguments:
 ```text
 Enregistre une correction structurée d'un élément de digest
 
-Usage: nemo iter correct [OPTIONS] <ITEM>
+Utilisation : nemo iter correct [OPTIONS] <ITEM>
 
-Arguments:
+Arguments :
   <ITEM>  Élément de l'itération courante : référence complète ou courte
 
-Options:
+Options :
       --content <CONTENT>          Contenu corrigé (20 000 caractères max)
       --latex <LATEX>              LaTeX corrigé (20 000 caractères max)
       --explanation <EXPLANATION>  Explication corrigée (20 000 caractères max)
@@ -3631,9 +3631,9 @@ Options:
 ```text
 Applique le même choix provisoire à tous les éléments
 
-Usage: nemo iter all [OPTIONS] <OPTION>
+Utilisation : nemo iter all [OPTIONS] <OPTION>
 
-Arguments:
+Arguments :
   <OPTION>  Clé d'option appliquée à chaque élément : accept ou approve, reject, defer, respond
 ```
 
@@ -3642,9 +3642,9 @@ Arguments:
 ```text
 Revoit les choix en conservant les dernières options sélectionnées
 
-Usage: nemo iter revise [OPTIONS] [ITEM]
+Utilisation : nemo iter revise [OPTIONS] [ITEM]
 
-Arguments:
+Arguments :
   [ITEM]  Élément à partir duquel reprendre la revue ; absent, le premier élément
 ```
 
@@ -3653,7 +3653,7 @@ Arguments:
 ```text
 Confirme le récapitulatif et applique les décisions du type de revue
 
-Usage: nemo iter confirm [OPTIONS]
+Utilisation : nemo iter confirm [OPTIONS]
 ```
 
 ## `nemo iter cancel`
@@ -3661,7 +3661,7 @@ Usage: nemo iter confirm [OPTIONS]
 ```text
 Annule l'itération ; aucun élément métier n'est modifié
 
-Usage: nemo iter cancel [OPTIONS]
+Utilisation : nemo iter cancel [OPTIONS]
 ```
 
 ## `nemo quiz`
@@ -3669,9 +3669,9 @@ Usage: nemo iter cancel [OPTIONS]
 ```text
 Démarre, reprend, consulte et exporte les quiz
 
-Usage: nemo quiz [OPTIONS] [COMMAND]
+Utilisation : nemo quiz [OPTIONS] [COMMAND]
 
-Commands:
+Commandes :
   resume       Reprend une session in_progress par référence complète ou courte
   abandon      Abandonne explicitement une ou plusieurs sessions en cours
   show         Affiche une session et ses réponses enregistrées sans la modifier
@@ -3679,7 +3679,7 @@ Commands:
   export-anki  Exporte les questions actives approuvées au format Anki TSV
   web          Démarre un quiz dans le navigateur ou sur un iPhone du réseau local
 
-Options:
+Options :
       --course <COURSE>
           Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
       --topic <TOPICS>
@@ -3687,7 +3687,7 @@ Options:
       --resource <RESOURCES>
           Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
       --mode <MODE>
-          Mode du moteur de composition (seul le mode déterministe est disponible ici) [default: deterministic] [possible values: deterministic]
+          Mode du moteur de composition (seul le mode déterministe est disponible ici) [défaut : deterministic] [valeurs possibles : deterministic]
       --count <COUNT>
           Nombre de questions souhaité (1 à 100) ; défaut global Nemo
       --repeat-after-days <REPEAT_AFTER_DAYS>
@@ -3701,12 +3701,12 @@ Options:
 ```text
 Reprend une session in_progress par référence complète ou courte
 
-Usage: nemo quiz resume [OPTIONS] <REFERENCE>
+Utilisation : nemo quiz resume [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Session de quiz : identifiant complet ou court
 
-Options:
+Options :
       --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
 ```
@@ -3716,12 +3716,12 @@ Options:
 ```text
 Abandonne explicitement une ou plusieurs sessions en cours
 
-Usage: nemo quiz abandon [OPTIONS] <QUIZ_SESSION>...
+Utilisation : nemo quiz abandon [OPTIONS] <QUIZ_SESSION>...
 
-Arguments:
+Arguments :
   <QUIZ_SESSION>...  Sessions de quiz : identifiant complet ou court
 
-Options:
+Options :
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
 ```
 
@@ -3730,12 +3730,12 @@ Options:
 ```text
 Affiche une session et ses réponses enregistrées sans la modifier
 
-Usage: nemo quiz show [OPTIONS] <REFERENCE>
+Utilisation : nemo quiz show [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Session de quiz : identifiant complet ou court
 
-Options:
+Options :
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
 ```
 
@@ -3744,11 +3744,11 @@ Options:
 ```text
 Liste les sessions récentes
 
-Usage: nemo quiz sessions [OPTIONS]
+Utilisation : nemo quiz sessions [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>       Limite aux sessions de ce cours ; sinon tous les cours
-      --limit <LIMIT>         Nombre maximal de sessions affichées [default: 20]
+      --limit <LIMIT>         Nombre maximal de sessions affichées [défaut : 20]
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
 ```
 
@@ -3757,9 +3757,9 @@ Options:
 ```text
 Exporte les questions actives approuvées au format Anki TSV
 
-Usage: nemo quiz export-anki [OPTIONS] --output <OUTPUT>
+Utilisation : nemo quiz export-anki [OPTIONS] --output <OUTPUT>
 
-Options:
+Options :
       --output <OUTPUT>       Fichier TSV de destination ; il doit ne pas exister
       --course <COURSE>       Cours cible ; sinon cours courant ou cours unique de l'année active
       --topic <TOPICS>        Filtre inclusif par notion ; option répétable
@@ -3771,11 +3771,11 @@ Options:
 ```text
 Démarre un quiz dans le navigateur ou sur un iPhone du réseau local
 
-Usage: nemo quiz web [OPTIONS]
+Utilisation : nemo quiz web [OPTIONS]
 
-Options:
+Options :
       --lan                   Autorise explicitement les connexions depuis le réseau local
-      --ttl <TTL>             Durée de validité du serveur et du jeton (1 à 1440 minutes) [default: 30]
+      --ttl <TTL>             Durée de validité du serveur et du jeton (1 à 1440 minutes) [défaut : 30]
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
 ```
 
@@ -3784,9 +3784,9 @@ Options:
 ```text
 Affiche les statistiques locales
 
-Usage: nemo stats [OPTIONS]
+Utilisation : nemo stats [OPTIONS]
 
-Options:
+Options :
       --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
       --topic <TOPICS>   Filtre inclusif par notion ; option répétable
       --sessions         Affiche aussi les sessions individuelles
@@ -3797,9 +3797,9 @@ Options:
 ```text
 Consulte les opérations du moteur nemo-ai et la consommation IA enregistrée
 
-Usage: nemo ai [OPTIONS] <COMMAND>
+Utilisation : nemo ai [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list       Liste les opérations du moteur nemo-ai du vault, les plus récentes d'abord
   show       Inspecte une opération : état, rapport et unités validées (checkpoints)
   usage      Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement
@@ -3811,11 +3811,11 @@ Commands:
 ```text
 Liste les opérations du moteur nemo-ai du vault, les plus récentes d'abord
 
-Usage: nemo ai list [OPTIONS]
+Utilisation : nemo ai list [OPTIONS]
 
-Options:
+Options :
       --type <OPERATION_TYPE>  Type d'opération : digest, digest_source_questions, digest_enrichment, question_drafts, topic_suggestions…
-      --limit <LIMIT>          Nombre maximal d'opérations affichées [default: 20]
+      --limit <LIMIT>          Nombre maximal d'opérations affichées [défaut : 20]
 ```
 
 ## `nemo ai show`
@@ -3823,9 +3823,9 @@ Options:
 ```text
 Inspecte une opération : état, rapport et unités validées (checkpoints)
 
-Usage: nemo ai show [OPTIONS] <OPERATION_ID>
+Utilisation : nemo ai show [OPTIONS] <OPERATION_ID>
 
-Arguments:
+Arguments :
   <OPERATION_ID>  Identifiant complet ou référence courte de l'opération (voir `nemo ai list`)
 ```
 
@@ -3834,15 +3834,15 @@ Arguments:
 ```text
 Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement
 
-Usage: nemo ai usage [OPTIONS]
+Utilisation : nemo ai usage [OPTIONS]
 
-Options:
+Options :
       --days <DAYS>            Fenêtre en jours, jusqu'à maintenant ; défaut : tout l'historique
       --operation <OPERATION>  Une opération précise (toutes ses exécutions et reprises)
       --type <OPERATION_TYPE>  Type d'opération (digest, question_drafts…)
       --provider <PROVIDER>    Profil fournisseur
       --model <MODEL>          Modèle
-      --by <BY>                Regroupe les totaux par profil, type de fournisseur, modèle, capacité, opération ou jour [possible values: profile, kind, model, capability, operation, day]
+      --by <BY>                Regroupe les totaux par profil, type de fournisseur, modèle, capacité, opération ou jour [valeurs possibles : profile, kind, model, capability, operation, day]
 ```
 
 ## `nemo ai cooldowns`
@@ -3850,9 +3850,9 @@ Options:
 ```text
 Pauses (cooldowns) actives des profils après des erreurs transitoires répétées
 
-Usage: nemo ai cooldowns [OPTIONS] [COMMAND]
+Utilisation : nemo ai cooldowns [OPTIONS] [COMMAND]
 
-Commands:
+Commandes :
   list   Liste les cooldowns actifs (comportement par défaut)
   clear  Lève le cooldown d'un profil, ou de tous avec `--all` ; les quotas ne sont pas touchés
 ```
@@ -3862,7 +3862,7 @@ Commands:
 ```text
 Liste les cooldowns actifs (comportement par défaut)
 
-Usage: nemo ai cooldowns list [OPTIONS]
+Utilisation : nemo ai cooldowns list [OPTIONS]
 ```
 
 ## `nemo ai cooldowns clear`
@@ -3870,12 +3870,12 @@ Usage: nemo ai cooldowns list [OPTIONS]
 ```text
 Lève le cooldown d'un profil, ou de tous avec `--all` ; les quotas ne sont pas touchés
 
-Usage: nemo ai cooldowns clear [OPTIONS] [PROFILE]
+Utilisation : nemo ai cooldowns clear [OPTIONS] [PROFILE]
 
-Arguments:
+Arguments :
   [PROFILE]  Identifiant du profil fournisseur
 
-Options:
+Options :
       --all             Lève tous les cooldowns actifs
 ```
 
@@ -3884,17 +3884,17 @@ Options:
 ```text
 Recherche années, cours, séances, documents et audios, ainsi que le texte indexé
 
-Usage: nemo search [OPTIONS] <TERMS>...
+Utilisation : nemo search [OPTIONS] <TERMS>...
 
-Arguments:
+Arguments :
   <TERMS>...
           Termes à rechercher ; tous doivent correspondre. Casse, accents et fautes légères sont ignorés
 
-Options:
+Options :
       --type <KINDS>
           Types cherchés, séparés par des virgules ; défaut : tous les types
 
-          Possible values:
+          Valeurs possibles :
           - year:     Années académiques
           - course:   Cours
           - session:  Séances
@@ -3905,12 +3905,12 @@ Options:
       --page <PAGE>
           Page à afficher, à partir de 1
 
-          [default: 1]
+          [défaut : 1]
 
       --limit <LIMIT>
           Nombre de résultats par page (1 à 100)
 
-          [default: 20]
+          [défaut : 20]
 
       --use [<N>]
           Fait du résultat numéro N le contexte de travail ; sans N, choix interactif dans la page
@@ -3921,9 +3921,9 @@ Options:
 ```text
 Reconstruit l'index de recherche local
 
-Usage: nemo index [OPTIONS] <COMMAND>
+Utilisation : nemo index [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   rebuild  Reconstruit l'index FTS5 depuis ses documents canoniques
 ```
 
@@ -3932,7 +3932,7 @@ Commands:
 ```text
 Reconstruit l'index FTS5 depuis ses documents canoniques
 
-Usage: nemo index rebuild [OPTIONS]
+Utilisation : nemo index rebuild [OPTIONS]
 ```
 
 ## `nemo open`
@@ -3940,9 +3940,9 @@ Usage: nemo index rebuild [OPTIONS]
 ```text
 Ouvre une ressource Nemo par identifiant, ou un chemin existant
 
-Usage: nemo open [OPTIONS] <TARGET>
+Utilisation : nemo open [OPTIONS] <TARGET>
 
-Arguments:
+Arguments :
   <TARGET>  Identifiant court/complet d'une ressource Nemo ou chemin existant
 ```
 
@@ -3951,23 +3951,23 @@ Arguments:
 ```text
 Compile un document PDF ou consulte le catalogue de construction
 
-Usage: nemo build [OPTIONS] [SESSION] [COMMAND]
+Utilisation : nemo build [OPTIONS] [SESSION] [COMMAND]
 
-Commands:
+Commandes :
   list-builds    Liste les fichiers déjà construits et enregistrés pour un cours
   list-elements  Affiche le catalogue PDF d'une séance sans lancer de rendu
 
-Arguments:
+Arguments :
   [SESSION]  Référence d'une séance ; sinon contexte courant ou séance unique du contexte
 
-Options:
+Options :
       --run <RUN>                    Run Digest précis ; absent, le dernier run valide de la séance est utilisé
-      --format <FORMAT>              Format demandé : pdf pour compiler, typst pour écrire la source [default: pdf] [possible values: pdf, typst]
-      --profile <PROFILE>            Profil pédagogique ; défaut : understanding [default: understanding] [possible values: essential, understanding, practice, exam, complete]
+      --format <FORMAT>              Format demandé : pdf pour compiler, typst pour écrire la source [défaut : pdf] [valeurs possibles : pdf, typst]
+      --profile <PROFILE>            Profil pédagogique ; défaut : understanding [défaut : understanding] [valeurs possibles : essential, understanding, practice, exam, complete]
       --include <INCLUDE>            Catégories à inclure à la place du profil
       --resource <RESOURCES>         Ressource source à conserver dans le document ; l'option peut être répétée
       --exclude <EXCLUDE>            Catégories à retirer du profil
-      --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [default: standard] [possible values: compact, standard, detailed]
+      --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [défaut : standard] [valeurs possibles : compact, standard, detailed]
       --open                         Ouvre le fichier produit avec l'application système associée
       --output <OUTPUT>              Écrit un nouveau fichier de sortie ; sans cette option, un nom Nemo unique est choisi
       --theme <THEME>                Thème personnalisé installé via `nemo config pdf theme init`
@@ -3979,9 +3979,9 @@ Options:
 ```text
 Liste les fichiers déjà construits et enregistrés pour un cours
 
-Usage: nemo build list-builds [OPTIONS] --course <COURSE>
+Utilisation : nemo build list-builds [OPTIONS] --course <COURSE>
 
-Options:
+Options :
       --course <COURSE>  Référence du cours à inspecter
 ```
 
@@ -3990,18 +3990,18 @@ Options:
 ```text
 Affiche le catalogue PDF d'une séance sans lancer de rendu
 
-Usage: nemo build list-elements [OPTIONS] [SESSION]
+Utilisation : nemo build list-elements [OPTIONS] [SESSION]
 
-Arguments:
+Arguments :
   [SESSION]  Référence d'une séance ; sinon contexte courant ou séance unique du contexte
 
-Options:
+Options :
       --run <RUN>                    Run Digest précis ; absent, le dernier run valide de la séance est utilisé
-      --profile <PROFILE>            Profil pédagogique utilisé pour présenter la sélection [possible values: essential, understanding, practice, exam, complete]
+      --profile <PROFILE>            Profil pédagogique utilisé pour présenter la sélection [valeurs possibles : essential, understanding, practice, exam, complete]
       --include <INCLUDE>            Catégories à inclure à la place du profil
       --exclude <EXCLUDE>            Catégories à retirer du profil
       --resource <RESOURCES>         Ressource source à conserver dans le catalogue ; l'option peut être répétée
-      --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [possible values: compact, standard, detailed]
+      --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [valeurs possibles : compact, standard, detailed]
 ```
 
 `nemo build list-builds --course <cours>` liste les sorties PDF et Typst cataloguées, leur disponibilité et leur commande `nemo open`. `nemo build list-elements [séance]` montre le catalogue de contenu avant rendu. Les nouvelles sorties sont cataloguées automatiquement; les fichiers créés avant cette fonctionnalité ou en dehors de `nemo build` ne sont pas ajoutés rétroactivement.
@@ -4011,9 +4011,9 @@ Options:
 ```text
 Consulte et pilote les traitements enregistrés
 
-Usage: nemo jobs [OPTIONS] <COMMAND>
+Utilisation : nemo jobs [OPTIONS] <COMMAND>
 
-Commands:
+Commandes :
   list    Liste les jobs récents
   show    Affiche un job et son historique de tentatives
   retry   Indique la commande qui relance un job échoué ou interrompu (aucun job n'est remis en file)
@@ -4025,11 +4025,11 @@ Commands:
 ```text
 Liste les jobs récents
 
-Usage: nemo jobs list [OPTIONS]
+Utilisation : nemo jobs list [OPTIONS]
 
-Options:
+Options :
       --state <STATE>   Filtre les jobs par état
-      --limit <LIMIT>   Nombre maximal de jobs (1 à 100) [default: 20]
+      --limit <LIMIT>   Nombre maximal de jobs (1 à 100) [défaut : 20]
 ```
 
 ## `nemo jobs show`
@@ -4037,9 +4037,9 @@ Options:
 ```text
 Affiche un job et son historique de tentatives
 
-Usage: nemo jobs show [OPTIONS] <REFERENCE>
+Utilisation : nemo jobs show [OPTIONS] <REFERENCE>
 
-Arguments:
+Arguments :
   <REFERENCE>  Job : identifiant complet ou préfixe
 ```
 
@@ -4048,9 +4048,9 @@ Arguments:
 ```text
 Indique la commande qui relance un job échoué ou interrompu (aucun job n'est remis en file)
 
-Usage: nemo jobs retry [OPTIONS] <JOB>...
+Utilisation : nemo jobs retry [OPTIONS] <JOB>...
 
-Arguments:
+Arguments :
   <JOB>...  Jobs : identifiant complet ou préfixe
 ```
 
@@ -4059,9 +4059,9 @@ Arguments:
 ```text
 Annule un ou plusieurs jobs en attente ou en cours
 
-Usage: nemo jobs cancel [OPTIONS] <JOB>...
+Utilisation : nemo jobs cancel [OPTIONS] <JOB>...
 
-Arguments:
+Arguments :
   <JOB>...  Jobs : identifiant complet ou préfixe
 ```
 
@@ -4070,13 +4070,13 @@ Arguments:
 ```text
 Crée, liste et vérifie les sauvegardes du vault
 
-Usage: nemo backup [OPTIONS] [COMMAND]
+Utilisation : nemo backup [OPTIONS] [COMMAND]
 
-Commands:
+Commandes :
   list    Liste les sauvegardes du vault sans recalculer leurs empreintes
   verify  Vérifie le manifest, les SHA-256 et l'inventaire d'une sauvegarde
 
-Options:
+Options :
       --exclude-media   Exclut explicitement les fichiers médias d'origine et les dérivations audio
       --verify          Relit indépendamment le manifest et vérifie les empreintes après la copie
 ```
@@ -4086,7 +4086,7 @@ Options:
 ```text
 Liste les sauvegardes du vault sans recalculer leurs empreintes
 
-Usage: nemo backup list [OPTIONS]
+Utilisation : nemo backup list [OPTIONS]
 ```
 
 ## `nemo backup verify`
@@ -4094,10 +4094,10 @@ Usage: nemo backup list [OPTIONS]
 ```text
 Vérifie le manifest, les SHA-256 et l'inventaire d'une sauvegarde
 
-Usage: nemo backup verify [OPTIONS] <REFERENCE>
+Utilisation : nemo backup verify [OPTIONS] <REFERENCE>
 
-Arguments:
-  <REFERENCE>  Sauvegarde du vault : UUID complet ou préfixe d'au moins 8 caractères
+Arguments :
+  <REFERENCE>  Sauvegarde du vault : référence courte (celle de `nemo backup list`), UUID complet ou préfixe d'au moins 8 caractères
 ```
 
 ## `nemo restore`
@@ -4105,12 +4105,12 @@ Arguments:
 ```text
 Prévalide ou restaure une sauvegarde du vault
 
-Usage: nemo restore [OPTIONS] --to <DESTINATION> <BACKUP_PATH>
+Utilisation : nemo restore [OPTIONS] --to <DESTINATION> <BACKUP_PATH>
 
-Arguments:
+Arguments :
   <BACKUP_PATH>  Chemin du dossier de sauvegarde (contenant manifest.json et payload/) ou référence affichée par `nemo backup list`
 
-Options:
+Options :
       --to <DESTINATION>  Nouveau dossier de destination ; il doit ne pas exister
       --dry-run           Vérifie manifest, empreintes, configuration, migrations et index sans créer la destination
 ```
@@ -4120,13 +4120,13 @@ Options:
 ```text
 Exporte une année, un cours, une séance ou un document : package Nemo portable, ou ses seuls documents (ZIP, dossier)
 
-Usage: nemo export [OPTIONS] --output <CHEMIN> <year|course|session|document> <REFERENCE>
+Utilisation : nemo export [OPTIONS] --output <CHEMIN> <year|course|session|document> <REFERENCE>
 
-Arguments:
+Arguments :
   <year|course|session|document>
           Portée exportée : year, course, session ou document
 
-          Possible values:
+          Valeurs possibles :
           - year:     Une année académique, ses cours et tout leur contenu
           - course:   Un cours, ses séances, documents, notions et questions
           - session:  Une séance, ses documents, digests, notes et questions associées
@@ -4135,29 +4135,29 @@ Arguments:
   <REFERENCE>
           Année (libellé ou identifiant), cours, séance ou document à exporter
 
-Options:
+Options :
   -o, --output <CHEMIN>
           Dossier ou nom du package ; l'extension .nemo-pack est toujours appliquée (ajoutée si absente). Un dossier existant reçoit un fichier nommé d'après l'élément exporté. Avec --format zip : archive .zip ou dossier qui la reçoit ; avec --format folder : dossier de destination
 
       --format <FORMAT>
           `pack` (défaut) : package Nemo complet. `zip` ou `folder` : uniquement les documents sources (ni transcription, ni extraction, ni digest), sous leur nom d'origine, rangés Année/Cours/Séance ; les documents liés à aucune séance vont dans « Documents du cours »
 
-          Possible values:
+          Valeurs possibles :
           - pack:   Package Nemo (.nemo-pack) : tout le savoir du cours, réimportable dans un vault
           - zip:    Archive ZIP des seuls documents sources, sous leur nom d'origine
           - folder: Dossier des seuls documents sources, sous leur nom d'origine
 
-          [default: pack]
+          [défaut : pack]
 
       --compression <COMPRESSION>
           Niveau de compression ; sans perte dans tous les cas
 
-          Possible values:
+          Valeurs possibles :
           - maximum:  Compression la plus forte (zstd 19, longue fenêtre) ; plus lent à produire
           - balanced: Compromis entre taille et vitesse (zstd 12)
           - fast:     Compression rapide (zstd 3)
 
-          [default: maximum]
+          [défaut : maximum]
 
       --force
           Remplace le fichier de sortie s'il existe déjà
@@ -4181,10 +4181,10 @@ Exemples :
 ```text
 Inspecte, vérifie, planifie et applique l'import d'un package Nemo
 
-Usage: nemo import [OPTIONS] [PACKAGE]
+Utilisation : nemo import [OPTIONS] [PACKAGE]
        nemo import <COMMAND>
 
-Commands:
+Commandes :
   inspect  Affiche le contenu d'un package (années, cours, séances, documents et leurs références) sans l'extraire
   verify   Vérifie intégralement un package : structure, empreintes et références
   plan     Vérifie et extrait un package, puis calcule et enregistre le plan d'import
@@ -4192,10 +4192,10 @@ Commands:
   list     Liste les plans d'import enregistrés
   abandon  Abandonne un plan non appliqué et libère son extraction
 
-Arguments:
+Arguments :
   [PACKAGE]  Package à importer en une étape : vérification, plan, confirmation puis application
 
-Options:
+Options :
       --into-year <INTO_YEAR>        Année locale cible : fusionne une année, ou accueille un cours importé
       --into-course <INTO_COURSE>    Cours local cible : fusionne un cours, ou accueille une séance ou un document
       --into-session <INTO_SESSION>  Séance locale à laquelle rattacher un document importé
@@ -4211,12 +4211,12 @@ Options:
 ```text
 Affiche le contenu d'un package (années, cours, séances, documents et leurs références) sans l'extraire
 
-Usage: nemo import inspect [OPTIONS] <PACKAGE>
+Utilisation : nemo import inspect [OPTIONS] <PACKAGE>
 
-Arguments:
+Arguments :
   <PACKAGE>  Fichier package
 
-Options:
+Options :
       --passphrase-stdin  Lit la phrase secrète d'un package chiffré sur l'entrée standard (première ligne) ; sans cette option, elle est demandée en saisie masquée si le package est chiffré
       --expect <CODE>     Code de contrôle annoncé par l'expéditeur (XXXX-XXXX-XXXX-XXXX) ; refuse le package s'il diffère
 ```
@@ -4226,12 +4226,12 @@ Options:
 ```text
 Vérifie intégralement un package : structure, empreintes et références
 
-Usage: nemo import verify [OPTIONS] <PACKAGE>
+Utilisation : nemo import verify [OPTIONS] <PACKAGE>
 
-Arguments:
+Arguments :
   <PACKAGE>  Fichier package
 
-Options:
+Options :
       --passphrase-stdin  Lit la phrase secrète d'un package chiffré sur l'entrée standard (première ligne) ; sans cette option, elle est demandée en saisie masquée si le package est chiffré
       --expect <CODE>     Code de contrôle annoncé par l'expéditeur (XXXX-XXXX-XXXX-XXXX) ; refuse le package s'il diffère
 ```
@@ -4241,12 +4241,12 @@ Options:
 ```text
 Vérifie et extrait un package, puis calcule et enregistre le plan d'import
 
-Usage: nemo import plan [OPTIONS] <PACKAGE>
+Utilisation : nemo import plan [OPTIONS] <PACKAGE>
 
-Arguments:
+Arguments :
   <PACKAGE>  Fichier package
 
-Options:
+Options :
       --into-year <INTO_YEAR>        Année locale cible : fusionne une année, ou accueille un cours importé
       --into-course <INTO_COURSE>    Cours local cible : fusionne un cours, ou accueille une séance ou un document
       --into-session <INTO_SESSION>  Séance locale à laquelle rattacher un document importé
@@ -4260,12 +4260,12 @@ Options:
 ```text
 Applique un plan enregistré (confirmation demandée, sauf --yes)
 
-Usage: nemo import apply [OPTIONS] <PLAN>
+Utilisation : nemo import apply [OPTIONS] <PLAN>
 
-Arguments:
-  <PLAN>  Plan d'import : identifiant complet ou préfixe
+Arguments :
+  <PLAN>  Plan d'import : référence courte (celle de `nemo import list`), identifiant complet ou préfixe
 
-Options:
+Options :
       --keep-local      En cas de conflit de fichier, garde la version locale et range la version importée à part
 ```
 
@@ -4274,7 +4274,7 @@ Options:
 ```text
 Liste les plans d'import enregistrés
 
-Usage: nemo import list [OPTIONS]
+Utilisation : nemo import list [OPTIONS]
 ```
 
 ## `nemo import abandon`
@@ -4282,10 +4282,10 @@ Usage: nemo import list [OPTIONS]
 ```text
 Abandonne un plan non appliqué et libère son extraction
 
-Usage: nemo import abandon [OPTIONS] <PLAN>
+Utilisation : nemo import abandon [OPTIONS] <PLAN>
 
-Arguments:
-  <PLAN>  Plan d'import : identifiant complet ou préfixe
+Arguments :
+  <PLAN>  Plan d'import : référence courte (celle de `nemo import list`), identifiant complet ou préfixe
 ```
 
 ## `nemo history`
@@ -4293,9 +4293,9 @@ Arguments:
 ```text
 Consulte et gère l'historique Git du vault
 
-Usage: nemo history [OPTIONS] [-- <GIT_ARGUMENTS>...] [COMMAND]
+Utilisation : nemo history [OPTIONS] [-- <GIT_ARGUMENTS>...] [COMMAND]
 
-Commands:
+Commandes :
   status      Affiche l'état du dépôt du vault
   log         Liste les derniers jalons Git
   diff        Affiche les différences depuis REF, ou depuis le dernier commit
@@ -4303,7 +4303,7 @@ Commands:
   sync        Envoie les commits vers l'upstream configuré après aperçu et confirmation
   restore     Copie un artefact versionné vers une nouvelle destination, sans écrasement
 
-Arguments:
+Arguments :
   [GIT_ARGUMENTS]...
 ```
 
@@ -4312,7 +4312,7 @@ Arguments:
 ```text
 Affiche l'état du dépôt du vault
 
-Usage: nemo history status [OPTIONS]
+Utilisation : nemo history status [OPTIONS]
 ```
 
 ## `nemo history log`
@@ -4320,10 +4320,10 @@ Usage: nemo history status [OPTIONS]
 ```text
 Liste les derniers jalons Git
 
-Usage: nemo history log [OPTIONS]
+Utilisation : nemo history log [OPTIONS]
 
-Options:
-      --limit <LIMIT>   Nombre d'entrées à afficher (1 à 100) [default: 20]
+Options :
+      --limit <LIMIT>   Nombre d'entrées à afficher (1 à 100) [défaut : 20]
 ```
 
 ## `nemo history diff`
@@ -4331,9 +4331,9 @@ Options:
 ```text
 Affiche les différences depuis REF, ou depuis le dernier commit
 
-Usage: nemo history diff [OPTIONS] [REFERENCE]
+Utilisation : nemo history diff [OPTIONS] [REFERENCE]
 
-Arguments:
+Arguments :
   [REFERENCE]  Révision Git de comparaison ; absente, HEAD
 ```
 
@@ -4342,9 +4342,9 @@ Arguments:
 ```text
 Crée un commit des seuls artefacts versionnables autorisés
 
-Usage: nemo history checkpoint [OPTIONS]
+Utilisation : nemo history checkpoint [OPTIONS]
 
-Options:
+Options :
       --message <MESSAGE>  Message du commit ; par défaut, un message daté est généré
 ```
 
@@ -4353,7 +4353,7 @@ Options:
 ```text
 Envoie les commits vers l'upstream configuré après aperçu et confirmation
 
-Usage: nemo history sync [OPTIONS]
+Utilisation : nemo history sync [OPTIONS]
 ```
 
 ## `nemo history restore`
@@ -4361,13 +4361,13 @@ Usage: nemo history sync [OPTIONS]
 ```text
 Copie un artefact versionné vers une nouvelle destination, sans écrasement
 
-Usage: nemo history restore [OPTIONS] --to <DESTINATION> <REFERENCE> <PATH>
+Utilisation : nemo history restore [OPTIONS] --to <DESTINATION> <REFERENCE> <PATH>
 
-Arguments:
+Arguments :
   <REFERENCE>  Révision Git contenant l'artefact
   <PATH>       Chemin de l'artefact versionné, relatif à la racine du vault
 
-Options:
+Options :
       --to <DESTINATION>  Fichier de destination hors du vault ; il ne doit pas exister
 ```
 
@@ -4376,8 +4376,8 @@ Options:
 ```text
 Découvre récursivement toutes les commandes, options et contraintes
 
-Usage: nemo discover [OPTIONS]
+Utilisation : nemo discover [OPTIONS]
 
-Options:
+Options :
       --command <COMMAND>  Limite l'arbre à une commande ou un chemin imbriqué (ex. `digest.runs.list`). Les segments peuvent aussi être séparés par des espaces ou `/`
 ```

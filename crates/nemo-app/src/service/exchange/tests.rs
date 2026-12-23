@@ -127,6 +127,11 @@ fn year_round_trip_preserves_everything_and_is_idempotent() -> TestResult {
     )?;
     assert!(plan.conflicts.is_empty());
     assert_eq!(plan.creates.get("course"), Some(&1));
+    // La référence courte de `nemo import list` désigne le plan comme son identifiant complet.
+    let short = nemo_domain::short_ref_from_str(&plan.plan_id).ok_or("référence courte")?;
+    assert_eq!(destination.find_import_plan(&short)?.plan_id, plan.plan_id);
+    assert_eq!(destination.find_import_plan(&plan.plan_id)?.plan_id, plan.plan_id);
+    assert!(destination.find_import_plan("ffffffffffff").is_err());
     let outcome = destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
     assert!(outcome.inserted > 0);
     assert!(outcome.files_written >= 1);

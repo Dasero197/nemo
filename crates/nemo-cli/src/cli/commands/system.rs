@@ -230,7 +230,7 @@ pub(crate) enum BackupCommand {
     List,
     /// Vérifie le manifest, les SHA-256 et l'inventaire d'une sauvegarde.
     Verify {
-        /// Sauvegarde du vault : UUID complet ou préfixe d'au moins 8 caractères
+        /// Sauvegarde du vault : référence courte (celle de `nemo backup list`), UUID complet ou préfixe d'au moins 8 caractères
         reference: String,
     },
 }

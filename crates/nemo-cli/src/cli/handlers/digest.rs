@@ -12,10 +12,10 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
         .add(
             "Révision",
             format!(
-                "{} · {} approuvés · {} rejetés · {} en attente",
+                "{} · {} · {} · {} en attente",
                 review.review_revision,
-                review.approved_count,
-                review.rejected_count,
+                count_noun(review.approved_count as u64, "approuvé", "approuvés"),
+                count_noun(review.rejected_count as u64, "rejeté", "rejetés"),
                 review.pending_count,
             ),
         )
@@ -169,7 +169,7 @@ fn digest_run_diff_presentation(
         format!(
             "{} · {} · {} · {} / {}",
             diff.previous_run.run_reference,
-            diff.previous_run.created_at,
+            crate::cli::handlers::format_instant_text(&diff.previous_run.created_at),
             diff.previous_run.provider_profile_id,
             diff.previous_run.provider_kind,
             diff.previous_run.model,
@@ -180,7 +180,7 @@ fn digest_run_diff_presentation(
         format!(
             "{} · {} · {} · {} / {}",
             diff.current_run.run_reference,
-            diff.current_run.created_at,
+            crate::cli::handlers::format_instant_text(&diff.current_run.created_at),
             diff.current_run.provider_profile_id,
             diff.current_run.provider_kind,
             diff.current_run.model,
@@ -189,11 +189,11 @@ fn digest_run_diff_presentation(
     runs.add(
         "Éléments",
         format!(
-            "+{} ajoutés · -{} supprimés · ~{} modifiés · ={} inchangés",
-            diff.added_items.len(),
-            diff.removed_items.len(),
-            diff.changed_items.len(),
-            diff.unchanged_items,
+            "+{} · -{} · ~{} · ={}",
+            count_noun(diff.added_items.len() as u64, "ajouté", "ajoutés"),
+            count_noun(diff.removed_items.len() as u64, "supprimé", "supprimés"),
+            count_noun(diff.changed_items.len() as u64, "modifié", "modifiés"),
+            count_noun(diff.unchanged_items as u64, "inchangé", "inchangés"),
         ),
     );
     model.add_key_values(runs);
@@ -245,19 +245,29 @@ fn digest_run_diff_presentation(
     sources.add(
         "Base",
         format!(
-            "{}/{} sources citées ({before_percent}) · {} preuves",
+            "{}/{} {} ({before_percent}) · {}",
             coverage.before.cited_source_ids.len(),
             coverage.before.available_source_ids.len(),
-            coverage.before.evidence_reference_count,
+            if coverage.before.available_source_ids.len() <= 1 {
+                "source citée"
+            } else {
+                "sources citées"
+            },
+            count_noun(coverage.before.evidence_reference_count as u64, "preuve", "preuves"),
         ),
     );
     sources.add(
         "Cible",
         format!(
-            "{}/{} sources citées ({after_percent}) · {} preuves",
+            "{}/{} {} ({after_percent}) · {}",
             coverage.after.cited_source_ids.len(),
             coverage.after.available_source_ids.len(),
-            coverage.after.evidence_reference_count,
+            if coverage.after.available_source_ids.len() <= 1 {
+                "source citée"
+            } else {
+                "sources citées"
+            },
+            count_noun(coverage.after.evidence_reference_count as u64, "preuve", "preuves"),
         ),
     );
     if !coverage.newly_cited_source_ids.is_empty() {

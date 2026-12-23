@@ -997,3 +997,91 @@ fn runtime_limits_above_the_toml_integer_range_are_refused() {
     };
     assert!(config.validate().is_err());
 }
+
+fn validation_message(profile: &ProviderProfile) -> String {
+    let Err(error) = profile.validate() else { panic!("le profil doit être refusé") };
+    error.to_string()
+}
+
+#[test]
+fn a_refused_limit_names_its_option_and_the_received_value() {
+    let mut contract = profile("p", ProviderKind::OpenAi);
+    contract.model_contract.context_utilization_percent = 150;
+    let message = validation_message(&contract);
+    assert!(message.contains("--context-utilization-percent"), "{message}");
+    assert!(message.contains("reçu 150"), "{message}");
+    assert!(!message.contains("output_utilization"), "une seule règle par message : {message}");
+
+    let mut uncertain = profile("p", ProviderKind::OpenAi);
+    uncertain.model_contract.tokenizer.backend = ProviderTokenizerBackend::ProviderEstimate;
+    uncertain.model_contract.tokenizer.uncertainty_percent = 90;
+    uncertain.model_contract.max_estimation_error_percent = 10;
+    let message = validation_message(&uncertain);
+    assert!(message.contains("--uncertainty-percent"), "{message}");
+    assert!(message.contains("--max-estimation-error-percent"), "{message}");
+    assert!(message.contains("90 % et 10 %"), "{message}");
+
+    let mut retry = profile("p", ProviderKind::OpenAi);
+    retry.retry_policy.jitter_percent = 150;
+    let message = validation_message(&retry);
+    assert!(message.contains("--jitter-percent") && message.contains("reçu 150"), "{message}");
+
+    let mut ratios = profile("p", ProviderKind::OpenAi);
+    ratios.token_budget_ratios.single_shot_input_context_divisor = 0;
+    let message = validation_message(&ratios);
+    assert!(message.contains("--single-shot-input-context-divisor"), "{message}");
+    assert!(!message.contains("map_input"), "{message}");
+
+    let mut runtime = profile("p", ProviderKind::OpenAi);
+    runtime.runtime.max_requests_per_minute = Some(0);
+    let message = validation_message(&runtime);
+    assert!(message.contains("--rpm") && message.contains("--clear-rpm"), "{message}");
+
+    let mut capacity = profile("p", ProviderKind::OpenAi);
+    capacity.max_context_tokens = Some(0);
+    capacity.max_input_tokens = Some(5);
+    let message = validation_message(&capacity);
+    assert!(
+        message.contains("--max-context-tokens") && !message.contains("--max-input"),
+        "{message}"
+    );
+}
+
+#[test]
+fn output_capacity_and_reserve_refusals_name_options_and_values() {
+    let mut zero = profile("p", ProviderKind::OpenAi);
+    zero.max_supported_output_tokens = Some(0);
+    let message = validation_message(&zero);
+    assert!(
+        message.contains("--max-output-capacity-tokens") && message.contains("reçu 0"),
+        "{message}"
+    );
+
+    let mut reserved = profile("p", ProviderKind::OpenAi);
+    reserved.max_context_tokens = Some(1000);
+    reserved.max_supported_output_tokens = Some(500);
+    reserved.model_contract.context_safety_reserve_tokens = 5000;
+    let Err(error) = reserved.token_budgets() else { panic!("budget nul attendu") };
+    let message = error.to_string();
+    assert!(message.contains("--context-safety-reserve-tokens 5000"), "{message}");
+    assert!(message.contains("--max-context-tokens 1000"), "{message}");
+
+    let mut output = profile("p", ProviderKind::OpenAi);
+    output.max_context_tokens = Some(1000);
+    output.max_supported_output_tokens = Some(500);
+    output.model_contract.output_safety_reserve_tokens = 500;
+    let Err(error) = output.token_budgets() else { panic!("budget nul attendu") };
+    let message = error.to_string();
+    assert!(message.contains("--output-safety-reserve-tokens 500"), "{message}");
+}
+
+#[test]
+fn undeclared_limits_advice_carries_the_profile_identifier() {
+    let gemini = profile("mon-profil", ProviderKind::Gemini);
+    let Err(error) = gemini.token_budgets() else { panic!("limites non déclarées") };
+    let message = error.to_string();
+    assert!(message.contains("--profile mon-profil --no-probe"), "{message}");
+    assert!(!message.contains("<profil>"), "{message}");
+    let ollama = profile("local", ProviderKind::Ollama);
+    assert!(ollama.declare_limits_advice().contains("set-context-limit local"));
+}

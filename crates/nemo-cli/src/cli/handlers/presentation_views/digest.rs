@@ -323,8 +323,17 @@ fn digest_run_outcome_presentation_model(
         .add(
             "Questions sources",
             format!(
-                "{} brouillons · {} versions enrichies",
-                outcome.source_questions_created_count, outcome.source_questions_revised_count
+                "{} · {}",
+                crate::cli::handlers::count_noun(
+                    outcome.source_questions_created_count as u64,
+                    "brouillon",
+                    "brouillons"
+                ),
+                crate::cli::handlers::count_noun(
+                    outcome.source_questions_revised_count as u64,
+                    "version enrichie",
+                    "versions enrichies"
+                ),
             ),
         )
         .add("Compléments IA", outcome.enriched_item_count.to_string())
@@ -517,7 +526,7 @@ pub(crate) fn emit_digest_run_selected(
     let mut kv = KeyValueGroup::new();
     kv.add("Run", summary.run_reference.clone())
         .add("ID complet", summary.run_id.clone())
-        .add("Créé le", summary.created_at.clone())
+        .add("Créé le", crate::cli::handlers::format_instant_text(&summary.created_at))
         .add(
             "Fournisseur",
             format!(
@@ -606,7 +615,7 @@ mod specialized_output_tests {
             "la sortie estimée dépasse le budget de sortie One-Shot",
             "30 % de l'entrée",
             "Charge",
-            "appels (Map 1)",
+            "appel (Map 1)",
             "map-0123",
             "plan-profile / plan-model",
         ] {

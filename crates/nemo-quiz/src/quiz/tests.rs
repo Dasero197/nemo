@@ -506,7 +506,8 @@ fn skips_are_recorded_as_incorrect_and_missing_answers_are_rejected()
     )?;
     assert_eq!(skipped.correct_count, 0);
     assert!(!skipped.answers[0].is_correct);
-    assert!(grade_quiz(&plan, &[]).is_err());
+    let missing = grade_quiz(&plan, &[]).err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(missing.contains("0 réponse reçue pour 1 question du plan"), "{missing}");
     let empty_plan = build_deterministic_plan(
         &request(course, 1, vec![])?,
         &[],

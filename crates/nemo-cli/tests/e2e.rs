@@ -172,7 +172,7 @@ fn clap_help_and_argument_errors_use_the_shared_output_path() -> Result<()> {
     assert!(help.stderr.is_empty());
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.starts_with("Nemo"));
-    assert!(help_text.contains("Usage:"));
+    assert!(help_text.contains("Utilisation :"));
 
     let invalid = nemo_binary()
         .arg("--option-inconnue")
@@ -188,7 +188,7 @@ fn clap_help_and_argument_errors_use_the_shared_output_path() -> Result<()> {
     assert!(invalid.stdout.is_empty());
     let error_text = String::from_utf8_lossy(&invalid.stderr);
     assert!(error_text.contains("Arguments invalides"));
-    assert!(error_text.contains("Usage:"));
+    assert!(error_text.contains("Utilisation :"));
     Ok(())
 }
 
@@ -493,7 +493,13 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     let human_backups = run_nemo_human(&vault, &config_home, string_args(&["backup", "list"]))?;
     assert!(human_backups.contains("Sauvegardes locales"));
     assert!(human_backups.contains("Manifest"));
-    assert!(human_backups.contains(required_string(&backup["backup"], "backup_id")?));
+    let backup_id = required_string(&backup["backup"], "backup_id")?;
+    // La liste montre la référence courte, que `backup verify` accepte comme l'UUID complet.
+    let short = short_reference(backup_id);
+    assert!(human_backups.contains(&short), "{human_backups}");
+    assert!(!human_backups.contains(backup_id), "{human_backups}");
+    let verified = run_nemo(&vault, &config_home, string_args(&["backup", "verify", &short]))?;
+    assert_eq!(verified["backup_id"], backup_id);
     let dry_run = run_nemo(
         &vault,
         &config_home,
@@ -1017,8 +1023,11 @@ fn cli_e2e_exports_a_course_and_imports_it_into_another_vault() -> Result<()> {
     assert_eq!(plan["creates"]["course"], 1);
     let plan_id = required_string(&plan, "plan_id")?;
 
-    let applied =
-        run_nemo(&target_vault, &config_home, string_args(&["--yes", "import", "apply", plan_id]))?;
+    let applied = run_nemo(
+        &target_vault,
+        &config_home,
+        string_args(&["--yes", "import", "apply", &short_reference(plan_id)]),
+    )?;
     assert_eq!(applied["files_written"], 2);
     let courses = run_nemo(
         &target_vault,
@@ -1028,6 +1037,10 @@ fn cli_e2e_exports_a_course_and_imports_it_into_another_vault() -> Result<()> {
     assert!(courses.to_string().contains(course_id));
     let plans = run_nemo(&target_vault, &config_home, string_args(&["import", "list"]))?;
     assert_eq!(plans[0]["state"], "applied");
+    let human_plans =
+        run_nemo_human(&target_vault, &config_home, string_args(&["import", "list"]))?;
+    assert!(human_plans.contains(&short_reference(plan_id)), "{human_plans}");
+    assert!(!human_plans.contains(plan_id), "{human_plans}");
 
     // Package chiffré : phrase secrète sur l'entrée standard, code de contrôle vérifié.
     let encrypted = workspace.path().join("cours-chiffre.nemo-pack");
@@ -2783,6 +2796,80 @@ fn config_audio_writes_its_keys_and_defaults_set_refuses_them() -> Result<()> {
     Ok(())
 }
 
+/// Un réglage à 1 s'écrit au singulier dans `config defaults show`.
+#[test]
+fn config_defaults_show_agrees_counted_nouns_with_their_value() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    for (key, value) in [
+        ("question_generation.max_questions", "1"),
+        ("quiz.count", "1"),
+        ("quiz.repeat_after_days", "1"),
+    ] {
+        let output = run_nemo_raw(&config_home, &["config", "defaults", "set", key, value])?;
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let output = run_nemo_raw(&config_home, &["config", "defaults", "show"])?;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("au plus 1 question candidate par génération"), "{stdout}");
+    assert!(stdout.contains("Quiz : 1 question · répétition après 1 jour"), "{stdout}");
+    assert!(!stdout.contains("1 questions") && !stdout.contains("jour(s)"), "{stdout}");
+
+    let output = run_nemo_raw(&config_home, &["config", "defaults", "set", "quiz.count", "10"])?;
+    assert!(output.status.success());
+    let output = run_nemo_raw(&config_home, &["config", "defaults", "show"])?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Quiz : 10 questions · répétition après 1 jour"), "{stdout}");
+    Ok(())
+}
+
+/// Les erreurs d'arguments que clap écrit lui-même sont en français jusque dans les
+/// messages des analyseurs de nombres et les valeurs refusées.
+#[test]
+fn argument_errors_are_french_for_values_numbers_and_negatives() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    for (args, expected) in [
+        (vec!["build", "--format", "zzz"], "valeur invalide 'zzz' pour '--format <FORMAT>'"),
+        (
+            vec!["config", "providers", "set-retry", "p", "--max-attempts", "abc"],
+            "ce n'est pas un nombre entier",
+        ),
+        (
+            vec!["config", "providers", "set-retry", "p", "--max-attempts", ""],
+            "la valeur est vide, un nombre entier est attendu",
+        ),
+        (
+            vec!["config", "providers", "set-retry", "p", "--max-attempts", "99999999999999999999"],
+            "le nombre est trop grand",
+        ),
+        (
+            vec!["config", "providers", "set-retry", "p", "--max-attempts", "-1"],
+            "les valeurs négatives ne sont pas admises",
+        ),
+    ] {
+        let output = run_nemo_raw(&config_home, &args)?;
+        assert!(!output.status.success(), "{args:?}");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(text.contains(expected), "{args:?} : {text}");
+        for english in ["invalid value", "invalid digit", "too large", "empty string", "tip:"] {
+            assert!(!text.contains(english), "{args:?} : {text}");
+        }
+    }
+    Ok(())
+}
+
+/// Référence courte d'un UUID : ses 4 premiers et ses 12 derniers caractères hexadécimaux.
+fn short_reference(id: &str) -> String {
+    let simple = id.replace('-', "");
+    format!("{}{}", &simple[..4], &simple[20..])
+}
+
 /// Lance Nemo sans terminal et rend sa sortie brute, succès ou échec.
 fn run_nemo_raw(config_home: &Path, args: &[&str]) -> Result<Output> {
     nemo_command(config_home, args).output().context("lancement du binaire Nemo")
@@ -3992,6 +4079,30 @@ fn doctor_reports_a_corrupt_defaults_file_as_a_check_and_runs_the_others() -> Re
 }
 
 #[test]
+fn nemo_pdf_only_redirects_its_theme_commands() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let missing_vault = workspace.path().join("absent");
+    let missing_vault = missing_vault.to_string_lossy();
+    for (old, expected, refused) in [
+        (&["pdf", "theme", "list"][..], "`nemo config pdf theme list`", ""),
+        (&["pdf", "extract", "cours.pdf"][..], "`nemo extract`", "config pdf extract"),
+        (&["pdf", "build"][..], "`nemo build`", "config pdf build"),
+    ] {
+        let mut arguments = vec!["--vault", missing_vault.as_ref()];
+        arguments.extend(old);
+        let output = run_nemo_raw(&config_home, &arguments)?;
+        assert!(!output.status.success(), "{old:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(expected), "{error}");
+        if !refused.is_empty() {
+            assert!(!error.contains(refused), "{error}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn an_old_command_form_names_its_replacement_without_touching_anything() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let config_home = workspace.path().join("config");
@@ -4357,7 +4468,7 @@ fn leftovers_of_a_killed_command_are_swept_by_the_next_command_and_reported_by_d
     assert_eq!(check["status"], "ok");
     let detail = check["detail"].as_str().unwrap_or_default();
     assert!(detail.contains("2 reste(s) d'un arrêt brutal retiré(s)"), "{detail}");
-    assert!(detail.contains("9096 octets"), "{detail}");
+    assert!(detail.contains("8,8 Kio"), "{detail}");
     let again = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
     let detail = again["checks"]
         .as_array()
@@ -5785,6 +5896,50 @@ fn doctor_names_a_symlinked_original_instead_of_calling_it_missing() -> Result<(
 }
 
 #[test]
+fn doctor_backup_and_help_speak_french_with_one_format_for_dates_and_sizes() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+
+    // Doctor : libellés français, identifiants techniques réservés à --json.
+    let human = run_nemo_human(&vault, &config_home, string_args(&["doctor"]))?;
+    for label in ["Écriture dans le vault", "Espace disque", "Intégrité de la base"] {
+        assert!(human.contains(label), "{label} absent :\n{human}");
+    }
+    for technical in ["vault_writable", "disk_space", "sqlite_integrity", "PRAGMA"] {
+        assert!(!human.contains(technical), "{technical} affiché :\n{human}");
+    }
+    let json = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
+    assert!(
+        json["checks"]
+            .as_array()
+            .is_some_and(|checks| { checks.iter().any(|check| check["name"] == "vault_writable") })
+    );
+    assert!(!human.contains(" octets disponibles"), "{human}");
+
+    // Sauvegardes : date à la minute et taille lisible, comme les autres listes.
+    run_nemo(&vault, &config_home, string_args(&["backup"]))?;
+    let backups = run_nemo_human(&vault, &config_home, string_args(&["backup", "list"]))?;
+    assert!(backups.contains(" UTC"), "{backups}");
+    assert!(!backups.contains("+00:00"), "{backups}");
+    assert!(backups.contains("Taille") && !backups.contains("Octets"), "{backups}");
+    assert!(backups.contains(" Kio") || backups.contains(" Mio"), "{backups}");
+
+    // Aide clap : titres et indicateurs en français.
+    let output = run_nemo_raw(&config_home, &["year", "--help"])?;
+    let help = String::from_utf8_lossy(&output.stdout);
+    for expected in ["Utilisation : nemo year", "Commandes :", "Options :", "Affiche l'aide"] {
+        assert!(help.contains(expected), "{expected} absent :\n{help}");
+    }
+    for english in ["Usage:", "Commands:", "Print help", "Print this message"] {
+        assert!(!help.contains(english), "{english} présent :\n{help}");
+    }
+    let output = run_nemo_raw(&config_home, &["help", "year"])?;
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Utilisation : nemo year"));
+    Ok(())
+}
+
+#[test]
 fn ingest_next_steps_keep_the_other_resources_under_their_own_heading() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let config_home = workspace.path().join("config");
@@ -5887,7 +6042,7 @@ fn a_document_whose_original_vanished_can_be_removed_and_the_vault_still_backs_u
     let (code, stdout, stderr) = run_nemo_raw_human(
         &vault,
         &config_home,
-        &["restore", &backup_id[..8], "--to", &target_text],
+        &["restore", &short_reference(&backup_id), "--to", &target_text],
     )?;
     assert_eq!(code, Some(0), "{stdout}{stderr}");
 
@@ -5940,9 +6095,12 @@ fn the_backup_catalogue_and_restore_work_while_the_database_is_missing_or_damage
         }
         let (code, stdout, stderr) = run_nemo_raw_human(&vault, &config_home, &["backup", "list"])?;
         assert_eq!(code, Some(0), "{stdout}{stderr}");
-        assert!(stdout.contains(&backup_id), "{stdout}");
-        let (code, stdout, stderr) =
-            run_nemo_raw_human(&vault, &config_home, &["backup", "verify", &backup_id[..8]])?;
+        assert!(stdout.contains(&short_reference(&backup_id)), "{stdout}");
+        let (code, stdout, stderr) = run_nemo_raw_human(
+            &vault,
+            &config_home,
+            &["backup", "verify", &short_reference(&backup_id)],
+        )?;
         assert_eq!(code, Some(0), "{stdout}{stderr}");
     }
 
@@ -5952,7 +6110,7 @@ fn the_backup_catalogue_and_restore_work_while_the_database_is_missing_or_damage
     let (code, stdout, stderr) = run_nemo_raw_human(
         &vault,
         &config_home,
-        &["restore", &backup_id[..8], "--to", &target_text],
+        &["restore", &short_reference(&backup_id), "--to", &target_text],
     )?;
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(target.join("nemo-vault.toml").exists());

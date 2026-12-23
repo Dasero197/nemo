@@ -193,8 +193,12 @@ pub(super) fn dispatch(
                         let question = match references.as_slice() {
                             [_] => "Archiver cette question et toutes ses versions ?".to_owned(),
                             many => format!(
-                                "Archiver {} questions ({}) et toutes leurs versions ?",
-                                many.len(),
+                                "Archiver {} ({}) et toutes leurs versions ?",
+                                crate::cli::handlers::count_noun(
+                                    many.len() as u64,
+                                    "question",
+                                    "questions"
+                                ),
                                 batch::listed(many)
                             ),
                         };

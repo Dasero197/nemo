@@ -160,8 +160,10 @@ impl NemoApp {
             } else {
                 "la limite maximale est atteinte ; ajoute `--state` pour filtrer".to_owned()
             };
-            result =
-                result.with_warning(format!("{shown} questions affichées sur {total} ; {advice}."));
+            result = result.with_warning(format!(
+                "{shown} {} sur {total} ; {advice}.",
+                if shown <= 1 { "question affichée" } else { "questions affichées" }
+            ));
         }
         Ok(result)
     }
@@ -180,8 +182,14 @@ impl NemoApp {
         let mut result = ApplicationResult::ok(comparisons);
         if total > compared {
             result = result.with_warning(format!(
-                "seules {compared} questions sur {total} ont été comparées ; les doublons \
+                "{} sur {total} {} ; les doublons \
                  avec les autres ne sont pas signalés. {}",
+                if compared <= 1 {
+                    format!("seule {compared} question")
+                } else {
+                    format!("seules {compared} questions")
+                },
+                if compared <= 1 { "a été comparée" } else { "ont été comparées" },
                 if input.limit < COMPARE_QUESTIONS_MAX {
                     format!(
                         "Ajoute `--limit {}` (maximum {COMPARE_QUESTIONS_MAX}) pour en comparer \

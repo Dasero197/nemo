@@ -132,7 +132,7 @@ fn audio_inspect_model(
                 job.id.short_ref(),
                 job.job_type.label().to_owned(),
                 job.state.label().to_owned(),
-                job.started_at.unwrap_or(job.created_at).format("%Y-%m-%d %H:%M UTC").to_string(),
+                crate::cli::format_instant(&job.started_at.unwrap_or(job.created_at)),
             ]);
         }
         model.add_table(table);

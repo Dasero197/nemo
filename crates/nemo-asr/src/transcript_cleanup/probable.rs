@@ -100,11 +100,12 @@ pub(super) fn apply(
             None,
             None,
             &format!(
-                "{} segments ({}, {share} % de la parole transcrite) ressemblent à des défauts \
+                "{} ({}, {share} % de la parole transcrite) {} à des défauts \
                  probables : trop pour un retrait automatique, ils restent dans le transcript et \
                  sont signalés. Vérifie la langue et le prompt du cours.",
-                candidates.len(),
+                nemo_core::count_noun(candidates.len() as u64, "segment", "segments"),
                 duration_label(duration_ms),
+                if candidates.len() <= 1 { "ressemble" } else { "ressemblent" },
             ),
         ));
     } else {

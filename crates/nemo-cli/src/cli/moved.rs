@@ -43,7 +43,7 @@ impl Moved {
             Self::DepsInstall => &["deps", "install"],
             Self::DepsRemove => &["deps", "remove"],
             Self::DepsUpgrade => &["deps", "upgrade"],
-            Self::Pdf => &["pdf"],
+            Self::Pdf => &["pdf", "theme"],
             Self::CourseTranscriptionProfileSet => &["course", "transcription-profile-set"],
             Self::CourseTranscriptionProfileReset => &["course", "transcription-profile-reset"],
             Self::AsrLocalModelSetDefault => &["config", "asr", "local", "model", "set-default"],
@@ -57,7 +57,7 @@ impl Moved {
             Self::DepsInstall => &["deps", "tools", "install"],
             Self::DepsRemove => &["deps", "tools", "remove"],
             Self::DepsUpgrade => &["deps", "tools", "upgrade"],
-            Self::Pdf => &["config", "pdf"],
+            Self::Pdf => &["config", "pdf", "theme"],
             Self::CourseTranscriptionProfileSet => &["config", "asr", "course-profile", "set"],
             Self::CourseTranscriptionProfileReset => &["config", "asr", "course-profile", "reset"],
             Self::AsrLocalModelSetDefault => &["config", "asr", "local", "set-model"],
@@ -87,7 +87,7 @@ impl Moved {
 /// aucun effet.
 pub(super) fn of(command: &Command) -> Option<anyhow::Error> {
     let (moved, args) = match command {
-        Command::Pdf(moved) => (Moved::Pdf, &moved.args),
+        Command::Pdf(moved) => return Some(pdf(&moved.args)),
         Command::Deps(deps) => match &deps.command {
             DepsCommand::Install(moved) => (Moved::DepsInstall, &moved.args),
             DepsCommand::Remove(moved) => (Moved::DepsRemove, &moved.args),
@@ -109,6 +109,17 @@ pub(super) fn of(command: &Command) -> Option<anyhow::Error> {
         _ => return None,
     };
     Some(moved.error(args))
+}
+
+/// `nemo pdf …` : seul `theme` a été déplacé ; l'extraction et la construction
+/// sont des commandes de premier niveau et le reste n'a jamais existé.
+pub(super) fn pdf(args: &[String]) -> anyhow::Error {
+    match args.split_first() {
+        Some((subcommand, rest)) if subcommand == "theme" => Moved::Pdf.error(rest),
+        _ => anyhow::anyhow!(
+            "`nemo pdf` n'existe plus : les thèmes PDF se gèrent avec `nemo config pdf theme`, un PDF se construit avec `nemo build` et se lit avec `nemo extract`."
+        ),
+    }
 }
 
 /// `nemo config asr local model …` : `set-default` choisit le modèle, le reste
@@ -140,12 +151,25 @@ mod tests {
             "`nemo deps install` a été déplacée : utilise `nemo deps tools install --needed`."
         );
         assert_eq!(
-            Moved::Pdf.error(&strings(&["theme", "init", "mon thème"])).to_string(),
+            Moved::Pdf.error(&strings(&["init", "mon thème"])).to_string(),
             format!(
-                "`nemo pdf` a été déplacée : utilise `nemo config pdf theme init {}`.",
+                "`nemo pdf theme` a été déplacée : utilise `nemo config pdf theme init {}`.",
                 super::super::shell::hint_argument("mon thème", "argument")
             )
         );
+    }
+
+    #[test]
+    fn pdf_only_redirects_the_theme_commands() {
+        assert!(
+            pdf(&strings(&["theme", "list"])).to_string().contains("`nemo config pdf theme list`")
+        );
+        for other in ["extract", "build", "n'importe-quoi"] {
+            let message = pdf(&strings(&[other, "x.pdf"])).to_string();
+            assert!(!message.contains("config pdf extract"), "{message}");
+            assert!(!message.contains("config pdf build"), "{message}");
+            assert!(message.contains("`nemo build`") && message.contains("`nemo extract`"));
+        }
     }
 
     #[test]

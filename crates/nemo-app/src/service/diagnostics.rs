@@ -14,8 +14,9 @@ impl NemoApp {
                 name: "crash_leftovers".to_owned(),
                 status: CheckStatus::Warning,
                 detail: format!(
-                    "{} reste(s) d'un arrêt brutal ({} octets) n'ont pas pu être retirés ; la prochaine commande réessaiera (relance `nemo doctor`) ; sinon supprime à la main les fichiers `.nemo-*.partial` sous academic-years et les dossiers de `.nemo/work`",
-                    remaining.removed, remaining.bytes
+                    "{} reste(s) d'un arrêt brutal ({}) n'ont pas pu être retirés ; la prochaine commande réessaiera (relance `nemo doctor`) ; sinon supprime à la main les fichiers `.nemo-*.partial` sous academic-years et les dossiers de `.nemo/work`",
+                    remaining.removed,
+                    nemo_core::format_size_bytes(remaining.bytes)
                 ),
             };
         }
@@ -23,8 +24,9 @@ impl NemoApp {
             return ok_check(
                 "crash_leftovers",
                 format!(
-                    "{} reste(s) d'un arrêt brutal retiré(s) à l'ouverture du vault ({} octets libérés)",
-                    swept.removed, swept.bytes
+                    "{} reste(s) d'un arrêt brutal retiré(s) à l'ouverture du vault ({} libérés)",
+                    swept.removed,
+                    nemo_core::format_size_bytes(swept.bytes)
                 ),
             );
         }
@@ -152,7 +154,10 @@ impl NemoApp {
         match self.vault.available_space_bytes() {
             Ok(bytes) => checks.push(ok_check(
                 "disk_space",
-                format!("{bytes} octets disponibles sur le volume du vault"),
+                format!(
+                    "{} disponibles sur le volume du vault",
+                    nemo_core::format_size_bytes(bytes)
+                ),
             )),
             Err(error) => checks.push(DoctorCheck {
                 name: "disk_space".to_owned(),
@@ -169,16 +174,17 @@ impl NemoApp {
                 name: "audio_scratch".to_owned(),
                 status: CheckStatus::Warning,
                 detail: format!(
-                    "{} dossier(s) de travail audio orphelin(s) ({} octets) ; ils sont retirés à la prochaine normalisation (`nemo audio normalize`)",
-                    orphans.removed, orphans.bytes
+                    "{} dossier(s) de travail audio orphelin(s) ({}) ; ils sont retirés à la prochaine normalisation (`nemo audio normalize`)",
+                    orphans.removed, nemo_core::format_size_bytes(orphans.bytes)
                 ),
             });
         }
         checks.push(self.crash_leftovers_check());
         match self.store.integrity_check() {
-            Ok(value) if value.eq_ignore_ascii_case("ok") => {
-                checks.push(ok_check("sqlite_integrity", "PRAGMA integrity_check: ok"))
-            }
+            Ok(value) if value.eq_ignore_ascii_case("ok") => checks.push(ok_check(
+                "sqlite_integrity",
+                "aucune anomalie détectée (contrôle d'intégrité SQLite)",
+            )),
             Ok(value) => checks.push(error_check("sqlite_integrity", value)),
             Err(error) => checks.push(error_check("sqlite_integrity", error.to_string())),
         }

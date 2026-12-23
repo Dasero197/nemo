@@ -219,27 +219,11 @@ pub(super) fn dispatch(
                     if plan.trim().is_empty() {
                         bail!("indique la référence du plan à appliquer (`nemo import list`)");
                     }
-                    let report = app
-                        .list_import_plans()?
-                        .into_iter()
-                        .filter(|stored| stored.plan_id.starts_with(plan.trim()))
-                        .collect::<Vec<_>>();
-                    match report.as_slice() {
-                        [one] => {
-                            if !cli.yes {
-                                emit_import_plan(cli.json, one)?;
-                            }
-                            apply_plan(app, cli, one, keep_local)?;
-                        }
-                        [] => bail!(
-                            "aucun plan d'import ne correspond à `{}` ; voir `nemo import list`",
-                            plan.trim()
-                        ),
-                        _ => bail!(
-                            "référence de plan ambiguë : `{}` ; utilise un identifiant plus long",
-                            plan.trim()
-                        ),
+                    let stored = app.find_import_plan(&plan)?;
+                    if !cli.yes {
+                        emit_import_plan(cli.json, &stored)?;
                     }
+                    apply_plan(app, cli, &stored, keep_local)?;
                 }
                 Some(ImportCommand::List) => {
                     emit_import_plans(cli.json, &app.list_import_plans()?)?;

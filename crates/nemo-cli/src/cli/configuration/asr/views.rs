@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn sizes_use_the_binary_french_unit_and_formats_are_translated() {
         assert_eq!(size_text(466_000_000), "444,4 Mio");
-        assert_eq!(size_text(2048), "2,0 Kio");
+        assert_eq!(size_text(2048), "2 Kio");
         assert_eq!(format_name("ctranslate2_directory"), "dossier CTranslate2");
     }
 }

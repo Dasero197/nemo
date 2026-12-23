@@ -569,19 +569,7 @@ fn progress_percent(completed: u64, total: u64) -> u8 {
 }
 
 fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["o", "Kio", "Mio", "Gio", "Tio"];
-    let mut divisor = 1_u128;
-    let mut unit = 0_usize;
-    while u128::from(bytes) / divisor >= 1024 && unit < UNITS.len() - 1 {
-        divisor *= 1024;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} {}", UNITS[unit])
-    } else {
-        let tenths = (u128::from(bytes) * 10) / divisor;
-        format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])
-    }
+    nemo_core::format_size_bytes(bytes)
 }
 
 fn report_for(
@@ -636,8 +624,8 @@ mod tests {
     #[test]
     fn formats_download_sizes_in_binary_units() {
         assert_eq!(format_bytes(0), "0 o");
-        assert_eq!(format_bytes(1024), "1.0 Kio");
-        assert_eq!(format_bytes(1024 * 1024), "1.0 Mio");
+        assert_eq!(format_bytes(1024), "1 Kio");
+        assert_eq!(format_bytes(1024 * 1024 * 3 / 2), "1,5 Mio");
     }
 
     #[test]

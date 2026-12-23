@@ -55,8 +55,12 @@ pub(super) fn dispatch(
                     let (count, repeat_after_days) = resolve_quiz_settings(&args, &defaults)?;
                     if !(1..=nemo_web::MAX_WEB_TTL_MINUTES).contains(&ttl) {
                         bail!(
-                            "--ttl doit être compris entre 1 et {} minutes",
-                            nemo_web::MAX_WEB_TTL_MINUTES
+                            "--ttl doit être compris entre 1 et {}",
+                            crate::cli::handlers::count_noun(
+                                nemo_web::MAX_WEB_TTL_MINUTES,
+                                "minute",
+                                "minutes"
+                            )
                         );
                     }
                     let details = app
@@ -434,9 +438,13 @@ pub(super) fn dispatch_stats_and_iterations(
                         let mut model = presentation_from_data("Revue confirmée", &iteration)?
                             .with_badge(PresentationBadge::success("CONFIRMÉE"));
                         model.add_paragraph(format!(
-                            "Revue confirmée : {} · {} éléments traités.",
+                            "Revue confirmée : {} · {}.",
                             iteration.id.short_ref(),
-                            iteration.items.len()
+                            crate::cli::handlers::count_noun(
+                                iteration.items.len() as u64,
+                                "élément traité",
+                                "éléments traités"
+                            )
                         ));
                         emit_presentation(cli.json, &model)?;
                     } else {

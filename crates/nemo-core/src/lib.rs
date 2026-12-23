@@ -56,7 +56,8 @@ pub use ports::{
 pub use presentation::{
     BadgeTone, JsonRenderer, KeyValueGroup, KeyValuePair, PresentationBadge, PresentationList,
     PresentationModel, PresentationPanel, PresentationRenderer, PresentationSection,
-    PresentationTable, PresentationTree, PrettyRenderer, TreeNode,
+    PresentationTable, PresentationTree, PrettyRenderer, TreeNode, count_noun, format_count,
+    format_instant, format_size_bytes,
 };
 pub use progress::{ExecutionProgress, ExecutionProgressKind, ProgressCallback};
 pub use publish::publish_file_new;

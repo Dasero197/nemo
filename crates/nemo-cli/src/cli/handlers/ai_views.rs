@@ -11,13 +11,9 @@ fn text(value: &Value, key: &str) -> String {
     }
 }
 
-/// « 2026-12-11T04:11:16.96Z » → « 2026-12-11 04:11 ».
+/// Horodatage RFC 3339 au format commun des fiches (minute, fuseau explicite).
 fn short_time(value: &Value, key: &str) -> String {
-    let raw = text(value, key);
-    match (raw.get(..10), raw.get(11..16)) {
-        (Some(day), Some(time)) => format!("{day} {time}"),
-        _ => raw,
-    }
+    super::format_instant_text(&text(value, key))
 }
 
 fn short_id(value: &Value, key: &str) -> String {
@@ -165,7 +161,7 @@ pub(crate) fn ai_usage_model(report: &AiUsageReport) -> Result<PresentationModel
     let mut model = presentation_from_data("Consommation IA", report)?;
     if let Some(since) = report.since {
         let mut kv = KeyValueGroup::new();
-        kv.add("Depuis le", since.format("%Y-%m-%d %H:%M UTC").to_string());
+        kv.add("Depuis le", crate::cli::format_instant(&since));
         model.add_key_values(kv);
     }
     if report.total.request_count == 0 {
@@ -249,6 +245,14 @@ mod usage_tests {
             assert!(!text.contains(banned), "{banned} dans :\n{text}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn instants_use_the_common_format_with_an_explicit_zone() {
+        let value = serde_json::json!({ "created_at": "2026-12-11T04:11:16.96123Z" });
+        assert_eq!(super::short_time(&value, "created_at"), "2026-12-11 04:11 UTC");
+        let value = serde_json::json!({ "created_at": "2026-12-11T23:30:00+02:00" });
+        assert_eq!(super::short_time(&value, "created_at"), "2026-12-11 21:30 UTC");
     }
 
     #[test]

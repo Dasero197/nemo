@@ -943,7 +943,8 @@ fn validate_completed_payload(
         return Err(external_error(
             "worker_protocol",
             format!(
-                "completed annonce {reported_count} segments, mais le flux JSONL en confirme {observed_segment_count}"
+                "completed annonce {}, mais le flux JSONL en confirme {observed_segment_count}",
+                nemo_core::count_noun(reported_count, "segment", "segments")
             ),
         ));
     }
@@ -958,7 +959,8 @@ fn validate_completed_payload(
         return Err(external_error(
             "worker_protocol",
             format!(
-                "completed annonce {reported_count} segments, mais le JSON en contient {actual_count}"
+                "completed annonce {}, mais le JSON en contient {actual_count}",
+                nemo_core::count_noun(reported_count, "segment", "segments")
             ),
         ));
     }

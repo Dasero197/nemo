@@ -261,7 +261,11 @@ impl AiProgressRelay {
             )),
             AiEventKind::CheckpointSaved => self
                 .with_counter(format!("{stage}{} : unité validée et enregistrée", self.counter())),
-            AiEventKind::Progress => self.with_counter(format!("{stage}{} unités", self.counter())),
+            AiEventKind::Progress => self.with_counter(format!(
+                "{stage}{} {}",
+                self.counter(),
+                if self.total <= 1 { "unité" } else { "unités" }
+            )),
             AiEventKind::StageCompleted => {
                 ExecutionProgress::activity(format!("Étape {stage} terminée"))
             }

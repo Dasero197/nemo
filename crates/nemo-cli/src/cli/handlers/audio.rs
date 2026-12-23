@@ -26,7 +26,7 @@ fn recovery_report_presentation_model(
                 )
                 .add("Séance", format!("{} · {}", candidate.session_title, candidate.session_id))
                 .add("Origine", candidate.source_kind.clone())
-                .add("Démarrée", candidate.started_at.clone())
+                .add("Démarrée", super::format_instant_text(&candidate.started_at))
                 .add("Périphérique", candidate.device_name.clone())
                 .add(
                     "Configuration",
@@ -35,8 +35,8 @@ fn recovery_report_presentation_model(
                 .add(
                     "Audio récupérable",
                     format!(
-                        "{} frames · {}",
-                        candidate.frames_recoverable,
+                        "{} · {}",
+                        count_noun(candidate.frames_recoverable, "frame", "frames"),
                         format_duration_ms(candidate.duration_ms)
                     ),
                 )
@@ -667,8 +667,8 @@ fn add_diagnostic_summary(
     })));
     if ordered.len() > MAX_EXCERPTS {
         model.add_paragraph(format!(
-            "… et {} autres : `{}`",
-            ordered.len() - MAX_EXCERPTS,
+            "… et {} : `{}`",
+            count_noun((ordered.len() - MAX_EXCERPTS) as u64, "autre", "autres"),
             crate::cli::hints::transcript_quarantine_edit(reference)
         ));
     }
@@ -737,10 +737,11 @@ fn transcription_confidence_summary(
     let average =
         confidences.iter().map(|value| f64::from(*value)).sum::<f64>() / confidences.len() as f64;
     Some(format!(
-        "moyenne {:.0} % · renseignée pour {}/{} segments",
+        "moyenne {:.0} % · renseignée pour {}/{} {}",
         average * 100.0,
         confidences.len(),
-        transcription.segments.len()
+        transcription.segments.len(),
+        if transcription.segments.len() <= 1 { "segment" } else { "segments" }
     ))
 }
 
@@ -756,8 +757,12 @@ fn add_transcription_preview(
     }
 
     model.add_heading(format!(
-        "Aperçu de la transcription ({} premiers segments)",
-        transcription.segments.len().min(PREVIEW_SEGMENTS)
+        "Aperçu de la transcription ({})",
+        if transcription.segments.len().min(PREVIEW_SEGMENTS) <= 1 {
+            "premier segment".to_owned()
+        } else {
+            format!("{} premiers segments", transcription.segments.len().min(PREVIEW_SEGMENTS))
+        }
     ));
     let lines = transcription
         .segments
@@ -1171,6 +1176,41 @@ mod presentation_tests {
         assert!(!srt.contains("(confiance 91 %)"));
         let vtt = render_transcript(&draft, TranscriptFormat::Vtt)?;
         assert!(!vtt.contains("(confiance 91 %)"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_recovery_listing_shows_the_start_date_in_the_common_format()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let report = nemo_app::AudioCaptureRecoveryReport {
+            candidates: vec![nemo_app::AudioCaptureRecoveryCandidate {
+                capture_id: "c".to_owned(),
+                manifest_state: "partial".to_owned(),
+                artifact_kind: "wav".to_owned(),
+                artifact_path: "a.wav".to_owned(),
+                session_id: "s".to_owned(),
+                session_title: "Séance".to_owned(),
+                source_kind: "micro".to_owned(),
+                started_at: "2026-12-23T06:04:50.109215347+00:00".to_owned(),
+                device_name: "d".to_owned(),
+                sample_rate_hz: 16_000,
+                channels: 1,
+                frames_recoverable: 1,
+                duration_ms: 1,
+                size_bytes: 1,
+                job_reference: "j".to_owned(),
+                job_state: None,
+                recoverable: true,
+                creator_alive: false,
+                warning: None,
+            }],
+            issues: Vec::new(),
+        };
+        let model = recovery_report_presentation_model(&report)?;
+        let text = serde_json::to_string(&model)?;
+        let shown = super::super::format_instant_text("2026-12-23T06:04:50.109215347+00:00");
+        assert!(!shown.contains("109215347"), "{shown}");
+        assert!(text.contains(&format!("\"key\":\"Démarrée\",\"value\":\"{shown}\"")), "{text}");
         Ok(())
     }
 }

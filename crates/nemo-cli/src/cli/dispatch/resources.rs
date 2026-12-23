@@ -34,8 +34,8 @@ pub(super) fn dispatch(
             let question = match capture_ids.as_slice() {
                 [only] => format!("Supprimer définitivement le staging de capture `{only}` ?"),
                 ids => format!(
-                    "Supprimer définitivement le staging de {} captures ({}) ?",
-                    ids.len(),
+                    "Supprimer définitivement le staging de {} ({}) ?",
+                    crate::cli::handlers::count_noun(ids.len() as u64, "capture", "captures"),
                     batch::listed(ids)
                 ),
             };
@@ -312,8 +312,12 @@ pub(super) fn dispatch(
                             "Accepter le contenu actuel de l'original de `{only}` ? Les extractions et digests faits sur l'ancien contenu ne seront plus réutilisés."
                         ),
                         many => format!(
-                            "Accepter le contenu actuel des originaux de {} ressources ({}) ? Les extractions et digests faits sur l'ancien contenu ne seront plus réutilisés.",
-                            many.len(),
+                            "Accepter le contenu actuel des originaux de {} ({}) ? Les extractions et digests faits sur l'ancien contenu ne seront plus réutilisés.",
+                            crate::cli::handlers::count_noun(
+                                many.len() as u64,
+                                "ressource",
+                                "ressources"
+                            ),
                             batch::listed(many)
                         ),
                     };
@@ -339,8 +343,12 @@ pub(super) fn dispatch(
                             "Retirer `{only}` du catalogue et supprimer son fichier source ? Les preuves et runs seront conservés."
                         ),
                         many => format!(
-                            "Retirer {} ressources ({}) du catalogue et supprimer leurs fichiers sources ? Les preuves et runs seront conservés.",
-                            many.len(),
+                            "Retirer {} ({}) du catalogue et supprimer leurs fichiers sources ? Les preuves et runs seront conservés.",
+                            crate::cli::handlers::count_noun(
+                                many.len() as u64,
+                                "ressource",
+                                "ressources"
+                            ),
                             batch::listed(many)
                         ),
                     };

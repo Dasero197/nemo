@@ -119,11 +119,11 @@ fn bare_mentions(text: &str, commands: &[String]) -> Vec<String> {
     mentions
 }
 
-fn workspace_root() -> PathBuf {
+pub(super) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn files_under(directory: &Path, extension: &str, found: &mut Vec<PathBuf>) {
+pub(super) fn files_under(directory: &Path, extension: &str, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(directory) else { return };
     let mut entries: Vec<_> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
     entries.sort();
@@ -139,7 +139,7 @@ fn files_under(directory: &Path, extension: &str, found: &mut Vec<PathBuf>) {
 /// Chaînes littérales d'un fichier Rust, décodées, avec leur ligne de départ.
 /// Commentaires et caractères sont sautés ; une continuation `\` en fin de ligne
 /// est recollée comme le fait le compilateur.
-fn string_literals(source: &str) -> Vec<(usize, String)> {
+pub(super) fn string_literals(source: &str) -> Vec<(usize, String)> {
     let bytes: Vec<char> = source.chars().collect();
     let mut literals = Vec::new();
     let mut index = 0;
@@ -277,7 +277,7 @@ fn string_literals(source: &str) -> Vec<(usize, String)> {
 }
 
 /// Code d'un fichier sans son module de tests final.
-fn without_test_module(source: &str) -> &str {
+pub(super) fn without_test_module(source: &str) -> &str {
     let mut cut = source.len();
     for marker in ["#[cfg(test)]", "#[cfg(all(test, unix))]", "#[cfg(all(test, windows))]"] {
         let mut start = 0;

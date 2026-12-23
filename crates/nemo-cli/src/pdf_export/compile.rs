@@ -546,7 +546,10 @@ fn compile_typst(
                     .join()
                     .map_err(|_| anyhow::anyhow!("la lecture des diagnostics Typst a échoué"))?
                     .context("lecture des diagnostics Typst")?;
-                bail!("la compilation Typst a dépassé le délai de {} secondes", timeout.as_secs());
+                bail!(
+                    "la compilation Typst a dépassé le délai de {}",
+                    nemo_core::count_noun(timeout.as_secs(), "seconde", "secondes")
+                );
             }
             None => thread::sleep(Duration::from_millis(25)),
         }

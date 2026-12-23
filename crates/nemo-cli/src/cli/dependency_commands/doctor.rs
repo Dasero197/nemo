@@ -254,7 +254,7 @@ fn set_diagnosis(
     checks
 }
 
-/// Langues OCR utilisées par `nemo pdf extract` sans option explicite.
+/// Langues OCR utilisées par `nemo extract` sans option explicite.
 fn configured_ocr_languages(defaults: &DefaultsRegistry) -> String {
     defaults
         .values

@@ -105,7 +105,8 @@ pub(super) fn check_compaction(
         // ni dépasser la source ni introduire des mots qu'elle ne contient pas.
         if output_chars > source_chars {
             return Err(format!(
-                "extrait court : la sortie ({output_chars} caractères) dépasse la source ({source_chars})"
+                "extrait court : la sortie ({}) dépasse la source ({source_chars})",
+                nemo_core::count_noun(output_chars as u64, "caractère", "caractères")
             ));
         }
         if novel > 0 {

@@ -117,9 +117,11 @@ pub fn grade_quiz(plan: &QuizPlan, answers: &[QuizAnswer]) -> Result<QuizGrade, 
     }
     if answers.len() != plan.ordered_questions.len() {
         return Err(QuizError::InvalidAnswer(format!(
-            "{} réponses reçues pour {} questions du plan",
+            "{} {} pour {} {} du plan",
             answers.len(),
-            plan.ordered_questions.len()
+            if answers.len() <= 1 { "réponse reçue" } else { "réponses reçues" },
+            plan.ordered_questions.len(),
+            if plan.ordered_questions.len() <= 1 { "question" } else { "questions" }
         )));
     }
 

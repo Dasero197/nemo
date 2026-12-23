@@ -36,21 +36,9 @@ pub(crate) struct WorkloadNoticeContext<'a> {
     pub(crate) resume: Option<WorkloadResume>,
 }
 
-const THIN_SPACE: char = '\u{202f}';
 const NO_BREAK_SPACE: char = '\u{a0}';
 
-/// Entier avec une fine espace insécable entre les milliers.
-pub(crate) fn format_count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(THIN_SPACE);
-        }
-        grouped.push(digit);
-    }
-    grouped
-}
+pub(crate) use nemo_core::format_count;
 
 /// Dixièmes en nombre à virgule décimale (`172` donne `17,2`).
 fn format_tenths(tenths: u64) -> String {
@@ -101,7 +89,7 @@ pub(crate) fn workload_charge_row(workload: &nemo_app::AiWorkload) -> String {
     .map(|(name, calls)| format!("{name} {}", format_count(calls)))
     .collect::<Vec<_>>()
     .join(" · ");
-    let mut row = format!("≈ {} appels ({parts})", format_count(workload.total_calls));
+    let mut row = format!("≈ {} ({parts})", count_noun(workload.total_calls, "appel", "appels"));
     row.push_str(&format!(
         " · ≈ {} jetons envoyés · {} les sources",
         format_tokens(workload.planned_input_tokens),
@@ -185,11 +173,8 @@ fn capitalized(text: &str) -> String {
 }
 
 fn threshold_text(calls: u64, amplification: u64) -> String {
-    let calls = if calls == 0 {
-        "désactivé".to_owned()
-    } else {
-        format!("{} appels", format_count(calls))
-    };
+    let calls =
+        if calls == 0 { "désactivé".to_owned() } else { count_noun(calls, "appel", "appels") };
     let amplification = if amplification == 0 {
         "désactivé".to_owned()
     } else {
@@ -230,10 +215,10 @@ pub(crate) fn workload_notice_model(
         String::new()
     };
     model.add_paragraph(format!(
-        "{} {} : environ {} appels IA{parts} et {} jetons envoyés{amplification}.",
+        "{} {} : environ {}{parts} et {} jetons envoyés{amplification}.",
         capitalized(words.this),
         words.large,
-        format_count(workload.total_calls),
+        count_noun(workload.total_calls, "appel IA", "appels IA"),
         format_count(workload.planned_input_tokens),
     ));
     let fixed = workload_fixed_instructions_line(workload)
@@ -253,16 +238,21 @@ pub(crate) fn workload_notice_model(
     }
     if let Some(resume) = context.resume {
         model.add_paragraph(format!(
-            "Reprise : {} étapes déjà validées ne sont pas rejouées ; il en reste environ {} sur {}.",
-            format_count(resume.validated_steps),
+            "Reprise : {} {} ; il en reste environ {} sur {}.",
+            count_noun(resume.validated_steps, "étape déjà validée", "étapes déjà validées"),
+            if resume.validated_steps <= 1 {
+                "n'est pas rejouée"
+            } else {
+                "ne sont pas rejouées"
+            },
             format_count(resume.remaining_calls),
             format_count(workload.total_calls),
         ));
         if let Some(old) = resume.grown_from_calls {
             model.add_paragraph(format!(
-                "Les limites du profil ont changé depuis ton accord : le plan est passé de {} à {} appels.",
+                "Les limites du profil ont changé depuis ton accord : le plan est passé de {} à {}.",
                 format_count(old),
-                format_count(workload.total_calls),
+                count_noun(workload.total_calls, "appel", "appels"),
             ));
         }
     }
@@ -339,9 +329,9 @@ pub(crate) fn workload_question(
     let words = words(operation);
     let verb = if resuming { "Reprendre" } else { "Lancer" };
     format!(
-        "{verb} quand même {} de {} appels (≈ {} jetons envoyés) ?",
+        "{verb} quand même {} de {} (≈ {} jetons envoyés) ?",
         words.this,
-        format_count(workload.total_calls),
+        count_noun(workload.total_calls, "appel", "appels"),
         format_tokens(workload.planned_input_tokens),
     )
 }
@@ -377,10 +367,10 @@ pub(crate) fn workload_refusal_message(
         _ => format!("{} avec les pistes ci-dessus", words.reduce_it),
     };
     format!(
-        "{} {} (≈ {} appels IA, {} la taille {}) : {} sans accord hors terminal. Ajoute `--yes` pour l'accepter (`{}`) ou {reduce}.",
+        "{} {} (≈ {}, {} la taille {}) : {} sans accord hors terminal. Ajoute `--yes` pour l'accepter (`{}`) ou {reduce}.",
         words.this,
         words.very_large,
-        format_count(workload.total_calls),
+        count_noun(workload.total_calls, "appel IA", "appels IA"),
         format_amplification(workload.amplification_tenths),
         words.amplified_of,
         words.starts,

@@ -581,7 +581,10 @@ pub(super) fn emit_sync_preview(
         model.add_table(table);
     }
     if ahead_count > commits.len() {
-        model.add_paragraph(format!("Aperçu limité à {} commits.", commits.len()));
+        model.add_paragraph(format!(
+            "Aperçu limité à {}.",
+            nemo_core::count_noun(commits.len() as u64, "commit", "commits")
+        ));
     }
     crate::cli::output::emit_model(false, &model)
 }

@@ -57,7 +57,7 @@ pub(super) fn run() -> Result<ExitCode> {
             } else {
                 "Arguments invalides"
             });
-            model.add_paragraph(error.to_string().trim_end().to_owned());
+            model.add_paragraph(super::clap_text::localize(error.to_string().trim_end()));
             if displays_help {
                 super::output::emit_model(false, &model)?;
             } else {
@@ -307,7 +307,7 @@ pub(super) fn run() -> Result<ExitCode> {
             run_defaults_config(command, cli.json)?;
         }
         // Routée par `moved::of` avant ce `match` ; gardée ici par exhaustivité.
-        Command::Pdf(moved) => return Err(super::moved::Moved::Pdf.error(&moved.args)),
+        Command::Pdf(moved) => return Err(super::moved::pdf(&moved.args)),
         // Usage et cooldowns sont communs à tous les vaults : aucun vault requis.
         Command::Ai { command: command @ (AiCommand::Usage(_) | AiCommand::Cooldowns { .. }) } => {
             ai::run_global(command, cli.json, vault_path.as_deref())?;

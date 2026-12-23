@@ -147,8 +147,13 @@ fn ask_digest_run_mode(
         let options = [
             if run.validated_steps > 0 {
                 format!(
-                    "Reprendre le run incomplet {} ({} unités déjà validées, non rejouées)",
-                    run.run_reference, run.validated_steps
+                    "Reprendre le run incomplet {} ({}, non rejouées)",
+                    run.run_reference,
+                    crate::cli::handlers::count_noun(
+                        run.validated_steps as u64,
+                        "unité déjà validée",
+                        "unités déjà validées"
+                    )
                 )
             } else {
                 // Un run coupé avant son manifeste ne connaît pas encore son

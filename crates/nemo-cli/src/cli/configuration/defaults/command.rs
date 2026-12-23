@@ -346,30 +346,41 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     )
                 );
                 crate::nemo_println!(
-                    "Génération de questions : au plus {} questions candidates par génération",
-                    result["effective"]["question_generation.max_questions"].as_str().unwrap_or(
-                        nemo_config::defaults()
-                            .user_defaults
-                            .get("question_generation.max_questions")
-                            .map(String::as_str)
-                            .unwrap_or("")
+                    "Génération de questions : au plus {} par génération",
+                    counted_setting(
+                        result["effective"]["question_generation.max_questions"]
+                            .as_str()
+                            .unwrap_or(
+                                nemo_config::defaults()
+                                    .user_defaults
+                                    .get("question_generation.max_questions")
+                                    .map_or("", String::as_str)
+                            ),
+                        "question candidate",
+                        "questions candidates",
                     )
                 );
                 crate::nemo_println!(
-                    "Quiz : {} questions · répétition après {} jour(s)",
-                    result["effective"]["quiz.count"].as_str().unwrap_or(
-                        nemo_config::defaults()
-                            .user_defaults
-                            .get("quiz.count")
-                            .map(String::as_str)
-                            .unwrap_or("")
+                    "Quiz : {} · répétition après {}",
+                    counted_setting(
+                        result["effective"]["quiz.count"].as_str().unwrap_or(
+                            nemo_config::defaults()
+                                .user_defaults
+                                .get("quiz.count")
+                                .map_or("", String::as_str)
+                        ),
+                        "question",
+                        "questions",
                     ),
-                    result["effective"]["quiz.repeat_after_days"].as_str().unwrap_or(
-                        nemo_config::defaults()
-                            .user_defaults
-                            .get("quiz.repeat_after_days")
-                            .map(String::as_str)
-                            .unwrap_or("")
+                    counted_setting(
+                        result["effective"]["quiz.repeat_after_days"].as_str().unwrap_or(
+                            nemo_config::defaults()
+                                .user_defaults
+                                .get("quiz.repeat_after_days")
+                                .map_or("", String::as_str)
+                        ),
+                        "jour",
+                        "jours",
                     )
                 );
                 crate::nemo_println!("ASR : configuration dans `nemo config asr show`.");
@@ -416,6 +427,15 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
         DefaultsCommand::Reset { .. } => bail!("le reset des defaults n'a pas été traité"),
     }
     Ok(())
+}
+
+/// Un réglage entier suivi de son nom accordé (`1 jour`, `3 jours`) ; une valeur qui n'est pas
+/// un entier reste telle quelle, au pluriel.
+fn counted_setting(value: &str, singular: &str, plural: &str) -> String {
+    value.trim().parse::<u64>().map_or_else(
+        |_| format!("{value} {plural}"),
+        |count| nemo_core::count_noun(count, singular, plural),
+    )
 }
 
 #[cfg(test)]
@@ -481,5 +501,13 @@ mod generation_setting_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_setting_agrees_with_its_noun() {
+        assert_eq!(counted_setting("1", "jour", "jours"), "1 jour");
+        assert_eq!(counted_setting("0", "jour", "jours"), "0 jour");
+        assert_eq!(counted_setting("10", "question", "questions"), "10 questions");
+        assert_eq!(counted_setting("", "jour", "jours"), " jours");
     }
 }

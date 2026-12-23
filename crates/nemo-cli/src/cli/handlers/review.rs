@@ -248,8 +248,12 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                             })?;
                         if let Some(completed) = completed {
                             crate::nemo_println!(
-                                "Revue confirmée : {} éléments traités.",
-                                completed.items.len()
+                                "Revue confirmée : {}.",
+                                crate::cli::handlers::count_noun(
+                                    completed.items.len() as u64,
+                                    "élément traité",
+                                    "éléments traités"
+                                )
                             );
                             return Ok(());
                         }

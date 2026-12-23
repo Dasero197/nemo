@@ -75,11 +75,15 @@ pub(crate) fn emit_pdf_export_catalog(
         .add(
             "Éléments",
             format!(
-                "{} approuvés · {} en attente · {} rejetés · {} non pris en charge",
-                catalog.catalog.approved_item_count,
+                "{} · {} en attente · {} · {}",
+                count_noun(catalog.catalog.approved_item_count as u64, "approuvé", "approuvés"),
                 catalog.catalog.pending_item_count,
-                catalog.catalog.rejected_item_count,
-                catalog.catalog.unsupported_item_count
+                count_noun(catalog.catalog.rejected_item_count as u64, "rejeté", "rejetés"),
+                count_noun(
+                    catalog.catalog.unsupported_item_count as u64,
+                    "non pris en charge",
+                    "non pris en charge"
+                )
             ),
         )
         .add("Sélection", format!("profil {} · détail {}", profile.as_str(), detail_level));

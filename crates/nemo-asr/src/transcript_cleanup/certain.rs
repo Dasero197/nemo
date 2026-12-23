@@ -100,10 +100,14 @@ pub(super) fn shorten_loops(
                 Some(removed.trim().to_owned()),
                 &format!(
                     "la séquence « {} » est répétée {} fois d'affilée : boucle de décodage \
-                     ramenée à une occurrence ; {} répétitions mises en quarantaine",
+                     ramenée à une occurrence ; {} en quarantaine",
                     run.phrase,
                     run.repeats,
-                    run.repeats - 1
+                    nemo_core::count_noun(
+                        (run.repeats - 1) as u64,
+                        "répétition mise",
+                        "répétitions mises"
+                    )
                 ),
             );
             diagnostic.disposition = Some(SegmentDisposition::TrimmedRepetition {

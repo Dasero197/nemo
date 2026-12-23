@@ -315,14 +315,14 @@ pub(crate) fn emit_doc_list(
                     short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone())
                 ),
             )
-            .add("Ajouté le", instant_text(&entry.created_at))
+            .add("Ajouté le", format_instant_text(&entry.created_at))
             .add("État", if archived { "Archivé" } else { "Actif" })
             .add("Type", media_kind_text(&entry.media_kind))
             .add("Provenance", source_kind_text(&entry.source_kind))
             .add("Taille", format_size_bytes(entry.size_bytes))
             .add("SHA-256", entry.sha256.clone());
         if let Some(archived_at) = &entry.archived_at {
-            metadata.add("Archivée le", instant_text(archived_at));
+            metadata.add("Archivée le", format_instant_text(archived_at));
             metadata.add(
                 "Ancien chemin",
                 app.vault().root().join(&entry.stored_path).display().to_string(),
@@ -538,12 +538,4 @@ fn media_kind_text(raw: &str) -> String {
 fn source_kind_text(raw: &str) -> String {
     raw.parse::<nemo_domain::SourceKind>()
         .map_or_else(|_| raw.to_owned(), |kind| kind.label().to_owned())
-}
-
-/// Horodatage RFC 3339 au format commun des fiches ; une valeur illisible reste telle quelle.
-fn instant_text(raw: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(raw).map_or_else(
-        |_| raw.to_owned(),
-        |instant| instant.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M UTC").to_string(),
-    )
 }

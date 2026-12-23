@@ -227,7 +227,7 @@ impl ProviderProfile {
         }
         if self.max_supported_output_tokens == Some(0) {
             return Err(ProviderConfigError::Invalid(
-                "max_supported_output_tokens doit être strictement positif".to_owned(),
+                "--max-output-capacity-tokens (max_supported_output_tokens) doit être strictement positif, reçu 0".to_owned(),
             ));
         }
         if !self.temperature.is_finite() || !(0.0..=2.0).contains(&self.temperature) {
@@ -244,19 +244,22 @@ impl ProviderProfile {
         self.retry_policy.validate().map_err(ProviderConfigError::Invalid)?;
         self.runtime.validate()?;
         self.discovered.validate()?;
-        if self.max_context_tokens == Some(0) || self.max_input_tokens == Some(0) {
-            return Err(ProviderConfigError::Invalid(
-                "max_context_tokens et max_input_tokens doivent être strictement positifs"
-                    .to_owned(),
-            ));
+        for (option, field, value) in [
+            ("--max-context-tokens", "max_context_tokens", self.max_context_tokens),
+            ("--max-input-tokens", "max_input_tokens", self.max_input_tokens),
+        ] {
+            if value == Some(0) {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "{option} ({field}) doit être strictement positif, reçu 0"
+                )));
+            }
         }
-        if self
-            .max_input_tokens
-            .is_some_and(|input| self.max_context_tokens.is_some_and(|context| input > context))
+        if let (Some(input), Some(context)) = (self.max_input_tokens, self.max_context_tokens)
+            && input > context
         {
-            return Err(ProviderConfigError::Invalid(
-                "max_input_tokens ne peut pas dépasser max_context_tokens".to_owned(),
-            ));
+            return Err(ProviderConfigError::Invalid(format!(
+                "--max-input-tokens (max_input_tokens) ne peut pas dépasser --max-context-tokens (max_context_tokens) : {input} contre {context}"
+            )));
         }
         self.model_contract.validate()?;
         self.token_budget_ratios.validate()?;

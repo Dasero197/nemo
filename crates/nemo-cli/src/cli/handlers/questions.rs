@@ -331,11 +331,11 @@ pub(super) fn add_question_versions(
         let mut metadata = presentation::KeyValueGroup::new();
         metadata
             .add("État", version.state.label())
-            .add("Créée le", version.created_at.format("%Y-%m-%d %H:%M UTC").to_string())
+            .add("Créée le", crate::cli::format_instant(&version.created_at))
             .add("Origine", version.payload.origin.label())
             .add("Réponse", version.payload.answer_status.label());
         if let Some(approved_at) = version.approved_at.as_ref() {
-            metadata.add("Approuvée le", approved_at.format("%Y-%m-%d %H:%M UTC").to_string());
+            metadata.add("Approuvée le", crate::cli::format_instant(approved_at));
         }
         model.add_key_values(metadata);
         model.add_paragraph(version.payload.prompt.clone());

@@ -84,16 +84,36 @@ impl ProviderRuntimeConfig {
 
     /// Valide les limites sans supposer les quotas réels du fournisseur.
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
-        if self.max_requests_per_minute == Some(0)
-            || self.max_tokens_per_minute == Some(0)
-            || self.max_requests_per_day == Some(0)
-            || self.max_tokens_per_day == Some(0)
-            || self.max_quota_wait_seconds == Some(0)
-        {
-            return Err(ProviderConfigError::Invalid(
-                "les quotas et l'attente maximale doivent être positifs lorsqu'ils sont configurés"
-                    .to_owned(),
-            ));
+        for (subject, clear, value) in [
+            (
+                "--rpm (runtime.max_requests_per_minute)",
+                Some("--clear-rpm"),
+                self.max_requests_per_minute.map(u64::from),
+            ),
+            (
+                "--tpm (runtime.max_tokens_per_minute)",
+                Some("--clear-tpm"),
+                self.max_tokens_per_minute,
+            ),
+            (
+                "--rpd (runtime.max_requests_per_day)",
+                Some("--clear-rpd"),
+                self.max_requests_per_day.map(u64::from),
+            ),
+            ("runtime.max_tokens_per_day", None, self.max_tokens_per_day),
+            ("runtime.max_quota_wait_seconds", None, self.max_quota_wait_seconds),
+        ] {
+            if value == Some(0) {
+                let way_out = match clear {
+                    Some(clear) => format!(" ; pour retirer la limite, utilise {clear}"),
+                    None => {
+                        " ; donne une valeur positive ou retire cette limite du profil".to_owned()
+                    }
+                };
+                return Err(ProviderConfigError::Invalid(format!(
+                    "{subject} doit être strictement positif, reçu 0{way_out}"
+                )));
+            }
         }
         // TOML ne lit pas d'entier au-delà de `i64::MAX` : une valeur plus grande
         // écrirait un fichier que plus aucune commande ne peut relire.
@@ -156,15 +176,21 @@ impl ProviderRuntimeConfig {
         }
         if self.max_concurrent_requests == 0 {
             return Err(ProviderConfigError::Invalid(
-                "runtime.max_concurrent_requests doit être strictement positif".to_owned(),
-            ));
-        }
-        if self.cooldown_base_seconds == 0 || self.cooldown_max_seconds < self.cooldown_base_seconds
-        {
-            return Err(ProviderConfigError::Invalid(
-                "runtime.cooldown doit être positif et son maximum supérieur ou égal à sa base"
+                "--concurrency (runtime.max_concurrent_requests) doit être strictement positif, reçu 0"
                     .to_owned(),
             ));
+        }
+        if self.cooldown_base_seconds == 0 {
+            return Err(ProviderConfigError::Invalid(
+                "--cooldown-base-seconds (runtime.cooldown_base_seconds) doit être strictement positif, reçu 0"
+                    .to_owned(),
+            ));
+        }
+        if self.cooldown_max_seconds < self.cooldown_base_seconds {
+            return Err(ProviderConfigError::Invalid(format!(
+                "--cooldown-max-seconds (runtime.cooldown_max_seconds) doit être supérieur ou égal à --cooldown-base-seconds ({}), reçu {}",
+                self.cooldown_base_seconds, self.cooldown_max_seconds
+            )));
         }
         Ok(())
     }

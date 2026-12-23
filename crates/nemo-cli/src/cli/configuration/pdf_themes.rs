@@ -115,8 +115,13 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
                 .add(
                     "Dataset",
                     format!(
-                        "{} catégories · {item_count} éléments",
-                        document.selected_categories.len()
+                        "{} · {}",
+                        crate::cli::handlers::count_noun(
+                            document.selected_categories.len() as u64,
+                            "catégorie",
+                            "catégories"
+                        ),
+                        crate::cli::handlers::count_noun(item_count as u64, "élément", "éléments"),
                     ),
                 );
             model.add_key_values(details);

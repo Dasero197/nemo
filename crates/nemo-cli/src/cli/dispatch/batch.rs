@@ -25,7 +25,10 @@ pub(super) fn listed(references: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     if references.len() > SHOWN {
-        shown.push_str(&format!(" et {} autres", references.len() - SHOWN));
+        shown.push_str(&format!(
+            " et {}",
+            crate::cli::handlers::count_noun((references.len() - SHOWN) as u64, "autre", "autres")
+        ));
     }
     shown
 }

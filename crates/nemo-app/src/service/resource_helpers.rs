@@ -6,27 +6,7 @@ pub(super) fn split_context_text(text: &str, max_chars: usize) -> Vec<String> {
     split_semantic_text_by_chars(text, max_chars)
 }
 
-pub(super) fn id_matches(full_id: &str, query: &str) -> bool {
-    let normalized_id = full_id.to_ascii_lowercase().replace('-', "");
-    let normalized_query = query.to_ascii_lowercase().replace('-', "");
-    if normalized_query.is_empty()
-        || !normalized_query.is_ascii()
-        || normalized_query.len() > normalized_id.len()
-    {
-        return false;
-    }
-
-    // Un préfixe de l'UUID est toujours accepté. Les références affichées sont
-    // formées des 4 premiers et 12 derniers caractères : leurs préfixes partiels
-    // sont acceptés aussi, jusqu'à la référence entière (16 caractères).
-    if normalized_id.starts_with(&normalized_query) {
-        return true;
-    }
-    normalized_query.len() > 4
-        && normalized_query.len() <= 16
-        && normalized_id.starts_with(&normalized_query[..4])
-        && normalized_id[20..].starts_with(&normalized_query[4..])
-}
+pub(super) use crate::reference_match::id_matches;
 
 /// Quand plusieurs éléments correspondent à un nom, garde ceux qui portent exactement
 /// le nom demandé, puis ceux qui ne diffèrent que par la casse, tant que cela en laisse
@@ -419,7 +399,10 @@ pub(super) fn truncate_failure_message(message: &str) -> String {
     let head = message.chars().take(HEAD_CHARS).collect::<String>();
     let tail = message.chars().skip(total - TAIL_CHARS).collect::<String>();
     let omitted = total - HEAD_CHARS - TAIL_CHARS;
-    format!("{head}\n… [{omitted} caractères omis] …\n{tail}")
+    format!(
+        "{head}\n… [{} omis] …\n{tail}",
+        nemo_core::count_noun(omitted as u64, "caractère", "caractères")
+    )
 }
 
 #[cfg(test)]

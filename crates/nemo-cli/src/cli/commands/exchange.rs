@@ -188,7 +188,7 @@ pub(crate) enum ImportCommand {
     },
     /// Applique un plan enregistré (confirmation demandée, sauf --yes).
     Apply {
-        /// Plan d'import : identifiant complet ou préfixe.
+        /// Plan d'import : référence courte (celle de `nemo import list`), identifiant complet ou préfixe.
         plan: String,
         /// En cas de conflit de fichier, garde la version locale et range la version importée à part.
         #[arg(long)]
@@ -198,7 +198,7 @@ pub(crate) enum ImportCommand {
     List,
     /// Abandonne un plan non appliqué et libère son extraction.
     Abandon {
-        /// Plan d'import : identifiant complet ou préfixe.
+        /// Plan d'import : référence courte (celle de `nemo import list`), identifiant complet ou préfixe.
         plan: String,
     },
 }
