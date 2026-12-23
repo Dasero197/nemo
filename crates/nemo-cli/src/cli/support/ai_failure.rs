@@ -222,6 +222,59 @@ pub(crate) fn ai_failure_advice(
     })
 }
 
+/// Vrai quand l'erreur est un résultat que Nemo refuse parce qu'il ne respecte pas le contrat
+/// (citation inexacte, JSON non conforme, référence inconnue...), et non une défaillance du
+/// fournisseur. Un digest vide est exclu : il a son propre message, qui nomme déjà l'abandon.
+fn is_refused_result(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if let Some(app) = cause.downcast_ref::<nemo_app::AppError>()
+            && app.application_failure().code == "digest_empty"
+        {
+            return false;
+        }
+        let llm = cause
+            .downcast_ref::<LlmError>()
+            .or_else(|| match cause.downcast_ref::<nemo_app::AppError>() {
+                Some(nemo_app::AppError::Llm(error)) => Some(error),
+                _ => None,
+            })
+            .or_else(|| match cause.downcast_ref::<nemo_ai::AiError>() {
+                Some(nemo_ai::AiError::Provider(error)) => Some(error),
+                _ => None,
+            });
+        match llm {
+            Some(error) => {
+                matches!(error, LlmError::InvalidResult(_))
+                    || (matches!(error, LlmError::InvalidResponse(_))
+                        && error.failure_kind().1 == LlmFailureKind::Other)
+            }
+            None => matches!(
+                cause.downcast_ref::<nemo_ai::AiError>(),
+                Some(nemo_ai::AiError::InvalidResult(_))
+            ),
+        }
+    })
+}
+
+/// Conseil après un résultat refusé par le contrat : la cause précise est dans l'erreur
+/// affichée ensuite, ce conseil dit ce que Nemo a conservé, quoi relancer et quoi changer si
+/// le refus se répète. `None` si l'erreur n'est pas un résultat refusé.
+pub(crate) fn refused_result_advice(
+    error: &anyhow::Error,
+    context: FailureContext,
+    route_profile: &str,
+    resume: &str,
+) -> Option<String> {
+    if !is_refused_result(error) {
+        return None;
+    }
+    let models = hints::provider_models(hints::ProviderTarget::Profile(route_profile), None);
+    Some(format!(
+        "Le modèle du profil `{route_profile}` a renvoyé un résultat que Nemo refuse : rien d'invalide n'est conservé. {} Si le refus se répète, essaie un autre modèle : `{models}` liste ceux du profil.",
+        context.resume_note(resume)
+    ))
+}
+
 /// Vrai quand l'erreur vient d'une opération IA annulée par l'utilisateur
 /// (Ctrl+C) : ce n'est pas une défaillance du fournisseur.
 pub(crate) fn is_ai_cancelled(error: &anyhow::Error) -> bool {
@@ -331,15 +384,20 @@ pub(crate) fn emit_ai_failure_advice(
         let registry = crate::cli::load_provider_registry(&store).ok()?;
         registry.get(profile)?.connection.clone()
     };
-    let Some(advice) = ai_failure_advice(error, context, route_profile, resume, &connection_of)
-    else {
+    let (advice, title) = if let Some(advice) =
+        ai_failure_advice(error, context, route_profile, resume, &connection_of)
+    {
+        (advice, "Génération interrompue par le fournisseur")
+    } else if let Some(advice) = refused_result_advice(error, context, route_profile, resume) {
+        (advice, "Résultat du modèle refusé")
+    } else {
         return Ok(());
     };
     crate::cli::output::emit_notice_to_stderr(
         false,
         crate::cli::output::PresentationEventClass::Warning,
         &advice,
-        "Génération interrompue par le fournisseur",
+        title,
         nemo_core::BadgeTone::Warning,
     )
 }
@@ -570,6 +628,41 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_result_names_what_to_relaunch() {
+        let refused = [
+            wrap(LlmError::InvalidResult("l'extrait de preuve de `i1` n'est pas exact".to_owned())),
+            wrap(LlmError::InvalidResponse("JSON des questions non conforme : x".to_owned())),
+            anyhow::Error::new(nemo_ai::AiError::InvalidResult("citation inexacte".to_owned())),
+        ];
+        for error in &refused {
+            let advice =
+                refused_result_advice(error, FailureContext::DigestRun, "p", "nemo digest run")
+                    .unwrap_or_default();
+            assert!(advice.contains("`nemo digest run`"), "{advice}");
+            assert!(advice.contains("nemo config providers models --profile p"), "{advice}");
+        }
+        let resume = refused_result_advice(
+            &refused[0],
+            FailureContext::DigestResume,
+            "p",
+            "nemo digest resume 01a2",
+        )
+        .unwrap_or_default();
+        assert!(resume.contains("`nemo digest resume 01a2`"), "{resume}");
+        // Une défaillance du fournisseur, un digest vide ou une erreur étrangère n'en font pas partie.
+        let timeout = wrap(LlmError::Timeout);
+        let empty = anyhow::Error::new(nemo_app::AppError::Llm(LlmError::InvalidResult(
+            "le modèle n'a extrait aucun élément pédagogique des sources ; vérifie-les avec `nemo doc list`, précise au besoin `--instructions`, puis relance avec `nemo digest run <séance> --abandon` (reprendre le run rejouerait le même résultat vide)".to_owned(),
+        )));
+        for error in [&timeout, &empty, &anyhow::anyhow!("autre")] {
+            assert!(
+                refused_result_advice(error, FailureContext::DigestRun, "p", "nemo digest run")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn a_rejected_key_a_missing_model_and_a_bad_reply_name_their_command() {
         let http = |status| LlmError::ProviderHttpStatus {
             status,
@@ -600,6 +693,8 @@ mod tests {
             FailureContext::DigestRun,
             "nemo digest run",
         );
+        // Ce n'est pas une défaillance du fournisseur : pas de conseil de profil, mais le conseil
+        // d'un résultat refusé (voir `a_refused_result_names_what_to_relaunch`).
         assert!(invalid_content.is_empty(), "{invalid_content}");
         let transport = advice(
             LlmError::Transport("coupé".to_owned()),

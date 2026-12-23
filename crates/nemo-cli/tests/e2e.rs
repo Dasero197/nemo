@@ -5463,6 +5463,12 @@ fn request_context(body: &str) -> serde_json::Value {
     text.split_once("CONTEXTE_JSON\n")
         .and_then(|(_, rest)| rest.split_once("\nFIN_CONTEXTE_JSON"))
         .and_then(|(context, _)| serde_json::from_str(context).ok())
+        // Les unités Map et Reduce envoient leur contexte JSON seul, sans marqueurs.
+        .or_else(|| {
+            let body: serde_json::Value = serde_json::from_str(body).ok()?;
+            let last = body["messages"].as_array()?.last()?["content"].as_str()?.to_owned();
+            serde_json::from_str(&last).ok()
+        })
         .unwrap_or(serde_json::Value::Null)
 }
 
@@ -5752,6 +5758,162 @@ fn topics_suggest_accepts_an_empty_answer_and_says_so() -> Result<()> {
     let suggested = nemo(&["topics", "suggest", &session_id])?;
     assert_eq!(suggested["suggestion_count"], 0, "{suggested}");
     assert_eq!(suggested["suggestions"].as_array().map(Vec::len), Some(0), "{suggested}");
+    session.finish()?;
+    Ok(())
+}
+
+fn scripted_digest_with_an_unknown_chunk(context: &serde_json::Value) -> serde_json::Value {
+    let mut answer = scripted_digest_answer(context);
+    answer["items"][0]["evidence"][0]["chunk_id"] = serde_json::json!("chunk-inexistant");
+    answer
+}
+
+fn scripted_topic_suggestions_with_a_hallucinated_topic(
+    context: &serde_json::Value,
+) -> serde_json::Value {
+    let mut answer = scripted_topic_suggestion(context);
+    let mut invalid = answer["suggestions"][0].clone();
+    invalid["topic_id"] = serde_json::json!("01a2a33f-d1d3-7364-8a3d-133568bff3b0");
+    invalid["new_topic_label"] = serde_json::Value::Null;
+    if let Some(suggestions) = answer["suggestions"].as_array_mut() {
+        suggestions.insert(0, invalid);
+    }
+    answer
+}
+
+/// Séance d'un petit PDF (faux `pdftotext`) et d'un fournisseur qui répond selon `script`.
+fn a_session_with_a_small_pdf(
+    workspace: &Path,
+    script: Vec<ScriptedAnswer>,
+) -> Result<(SilentProviderSession, PathBuf)> {
+    let session = a_session_with_a_provider_answering_then_silent(workspace, script)?;
+    let nemo = |args: &[&str]| run_nemo(&session.vault, &session.config_home, string_args(args));
+    nemo(&[
+        "config",
+        "providers",
+        "set-model-limits",
+        "silent",
+        "--max-context-tokens",
+        "131072",
+        "--max-output-capacity-tokens",
+        "16384",
+    ])?;
+    let bin = workspace.join("poppler");
+    fs::create_dir_all(&bin)?;
+    write_executable(
+        &bin.join("pdftotext"),
+        "#!/bin/sh\nprintf 'La fragmentation horizontale repartit les lignes entre sites.\\n\\f'\n",
+    )?;
+    let pdf = workspace.join("cours.pdf");
+    fs::write(&pdf, b"%PDF-1.4\n%%EOF\n")?;
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(pdf.as_os_str().to_owned());
+    ingest.extend(string_args(&[
+        "--source",
+        "professor_material",
+        "--session",
+        &session.session_id,
+    ]));
+    let ingested = nemo_with_path(&session, &bin, ingest)?;
+    let pdf_id = required_string(&ingested["material"], "id")?.to_owned();
+    nemo_with_path(&session, &bin, string_args(&["extract", &pdf_id, "--no-ocr"]))?;
+    nemo(&["digest", "prepare", &session.session_id])?;
+    Ok((session, bin))
+}
+
+/// Un résultat que le contrat refuse (citation d'un chunk inexistant) n'est pas une panne du
+/// fournisseur : Nemo dit que rien d'invalide n'est conservé et quelle commande relancer.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_digest_result_names_the_command_to_relaunch() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let (session, bin) =
+        a_session_with_a_small_pdf(workspace.path(), vec![scripted_digest_with_an_unknown_chunk])?;
+    let output = nemo_command(&session.config_home, &[])
+        .env("PATH", &bin)
+        .arg("--vault")
+        .arg(&session.vault)
+        .args(["digest", "run", &session.session_id])
+        .output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Résultat du modèle refusé"), "{stderr}");
+    assert!(stderr.contains("rien d'invalide n'est conservé"), "{stderr}");
+    assert!(stderr.contains("Relance `nemo digest run`"), "{stderr}");
+    assert!(!stderr.contains("interrompue par le fournisseur"), "{stderr}");
+    session.finish()?;
+    Ok(())
+}
+
+/// Une suggestion invalide (topic inventé) est écartée avec son motif ; la valide est gardée
+/// et le motif est dit à l'écran.
+#[cfg(target_os = "linux")]
+#[test]
+fn topics_suggest_drops_an_invalid_suggestion_and_keeps_the_valid_one() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let (session, bin) = a_session_with_a_small_pdf(
+        workspace.path(),
+        vec![
+            scripted_digest_answer,
+            scripted_no_source_questions,
+            scripted_topic_suggestions_with_a_hallucinated_topic,
+        ],
+    )?;
+    let nemo = |args: &[&str]| run_nemo(&session.vault, &session.config_home, string_args(args));
+    let digest = nemo(&["digest", "run", &session.session_id])?;
+    let run_reference = required_string(&digest, "run_reference")?.to_owned();
+    nemo(&["review", &run_reference, "approve", "notion-cle"])?;
+    let suggested = nemo(&["topics", "suggest", &session.session_id])?;
+    assert_eq!(suggested["suggestion_count"], 1, "{suggested}");
+    let dropped = suggested["dropped_reasons"].as_array().context("motifs absents")?;
+    assert_eq!(dropped.len(), 1, "{suggested}");
+    assert!(
+        dropped[0].as_str().is_some_and(|reason| reason.contains("hors du cours")),
+        "{suggested}"
+    );
+    let _ = bin;
+    session.finish()?;
+    Ok(())
+}
+
+/// Une séance sans extrait : chaque flux nomme les commandes qui y remédient, et `digest
+/// prepare` n'annonce pas un plan qui échouerait.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_empty_packet_names_the_commands_that_fix_it_in_every_flow() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_silent_provider(workspace.path())?;
+    let nemo = |args: &[&str]| run_nemo(&session.vault, &session.config_home, string_args(args));
+    let empty = nemo(&["session", "new", "--title", "Vide"])?;
+    let empty_id = required_string(&empty, "id")?.to_owned();
+    let raw = |args: &[&str]| -> Result<(bool, String, String)> {
+        let mut command_args = vec!["--vault", session.vault.to_str().context("chemin")?];
+        command_args.extend_from_slice(args);
+        let output = run_nemo_raw(&session.config_home, &command_args)?;
+        Ok((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
+    };
+    let (ok, stdout, _) = raw(&["digest", "prepare", &empty_id])?;
+    assert!(ok, "{stdout}");
+    assert!(!stdout.contains("Plan de génération"), "{stdout}");
+    assert!(stdout.contains("`nemo doc link`") && stdout.contains("`nemo transcribe`"), "{stdout}");
+    for args in [
+        vec!["digest", "plan", empty_id.as_str()],
+        vec!["digest", "estimate", empty_id.as_str()],
+        vec!["digest", "run", empty_id.as_str(), "--yes"],
+        vec!["topics", "suggest", empty_id.as_str(), "--yes"],
+    ] {
+        let (ok, _, stderr) = raw(&args)?;
+        assert!(!ok, "{args:?}");
+        assert!(
+            stderr.contains("`nemo doc link`") && stderr.contains("`nemo transcribe`"),
+            "{args:?} : {stderr}"
+        );
+        assert!(stderr.contains("aucun appel IA n'a été effectué"), "{args:?} : {stderr}");
+    }
     session.finish()?;
     Ok(())
 }
@@ -8022,5 +8184,99 @@ fn tables_stay_aligned_when_a_course_name_is_not_latin() -> Result<()> {
     assert!(table.len() >= 6, "{listed}");
     let widths: Vec<usize> = table.iter().map(|line| display_columns(line)).collect();
     assert!(widths.iter().all(|width| *width == widths[0]), "{widths:?}\n{listed}");
+    Ok(())
+}
+
+/// Réponse à n'importe quelle étape d'un digest Map/Reduce. Map : un élément cité exactement et
+/// un second dont la citation n'est pas dans la source. Reduce : reprend tous les éléments de
+/// ses fragments. Sinon : aucune question des sources.
+fn scripted_map_reduce_stage(context: &serde_json::Value) -> serde_json::Value {
+    if let Some(fragments) = context["fragments"].as_array() {
+        let items: Vec<&serde_json::Value> = fragments
+            .iter()
+            .flat_map(|fragment| fragment["items"].as_array().into_iter().flatten())
+            .collect();
+        return serde_json::json!({
+            "schema_version": 2,
+            "fragment_id": context["reduce_unit"]["fragment_id"],
+            "work_unit_id": context["reduce_unit"]["work_unit_id"],
+            "input_chunk_ids": context["reduce_unit"]["expected_input_chunk_ids"],
+            "items": items,
+        });
+    }
+    if context["input_chunks"].is_null() {
+        return scripted_no_source_questions(context);
+    }
+    let chunk = &context["input_chunks"][0];
+    let unit = context["work_unit"]["work_unit_id"].as_str().unwrap_or_default();
+    let text = chunk["segments"][0]["text"].as_str().unwrap_or_default();
+    let quote: String = text.chars().take(24).collect();
+    let item = |id: &str, content: &str, quote: &str| {
+        serde_json::json!({
+            "id": format!("{id}-{unit}"), "kind": "definition", "subtype": null,
+            "content": content, "topic_ids": [],
+            "evidence": [{ "chunk_id": chunk["chunk_id"], "quote_or_excerpt": quote }],
+            "latex": null, "explanation": null, "purposes": ["understand"],
+            "importance": "essential", "presentation": { "compact": null, "detailed": null },
+            "origin": { "type": "source_extracted", "derived_from_item_ids": [], "instruction_ref": null }
+        })
+    };
+    serde_json::json!({
+        "schema_version": 2,
+        "fragment_id": context["work_unit"]["expected_fragment_id"],
+        "work_unit_id": context["work_unit"]["work_unit_id"],
+        "input_chunk_ids": context["work_unit"]["expected_input_chunk_ids"],
+        "items": [
+            item("bonne", "Une notion confirmée par la source.", &quote),
+            item("inventee", "Une notion que la source ne contient pas.", "citation introuvable ailleurs"),
+        ]
+    })
+}
+
+/// Un élément Map dont la citation n'est pas dans la source est écarté sans perdre le reste du
+/// digest, et `digest run` dit lequel et pourquoi (écran, JSON et manifeste).
+#[cfg(target_os = "linux")]
+#[test]
+fn digest_run_names_the_items_a_map_unit_dropped() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_provider_answering_then_silent(
+        workspace.path(),
+        vec![scripted_map_reduce_stage; 60],
+    )?;
+    let nemo = |args: &[&str]| run_nemo(&session.vault, &session.config_home, string_args(args));
+    nemo(&[
+        "config",
+        "providers",
+        "set-model-limits",
+        "silent",
+        "--max-context-tokens",
+        "26000",
+        "--max-output-capacity-tokens",
+        "4096",
+    ])?;
+    nemo(&["digest", "prepare", &session.session_id])?;
+    let plan = nemo(&["digest", "plan", &session.session_id])?;
+    let digest = nemo(&["digest", "run", &session.session_id])?;
+    let kept = digest["item_count"].as_u64().unwrap_or_default();
+    let dropped = digest["digest_items_dropped"].as_array().context("motifs absents")?;
+    assert!(kept > 0, "{plan} {digest}");
+    assert_eq!(dropped.len() as u64, kept, "une notion inventée écartée par unité : {digest}");
+    let cause = dropped[0].as_str().unwrap_or_default();
+    assert!(cause.contains("Une notion que la source ne contient pas"), "{cause}");
+    assert!(cause.contains("citation ne se retrouve pas exactement"), "{cause}");
+    let manifest = fs::read_to_string(
+        session.vault.join(digest["manifest_path"].as_str().context("manifeste")?),
+    )?;
+    assert!(manifest.contains("digest_items_dropped"), "{manifest}");
+
+    // Le run terminé est réutilisé sans appel IA : l'écran nomme encore ce qui manque.
+    let screen = run_nemo_human(
+        &session.vault,
+        &session.config_home,
+        string_args(&["digest", "run", &session.session_id]),
+    )?;
+    assert!(screen.contains("car la source ne les confirme pas"), "{screen}");
+    assert!(screen.contains("Une notion que la source ne contient pas"), "{screen}");
+    session.finish()?;
     Ok(())
 }

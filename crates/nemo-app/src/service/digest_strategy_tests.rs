@@ -316,10 +316,28 @@ fn map_results_must_cite_exactly_the_transmitted_text() -> TestResult {
 
     let exact = fragment_value(&identity, &text_chunk, Some("La dérivée mesure"));
     assert!(strategy.accept_stage_result(&context, exact).is_ok());
+    // Une citation inexacte ou absente écarte l'élément qui n'a pas d'autre preuve, sans faire
+    // échouer l'unité Map (et donc tout le digest).
+    let item_count = |value: serde_json::Value| -> Result<usize, Box<dyn std::error::Error>> {
+        let accepted = strategy.accept_stage_result(&context, value)?;
+        Ok(accepted["fragment"]["items"].as_array().map_or(0, Vec::len))
+    };
     let invented = fragment_value(&identity, &text_chunk, Some("Une citation inventée"));
-    assert!(strategy.accept_stage_result(&context, invented).is_err());
+    assert_eq!(item_count(invented)?, 0);
     let missing_quote = fragment_value(&identity, &text_chunk, None);
-    assert!(strategy.accept_stage_result(&context, missing_quote).is_err());
+    assert_eq!(item_count(missing_quote)?, 0);
+
+    // Une preuve exacte à côté d'une preuve inventée garde l'élément, avec la seule preuve exacte.
+    let mut mixed = fragment_value(&identity, &text_chunk, Some("La dérivée mesure"));
+    mixed["items"][0]["evidence"] = serde_json::json!([
+        {"chunk_id": text_chunk, "quote_or_excerpt": "Une citation inventée"},
+        {"chunk_id": text_chunk, "quote_or_excerpt": "La dérivée mesure"}
+    ]);
+    let accepted = strategy.accept_stage_result(&context, mixed)?;
+    let evidence = &accepted["fragment"]["items"][0]["evidence"];
+    assert_eq!(evidence.as_array().map(Vec::len), Some(1), "{accepted}");
+    assert_eq!(evidence[0]["quote_or_excerpt"], "La dérivée mesure");
+
     Ok(())
 }
 
@@ -361,6 +379,32 @@ fn an_empty_final_digest_names_the_way_out() -> TestResult {
     let shown = error.to_string();
     assert!(shown.contains("nemo digest run <séance> --abandon"), "{shown}");
     assert!(matches!(&error, AiError::InvalidResult(message) if message == EMPTY_DIGEST_MESSAGE));
+    Ok(())
+}
+
+#[test]
+fn a_digest_emptied_by_unconfirmed_evidence_gives_the_causes() -> TestResult {
+    let text_chunk = format!("{TEXT_ID}:text");
+    let strategy = DigestStrategy::new(
+        input(vec![chunk(&text_chunk, TEXT_ID, "text_file", paragraph(1))]),
+        0.0,
+    )?;
+    let items = map_items(&strategy)?;
+    let identity = DigestStrategy::map_identity(&items)?;
+    let context = AiStageContext { unit_id: "map", input: AiStageInput::Map(&items) };
+    let mut value = fragment_value(&identity, &text_chunk, Some("Citation inventée"));
+    value["items"][0]["content"] = serde_json::json!("Une affirmation inventée.");
+    let accepted = strategy.accept_stage_result(&context, value)?;
+    let error = strategy
+        .finalize(AiStageResult { id: "root".to_owned(), value: accepted })
+        .err()
+        .ok_or_else(|| std::io::Error::other("un digest vidé doit échouer"))?;
+    let shown = error.to_string();
+    assert!(shown.contains("la source n'en confirme aucun"), "{shown}");
+    assert!(shown.contains("Une affirmation inventée"), "{shown}");
+    assert!(shown.contains("nemo digest run <séance> --abandon"), "{shown}");
+    assert!(!shown.contains("n'a extrait aucun"), "{shown}");
+    assert!(is_empty_digest_error(&crate::AppError::from(error)));
     Ok(())
 }
 
@@ -449,5 +493,51 @@ fn oversized_items_split_at_semantic_boundaries_with_bounded_overlap() -> TestRe
         }
         current = pieces.remove(0);
     }
+    Ok(())
+}
+
+#[test]
+fn what_a_map_unit_drops_is_named_and_survives_reduce_and_the_final_result() -> TestResult {
+    let text_chunk = format!("{TEXT_ID}:text");
+    let strategy = DigestStrategy::new(
+        input(vec![chunk(&text_chunk, TEXT_ID, "text_file", paragraph(1))]),
+        0.0,
+    )?;
+    let items = map_items(&strategy)?;
+    let identity = DigestStrategy::map_identity(&items)?;
+    let context = AiStageContext { unit_id: "map", input: AiStageInput::Map(&items) };
+    let mut value = fragment_value(&identity, &text_chunk, Some("La dérivée mesure"));
+    let mut invented = value["items"][0].clone();
+    invented["id"] = serde_json::json!("b");
+    invented["content"] = serde_json::json!("Une affirmation que la source ne contient pas.");
+    invented["evidence"] =
+        serde_json::json!([{"chunk_id": text_chunk, "quote_or_excerpt": "Citation inventée"}]);
+    value["items"] = serde_json::json!([value["items"][0].clone(), invented]);
+    // Ce que le modèle met dans `dropped` est ignoré.
+    value["dropped"] = serde_json::json!(["motif forgé"]);
+
+    let child = strategy.accept_stage_result(&context, value)?;
+    assert_eq!(child["fragment"]["items"].as_array().map(Vec::len), Some(1), "{child}");
+    let causes = child["fragment"]["dropped"].as_array().cloned().unwrap_or_default();
+    assert_eq!(causes.len(), 1, "{child}");
+    let cause = causes[0].as_str().unwrap_or_default();
+    assert!(cause.contains("Une affirmation que la source ne contient pas"), "{cause}");
+    assert!(cause.contains("citation ne se retrouve pas exactement"), "{cause}");
+
+    // Reduce (le modèle ne voit ni ne réécrit `dropped`) transmet les motifs de ses enfants.
+    let children = vec![AiStageResult { id: "c1".to_owned(), value: child }];
+    let fragments = child_fragments(&children)?;
+    let reduce_identity = DigestStrategy::reduce_identity(&fragments);
+    let reduce_context =
+        AiStageContext { unit_id: "reduce", input: AiStageInput::Reduce(&children) };
+    let reduced = strategy.accept_stage_result(
+        &reduce_context,
+        fragment_value(&reduce_identity, &text_chunk, Some("La dérivée mesure")),
+    )?;
+    assert_eq!(reduced["fragment"]["dropped"], serde_json::json!([cause]));
+
+    let result = strategy.finalize(AiStageResult { id: "root".to_owned(), value: reduced })?;
+    assert_eq!(result["dropped"], serde_json::json!([cause]));
+    assert_eq!(result["items"].as_array().map(Vec::len), Some(1));
     Ok(())
 }

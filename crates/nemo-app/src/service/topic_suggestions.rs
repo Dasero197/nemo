@@ -273,6 +273,7 @@ impl NemoApp {
         }
         create_run_directory()?;
         let draft = super::topic_suggestions_strategy::stage_draft(&value)?;
+        let dropped_reasons = draft.dropped.clone();
         self.write_new_digest_artifact(
             &output_relative,
             &serde_json::to_vec_pretty(&draft).map_err(|error| {
@@ -351,6 +352,7 @@ impl NemoApp {
         manifest["schema_version_response"] = serde_json::json!(TOPIC_SUGGESTION_SCHEMA_VERSION);
         manifest["validation_state"] = serde_json::json!("valid");
         manifest["suggestion_count"] = serde_json::json!(suggestions.len());
+        manifest["dropped_suggestions"] = serde_json::json!(dropped_reasons);
         manifest["files"] =
             serde_json::json!({"input": input_manifest_path, "suggestions": output_path});
         write_manifest(&manifest)?;
@@ -383,6 +385,7 @@ impl NemoApp {
             ai_operation_id: report.operation_id.clone(),
             manifest_path,
             reused_existing: false,
+            dropped_reasons,
         })
     }
 
@@ -423,6 +426,8 @@ impl NemoApp {
             ai_operation_id: operation_id.to_owned(),
             manifest_path,
             reused_existing: true,
+            dropped_reasons: serde_json::from_value(manifest["dropped_suggestions"].clone())
+                .unwrap_or_default(),
             run_id,
         }))
     }
@@ -774,7 +779,11 @@ impl NemoApp {
             packet.chunks.len(),
         )));
         if packet.chunks.is_empty() {
-            return Err(CoreError::Conflict("aucun extrait exploitable pour proposer des topics ; aucun appel IA n'a été effectué".to_owned()).into());
+            return Err(CoreError::Conflict(format!(
+                "aucun extrait exploitable pour proposer des topics : {} ; aucun appel IA n'a été effectué",
+                packet.empty_packet_advice()
+            ))
+            .into());
         }
         let existing_topics = self.repository.list_topics(course.id)?;
         let input = TopicSuggestionsInput {

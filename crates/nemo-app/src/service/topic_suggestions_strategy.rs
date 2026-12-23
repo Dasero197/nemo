@@ -194,12 +194,16 @@ impl AiOperationStrategy for TopicSuggestionsStrategy {
 
     fn reduce_locally(&self, children: Vec<AiStageResult>) -> Result<serde_json::Value, AiError> {
         let mut proposals = Vec::new();
+        let mut dropped = Vec::new();
         for child in children {
-            proposals.extend(stage_draft(&child.value)?.suggestions);
+            let draft = stage_draft(&child.value)?;
+            proposals.extend(draft.suggestions);
+            dropped.extend(draft.dropped);
         }
         serde_json::to_value(TopicSuggestionDraft {
             schema_version: crate::ai_contracts::TOPIC_SUGGESTION_SCHEMA_VERSION,
             suggestions: merge_proposals(proposals),
+            dropped,
         })
         .map_err(|error| AiError::Strategy(format!("consolidation des suggestions : {error}")))
     }

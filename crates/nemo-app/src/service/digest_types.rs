@@ -44,6 +44,28 @@ pub struct DigestPreparedPacket {
     pub input_fingerprint: Option<String>,
 }
 
+impl DigestPreparedPacket {
+    /// Cause et remède d'un paquet sans aucun extrait : une seule phrase pour tous les flux
+    /// qui en ont besoin (digest, plan, estimation, topics, préparation). Sans ressource liée,
+    /// elle nomme les commandes qui en ajoutent ; sinon elle liste les ressources ignorées
+    /// avec leur motif, qui dit déjà comment les rendre exploitables.
+    #[must_use]
+    pub fn empty_packet_advice(&self) -> String {
+        if self.omitted_materials.is_empty() {
+            return "la séance n'a aucune ressource exploitable : lie un document avec `nemo doc link` ou transcris un enregistrement avec `nemo transcribe`, puis relance `nemo digest prepare`".to_owned();
+        }
+        let ignored = self
+            .omitted_materials
+            .iter()
+            .map(|material| format!("{} ({})", material.title, material.reason))
+            .collect::<Vec<_>>()
+            .join(" ; ");
+        format!(
+            "toutes les ressources de la séance sont ignorées : {ignored} ; `nemo doc list` les liste, `nemo doc link` en lie une autre, puis relance `nemo digest prepare`"
+        )
+    }
+}
+
 /// Résultat de `digest prepare` : le paquet actif et le fait qu'il ait été
 /// réutilisé parce que rien n'a changé depuis sa préparation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -93,6 +115,9 @@ pub struct DigestRunOutcome {
     pub source_questions_revised_count: usize,
     /// Motif de chaque question des sources écartée car invalide.
     pub source_questions_dropped: Vec<String>,
+    /// Motif de chaque élément ou preuve du digest écarté parce que la source ne le confirme pas.
+    #[serde(default)]
+    pub digest_items_dropped: Vec<String>,
     pub enriched_item_count: usize,
     pub review_state: String,
     pub digest_path: String,

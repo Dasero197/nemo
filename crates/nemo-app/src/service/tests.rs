@@ -5695,3 +5695,31 @@ fn a_newer_year_never_takes_the_legacy_folder_of_an_older_year()
     assert_ne!(other, "annee");
     Ok(())
 }
+
+/// Le `nemo-vault.toml` écrit à l'initialisation respecte le schéma publié `vault.schema.json`.
+#[test]
+fn the_vault_configuration_follows_the_published_schema() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    NemoApp::initialize(root.clone(), None)?;
+    let text = std::fs::read_to_string(root.join("nemo-vault.toml"))?;
+    // Fichier plat `clé = valeur` : chaînes entre guillemets ou entiers.
+    let mut config = serde_json::Map::new();
+    for line in
+        text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        let (key, value) = line.split_once('=').ok_or("ligne sans `=`")?;
+        let value = value.trim();
+        let parsed = match value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
+            Some(text) => serde_json::Value::String(text.to_owned()),
+            None => serde_json::Value::from(value.parse::<u64>()?),
+        };
+        config.insert(key.trim().to_owned(), parsed);
+    }
+    assert!(config.len() >= 4, "{text}");
+    assert_follows_schema(
+        include_str!("../../../../schemas/vault.schema.json"),
+        &serde_json::Value::Object(config),
+    )
+}

@@ -1738,7 +1738,10 @@
   nomme la sortie (`nemo doc list`, `--instructions`, puis
   `nemo digest run <séance> --abandon`), `nemo digest runs list` (tableau et
   JSON, `can_resume` à faux) ne propose plus de reprise, le diagnostic du run ne
-  la conseille plus et `nemo digest resume` la refuse en disant pourquoi.
+  la conseille plus et `nemo digest resume` la refuse en disant pourquoi. La
+  ligne d'échec dit que le modèle n'a extrait aucun élément (et non que son
+  résultat ne respecte pas le contrat), et `nemo jobs retry` ne propose plus
+  que l'abandon, au lieu de `nemo digest resume` que Nemo refuse.
 - Les erreurs de résultat invalide du modèle répétaient « résultat métier
   invalide » deux fois (digest, enrichissement, questions, topics,
   compaction). Un seul préfixe reste, par une conversion partagée.
@@ -2314,7 +2317,10 @@
   proposée par `--source`. Celui du paquet Digest ne limite plus un morceau de
   texte à 12 000 caractères : un fichier texte long tient dans un seul morceau.
   Des tests valident désormais de vrais manifestes et de vrais paquets (texte
-  long, PDF, transcription) contre ces schémas.
+  long, PDF, transcription), de vrais digests, compléments, fragments, brouillons
+  de questions, questions extraites et suggestions de notions (avec les motifs
+  des éléments écartés, que les schémas décrivent) et le fichier de configuration
+  du vault contre ces schémas.
 - Les prompts et schémas que plus aucun code ne charge sont supprimés (dix
   prompts de digest et de questions, les schémas du plan de génération, du
   digest v1 et du fragment v1). `prompts/README.md` liste les versions
@@ -2346,7 +2352,9 @@
   saisie, aux noms de fichiers des échanges, à la compaction, aux listes de
   modèles, au contrôle des polices du PDF et à l'envoi depuis un appareil. Les
   liants et les sélecteurs de variante (émojis, idéogrammes, mongol) restent
-  permis.
+  permis. Les textes écrits par l'IA (énoncés, explications, choix, libellés et
+  raisons de suggestion) ne sont pas refusés pour si peu : ces caractères en sont
+  retirés, et seuls les caractères de contrôle restent refusés.
 - La recherche plein texte trouve `définition` dans un PDF qui écrit
   `deﬁnition` avec la ligature, et les mots coupés par un trait d'union
   conditionnel, une espace de largeur nulle ou une marque de direction
@@ -2538,6 +2546,37 @@
   devenait illisible et toutes les commandes IA échouaient. Ces valeurs sont
   maintenant refusées avant l'écriture, avec le nom de l'option, et l'erreur
   d'un fichier illisible dit quelle ligne corriger et dans quel fichier.
+- Une seule suggestion de notion invalide (topic hors du cours, libellé ou
+  raison refusés, confiance hors bornes, cible proposée deux fois) faisait
+  échouer tout `nemo topics suggest`, alors que l'appel était facturé : aucune
+  suggestion n'était enregistrée. Les suggestions invalides sont maintenant
+  écartées une à une, la première d'une même cible est gardée, et leur nombre
+  et leurs motifs sont affichés. Un caractère de contrôle dans une raison ou un
+  libellé a son propre message, au lieu de « raison vide ou trop longue ».
+- Une seule citation inexacte dans un fichier texte (un PDF la tolère) faisait
+  échouer toute l'unité de `nemo digest run`, donc tout le digest. La preuve
+  non confirmée est maintenant écartée, puis l'élément qui n'a plus aucune
+  preuve, et le reste de l'unité est conservé. Ce qui est écarté n'est pas
+  passé sous silence : `nemo digest run` (et sa réutilisation) annonce leur
+  nombre et les premiers motifs, la liste complète est dans le manifeste du
+  run (`digest_items_dropped`). Quand le modèle renvoie quand même un
+  résultat que Nemo refuse (digest, questions, suggestions, compaction), la
+  commande dit que rien d'invalide n'est conservé, nomme la commande à
+  relancer (`nemo digest run`, `nemo digest resume <run>`...) et le moyen de
+  changer de modèle ; le message de format ne cite plus le champ interne
+  `dropped`.
+- `nemo digest plan`, `estimate`, `run` et `nemo topics suggest` sur une séance
+  sans extrait exploitable répondaient seulement « aucun extrait exploitable »,
+  et `nemo digest prepare` annonçait un plan qui échouait ensuite. Les quatre
+  disent maintenant pourquoi (aucune ressource liée, ou la liste des ressources
+  ignorées avec leur motif) et nomment les commandes qui remédient
+  (`nemo doc link`, `nemo transcribe`) ; `digest prepare` remplace la ligne du
+  plan par cette explication.
+- Le schéma publié `question-input.schema.json` refusait un fichier que Nemo
+  accepte : une preuve de page avec `start_ms` et `end_ms` à `null`, ou une
+  preuve audio avec `page_number` à `null`. L'exclusivité page ou audio se
+  vérifie maintenant sur les valeurs et non sur la présence des clés, et un test
+  valide les deux formes, avec et sans `null`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

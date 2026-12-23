@@ -36,6 +36,7 @@ pub fn question_draft_generation_schema(max_questions: usize) -> Result<Value, L
                     "schéma des questions générées embarqué invalide : {error}"
                 ))
             })?;
+    super::schema::without_artifact_fields(&mut schema);
     schema["properties"]["questions"]["maxItems"] = serde_json::json!(max_questions);
     model_outcome_schema(&schema)
 }
@@ -71,10 +72,14 @@ impl QuestionDraftBatch {
         let unwrapped = unwrap_model_outcome(raw_json, &allowed_input_refs)?;
         let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
         let mut draft: Self = serde_json::from_str(raw_json).map_err(|error| {
-            LlmError::InvalidResponse(format!("JSON des questions non conforme : {error}"))
+            LlmError::InvalidResponse(format!(
+                "JSON des questions non conforme : {}",
+                super::model_json_error(&error)
+            ))
         })?;
         // `dropped` est produit par Nemo seul : ce que le modèle y met est ignoré.
         draft.dropped.clear();
+        strip_invisible_question_text(&mut draft.questions);
         normalize_generated_option_keys(&mut draft.questions);
         normalize_generated_option_texts(&mut draft.questions);
         draft.retain_valid_questions(digest_items, allowed_topic_ids, max_questions)?;
@@ -169,6 +174,19 @@ impl QuestionDraftBatch {
                 )
             })
             .collect()
+    }
+}
+
+/// Retire des textes écrits par le modèle (énoncé, explication, choix) les caractères
+/// invisibles : un trait d'union conditionnel copié d'un PDF ne fait pas perdre la réponse.
+/// Les caractères de contrôle restent refusés par la validation.
+fn strip_invisible_question_text(questions: &mut [QuestionDraftProposal]) {
+    for question in questions {
+        question.prompt = nemo_domain::strip_invisible_format(&question.prompt);
+        question.explanation = nemo_domain::strip_invisible_format(&question.explanation);
+        for option in &mut question.options {
+            option.text = nemo_domain::strip_invisible_format(&option.text);
+        }
     }
 }
 

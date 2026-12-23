@@ -423,7 +423,8 @@ Détails : [Import et export](./import-export.md).
 - **Un traitement a échoué** : `nemo jobs list` ; une transcription se relance
   par `nemo transcribe <ressource> --recompute` (ou `nemo transcript recover
   <job>` si son JSON brut existe), un digest par `nemo digest resume <run>` (les runs
-  à reprendre sont listés par `nemo digest runs list`). `nemo jobs retry` ne
+  à reprendre sont listés par `nemo digest runs list` ; un digest vide se
+  relance par `nemo digest run <séance> --abandon`). `nemo jobs retry` ne
   relance rien : il nomme la commande qui convient.
 - **L'IA ne répond pas** : `nemo doctor` dit ce qui manque (clé, fenêtre,
   profil par défaut, quotas), sans rien envoyer ; `nemo config providers test

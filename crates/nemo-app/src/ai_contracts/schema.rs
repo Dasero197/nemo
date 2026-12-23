@@ -75,15 +75,24 @@ pub fn digest_v2_schema() -> Result<Value, LlmError> {
     })
 }
 
+/// Retire du schéma publié les champs que Nemo écrit seul dans ses artefacts (`dropped`) : le
+/// schéma de `schemas/` décrit l'artefact complet, mais le modèle ne doit pas les produire.
+pub(super) fn without_artifact_fields(schema: &mut Value) {
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.remove("dropped");
+    }
+}
+
 /// Schéma JSON versionné des propositions de rattachement aux topics.
 pub fn topic_suggestion_schema() -> Result<Value, LlmError> {
-    let schema =
+    let mut schema =
         serde_json::from_str(include_str!("../../../../schemas/topic-suggestions.schema.json"))
             .map_err(|error| {
                 LlmError::InvalidResponse(format!(
                     "schéma de suggestions topics embarqué invalide : {error}"
                 ))
             })?;
+    without_artifact_fields(&mut schema);
     model_outcome_schema(&schema)
 }
 
@@ -101,13 +110,14 @@ pub fn digest_enrichment_schema() -> Result<Value, LlmError> {
 
 /// Schéma JSON versionné pour l'extraction des questions déjà présentes dans les sources.
 pub fn source_questions_schema() -> Result<Value, LlmError> {
-    let schema =
+    let mut schema =
         serde_json::from_str(include_str!("../../../../schemas/source-questions.schema.json"))
             .map_err(|error| {
                 LlmError::InvalidResponse(format!(
                     "schéma d'extraction des questions sources embarqué invalide : {error}"
                 ))
             })?;
+    without_artifact_fields(&mut schema);
     model_outcome_schema(&schema)
 }
 

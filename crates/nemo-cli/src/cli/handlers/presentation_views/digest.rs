@@ -76,8 +76,9 @@ pub(crate) fn emit_digest_prepared(
         .collect::<Vec<_>>()
         .join(" · ");
     // Le plan dépend du profil fournisseur : il est calculé à la demande.
-    let plan_command =
-        crate::cli::hints::digest_plan(&short_or_full(&packet.session_id)).to_string();
+    // Sans extrait, aucun plan n'est possible : annoncer la commande promettrait un échec.
+    let plan_command = (!packet.chunks.is_empty())
+        .then(|| crate::cli::hints::digest_plan(&short_or_full(&packet.session_id)).to_string());
     let data = serde_json::json!({
         "status": packet.status,
         "reused_existing": preparation.reused_existing,
@@ -117,9 +118,17 @@ pub(crate) fn emit_digest_prepared(
             "Compaction appliquée",
             if compaction_summary.is_empty() { "—".to_owned() } else { compaction_summary },
         )
-        .add("Fichier", path.to_owned())
-        .add("Plan de génération", plan_command.clone());
+        .add("Fichier", path.to_owned());
+    if let Some(plan_command) = &plan_command {
+        kv.add("Plan de génération", plan_command.clone());
+    }
     model.add_key_values(kv);
+    if plan_command.is_none() {
+        let advice = packet.empty_packet_advice();
+        model.add_paragraph(format!(
+            "Ce paquet ne contient aucun extrait : {advice}. Aucun digest ne peut être planifié tant qu'il reste vide."
+        ));
+    }
     for unusable in &preparation.unusable_compactions {
         model.add_paragraph(format!(
             "{} extrait(s) avaient une compaction `{}` qui ne passe plus les contrôles de fidélité (fichier modifié ou seuils changés) : elle est ignorée et la normalisation est appliquée. Refais-la avec `{}`.",
@@ -370,6 +379,9 @@ fn digest_run_outcome_presentation_model(
     }
     model.add_key_values(kv);
     if let Some(paragraph) = dropped_questions_paragraph(&outcome.source_questions_dropped) {
+        model.add_paragraph(paragraph);
+    }
+    if let Some(paragraph) = dropped_digest_items_paragraph(&outcome.digest_items_dropped) {
         model.add_paragraph(paragraph);
     }
     if outcome.disposition == nemo_app::DigestRunDisposition::ResumedReplayed {
@@ -707,6 +719,7 @@ mod specialized_output_tests {
             source_questions_created_count: 1,
             source_questions_revised_count: 0,
             source_questions_dropped: Vec::new(),
+            digest_items_dropped: Vec::new(),
             enriched_item_count: 0,
             review_state: "pending".to_owned(),
             digest_path: "digests/run.md".to_owned(),

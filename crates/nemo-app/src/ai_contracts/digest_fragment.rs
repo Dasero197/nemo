@@ -111,6 +111,11 @@ pub struct DigestFragment {
     pub input_chunk_ids: Vec<String>,
     /// Un chunk peut légitimement ne produire aucun élément pédagogique.
     pub items: Vec<DigestFragmentItem>,
+    /// Motif de chaque élément ou preuve que Nemo a écarté parce que la source ne le confirme
+    /// pas. Écrit par Nemo seul (ce que le modèle y met est ignoré) ; il suit le fragment dans
+    /// son point de reprise, puis remonte à travers Reduce jusqu'au run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
 }
 
 impl DigestFragment {
@@ -132,9 +137,14 @@ impl DigestFragment {
             LlmError::InvalidResponse(format!("JSON de fragment non conforme au contrat : {error}"))
         })?;
         nemo_domain::digest::strip_invisible_format_from_display_text(&mut value);
-        let fragment: Self = serde_json::from_value(value).map_err(|error| {
-            LlmError::InvalidResponse(format!("JSON de fragment non conforme au contrat : {error}"))
+        let mut fragment: Self = serde_json::from_value(value).map_err(|error| {
+            LlmError::InvalidResponse(format!(
+                "JSON de fragment non conforme au contrat : {}",
+                super::model_json_error(&error)
+            ))
         })?;
+        // `dropped` est produit par Nemo seul : ce que le modèle y met est ignoré.
+        fragment.dropped.clear();
         fragment.validate(expected_fragment_id, expected_work_unit_id, expected_input_chunk_ids)?;
         Ok(fragment)
     }
@@ -204,11 +214,12 @@ impl DigestFragment {
 
 /// Schéma JSON utilisé pour demander un fragment au fournisseur LLM.
 pub fn digest_fragment_schema() -> Result<serde_json::Value, LlmError> {
-    let schema =
+    let mut schema =
         serde_json::from_str(include_str!("../../../../schemas/digest-fragment-v2.schema.json"))
             .map_err(|error| {
                 LlmError::InvalidResponse(format!("schéma de fragment embarqué invalide : {error}"))
             })?;
+    super::schema::without_artifact_fields(&mut schema);
     model_outcome_schema(&schema)
 }
 
@@ -439,6 +450,7 @@ mod tests {
             work_unit_id: "map-000001".to_owned(),
             input_chunk_ids: vec!["chunk-1".to_owned(), "chunk-2".to_owned()],
             items,
+            dropped: Vec::new(),
         }
     }
 
@@ -668,6 +680,42 @@ mod tests {
         };
         assert_eq!(parsed.items[0].content, "Une définition pédagogique");
         assert_eq!(parsed.items[0].explanation.as_deref(), Some("Texte clair"));
+    }
+
+    #[test]
+    fn a_fragment_nemo_writes_follows_the_published_schema() {
+        let mut candidate = fragment(vec![item()]);
+        candidate.dropped = vec!["élément « x » écarté : citation inexacte".to_owned()];
+        let value = serde_json::to_value(&candidate).unwrap_or_default();
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../schemas/digest-fragment-v2.schema.json"
+        ))
+        .unwrap_or_default();
+        let violations = crate::service::schema_check::violations(&schema, &value);
+        assert!(violations.is_empty(), "fragment non conforme au schéma : {violations:#?}");
+    }
+
+    #[test]
+    fn a_checkpointed_fragment_without_dropped_stays_readable() {
+        let mut value = serde_json::to_value(fragment(vec![item()])).unwrap_or_default();
+        assert!(value.get("dropped").is_none(), "vide, il n'est pas écrit");
+        value.as_object_mut().map(|object| object.remove("dropped"));
+        assert!(serde_json::from_value::<DigestFragment>(value).is_ok());
+    }
+
+    #[test]
+    fn the_dropped_field_is_nemos_alone() {
+        let mut value = serde_json::to_value(fragment(vec![item()])).unwrap_or_default();
+        value["dropped"] = serde_json::json!(["motif forgé par le modèle"]);
+        let parsed = DigestFragment::parse_and_validate(
+            &value.to_string(),
+            "fragment-map-000001",
+            "map-000001",
+            &expected_chunks(),
+        );
+        assert!(parsed.is_ok_and(|fragment| fragment.dropped.is_empty()));
+        let schema = digest_fragment_schema().unwrap_or_default().to_string();
+        assert!(!schema.contains("\"dropped\""), "le modèle ne doit pas voir `dropped`");
     }
 
     #[test]

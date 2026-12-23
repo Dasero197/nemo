@@ -252,7 +252,10 @@ pub(crate) fn emit_topic_suggestions_outcome(
         model.add_table(table);
     }
     add_topic_suggestion_details(&mut model, &outcome.suggestions, names);
-    if outcome.suggestions.is_empty() {
+    if let Some(paragraph) = dropped_suggestions_paragraph(&outcome.dropped_reasons) {
+        model.add_paragraph(paragraph);
+    }
+    if outcome.suggestions.is_empty() && outcome.dropped_reasons.is_empty() {
         model.add_paragraph(
             "Le modèle n'a trouvé aucun rattachement assez fiable dans les sources de cette \
              séance (ou les preuves qu'il citait ne figurent pas dans les sources). Ajoute des \

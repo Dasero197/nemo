@@ -74,10 +74,10 @@ impl NemoApp {
         let (packet, packet_path, packet_sha256) =
             self.load_prepared_digest_packet(&session.id.to_string(), packet_reference)?;
         if packet.chunks.is_empty() {
-            return Err(CoreError::Conflict(
-                "le paquet ne contient aucun extrait exploitable ; aucun appel IA n'a été effectué"
-                    .to_owned(),
-            )
+            return Err(CoreError::Conflict(format!(
+                "le paquet ne contient aucun extrait exploitable : {} ; aucun appel IA n'a été effectué",
+                packet.empty_packet_advice()
+            ))
             .into());
         }
         if let Some(resume) = resume

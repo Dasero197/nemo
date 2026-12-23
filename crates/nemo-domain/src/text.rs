@@ -15,6 +15,16 @@ pub fn has_disallowed_text_char(value: &str, multiline: bool) -> bool {
     })
 }
 
+/// Texte produit par un modèle, débarrassé des caractères invisibles ([`is_invisible_format`]).
+/// Règle unique des contrats IA : un trait d'union conditionnel copié d'un PDF ne fait pas
+/// perdre une réponse déjà payée, alors que la saisie d'un utilisateur reste refusée par
+/// [`has_disallowed_text_char`]. Les caractères de contrôle ne sont pas touchés : ils restent
+/// refusés par la validation.
+#[must_use]
+pub fn strip_invisible_format(value: &str) -> String {
+    value.chars().filter(|character| !is_invisible_format(*character)).collect()
+}
+
 /// Longueur maximale d'un terme de lexique, en caractères.
 pub const MAX_LEXICON_TERM_CHARS: usize = 64;
 
@@ -135,6 +145,13 @@ mod tests {
         assert_eq!(lexicon_key("ﬂux"), "flux");
         assert_eq!(lexicon_key("Hélène"), "hélène");
         assert_ne!(lexicon_key("Hélène"), lexicon_key("Helene"));
+    }
+
+    #[test]
+    fn model_text_loses_invisible_marks_but_keeps_joiners_and_controls() {
+        assert_eq!(strip_invisible_format("co\u{ad}ur\u{2060}s\u{e0041}"), "cours");
+        assert_eq!(strip_invisible_format("❤\u{fe0f} a\u{200c}b"), "❤\u{fe0f} a\u{200c}b");
+        assert!(has_disallowed_text_char(&strip_invisible_format("a\u{1b}b"), false));
     }
 
     #[test]

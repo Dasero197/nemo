@@ -21,6 +21,8 @@ pub struct TopicSuggestionRunOutcome {
     pub manifest_path: String,
     /// Vrai lorsque des entrées identiques ont renvoyé le run précédent, sans appel IA.
     pub reused_existing: bool,
+    /// Motif de chaque suggestion que l'IA a proposée mais que Nemo a écartée car invalide.
+    pub dropped_reasons: Vec<String>,
 }
 
 /// Topic validé issu d'un run d'une séance, avec provenance et indicateur de doublon.

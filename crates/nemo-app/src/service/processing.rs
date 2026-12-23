@@ -207,8 +207,14 @@ impl NemoApp {
     /// à la reprise d'un digest.
     pub fn retry_processing_job(&self, reference: &str) -> Result<ProcessingJob, AppError> {
         let job = self.resolve_processing_job(reference)?;
-        Err(CoreError::Conflict(retry_unsupported_message(job.job_type, job.state).to_owned())
-            .into())
+        let empty_digest = job.job_type == ProcessingJobType::Digest
+            && job.failure.as_ref().is_some_and(|failure| {
+                failure.code == super::digest_strategy::EMPTY_DIGEST_FAILURE_CODE
+            });
+        Err(CoreError::Conflict(
+            retry_unsupported_message(job.job_type, job.state, empty_digest).to_owned(),
+        )
+        .into())
     }
 
     /// Remet en file un job échoué/interrompu sans effacer les runs précédents. Réservé à la
@@ -405,8 +411,18 @@ impl NemoApp {
 
 /// Message d'un job que `jobs retry` ne peut pas relancer : remettre en file ne lance rien
 /// (et pour un digest, cela bloquerait la reprise) : la commande qui fait le travail est nommée.
-fn retry_unsupported_message(job_type: ProcessingJobType, state: JobState) -> &'static str {
+///
+/// `empty_digest` : le digest a échoué faute d'aucun élément ; `digest resume` refuse alors ce
+/// run (il rejouerait le même résultat vide), seul l'abandon est proposé.
+fn retry_unsupported_message(
+    job_type: ProcessingJobType,
+    state: JobState,
+    empty_digest: bool,
+) -> &'static str {
     match (job_type, state) {
+        (ProcessingJobType::Digest, _) if empty_digest => {
+            "`nemo jobs retry` ne relance pas un digest ; ce digest n'a produit aucun élément et `nemo digest resume` le refuse (il rejouerait le même résultat vide) : vérifie les sources avec `nemo doc list`, puis abandonne-le avec `nemo digest run <séance> --abandon`"
+        }
         (ProcessingJobType::Transcription, JobState::Running) => {
             "ce job de transcription est marqué en cours ; s'il a été tué (arrêt brutal, coupure), annule-le avec `nemo jobs cancel <job>`, puis relance `nemo transcribe <ressource>` (ou `nemo transcript recover <job>` si son JSON brut a été écrit ; un job de normalisation audio n'a rien à récupérer, relance `nemo transcribe <ressource>`)"
         }
@@ -428,5 +444,21 @@ fn retry_unsupported_message(job_type: ProcessingJobType, state: JobState) -> &'
         ) => {
             "`nemo jobs retry` ne relance rien pour ce type de job : aucune commande ne le relance depuis ce job ; annule-le avec `nemo jobs cancel <job>`, puis refais l'opération qui l'a créé (débruitage, pipeline ou export)"
         }
+    }
+}
+
+#[cfg(test)]
+mod retry_message_tests {
+    use super::{JobState, ProcessingJobType, retry_unsupported_message};
+
+    #[test]
+    fn an_empty_digest_is_never_sent_to_a_resume_that_refuses_it() {
+        let resumable =
+            retry_unsupported_message(ProcessingJobType::Digest, JobState::Failed, false);
+        assert!(resumable.contains("nemo digest resume <run>"), "{resumable}");
+        let empty = retry_unsupported_message(ProcessingJobType::Digest, JobState::Failed, true);
+        assert!(!empty.contains("nemo digest resume <run>"), "{empty}");
+        assert!(empty.contains("nemo digest run <séance> --abandon"), "{empty}");
+        assert!(empty.contains("nemo doc list"), "{empty}");
     }
 }

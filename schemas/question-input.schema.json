@@ -41,13 +41,19 @@
         "oneOf": [
           {
             "required": ["page_number"],
-            "properties": { "page_number": { "type": "integer", "minimum": 1 } },
-            "not": { "anyOf": [{ "required": ["start_ms"] }, { "required": ["end_ms"] }] }
+            "properties": {
+              "page_number": { "type": "integer", "minimum": 1 },
+              "start_ms": { "type": "null" },
+              "end_ms": { "type": "null" }
+            }
           },
           {
             "required": ["start_ms", "end_ms"],
-            "properties": { "start_ms": { "type": "integer", "minimum": 0 }, "end_ms": { "type": "integer", "minimum": 1 } },
-            "not": { "required": ["page_number"] }
+            "properties": {
+              "page_number": { "type": "null" },
+              "start_ms": { "type": "integer", "minimum": 0 },
+              "end_ms": { "type": "integer", "minimum": 1 }
+            }
           }
         ]
       }

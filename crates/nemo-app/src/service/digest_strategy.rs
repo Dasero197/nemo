@@ -9,7 +9,8 @@
 use super::strategy_error::ai_error;
 use super::*;
 use crate::ai_contracts::{
-    DIGEST_FRAGMENT_PROMPT_VERSION, DigestFragment, DigestFragmentItem, digest_fragment_schema,
+    DIGEST_FRAGMENT_PROMPT_VERSION, DigestFragment, DigestFragmentEvidence, DigestFragmentItem,
+    digest_fragment_schema,
 };
 use crate::digest::segmentation::{self, overlap_start, split_point};
 use crate::digest::{DIGEST_REDUCE_PROMPT_VERSION, DigestDetailLevel};
@@ -37,6 +38,16 @@ pub(crate) const EMPTY_DIGEST_FAILURE_CODE: &str = "digest_empty";
 pub(crate) const EMPTY_DIGEST_UNRESUMABLE_REASON: &str = "le résultat était vide : le reprendre rejouerait le même résultat ; vérifie les sources avec `nemo doc list`, puis relance avec `nemo digest run <séance> --abandon`";
 /// Message de cet échec ; il nomme la sortie.
 pub(crate) const EMPTY_DIGEST_MESSAGE: &str = "le modèle n'a extrait aucun élément pédagogique des sources ; vérifie-les avec `nemo doc list`, précise au besoin `--instructions`, puis relance avec `nemo digest run <séance> --abandon` (reprendre le run rejouerait le même résultat vide)";
+/// Début du message d'un digest vide parce que la source n'a confirmé aucun des éléments
+/// extraits : les motifs suivent.
+pub(crate) const UNCONFIRMED_DIGEST_PREFIX: &str =
+    "le modèle a extrait des éléments, mais la source n'en confirme aucun : ";
+/// Fin de ce message ; elle nomme la sortie.
+const UNCONFIRMED_DIGEST_TAIL: &str = " ; vérifie les sources avec `nemo doc list`, précise au besoin `--instructions`, puis relance avec `nemo digest run <séance> --abandon` (reprendre le run rejouerait le même résultat vide)";
+/// Nombre de motifs d'écart cités dans le message d'un digest vide.
+const UNCONFIRMED_CAUSES_SHOWN: usize = 3;
+/// Clé du résultat final qui porte les motifs des éléments écartés par les unités Map.
+pub(crate) const FINAL_DROPPED_KEY: &str = "dropped";
 /// Part maximale (en octets) de la première moitié reprise comme contexte de
 /// continuité au début de la seconde lors d'une subdivision.
 const OVERLAP_DIVISOR: usize = 4;
@@ -315,6 +326,8 @@ impl DigestStrategy {
             &identity.input_chunk_ids,
         )
         .map_err(ai_error)?;
+        let mut fragment = fragment;
+        self.retain_confirmed_evidence(&mut fragment, &segments);
         validate_fragment_topics(&fragment).map_err(ai_error)?;
         self.validate_map_evidence(&fragment, &segments)?;
         Ok(DigestStageValue::Fragment { fragment })
@@ -338,6 +351,10 @@ impl DigestStrategy {
         )
         .map_err(ai_error)?;
         validate_reduced_fragment(&fragment, &children)?;
+        // Reduce ne réécrit pas ce que les unités Map ont écarté : il le transmet.
+        let mut fragment = fragment;
+        fragment.dropped =
+            children.iter().flat_map(|child| child.dropped.iter().cloned()).collect();
         Ok(DigestStageValue::Fragment { fragment })
     }
 
@@ -400,45 +417,102 @@ impl DigestStrategy {
     ) -> Result<(), AiError> {
         for item in &fragment.items {
             for evidence in &item.evidence {
-                let chunk = self.chunk(&evidence.chunk_id)?;
-                let texts = segments.get(&evidence.chunk_id).ok_or_else(|| {
-                    AiError::InvalidResult(format!(
-                        "la preuve de `{}` cite un chunk non transmis : `{}`",
-                        item.id, evidence.chunk_id
-                    ))
-                })?;
-                match evidence.quote_or_excerpt.as_deref() {
-                    Some(quote) if texts.iter().any(|text| text.contains(quote)) => {}
-                    Some(_) => {
-                        return Err(AiError::InvalidResult(format!(
-                            "l'extrait de preuve de `{}` n'est pas une citation exacte du chunk `{}`",
-                            item.id, evidence.chunk_id
-                        )));
-                    }
-                    None if chunk.source_format == "text_file" => {
-                        return Err(AiError::InvalidResult(format!(
-                            "la preuve texte de `{}` pour le chunk `{}` exige un extrait exact",
-                            item.id, evidence.chunk_id
-                        )));
-                    }
-                    None if has_stable_locator(chunk) => {}
-                    None => {
-                        return Err(AiError::InvalidResult(format!(
-                            "la preuve de `{}` pour le chunk `{}` doit fournir un extrait exact ou un localisateur",
-                            item.id, evidence.chunk_id
-                        )));
-                    }
-                }
+                self.check_map_evidence(&item.id, evidence, segments)?;
             }
         }
         Ok(())
+    }
+
+    fn check_map_evidence(
+        &self,
+        item_id: &str,
+        evidence: &DigestFragmentEvidence,
+        segments: &HashMap<String, Vec<String>>,
+    ) -> Result<(), AiError> {
+        let chunk_id = &evidence.chunk_id;
+        match self.evidence_fault(evidence, segments) {
+            None => Ok(()),
+            Some(EvidenceFault::UnknownChunk) => self.chunk(chunk_id).map(|_| ()),
+            Some(EvidenceFault::NotTransmitted) => Err(AiError::InvalidResult(format!(
+                "la preuve de `{item_id}` cite un chunk non transmis : `{chunk_id}`"
+            ))),
+            Some(EvidenceFault::InexactQuote) => Err(AiError::InvalidResult(format!(
+                "l'extrait de preuve de `{item_id}` n'est pas une citation exacte du chunk `{chunk_id}`"
+            ))),
+            Some(EvidenceFault::QuoteRequired) => Err(AiError::InvalidResult(format!(
+                "la preuve texte de `{item_id}` pour le chunk `{chunk_id}` exige un extrait exact"
+            ))),
+            Some(EvidenceFault::NoLocator) => Err(AiError::InvalidResult(format!(
+                "la preuve de `{item_id}` pour le chunk `{chunk_id}` doit fournir un extrait exact ou un localisateur"
+            ))),
+        }
+    }
+
+    /// Ce que la source ne confirme pas dans une preuve Map, `None` si elle est confirmée.
+    fn evidence_fault(
+        &self,
+        evidence: &DigestFragmentEvidence,
+        segments: &HashMap<String, Vec<String>>,
+    ) -> Option<EvidenceFault> {
+        let Ok(chunk) = self.chunk(&evidence.chunk_id) else {
+            return Some(EvidenceFault::UnknownChunk);
+        };
+        let Some(texts) = segments.get(&evidence.chunk_id) else {
+            return Some(EvidenceFault::NotTransmitted);
+        };
+        match evidence.quote_or_excerpt.as_deref() {
+            Some(quote) if texts.iter().any(|text| text.contains(quote)) => None,
+            Some(_) => Some(EvidenceFault::InexactQuote),
+            None if chunk.source_format == "text_file" => Some(EvidenceFault::QuoteRequired),
+            None if has_stable_locator(chunk) => None,
+            None => Some(EvidenceFault::NoLocator),
+        }
+    }
+
+    /// Écarte les preuves que la source ne confirme pas (citation inexacte ou absente d'un
+    /// fichier texte, qui n'a pas d'autre localisateur), puis les éléments restés sans preuve
+    /// (un fragment Map ne lie pas ses éléments entre eux) : une seule citation approximative
+    /// ne fait plus échouer toute l'unité Map, donc tout le digest. Chaque écart laisse un motif
+    /// dans `fragment.dropped`, pour que l'utilisateur sache ce qui manque. Ce qui est conservé
+    /// passe ensuite `validate_map_evidence`, sans exception.
+    fn retain_confirmed_evidence(
+        &self,
+        fragment: &mut DigestFragment,
+        segments: &HashMap<String, Vec<String>>,
+    ) {
+        let mut dropped = Vec::new();
+        for item in &mut fragment.items {
+            let mut faults = Vec::new();
+            item.evidence.retain(|evidence| match self.evidence_fault(evidence, segments) {
+                None => true,
+                Some(fault) => {
+                    faults.push(fault.reason());
+                    false
+                }
+            });
+            if faults.is_empty() {
+                continue;
+            }
+            let subject = content_excerpt(&item.content);
+            let reasons = distinct(&faults);
+            dropped.push(crate::ai_contracts::bounded_cause(&if item.evidence.is_empty() {
+                format!("élément « {subject} » écarté : {reasons}")
+            } else {
+                format!("preuve écartée de l'élément « {subject} » : {reasons}")
+            }));
+        }
+        fragment.items.retain(|item| !item.evidence.is_empty());
+        if !dropped.is_empty() {
+            tracing::warn!(dropped = dropped.len(), "unité Map : preuves non confirmées écartées");
+        }
+        fragment.dropped = dropped;
     }
 
     /// Convertit le fragment racine en digest : les preuves par chunk sont
     /// résolues en ressource, page ou intervalle temporel.
     fn draft_from_fragment(&self, fragment: &DigestFragment) -> Result<DigestDraft, AiError> {
         if fragment.items.is_empty() {
-            return Err(AiError::InvalidResult(EMPTY_DIGEST_MESSAGE.to_owned()));
+            return Err(AiError::InvalidResult(empty_fragment_message(&fragment.dropped)));
         }
         let mut items = Vec::with_capacity(fragment.items.len());
         for source_item in &fragment.items {
@@ -645,13 +719,24 @@ impl AiOperationStrategy for DigestStrategy {
     }
 
     fn finalize(&self, root: AiStageResult) -> Result<serde_json::Value, AiError> {
-        let draft = match stage_value(&root.value)? {
-            DigestStageValue::Draft { draft } => draft,
-            DigestStageValue::Fragment { fragment } => self.draft_from_fragment(&fragment)?,
+        let (draft, dropped) = match stage_value(&root.value)? {
+            DigestStageValue::Draft { draft } => (draft, Vec::new()),
+            DigestStageValue::Fragment { fragment } => {
+                (self.draft_from_fragment(&fragment)?, fragment.dropped)
+            }
         };
         validate_digest_topics(&draft).map_err(ai_error)?;
-        serde_json::to_value(&draft)
-            .map_err(|error| AiError::Strategy(format!("sérialisation du digest final : {error}")))
+        let mut value = serde_json::to_value(&draft).map_err(|error| {
+            AiError::Strategy(format!("sérialisation du digest final : {error}"))
+        })?;
+        // Le résultat final garde ce que les unités Map ont écarté : un run repris ou réutilisé
+        // le retrouve sans rejouer les unités.
+        if !dropped.is_empty()
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert(FINAL_DROPPED_KEY.to_owned(), serde_json::json!(dropped));
+        }
+        Ok(value)
     }
 
     /// Subdivise une plage trop volumineuse en deux moitiés aux frontières
@@ -740,6 +825,49 @@ impl AiOperationStrategy for DigestStrategy {
     fn passthrough_single_reduce_child(&self) -> bool {
         true
     }
+}
+
+/// Ce qu'une source ne confirme pas dans une preuve citée par le modèle.
+enum EvidenceFault {
+    UnknownChunk,
+    NotTransmitted,
+    InexactQuote,
+    QuoteRequired,
+    NoLocator,
+}
+
+impl EvidenceFault {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::UnknownChunk | Self::NotTransmitted => {
+                "la preuve cite un passage que le modèle n'a pas reçu"
+            }
+            Self::InexactQuote => "la citation ne se retrouve pas exactement dans la source",
+            Self::QuoteRequired => "un fichier texte exige une citation exacte, absente ici",
+            Self::NoLocator => "ni citation exacte ni page ni repère de temps",
+        }
+    }
+}
+
+/// Début du texte d'un élément, sur une ligne, pour le nommer à l'utilisateur.
+fn content_excerpt(content: &str) -> String {
+    const MAX_CHARS: usize = 60;
+    let line = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_CHARS) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
+    }
+}
+
+/// Motifs sans doublon, dans l'ordre, séparés par « ; ».
+fn distinct(reasons: &[&str]) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for reason in reasons {
+        if !seen.contains(reason) {
+            seen.push(reason);
+        }
+    }
+    seen.join(" ; ")
 }
 
 fn short_hash<'a>(ids: impl Iterator<Item = &'a str>) -> String {
@@ -860,6 +988,26 @@ fn segment_of(
     })
 }
 
+/// Message d'un digest sans élément : si les unités Map avaient extrait des éléments que la
+/// source ne confirme pas, il en donne les premiers motifs au lieu de dire que le modèle n'a
+/// rien extrait.
+fn empty_fragment_message(dropped: &[String]) -> String {
+    if dropped.is_empty() {
+        return EMPTY_DIGEST_MESSAGE.to_owned();
+    }
+    let mut shown = dropped
+        .iter()
+        .take(UNCONFIRMED_CAUSES_SHOWN)
+        .map(|cause| cause.trim_end_matches('.').to_owned())
+        .collect::<Vec<_>>()
+        .join(" ; ");
+    if dropped.len() > UNCONFIRMED_CAUSES_SHOWN {
+        let rest = dropped.len() - UNCONFIRMED_CAUSES_SHOWN;
+        shown.push_str(&format!(" ; et {rest} autre{}", if rest > 1 { "s" } else { "" }));
+    }
+    format!("{UNCONFIRMED_DIGEST_PREFIX}{shown}{UNCONFIRMED_DIGEST_TAIL}")
+}
+
 /// Vrai si l'erreur finale de la génération est le refus « digest vide ». Le
 /// code d'échec du run se déduit de l'erreur elle-même, jamais d'un état
 /// partagé : une erreur de transport survenue après une tentative vide ne
@@ -867,7 +1015,9 @@ fn segment_of(
 pub(crate) fn is_empty_digest_error(error: &AppError) -> bool {
     matches!(
         error,
-        AppError::Llm(nemo_ai::LlmError::InvalidResult(message)) if message == EMPTY_DIGEST_MESSAGE
+        AppError::Llm(nemo_ai::LlmError::InvalidResult(message))
+            if message == EMPTY_DIGEST_MESSAGE
+                || message.starts_with(UNCONFIRMED_DIGEST_PREFIX)
     )
 }
 

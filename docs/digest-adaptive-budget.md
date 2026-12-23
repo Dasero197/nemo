@@ -174,7 +174,8 @@ avec le code `digest_empty` : le reprendre rejouerait le même résultat vide.
 sortie : vérifier les sources (`nemo doc list`), préciser au besoin
 `--instructions`, puis `nemo digest run <session-ref> --abandon`. De même,
 `nemo jobs retry` ne remet aucun job en file : pour un digest, il nomme
-`nemo digest resume <run-ref>`.
+`nemo digest resume <run-ref>`, sauf pour un digest vide, où il ne propose
+que l'abandon (`nemo digest run <session-ref> --abandon`).
 
 ## Mécanismes de budget
 

@@ -542,6 +542,13 @@ impl NemoApp {
                     causes.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect()
                 })
                 .unwrap_or_default(),
+            digest_items_dropped: manifest
+                .get("digest_items_dropped")
+                .and_then(serde_json::Value::as_array)
+                .map(|causes| {
+                    causes.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect()
+                })
+                .unwrap_or_default(),
             enriched_item_count: manifest_count(&manifest, "enriched_item_count"),
             review_state: "needs_review".to_owned(),
             digest_path: manifest_string(&files, "digest")?,

@@ -654,8 +654,15 @@ fn topic_suggestions_reject_unknown_topics_and_unsupported_evidence()
     })
     .to_string();
     assert!(TopicSuggestionDraft::parse_and_validate(&valid, &sources, &allowed).is_ok());
+    // Un topic hors du cours est écarté avec son motif, sans perdre le reste ; le contrôle strict
+    // du brouillon brut le refuse toujours.
     let unknown = valid.replace("topic-1", "topic-unknown");
-    assert!(TopicSuggestionDraft::parse_and_validate(&unknown, &sources, &allowed).is_err());
+    let draft = TopicSuggestionDraft::parse_and_validate(&unknown, &sources, &allowed)?;
+    assert!(draft.suggestions.is_empty());
+    assert_eq!(draft.dropped.len(), 1);
+    assert!(draft.dropped[0].contains("hors du cours"), "{:?}", draft.dropped);
+    let raw: TopicSuggestionDraft = serde_json::from_str(&unknown)?;
+    assert!(raw.validate(&sources, &allowed).is_err());
     // Une citation inventée est écartée avec sa suggestion : le résultat reste valide mais vide,
     // et le contrôle strict du brouillon brut la refuse toujours.
     let fabricated_quote =
@@ -721,7 +728,14 @@ fn topic_suggestion_validator_rejects_duplicate_targets_and_invalid_target_shape
             {"topic_id": null, "new_topic_label": "régularisation l2", "confidence": 0.7, "reason": "Doublon.", "evidence": evidence}
         ]
     }).to_string();
-    assert!(TopicSuggestionDraft::parse_and_validate(&duplicate, &sources, &[]).is_err());
+    let draft = TopicSuggestionDraft::parse_and_validate(&duplicate, &sources, &[])
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(draft.suggestions.len(), 1, "la première proposition d'une cible est gardée");
+    assert_eq!(draft.suggestions[0].reason, "Première proposition.");
+    assert_eq!(draft.dropped.len(), 1);
+    let raw: TopicSuggestionDraft =
+        serde_json::from_str(&duplicate).unwrap_or_else(|error| panic!("{error}"));
+    assert!(raw.validate(&sources, &[]).is_err(), "le contrôle strict refuse un doublon");
 
     let both_targets = serde_json::json!({
         "schema_version": 1,
@@ -731,10 +745,11 @@ fn topic_suggestion_validator_rejects_duplicate_targets_and_invalid_target_shape
         }]
     })
     .to_string();
-    assert!(
-        TopicSuggestionDraft::parse_and_validate(&both_targets, &sources, &["topic-1".to_owned()],)
-            .is_err()
-    );
+    let draft =
+        TopicSuggestionDraft::parse_and_validate(&both_targets, &sources, &["topic-1".to_owned()])
+            .unwrap_or_else(|error| panic!("{error}"));
+    assert!(draft.suggestions.is_empty());
+    assert!(draft.dropped[0].contains("topic existant ou un nouveau label"), "{:?}", draft.dropped);
 }
 
 fn v3_json() -> String {
@@ -922,7 +937,7 @@ fn source_question_batch_validates_answered_and_unanswered_questions()
 }
 
 #[test]
-fn generated_questions_refuse_bidi_and_zero_width_characters()
+fn generated_questions_strip_bidi_and_zero_width_characters_but_refuse_them_when_typed()
 -> Result<(), Box<dyn std::error::Error>> {
     let item: DigestItem = serde_json::from_value(serde_json::json!({
         "id": "definition-1", "kind": "definition", "content": "Texte.",
@@ -951,9 +966,11 @@ fn generated_questions_refuse_bidi_and_zero_width_characters()
     };
     assert!(QuestionDraftBatch::parse_and_validate(&build("Quoi ?"), &items, &topics, 10).is_ok());
     for bad in ["a\u{202e}b", "a\u{200b}b", "a\u{2066}b"] {
-        // La question est écartée du lot (jamais conservée) ; le contrôle strict la refuse.
+        // Le texte du modèle est nettoyé et la question gardée ; le contrôle strict d'un texte
+        // brut (saisie) refuse toujours ces caractères.
         let batch = QuestionDraftBatch::parse_and_validate(&build(bad), &items, &topics, 10)?;
-        assert!(batch.questions.is_empty(), "{bad:?}");
+        assert_eq!(batch.questions.len(), 1, "{bad:?}");
+        assert_eq!(batch.questions[0].prompt, "ab", "{bad:?}");
         let raw: QuestionDraftBatch = serde_json::from_str(&build(bad))?;
         assert!(raw.validate(&items, &topics, 10).is_err(), "{bad:?}");
     }
@@ -1292,5 +1309,251 @@ fn digest_contracts_strip_invisible_format_characters_instead_of_refusing_the_ou
     assert_eq!(items[0].content, "Exemple inversé clair");
     assert_eq!(items[0].latex.as_deref(), Some("x^2"));
     assert_eq!(items[0].explanation.as_deref(), Some("Carré."));
+    Ok(())
+}
+
+fn json_schema(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("schéma illisible : {error}"))
+}
+
+fn assert_valid_against(schema: &str, artifact: &impl serde::Serialize) {
+    let value = serde_json::to_value(artifact).unwrap_or_else(|error| panic!("{error}"));
+    let violations = crate::service::schema_check::violations(&json_schema(schema), &value);
+    assert!(violations.is_empty(), "artefact non conforme au schéma : {violations:#?}");
+}
+
+const SOFT_HYPHEN_TEXT: &str = "co\u{ad}sinus\u{2060} \u{e0041}ok";
+
+#[test]
+fn topic_suggestions_drop_each_invalid_suggestion_and_keep_the_rest()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sources = topic_suggestion_sources();
+    let allowed = vec!["topic-1".to_owned()];
+    let evidence = serde_json::json!([{
+        "resource_id": "material-1", "session_id": "session-1",
+        "quote_or_excerpt": "régularisation L2 réduit le surapprentissage"
+    }]);
+    let suggestion = |topic: Value, label: Value, reason: &str, confidence: f64| {
+        serde_json::json!({
+            "topic_id": topic, "new_topic_label": label, "confidence": confidence,
+            "reason": reason, "evidence": evidence.clone()
+        })
+    };
+    let raw = serde_json::json!({"schema_version": 1, "suggestions": [
+        suggestion(Value::Null, serde_json::json!("Régularisation"), "Notion traitée.", 0.8),
+        suggestion(serde_json::json!("topic-inconnu"), Value::Null, "Topic halluciné.", 0.5),
+        suggestion(serde_json::json!("topic-1"), Value::Null, "Raison avec \u{1b}ESC.", 0.5),
+        suggestion(Value::Null, serde_json::json!("Libellé\u{7}"), "Libellé de contrôle.", 0.5),
+        suggestion(serde_json::json!("topic-1"), Value::Null, "Confiance folle.", 7.0),
+        suggestion(Value::Null, serde_json::json!("régularisation"), "Doublon de libellé.", 0.5),
+        suggestion(serde_json::json!("topic-1"), Value::Null, "Topic du cours.", 0.9),
+        suggestion(serde_json::json!("topic-1"), Value::Null, "Même topic, répété.", 0.4),
+    ]})
+    .to_string();
+    let draft = TopicSuggestionDraft::parse_and_validate(&raw, &sources, &allowed)?;
+    let reasons: Vec<&str> = draft.suggestions.iter().map(|s| s.reason.as_str()).collect();
+    assert_eq!(reasons, ["Notion traitée.", "Topic du cours."]);
+    assert_eq!(draft.dropped.len(), 6, "{:?}", draft.dropped);
+    assert!(
+        draft.dropped[0].contains("suggestion 2") && draft.dropped[0].contains("hors du cours")
+    );
+    // Le caractère de contrôle a son propre motif, pas « vide ou trop longue ».
+    assert!(draft.dropped[1].contains("raison de la suggestion 3"), "{:?}", draft.dropped);
+    assert!(draft.dropped[1].contains("contrôle") && !draft.dropped[1].contains("vide"));
+    assert!(draft.dropped[2].contains("label de la suggestion 4"), "{:?}", draft.dropped);
+    assert!(draft.dropped[3].contains("confiance"), "{:?}", draft.dropped);
+    assert!(draft.dropped[4].contains("répète"), "{:?}", draft.dropped);
+    assert!(draft.dropped[5].contains("répète"), "{:?}", draft.dropped);
+    // Ce que le modèle met dans `dropped` est ignoré.
+    let mut forged: Value = serde_json::from_str(&raw)?;
+    forged["dropped"] = serde_json::json!(["forgé"]);
+    let again = TopicSuggestionDraft::parse_and_validate(&forged.to_string(), &sources, &allowed)?;
+    assert_eq!(again.dropped.len(), 6);
+    assert_valid_against(include_str!("../../../../schemas/topic-suggestions.schema.json"), &draft);
+    Ok(())
+}
+
+#[test]
+fn topic_suggestion_batch_header_stays_blocking() {
+    let sources = topic_suggestion_sources();
+    let raw = r#"{"schema_version":9,"suggestions":[]}"#;
+    assert!(TopicSuggestionDraft::parse_and_validate(raw, &sources, &[]).is_err());
+}
+
+#[test]
+fn ai_text_loses_invisible_characters_in_every_contract_instead_of_failing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let clean = "cosinus ok";
+    // Suggestions de topics : label et raison.
+    let sources = topic_suggestion_sources();
+    let raw = serde_json::json!({"schema_version": 1, "suggestions": [{
+        "topic_id": null, "new_topic_label": SOFT_HYPHEN_TEXT, "confidence": 0.5,
+        "reason": SOFT_HYPHEN_TEXT,
+        "evidence": [{"resource_id": "material-1", "session_id": "session-1",
+            "quote_or_excerpt": "régularisation L2 réduit le surapprentissage"}]
+    }]})
+    .to_string();
+    let draft = TopicSuggestionDraft::parse_and_validate(&raw, &sources, &[])?;
+    assert_eq!(draft.suggestions.len(), 1);
+    assert_eq!(draft.suggestions[0].new_topic_label.as_deref(), Some(clean));
+    assert_eq!(draft.suggestions[0].reason, clean);
+    assert!(draft.dropped.is_empty());
+
+    // Questions des sources : énoncé, réponse, explication, choix.
+    let raw = serde_json::json!({"schema_version": 1, "questions": [
+        {
+            "question_type": "single_choice", "prompt": SOFT_HYPHEN_TEXT,
+            "options": [
+                {"key": "a", "text": SOFT_HYPHEN_TEXT, "is_correct": true},
+                {"key": "b", "text": "Autre", "is_correct": false}
+            ],
+            "answer_status": "present_in_source", "expected_answer": null,
+            "explanation": SOFT_HYPHEN_TEXT, "topic_ids": [],
+            "evidence": [{"resource_id": "text-1", "session_id": "session-1",
+                "quote_or_excerpt": "Définis la dérivée."}]
+        },
+        {
+            "question_type": "open_question", "prompt": "Définis la dérivée.", "options": [],
+            "answer_status": "present_in_source", "expected_answer": SOFT_HYPHEN_TEXT,
+            "explanation": null, "topic_ids": [],
+            "evidence": [{"resource_id": "text-1", "session_id": "session-1",
+                "quote_or_excerpt": "Définis la dérivée."}]
+        }
+    ]})
+    .to_string();
+    let batch = SourceQuestionBatch::parse_and_validate(&raw, &[text_source()], &[])?;
+    assert_eq!(batch.questions.len(), 2, "{:?}", batch.dropped);
+    assert_eq!(batch.questions[0].prompt, clean);
+    assert_eq!(batch.questions[0].options[0].text, clean);
+    assert_eq!(batch.questions[0].explanation.as_deref(), Some(clean));
+    assert_eq!(batch.questions[1].expected_answer.as_deref(), Some(clean));
+
+    // Questions générées : énoncé, explication, choix.
+    let items = [generated_question_item()?];
+    let topics = vec!["topic-x".to_owned()];
+    let mut question = generated_question(SOFT_HYPHEN_TEXT, SOFT_HYPHEN_TEXT);
+    question["explanation"] = serde_json::json!(SOFT_HYPHEN_TEXT);
+    let raw = serde_json::json!({"schema_version": 1, "questions": [question]}).to_string();
+    let batch = QuestionDraftBatch::parse_and_validate(&raw, &items, &topics, 10)?;
+    assert_eq!(batch.questions.len(), 1, "{:?}", batch.dropped);
+    assert_eq!(batch.questions[0].prompt, clean);
+    assert_eq!(batch.questions[0].explanation, clean);
+    assert_eq!(batch.questions[0].options[0].text, clean);
+
+    // Un caractère de contrôle reste refusé (la question est écartée avec son motif).
+    let mut question = generated_question("Énoncé\u{1b}", "Oui");
+    question["explanation"] = serde_json::json!("Parce que.");
+    let raw = serde_json::json!({"schema_version": 1, "questions": [question]}).to_string();
+    let batch = QuestionDraftBatch::parse_and_validate(&raw, &items, &topics, 10)?;
+    assert!(batch.questions.is_empty());
+    assert_eq!(batch.dropped.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn persisted_ai_artifacts_follow_their_published_schemas() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Lot de questions sources avec une question écartée et des réponses absentes (null).
+    let raw = source_questions_json(["cos(x)", "-cos(x)"], "QUELLE EST LA DÉRIVÉE DE SIN(X) ?");
+    let batch = SourceQuestionBatch::parse_and_validate(&raw, &[text_source()], &[])?;
+    assert_eq!(batch.dropped.len(), 1);
+    let value = serde_json::to_value(&batch)?;
+    assert!(value["questions"][0].get("expected_answer").is_some_and(Value::is_null));
+    assert!(value["questions"][0].get("explanation").is_some_and(Value::is_null));
+    assert_valid_against(include_str!("../../../../schemas/source-questions.schema.json"), &batch);
+    // Un lot relu depuis un ancien run (sans ces clés) reste lisible.
+    let old: SourceQuestionBatch = serde_json::from_str(
+        r#"{"schema_version":1,"questions":[{"question_type":"open_question","prompt":"Q ?",
+        "options":[],"answer_status":"not_in_source","topic_ids":[],
+        "evidence":[{"resource_id":"text-1"}]}]}"#,
+    )?;
+    assert!(old.questions[0].expected_answer.is_none());
+
+    // Questions générées avec une question écartée.
+    let items = [generated_question_item()?];
+    let topic = "01a2a33f-d1d3-7364-8a3d-133568bff3b0";
+    let topics = vec![topic.to_owned()];
+    let mut good = generated_question("Question valide ?", "Oui");
+    good["topic_ids"] = serde_json::json!([topic]);
+    let mut bad = generated_question("Question avec NUL \u{0}", "Oui");
+    bad["topic_ids"] = serde_json::json!([topic]);
+    let raw = serde_json::json!({"schema_version": 1, "questions": [bad, good]}).to_string();
+    let drafts = QuestionDraftBatch::parse_and_validate(&raw, &items, &topics, 10)?;
+    assert_eq!(drafts.dropped.len(), 1);
+    assert_valid_against(include_str!("../../../../schemas/question-drafts.schema.json"), &drafts);
+
+    // Le schéma envoyé au modèle ne lui demande pas le champ que Nemo écrit seul.
+    for schema in [
+        source_questions_schema()?,
+        topic_suggestion_schema()?,
+        question_draft_generation_schema(10)?,
+    ] {
+        assert!(!schema.to_string().contains("\"dropped\""), "{schema}");
+    }
+    Ok(())
+}
+
+/// Un fichier d'entrée de `nemo questions new` : une preuve de page ou une preuve audio, avec
+/// ou sans `null` explicite pour les champs de l'autre forme.
+fn question_input_with(evidence: Value) -> Value {
+    serde_json::json!({
+        "question_type": "single_choice", "prompt": "Quoi ?",
+        "options": [
+            {"key": "a", "text": "Oui", "is_correct": true},
+            {"key": "b", "text": "Non", "is_correct": false}
+        ],
+        "explanation": "Parce que.",
+        "topic_ids": ["01a2a33f-d1d3-7364-8a3d-133568bff3b0"],
+        "evidence": [evidence]
+    })
+}
+
+#[test]
+fn question_input_schema_accepts_explicit_nulls_like_nemo_does() {
+    let schema = json_schema(include_str!("../../../../schemas/question-input.schema.json"));
+    let material = "01a2a33f-d1d3-7364-8a3d-133568bff3b0";
+    let accepted = [
+        serde_json::json!({"material_id": material, "page_number": 1}),
+        serde_json::json!({"material_id": material, "page_number": 1, "start_ms": null, "end_ms": null}),
+        serde_json::json!({"material_id": material, "page_number": 3, "quote_or_excerpt": null}),
+        serde_json::json!({"material_id": material, "start_ms": 0, "end_ms": 10}),
+        serde_json::json!({"material_id": material, "page_number": null, "start_ms": 0, "end_ms": 10}),
+        serde_json::json!({"material_id": material, "page_number": 2, "quote_or_excerpt": "extrait"}),
+    ];
+    for evidence in accepted {
+        let violations = crate::service::schema_check::violations(
+            &schema,
+            &question_input_with(evidence.clone()),
+        );
+        assert!(violations.is_empty(), "{evidence} : {violations:?}");
+    }
+    let rejected = [
+        serde_json::json!({"material_id": material}),
+        serde_json::json!({"material_id": material, "page_number": 1, "start_ms": 0, "end_ms": 10}),
+        serde_json::json!({"material_id": material, "start_ms": 0}),
+        serde_json::json!({"material_id": material, "page_number": null, "start_ms": null, "end_ms": null}),
+    ];
+    for evidence in rejected {
+        let violations = crate::service::schema_check::violations(
+            &schema,
+            &question_input_with(evidence.clone()),
+        );
+        assert!(!violations.is_empty(), "{evidence} aurait dû être refusé");
+    }
+}
+
+#[test]
+fn digest_and_enrichment_artifacts_follow_their_published_schemas()
+-> Result<(), Box<dyn std::error::Error>> {
+    // `digest.json` : le digest validé que Nemo écrit.
+    let draft = parse_digest_draft(&v3_json(), &[source()])?;
+    assert_valid_against(include_str!("../../../../schemas/digest-v3.schema.json"), &draft);
+    // Un digest v2 relu reste décrit par le schéma historique.
+    let legacy = parse_digest_draft(&v2_json(), &[source()])?;
+    assert_valid_against(include_str!("../../../../schemas/digest.schema.json"), &legacy);
+    // Les compléments hors sources.
+    let raw = enrichment_batch_with(serde_json::json!({"content": "Exemple clair."}))?;
+    let batch = DigestEnrichmentBatch::parse_and_validate(&raw, &draft.items, &[])?;
+    assert_valid_against(include_str!("../../../../schemas/digest-enrichment.schema.json"), &batch);
     Ok(())
 }

@@ -103,7 +103,7 @@ mod digest_run;
 mod digest_run_location;
 mod digest_source_questions;
 mod digest_sources;
-mod digest_strategy;
+pub(crate) mod digest_strategy;
 mod enrichment_strategy;
 mod exchange;
 mod pdf_extraction_reuse;
@@ -323,6 +323,6 @@ fn take_one<T>(mut values: Vec<T>, reference: &str, entity: &'static str) -> Res
 #[cfg(test)]
 mod digest_context_tests;
 #[cfg(test)]
-mod schema_check;
+pub(crate) mod schema_check;
 #[cfg(test)]
 mod tests;

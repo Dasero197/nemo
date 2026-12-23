@@ -34,4 +34,5 @@ pub use review::{ReviewIteration, ReviewIterationItem, ReviewIterationState, Rev
 pub use text::{
     MAX_LEXICON_TERM_CHARS, clean_lexicon_term, has_disallowed_text_char, is_invisible_format,
     is_joiner_or_selector, is_usable_lexicon_term, is_without_glyph, lexicon_key,
+    strip_invisible_format,
 };

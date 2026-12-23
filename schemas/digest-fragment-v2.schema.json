@@ -42,6 +42,13 @@
       "items": {
         "$ref": "#/$defs/item"
       }
+    },
+    "dropped": {
+      "description": "Written by Nemo only, never by the model: the cause of each item or evidence Nemo dropped because the source does not confirm it. Ignored on input.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "$defs": {

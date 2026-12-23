@@ -39,9 +39,9 @@ pub struct SourceQuestionProposal {
     pub prompt: String,
     pub options: Vec<SourceQuestionOption>,
     pub answer_status: ExtractedAnswerStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub expected_answer: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub explanation: Option<String>,
     pub topic_ids: Vec<String>,
     pub evidence: Vec<DigestEvidence>,
@@ -76,10 +76,14 @@ impl SourceQuestionBatch {
         let unwrapped = unwrap_model_outcome(raw_json, &allowed_input_refs)?;
         let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
         let mut batch: Self = serde_json::from_str(raw_json).map_err(|error| {
-            LlmError::InvalidResponse(format!("JSON des questions sources non conforme : {error}"))
+            LlmError::InvalidResponse(format!(
+                "JSON des questions sources non conforme : {}",
+                super::model_json_error(&error)
+            ))
         })?;
         // `dropped` est produit par Nemo seul : ce que le modèle y met est ignoré.
         batch.dropped.clear();
+        strip_invisible_question_text(&mut batch.questions);
         normalize_extracted_option_keys(&mut batch.questions);
         normalize_extracted_option_texts(&mut batch.questions);
         batch.retain_valid_questions(sources, allowed_topic_ids)?;
@@ -321,6 +325,21 @@ fn validate_question(
         }
     }
     Ok(())
+}
+
+/// Retire des textes écrits par le modèle (énoncé, réponse, explication, choix) les caractères
+/// invisibles : un trait d'union conditionnel copié d'un PDF ne fait pas perdre la réponse.
+/// Les caractères de contrôle restent refusés par la validation.
+fn strip_invisible_question_text(questions: &mut [SourceQuestionProposal]) {
+    for question in questions {
+        question.prompt = nemo_domain::strip_invisible_format(&question.prompt);
+        for text in [&mut question.expected_answer, &mut question.explanation] {
+            *text = text.as_deref().map(nemo_domain::strip_invisible_format);
+        }
+        for option in &mut question.options {
+            option.text = nemo_domain::strip_invisible_format(&option.text);
+        }
+    }
 }
 
 fn normalize_extracted_option_texts(questions: &mut [SourceQuestionProposal]) {

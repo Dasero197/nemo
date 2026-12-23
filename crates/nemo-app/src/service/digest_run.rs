@@ -318,7 +318,15 @@ impl NemoApp {
             },
         );
         let generation = engine_outcome.map_err(AppError::from).and_then(|(value, report)| {
-            let draft: DigestDraft = serde_json::from_value(value.clone()).map_err(|error| {
+            // Les motifs des éléments écartés par les unités Map voyagent dans le résultat final,
+            // à côté du digest : ils ne font pas partie du digest lui-même.
+            let mut draft_value = value.clone();
+            let map_dropped: Vec<String> = draft_value
+                .as_object_mut()
+                .and_then(|object| object.remove(super::digest_strategy::FINAL_DROPPED_KEY))
+                .and_then(|causes| serde_json::from_value(causes).ok())
+                .unwrap_or_default();
+            let draft: DigestDraft = serde_json::from_value(draft_value).map_err(|error| {
                 CoreError::Persistence(format!("digest renvoyé par nemo-ai illisible : {error}"))
             })?;
             validate_digest_topics(&draft)?;
@@ -346,9 +354,9 @@ impl NemoApp {
                 &digest_relative,
                 &pretty_json(&draft, "du digest validé")?,
             )?;
-            Ok((draft, report))
+            Ok((draft, report, map_dropped))
         });
-        let (mut draft, report) = match generation {
+        let (mut draft, report, digest_items_dropped) = match generation {
             Ok(result) => result,
             Err(error) => {
                 // Annulé par `nemo jobs cancel` : le job l'est déjà, l'erreur le dit.
@@ -381,6 +389,12 @@ impl NemoApp {
                 return Err(error);
             }
         };
+        if !digest_items_dropped.is_empty() {
+            progress(ExecutionProgress::activity(format!(
+                "{} élément(s) ou preuve(s) écarté(s) : la source ne les confirme pas",
+                digest_items_dropped.len()
+            )));
+        }
         self.update_processing_progress(&job_reference, ProcessingStage::Validate, 0.75)
             .map_err(|error| fail_setup("digest_progress_failed", error))?;
 
@@ -601,6 +615,7 @@ impl NemoApp {
                 serde_json::json!(source_questions.duplicate_count),
             );
             insert("source_questions_dropped", serde_json::json!(source_questions.dropped));
+            insert("digest_items_dropped", serde_json::json!(digest_items_dropped));
             insert("digest_enrichment", serde_json::json!(enrich));
             insert("enriched_item_count", serde_json::json!(enrichment.item_count));
             if let Some(operation_id) = enrichment.ai_operation_id.as_deref() {
@@ -676,6 +691,7 @@ impl NemoApp {
             source_questions_created_count: source_questions.created_count,
             source_questions_revised_count: source_questions.revised_count,
             source_questions_dropped: source_questions.dropped,
+            digest_items_dropped,
             enriched_item_count: enrichment.item_count,
             review_state: "needs_review".to_owned(),
             digest_path,

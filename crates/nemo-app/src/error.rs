@@ -111,6 +111,25 @@ impl AppError {
             );
         }
 
+        // Un digest sans aucun élément est un résultat valide mais vide, pas une violation du
+        // contrat : il a son code, que `digest runs list` affiche aussi.
+        if crate::service::digest_strategy::is_empty_digest_error(self) {
+            let unconfirmed = matches!(
+                self,
+                AppError::Llm(nemo_ai::LlmError::InvalidResult(message))
+                    if message.starts_with(crate::service::digest_strategy::UNCONFIRMED_DIGEST_PREFIX)
+            );
+            return ApplicationFailure::new(
+                crate::service::digest_strategy::EMPTY_DIGEST_FAILURE_CODE,
+                if unconfirmed {
+                    "Le modèle a extrait des éléments, mais la source n'en confirme aucun."
+                } else {
+                    "Le modèle n'a extrait aucun élément pédagogique des sources."
+                },
+                Some(false),
+            );
+        }
+
         if let Self::Search(error) = self {
             // Messages bornés produits par nemo-search : aucun chemin ni donnée de configuration.
             return ApplicationFailure::new("search_error", error.to_string(), Some(false));
@@ -205,6 +224,17 @@ mod tests {
         let failure = error.application_failure();
         assert_eq!(failure.code, "digest_validation_error");
         assert!(failure.message.contains("références aux sources"));
+    }
+
+    #[test]
+    fn an_empty_digest_is_reported_as_empty_not_as_a_contract_violation() {
+        let error = AppError::from(nemo_ai::AiError::InvalidResult(
+            crate::service::digest_strategy::EMPTY_DIGEST_MESSAGE.to_owned(),
+        ));
+        let failure = error.application_failure();
+        assert_eq!(failure.code, "digest_empty");
+        assert!(failure.message.contains("aucun élément"), "{}", failure.message);
+        assert!(!failure.message.contains("contrat"), "{}", failure.message);
     }
 
     #[test]

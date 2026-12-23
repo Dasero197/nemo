@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-const KNOWN_KEYWORDS: [&str; 24] = [
+const KNOWN_KEYWORDS: [&str; 27] = [
     "$schema",
     "$id",
     "$defs",
@@ -32,11 +32,14 @@ const KNOWN_KEYWORDS: [&str; 24] = [
     "allOf",
     "if",
     "then",
+    "anyOf",
+    "not",
+    "uniqueItems",
 ];
 const COUNT_KEYWORDS: [&str; 1] = ["maxItems"];
 
 /// Erreurs de `value` face à `schema` (vide : l'artefact est conforme).
-pub(super) fn violations(schema: &Value, value: &Value) -> Vec<String> {
+pub(crate) fn violations(schema: &Value, value: &Value) -> Vec<String> {
     let mut errors = Vec::new();
     check(schema, schema, value, "$", &mut errors);
     errors
@@ -84,6 +87,23 @@ fn check(root: &Value, schema: &Value, value: &Value, path: &str, errors: &mut V
             .count();
         if matching != 1 {
             errors.push(format!("{path} : {matching} branches oneOf valides au lieu d'une"));
+        }
+    }
+    if let Some(branches) = object.get("anyOf").and_then(Value::as_array) {
+        let any = branches.iter().any(|branch| {
+            let mut branch_errors = Vec::new();
+            check(root, branch, value, path, &mut branch_errors);
+            branch_errors.is_empty()
+        });
+        if !any {
+            errors.push(format!("{path} : aucune branche anyOf valide"));
+        }
+    }
+    if let Some(forbidden) = object.get("not") {
+        let mut forbidden_errors = Vec::new();
+        check(root, forbidden, value, path, &mut forbidden_errors);
+        if forbidden_errors.is_empty() {
+            errors.push(format!("{path} : valeur interdite par `not`"));
         }
     }
     if let Some(branches) = object.get("allOf").and_then(Value::as_array) {
@@ -141,6 +161,11 @@ fn check(root: &Value, schema: &Value, value: &Value, path: &str, errors: &mut V
                 nemo_core::count_noun(max, "élément", "éléments"),
                 if max > 1 { "s" } else { "" }
             ));
+        }
+        if object.get("uniqueItems").and_then(Value::as_bool) == Some(true)
+            && list.iter().enumerate().any(|(index, item)| list[..index].contains(item))
+        {
+            errors.push(format!("{path} : éléments en double"));
         }
         if let Some(items) = object.get("items") {
             for (index, item) in list.iter().enumerate() {
