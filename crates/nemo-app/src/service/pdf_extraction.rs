@@ -128,7 +128,7 @@ impl NemoApp {
             .into());
         }
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
-        verify_material_fingerprint(&material, &source_path)?;
+        verify_material_fingerprint(&material, &source_path, OriginalUse::Extraction)?;
 
         let material_directory = Path::new(&material.stored_path).parent().ok_or_else(|| {
             CoreError::Conflict("chemin de stockage de ressource invalide".to_owned())
@@ -228,7 +228,7 @@ impl NemoApp {
                     )
                     .into());
                 }
-                verify_material_fingerprint(&material, &source_path)?;
+                verify_material_fingerprint(&material, &source_path, OriginalUse::Extraction)?;
                 // Ne pas inscrire un chemin absolu de la machine dans un artefact portable.
                 extraction.source_path = material.stored_path.clone();
 

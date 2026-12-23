@@ -199,7 +199,7 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 - `nemo session archive <séance>` met une séance de côté sans supprimer ses ressources ; `nemo session unarchive <séance>` la rend de nouveau utilisable. Les deux exigent un cours en cours.
 - `nemo course show <référence>` inclut `active_session_count` dans sa vue JSON.
 - Cycle de vie d'un cours : `active` (en cours), `ended` (terminé), `archived` (archivé) ; chaque état peut revenir aux autres.
-  - `nemo course end <cours>...` termine un cours (ou le désarchive en terminé) : documents et séances sont figés. Import (`ingest add`, `ingest record`, `--upload`, reprise d'une capture), `doc link`, `doc unlink`, `doc remove`, changement de portion de pages, import de paquet qui ajoute des documents, création et archivage de séance sont refusés. Transcription, extraction, digest, compaction, notions, questions, lecture et quiz restent possibles.
+  - `nemo course end <cours>...` termine un cours (ou le désarchive en terminé) : documents et séances sont figés. Import (`ingest add`, `ingest record`, `--upload`, reprise d'une capture), `doc link`, `doc unlink`, `doc refresh`, `doc remove`, changement de portion de pages, import de paquet qui ajoute des documents, création et archivage de séance sont refusés. Transcription, extraction, digest, compaction, notions, questions, lecture et quiz restent possibles.
   - `nemo course reopen <cours>...` remet en cours un cours terminé ou archivé.
   - `nemo course archive <cours>... [--jobs cancel|interrupt]` rend le cours en lecture seule : plus aucun traitement, revue, nouvelle séance, renommage ni modification ; les quiz restent possibles. Un traitement actif bloque l'archivage, sauf `--jobs cancel` (annulé) ou `--jobs interrupt` (interrompu ; une transcription interrompue se refait avec `nemo transcribe <ressource> --recompute`). Un traitement qui s'exécute dans un autre terminal est seulement marqué : son processus n'est pas arrêté (Ctrl+C dans ce terminal).
   - La déduction implicite d'un cours ou d'une séance considère les cours non archivés ; une nouvelle séance déduite ne peut naître que dans un cours en cours.
@@ -2350,13 +2350,14 @@ Gère les ressources importées et leurs associations aux séances
 Usage: nemo doc [OPTIONS] <COMMAND>
 
 Commands:
-  add     Ajoute un support (alias de ingest add)
-  list    Liste les ressources
-  show    Affiche les métadonnées d'une ressource
-  open    Ouvre le fichier original d'une ressource dans l'application système
-  link    Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours
-  unlink  Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier
-  remove  Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés
+  add      Ajoute un support (alias de ingest add)
+  list     Liste les ressources
+  show     Affiche les métadonnées d'une ressource
+  open     Ouvre le fichier original d'une ressource dans l'application système
+  link     Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours
+  unlink   Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier
+  refresh  Accepte un original modifié à la main : enregistre son contenu actuel ; extractions et digests faits sur l'ancien contenu ne sont plus réutilisés
+  remove   Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés
 ```
 
 ## `nemo doc add`
@@ -2442,6 +2443,17 @@ Arguments:
 
 Options:
       --session <SESSION>  Séance cible ; défaut : séance active
+```
+
+## `nemo doc refresh`
+
+```text
+Accepte un original modifié à la main : enregistre son contenu actuel ; extractions et digests faits sur l'ancien contenu ne sont plus réutilisés
+
+Usage: nemo doc refresh [OPTIONS] <RESOURCE>...
+
+Arguments:
+  <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
 ## `nemo doc remove`

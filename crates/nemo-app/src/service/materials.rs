@@ -165,9 +165,7 @@ impl NemoApp {
             if source_fingerprint.sha256 != material.sha256
                 || source_fingerprint.size_bytes != material.size_bytes
             {
-                return Err(CoreError::Conflict(
-                    "la ressource a changé depuis son import ; suppression refusée pour éviter une perte accidentelle".to_owned(),
-                ).into());
+                return Err(changed_original_error(&material, OriginalUse::Removal));
             }
         }
         let archived_at = Utc::now();
@@ -184,6 +182,133 @@ impl NemoApp {
         let mut archived = material;
         archived.archived_at = Some(archived_at);
         Ok(archived)
+    }
+
+    /// Accepte un original modifié à la main : enregistre son empreinte actuelle, met à
+    /// jour sa fiche et retire de l'index le texte des extractions faites sur l'ancien
+    /// contenu. Les extractions, transcriptions et digests déjà produits sont conservés
+    /// mais ne sont plus réutilisés : ils portent l'empreinte de l'ancien contenu.
+    pub fn refresh_material(&self, material_reference: &str) -> Result<MaterialRefresh, AppError> {
+        let material = self.resolve_material(material_reference)?;
+        ensure_course_accepts_sources(&self.course_of(material.course_id)?)?;
+        let source_path = self.vault.resolve_relative(&material.stored_path)?;
+        match std::fs::symlink_metadata(&source_path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(AppError::Refused(format!(
+                    "l'original de « {} » est absent du vault : il n'y a rien à actualiser ; remets le fichier en place, ou restaure une sauvegarde saine avec `nemo backup list` puis `nemo restore <sauvegarde> --to <dossier>` ; `nemo doc remove {material_ref}` retire le document",
+                    material.original_name,
+                    material_ref = material.id.short_ref(),
+                )));
+            }
+            Err(error) => {
+                return Err(nemo_vault::VaultError::Io {
+                    path: source_path.clone(),
+                    source: error,
+                }
+                .into());
+            }
+        }
+        let fingerprint = Vault::fingerprint_file(&source_path)?;
+        let inspection = Vault::inspect_file(&source_path)?;
+        let detected = match inspection.kind {
+            FileKind::Audio => MediaKind::Audio,
+            FileKind::Pdf => MediaKind::Pdf,
+            FileKind::Image => MediaKind::Image,
+            FileKind::Document => MediaKind::Document,
+            FileKind::Text => MediaKind::Text,
+            FileKind::Other => MediaKind::Other,
+        };
+        let structured =
+            |kind: MediaKind| matches!(kind, MediaKind::Audio | MediaKind::Pdf | MediaKind::Image);
+        if detected != material.media_kind
+            && (structured(detected) || structured(material.media_kind))
+        {
+            return Err(AppError::Refused(format!(
+                "le fichier de « {} » n'est plus de même nature que lors de son import ({} au lieu de {}) ; importe-le comme un nouveau document avec `nemo ingest add <fichier> --source <type>`, puis retire l'ancien avec `nemo doc remove {material_ref}`",
+                material.original_name,
+                detected.as_str(),
+                material.media_kind.as_str(),
+                material_ref = material.id.short_ref(),
+            )));
+        }
+        let unchanged =
+            fingerprint.sha256 == material.sha256 && fingerprint.size_bytes == material.size_bytes;
+        let mut refreshed = material.clone();
+        refreshed.sha256 = fingerprint.sha256.clone();
+        refreshed.size_bytes = fingerprint.size_bytes;
+        // La fiche du dossier est écrite avant la base : un arrêt entre les deux laisse la
+        // base sur l'ancienne empreinte, et la commande relancée reprend là.
+        self.refresh_material_manifest(&refreshed)?;
+        if !unchanged {
+            self.repository.refresh_material_fingerprint(
+                material.id,
+                &fingerprint.sha256,
+                fingerprint.size_bytes,
+            )?;
+            // Le contenu texte indexé est celui du fichier actuel.
+            let text_warning = self.index_material(&refreshed, &source_path)?;
+            return Ok(MaterialRefresh {
+                material: refreshed,
+                previous_sha256: material.sha256,
+                previous_size_bytes: material.size_bytes,
+                changed: true,
+                text_not_indexed: text_warning,
+            });
+        }
+        Ok(MaterialRefresh {
+            previous_sha256: material.sha256,
+            previous_size_bytes: material.size_bytes,
+            material: refreshed,
+            changed: false,
+            text_not_indexed: None,
+        })
+    }
+
+    /// Reporte l'empreinte actuelle dans `metadata.json`, s'il existe et la porte déjà.
+    fn refresh_material_manifest(&self, material: &Material) -> Result<(), AppError> {
+        let Some(directory) = Path::new(&material.stored_path).parent() else {
+            return Ok(());
+        };
+        let manifest_path = directory.join("metadata.json");
+        let absolute = self.vault.resolve_relative(&manifest_path)?;
+        let Ok(bytes) = read_regular_file_limited(&absolute, 4 * 1024 * 1024) else {
+            return Ok(());
+        };
+        let Ok(mut manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return Ok(());
+        };
+        let Some(object) = manifest.as_object_mut() else {
+            return Ok(());
+        };
+        if object.get("sha256").and_then(serde_json::Value::as_str)
+            == Some(material.sha256.as_str())
+            && object.get("size_bytes").and_then(serde_json::Value::as_u64)
+                == Some(material.size_bytes)
+        {
+            return Ok(());
+        }
+        object.insert("sha256".to_owned(), serde_json::Value::from(material.sha256.as_str()));
+        object.insert("size_bytes".to_owned(), serde_json::Value::from(material.size_bytes));
+        let rewritten = serde_json::to_vec_pretty(&manifest)
+            .map_err(|error| CoreError::Persistence(error.to_string()))?;
+        self.vault.write_atomic(&manifest_path, &rewritten)?;
+        Ok(())
+    }
+
+    /// Cas d'usage typé d'acceptation d'un original modifié.
+    #[tracing::instrument(skip_all, fields(operation = "materials.refresh_material"))]
+    pub fn refresh_material_use_case(
+        &self,
+        input: &crate::RefreshMaterialInput,
+    ) -> Result<ApplicationResult<MaterialRefresh>, AppError> {
+        let refresh = self.refresh_material(&input.material_reference)?;
+        let warning = refresh.text_not_indexed.clone();
+        let result = ApplicationResult::ok(refresh);
+        Ok(match warning {
+            Some(warning) => result.with_warning(warning),
+            None => result,
+        })
     }
 
     // ─── Wrappers typés — ressources ─────────────────────────────────────────

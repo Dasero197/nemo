@@ -101,7 +101,11 @@ impl NemoApp {
             let source_path = self.vault.resolve_relative(&material.stored_path)?;
             match material.media_kind {
                 MediaKind::Pdf => {
-                    verify_material_fingerprint(&material, &source_path)?;
+                    verify_material_fingerprint(
+                        &material,
+                        &source_path,
+                        OriginalUse::DigestPreparation,
+                    )?;
                     let extracted =
                         match self.load_reusable_pdf_extraction(&material, ocr, ocr_languages)? {
                             Some(extraction) => extraction,
@@ -113,7 +117,11 @@ impl NemoApp {
                                     .extraction
                             }
                         };
-                    verify_material_fingerprint(&material, &source_path)?;
+                    verify_material_fingerprint(
+                        &material,
+                        &source_path,
+                        OriginalUse::DigestPreparation,
+                    )?;
                     let selected_pages = page_ranges.get(&material.id);
                     if let Some(ranges) = selected_pages {
                         let page_count = extracted.document_page_count();
@@ -219,10 +227,18 @@ impl NemoApp {
                         });
                         continue;
                     }
-                    verify_material_fingerprint(&material, &source_path)?;
+                    verify_material_fingerprint(
+                        &material,
+                        &source_path,
+                        OriginalUse::DigestPreparation,
+                    )?;
                     let bytes =
                         read_regular_file_limited(&source_path, MAX_DIGEST_TEXT_SOURCE_BYTES)?;
-                    verify_material_fingerprint(&material, &source_path)?;
+                    verify_material_fingerprint(
+                        &material,
+                        &source_path,
+                        OriginalUse::DigestPreparation,
+                    )?;
                     let text = String::from_utf8(bytes).map_err(|error| {
                         CoreError::Persistence(format!(
                             "la ressource texte {} n'est pas en UTF-8 : {error}",
@@ -256,9 +272,17 @@ impl NemoApp {
                     }
                 }
                 MediaKind::Audio => {
-                    verify_material_fingerprint(&material, &source_path)?;
+                    verify_material_fingerprint(
+                        &material,
+                        &source_path,
+                        OriginalUse::DigestPreparation,
+                    )?;
                     let approved = self.load_approved_transcription(&material)?;
-                    verify_material_fingerprint(&material, &source_path)?;
+                    verify_material_fingerprint(
+                        &material,
+                        &source_path,
+                        OriginalUse::DigestPreparation,
+                    )?;
                     let Some(approved) = approved else {
                         omitted_materials.push(DigestOmittedMaterial {
                             source_id,

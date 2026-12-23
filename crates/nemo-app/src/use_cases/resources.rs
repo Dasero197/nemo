@@ -55,6 +55,13 @@ pub struct RemoveMaterialInput {
     pub material_reference: String,
 }
 
+/// Entrée d'acceptation d'un original modifié à la main (nouvelle empreinte).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshMaterialInput {
+    pub material_reference: String,
+}
+
 /// Entrée d'import d'une ressource dans le vault.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -307,7 +307,7 @@ impl NemoApp {
         let material = self.resolve_audio_material(reference)?;
         // L'original doit être celui que la base décrit, comme pour une normalisation.
         let source = self.vault.resolve_relative(&material.stored_path)?;
-        verify_material_fingerprint(&material, &source)?;
+        verify_material_fingerprint(&material, &source, OriginalUse::AudioNormalization)?;
         let options = effective_normalization_options(&material, options)?;
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
         let voice_tool = self.check_voice_enhancement(options, progress)?;

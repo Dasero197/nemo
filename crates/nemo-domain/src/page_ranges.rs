@@ -212,12 +212,16 @@ impl FromStr for PageSelection {
 fn parse_page(raw: &str, whole: &str) -> Result<u32, DomainError> {
     let raw = raw.trim();
     // `u32::from_str` accepterait `+3` : seuls des chiffres forment un numéro de page.
-    let digits = if raw.bytes().all(|byte| byte.is_ascii_digit()) { raw } else { "" };
-    digits.parse::<u32>().map_err(|_| {
-        invalid(format!(
-            "`{whole}` n'est pas une liste de pages valide ; forme attendue : 1-5,12,20-30"
-        ))
-    })
+    let only_digits = !raw.is_empty() && raw.bytes().all(|byte| byte.is_ascii_digit());
+    if only_digits {
+        // Des chiffres seuls ne peuvent échouer que par dépassement : on le dit.
+        return raw.parse::<u32>().map_err(|_| {
+            invalid(format!("le numéro de page {raw} est trop grand (maximum {})", u32::MAX))
+        });
+    }
+    Err(invalid(format!(
+        "`{whole}` n'est pas une liste de pages valide ; forme attendue : 1-5,12,20-30"
+    )))
 }
 
 /// Trie et fusionne des plages valides (pages numérotées à partir de 1, bornes
@@ -282,6 +286,17 @@ mod tests {
         assert!(!union.covers(&"5-6".parse()?));
         assert!(PageRanges::union(std::iter::empty()).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn a_page_number_beyond_the_limit_is_reported_as_too_large() {
+        for value in ["99999999999", "1-99999999999", "99999999999-3"] {
+            let message = value.parse::<PageRanges>().err().map(|error| error.to_string());
+            let message = message.unwrap_or_default();
+            assert!(message.contains("trop grand (maximum 4294967295)"), "{value}: {message}");
+        }
+        let message = "a-3".parse::<PageRanges>().err().map(|error| error.to_string());
+        assert!(message.unwrap_or_default().contains("n'est pas une liste de pages valide"));
     }
 
     #[test]

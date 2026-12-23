@@ -201,13 +201,13 @@ nemo transcribe cours-1.m4a cours-2.m4a
 nemo transcript validate cours-1.m4a cours-2.m4a
 ```
 
-Commandes concernées : `doc link`, `doc unlink`, `doc remove`, `ingest discard`, `year archive`, `course archive`, `session archive`, `session unarchive`, `audio inspect`, `audio normalize`, `transcribe`, `transcript validate`, `extract`, `topics accept`, `topics reject`, `questions archive`, `quiz abandon`, `jobs retry` et `jobs cancel`.
+Commandes concernées : `doc link`, `doc unlink`, `doc refresh`, `doc remove`, `ingest discard`, `year archive`, `course archive`, `session archive`, `session unarchive`, `audio inspect`, `audio normalize`, `transcribe`, `transcript validate`, `extract`, `topics accept`, `topics reject`, `questions archive`, `quiz abandon`, `jobs retry` et `jobs cancel`.
 
 - Avec une seule référence, la commande se comporte et répond exactement comme avant.
 - Les éléments sont traités dans l'ordre donné ; une référence répétée n'est traitée qu'une fois.
 - Un élément en échec n'arrête pas les suivants. Un bilan termine la commande (« 2 sur 3 réussi(s) »), qui se termine en erreur si au moins un élément a échoué, en nommant ceux-ci.
 - En `--json`, un seul document réunit le lot : `action`, `total`, `succeeded`, `failed` et `items`, un élément par référence avec son `status` (`succeeded` ou `failed`) et ses `results` ou son `error`.
-- Une opération destructive (`doc remove`, `ingest discard`, `questions archive`) demande une seule confirmation pour toute la liste ; `--yes` la passe.
+- Une opération destructive ou qui rend des résultats inutilisables (`doc remove`, `doc refresh`, `ingest discard`, `questions archive`) demande une seule confirmation pour toute la liste ; `--yes` la passe.
 - Les réglages de la commande valent pour chaque élément (`--session` de `doc link`, `--model` de `transcribe`…). Les options qui désignent un seul fichier (`extract --output`, `transcript validate --document`) n'acceptent qu'une référence.
 - `transcribe` garde sa protection par élément : une ressource déjà transcrite n'est pas retranscrite sans `--recompute`.
 - Le contexte suit la cible commune du lot : la même séance pour tous les éléments la sélectionne ; des séances différentes d'un même cours sélectionnent ce cours ; sinon le contexte ne change pas. Un lot en échec ne change pas le contexte.

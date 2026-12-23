@@ -217,6 +217,12 @@ pub(crate) enum DocCommand {
         #[arg(long)]
         session: Option<String>,
     },
+    /// Accepte un original modifié à la main : enregistre son contenu actuel ; extractions et digests faits sur l'ancien contenu ne sont plus réutilisés.
+    Refresh {
+        /// Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
+        #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+        references: Vec<String>,
+    },
     /// Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés.
     Remove {
         /// Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté).

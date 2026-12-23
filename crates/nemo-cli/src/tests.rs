@@ -694,6 +694,45 @@ fn doc_list_respects_context_all_and_archived_filters() -> Result<(), Box<dyn st
 }
 
 #[test]
+fn doc_list_names_its_scope_and_points_to_all_when_empty() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.to_string())?;
+    let course = app.create_course("Systèmes distribués", None)?;
+    let session = app.create_session(
+        &course.id.to_string(),
+        chrono::NaiveDate::from_ymd_opt(2026, 11, 26),
+        Some("Réplication".to_owned()),
+    )?;
+    let source = directory.path().join("course-reference.txt");
+    std::fs::write(&source, "Référence générale du cours.")?;
+    app.ingest_add(&source, "professor_material", Some(&course.id.to_string()), None)?;
+    app.use_reference(&session.id.to_string())?;
+
+    let (entries, scope) = super::list_doc_entries_with_scope(
+        &app,
+        &super::DocListArgs { all: false, archived: false, course: None, session: None },
+    )?;
+    assert!(entries.is_empty());
+    assert_eq!(scope, super::DocListScope::Session("Réplication".to_owned()));
+    assert_eq!(scope.title(), "Documents de la séance « Réplication »");
+    let message = scope.empty_message();
+    assert!(
+        message.contains("`nemo doc list --all`") && message.contains("cette séance"),
+        "{message}"
+    );
+    let (all, scope) = super::list_doc_entries_with_scope(
+        &app,
+        &super::DocListArgs { all: true, archived: false, course: None, session: None },
+    )?;
+    assert_eq!(all.len(), 1);
+    assert_eq!(scope, super::DocListScope::Vault);
+    Ok(())
+}
+
+#[test]
 fn initialization_creates_an_empty_vault() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;

@@ -39,16 +39,23 @@ pub(super) fn status(vault_root: &Path, json_output: bool) -> Result<ExitCode> {
 }
 
 pub(super) fn log(vault_root: &Path, limit: usize, json_output: bool) -> Result<ExitCode> {
-    let output = git(
-        vault_root,
-        ["log", &format!("-{limit}"), "--date=short", "--format=%H%x00%h%x00%ad%x00%s%x00"],
-        "lecture de l'historique Git",
-    )?;
-    let commits = parse_log(&output.stdout)?;
+    // Un dépôt neuf n'a pas d'historique : ce n'est pas une panne de Git.
+    let commits = if has_commit(vault_root)? {
+        let output = git(
+            vault_root,
+            ["log", &format!("-{limit}"), "--date=short", "--format=%H%x00%h%x00%ad%x00%s%x00"],
+            "lecture de l'historique Git",
+        )?;
+        parse_log(&output.stdout)?
+    } else {
+        Vec::new()
+    };
     if json_output {
         emit_history_json("Historique Git", &commits)?;
     } else if commits.is_empty() {
-        crate::nemo_println!("Aucun checkpoint dans l'historique.");
+        crate::nemo_println!(
+            "Aucun checkpoint dans l'historique ; `nemo history checkpoint` en crée un."
+        );
     } else {
         crate::nemo_println!("{:<10}  {:<10}  MESSAGE", "RÉVISION", "DATE");
         for commit in commits {
@@ -73,8 +80,27 @@ pub(super) fn diff(
         if reference.starts_with('-') {
             bail!("REF ne peut pas commencer par `-`");
         }
+        if git_probe(
+            vault_root,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &format!("{reference}^{{tree}}"),
+            ],
+        )?
+        .is_none()
+        {
+            bail!(
+                "la révision `{reference}` est inconnue dans ce dépôt ; `nemo history log` liste les checkpoints"
+            );
+        }
         args.push(reference);
     } else {
+        if !has_commit(vault_root)? {
+            return Err(no_checkpoint_error("lecture des différences"));
+        }
         args.push("HEAD");
     }
     args.push("--");
@@ -115,7 +141,7 @@ pub(super) fn checkpoint(
         .collect::<Vec<_>>();
     if !staged.is_empty() {
         bail!(
-            "l'index Git contient déjà des changements ; crée ou annule ces changements manuellement avant `nemo history checkpoint`"
+            "l'index Git contient déjà des changements ; `nemo history -- status` les liste, `nemo history -- commit` les enregistre et `nemo history -- reset` les retire de l'index sans toucher aux fichiers, puis relance `nemo history checkpoint`"
         );
     }
 
@@ -196,11 +222,33 @@ pub(super) fn checkpoint(
         return Ok(ExitCode::SUCCESS);
     }
 
+    // Sans identité, le commit échouerait après l'ajout à l'index : on le sait avant.
+    if git_probe(vault_root, ["var", "GIT_COMMITTER_IDENT"])?.is_none() {
+        bail!(
+            "Git ne connaît pas ton identité d'auteur ; renseigne-la avec `nemo history -- config user.name <nom>` et `nemo history -- config user.email <adresse>`, puis relance `nemo history checkpoint`"
+        );
+    }
     let mut add_args = vec!["add", "--"];
     add_args.extend(candidates.iter().map(String::as_str));
     git(vault_root, add_args, "ajout des artefacts versionnables à l'index")?;
-    git(vault_root, ["diff", "--cached", "--check"], "vérification du checkpoint")?;
-    git(vault_root, ["commit", "-m", &commit_message], "création du checkpoint Git")?;
+    let committed = git(vault_root, ["diff", "--cached", "--check"], "vérification du checkpoint")
+        .and_then(|_| {
+            git(vault_root, ["commit", "-m", &commit_message], "création du checkpoint Git")
+        });
+    if let Err(error) = committed {
+        // Un échec ne doit pas laisser l'index modifié : le checkpoint suivant
+        // serait refusé. Seuls les chemins ajoutés par cette commande sont retirés.
+        let mut reset_args = vec!["reset", "--quiet", "--"];
+        reset_args.extend(candidates.iter().map(String::as_str));
+        let unstaged = git_probe(vault_root, reset_args)?.is_some();
+        return Err(if unstaged {
+            error.context("rien n'a été enregistré : l'index est revenu à son état d'avant")
+        } else {
+            error.context(
+                "l'index n'a pas pu être remis en état ; `nemo history -- reset` le vide sans toucher aux fichiers",
+            )
+        });
+    }
     if json_output {
         emit_history_json(
             "Checkpoint créé",
@@ -224,20 +272,33 @@ pub(super) fn sync(
     no_interactive: bool,
     yes: bool,
 ) -> Result<ExitCode> {
+    if !has_commit(vault_root)? {
+        return Err(no_checkpoint_error("synchronisation"));
+    }
     let branch_output =
         git(vault_root, ["branch", "--show-current"], "détection de la branche courante")?;
     let branch = output_text(&branch_output.stdout).trim().to_owned();
     if branch.is_empty() {
         bail!("`nemo history sync` exige une branche courante, pas un HEAD détaché");
     }
-    let remote_output = git(
-        vault_root,
-        ["config", "--get", &format!("branch.{branch}.remote")],
-        "détection du remote configuré",
-    )?;
-    let remote = output_text(&remote_output.stdout).trim().to_owned();
+    // `git config --get` sort avec 1 quand la clé n'existe pas : c'est une réponse.
+    let remote = git_probe(vault_root, ["config", "--get", &format!("branch.{branch}.remote")])?
+        .map(|output| output_text(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
     if remote.is_empty() || remote == "." {
-        bail!("aucun remote upstream n'est configuré pour `{branch}`");
+        let known = git_probe(vault_root, ["remote"])?
+            .map(|output| output_text(&output.stdout).lines().next().map(str::to_owned))
+            .unwrap_or_default();
+        match known {
+            Some(name) => bail!(
+                "aucun upstream n'est configuré pour `{branch}` ; configure-le avec `{}`",
+                crate::cli::hints::history_push_set_upstream(&name, &branch)
+            ),
+            None => bail!(
+                "aucun remote n'est configuré ; ajoute-le avec `nemo history -- remote add origin <url>`, puis `{}`",
+                crate::cli::hints::history_push_set_upstream("origin", &branch)
+            ),
+        }
     }
     let upstream = scrubbed(Command::new("git"))
         .args(["rev-parse", "--symbolic-full-name", "--verify", "HEAD@{upstream}"])
@@ -402,13 +463,29 @@ pub(super) fn restore(
     if reference.starts_with('-') {
         bail!("REF ne peut pas commencer par `-`");
     }
-    let commit = git(
+    let Some(commit) = git_probe(
         vault_root,
-        ["rev-parse", "--verify", "--end-of-options", &format!("{reference}^{{commit}}")],
-        "validation de la révision Git",
-    )?;
+        [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{reference}^{{commit}}"),
+        ],
+    )?
+    else {
+        bail!(
+            "la révision `{reference}` est inconnue dans ce dépôt ; `nemo history log` liste les checkpoints"
+        );
+    };
     let commit = output_text(&commit.stdout).trim().to_owned();
     let object = format!("{commit}:{versioned_path}");
+    if git_probe(vault_root, ["cat-file", "-e", &object])?.is_none() {
+        bail!(
+            "`{versioned_path}` n'existe pas dans la révision `{reference}` ; `{}` liste ses fichiers",
+            crate::cli::hints::history_files_of(reference)
+        );
+    }
     let content = git_bytes(vault_root, ["show", &object], "lecture de l'artefact versionné")?;
     if content.len() as u64 > MAX_VERSIONED_FILE_BYTES || content.contains(&0) {
         bail!("l'artefact est binaire ou dépasse la limite de taille autorisée");

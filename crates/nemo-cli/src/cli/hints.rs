@@ -1111,6 +1111,11 @@ pub(crate) fn history_push_set_upstream(remote: &str, branch: &str) -> NemoComma
         .value("branche", branch)
 }
 
+/// `nemo history -- ls-tree -r --name-only <révision>` : fichiers d'une révision.
+pub(crate) fn history_files_of(revision: &str) -> NemoCommand {
+    NemoCommand::new(&["history", "--", "ls-tree", "-r", "--name-only"]).value("révision", revision)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1285,6 +1290,7 @@ mod tests {
             review("r1", ReviewStep::Edit),
             review("r1", ReviewStep::Adopt),
             history_push_set_upstream("origin", "main"),
+            history_files_of("main"),
             questions_new_example(),
             pdf_theme_list(),
             pdf_theme_init("cours"),

@@ -146,6 +146,7 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             DocCommand::Unlink { .. }
             | DocCommand::Add(_)
             | DocCommand::Link { .. }
+            | DocCommand::Refresh { .. }
             | DocCommand::Remove { .. } => None,
         },
         Command::Audio { command } => match command {

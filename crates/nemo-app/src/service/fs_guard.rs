@@ -2,27 +2,59 @@
 
 use super::*;
 
+/// Ce que Nemo faisait de l'original quand son contrôle a échoué : le message
+/// nomme l'opération, jamais celle d'un autre garde-fou.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum OriginalUse {
+    Extraction,
+    AudioNormalization,
+    DigestPreparation,
+    Removal,
+}
+
+impl OriginalUse {
+    fn consequence(self) -> &'static str {
+        match self {
+            Self::Extraction => "l'extraction est interrompue",
+            Self::AudioNormalization => "la préparation de l'audio est interrompue",
+            Self::DigestPreparation => "la préparation du digest est interrompue",
+            Self::Removal => "le retrait est refusé pour éviter une perte accidentelle",
+        }
+    }
+}
+
+/// Sortie proposée quand un fichier du vault n'est plus un fichier ordinaire.
+const RESTORE_OR_REPLACE: &str = "remets le fichier en place, ou restaure une sauvegarde saine avec `nemo backup list` puis `nemo restore <sauvegarde> --to <dossier>` ; `nemo doctor` vérifie le vault";
+
+/// Refus d'un original dont l'empreinte n'est plus celle de sa fiche. Une
+/// modification voulue s'accepte avec `nemo doc refresh` ; sinon on restaure.
+pub(super) fn changed_original_error(material: &Material, operation: OriginalUse) -> AppError {
+    AppError::Refused(format!(
+        "l'original de « {name} » a changé depuis son import : {consequence}. Si tu l'as modifié volontairement, `nemo doc refresh {material_ref}` enregistre son contenu actuel ; sinon restaure-le depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`)",
+        name = material.original_name,
+        consequence = operation.consequence(),
+        material_ref = material.id.short_ref(),
+    ))
+}
+
 pub(super) fn verify_material_fingerprint(
     material: &Material,
     path: &Path,
+    operation: OriginalUse,
 ) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         CoreError::Persistence(format!("inspection de {} : {error}", path.display()))
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(CoreError::Conflict(format!(
-            "la ressource `{}` n'est plus un fichier régulier",
-            material.original_name
-        ))
-        .into());
+        return Err(AppError::Refused(format!(
+            "l'original de « {} » n'est plus un fichier ordinaire du vault : {} ; {RESTORE_OR_REPLACE}",
+            material.original_name,
+            operation.consequence()
+        )));
     }
     let fingerprint = Vault::fingerprint_file(path)?;
     if fingerprint.sha256 != material.sha256 || fingerprint.size_bytes != material.size_bytes {
-        return Err(CoreError::Conflict(format!(
-            "la ressource `{}` a changé depuis son import ; le paquet digest est interrompu",
-            material.original_name
-        ))
-        .into());
+        return Err(changed_original_error(material, operation));
     }
     Ok(())
 }
@@ -36,7 +68,7 @@ pub(super) fn read_regular_file_limited(
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(CoreError::Persistence(format!(
-            "un fichier régulier est attendu : {}",
+            "un fichier ordinaire est attendu : {} ; {RESTORE_OR_REPLACE}",
             path.display()
         )));
     }
@@ -55,7 +87,7 @@ pub(super) fn read_regular_file_limited(
     })?;
     if !opened_metadata.is_file() {
         return Err(CoreError::Persistence(format!(
-            "un fichier régulier est attendu : {}",
+            "un fichier ordinaire est attendu : {} ; {RESTORE_OR_REPLACE}",
             path.display()
         )));
     }

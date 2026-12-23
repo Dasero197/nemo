@@ -3972,6 +3972,67 @@ fn a_transcription_engine_can_be_chosen_for_one_run_only() -> Result<(), Box<dyn
 }
 
 #[test]
+fn refreshing_a_hand_edited_original_unblocks_it_and_refuses_twins()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Optique", None)?;
+    let course_ref = course.id.short_ref();
+    let session = app.create_session(&course_ref, None, None)?;
+    let session_ref = session.id.short_ref();
+    let first = dir.path().join("support.txt");
+    std::fs::write(&first, "Définition de la latence.")?;
+    let imported = app.ingest_add(&first, "professor_material", None, Some(&session_ref))?;
+    let material_ref = imported.material.id.short_ref();
+    let second = dir.path().join("autre.txt");
+    std::fs::write(&second, "Un autre contenu.")?;
+    let other = app.ingest_add(&second, "professor_material", None, Some(&session_ref))?;
+
+    // Rien n'a changé : l'actualisation le dit et ne touche à rien.
+    let same = app.refresh_material(&material_ref)?;
+    assert!(!same.changed);
+
+    let stored = app.vault().resolve_relative(&imported.material.stored_path)?;
+    std::fs::write(&stored, "Définition de la latence, corrigée.")?;
+    // Chaque garde-fou nomme son opération et la même issue.
+    let removal = app.remove_material(&material_ref).err().map(|error| error.to_string());
+    let removal = removal.unwrap_or_default();
+    assert!(removal.contains("le retrait est refusé"), "{removal}");
+    assert!(removal.contains(&format!("`nemo doc refresh {material_ref}`")), "{removal}");
+    assert!(removal.contains("`nemo backup list`"), "{removal}");
+    let digest = app
+        .prepare_digest_context(&session_ref, false, "fra+eng", &[])
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(digest.contains("la préparation du digest est interrompue"), "{digest}");
+    assert!(digest.contains("nemo doc refresh"), "{digest}");
+
+    let refreshed = app.refresh_material(&material_ref)?;
+    assert!(refreshed.changed);
+    assert_ne!(refreshed.material.sha256, imported.material.sha256);
+    assert_eq!(app.show_material(&material_ref)?.sha256, refreshed.material.sha256);
+    let manifest = std::fs::read_to_string(
+        stored.parent().ok_or("dossier du document")?.join("metadata.json"),
+    )?;
+    assert!(manifest.contains(&refreshed.material.sha256), "{manifest}");
+    assert_eq!(app.prepare_digest_context(&session_ref, false, "fra+eng", &[])?.chunks.len(), 2);
+
+    // Deux documents d'un même cours ne peuvent pas avoir le même contenu.
+    let other_stored = app.vault().resolve_relative(&other.material.stored_path)?;
+    std::fs::write(&other_stored, "Définition de la latence, corrigée.")?;
+    let twin = app
+        .refresh_material(&other.material.id.short_ref())
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(twin.contains("déjà celui de « support.txt »"), "{twin}");
+    Ok(())
+}
+
+#[test]
 fn ended_course_freezes_its_sources_but_keeps_operations_until_reopened()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

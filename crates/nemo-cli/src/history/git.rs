@@ -51,6 +51,35 @@ where
     Ok(output)
 }
 
+/// Lance Git sans relayer son message d'erreur : pour les cas où l'échec est une
+/// réponse (`None`) que l'appelant explique lui-même, en nommant la commande qui
+/// débloque, au lieu du `fatal :` brut de Git.
+pub(super) fn git_probe<I, S>(vault_root: &Path, args: I) -> Result<Option<Output>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let output = scrubbed(Command::new("git"))
+        .args(args)
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .current_dir(vault_root)
+        .output()
+        .context("impossible de lancer Git")?;
+    Ok(output.status.success().then_some(output))
+}
+
+/// Vrai si le dépôt a déjà un commit (`HEAD` existe).
+pub(super) fn has_commit(vault_root: &Path) -> Result<bool> {
+    Ok(git_probe(vault_root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.is_some())
+}
+
+/// Erreur d'un dépôt sans checkpoint, avec la commande qui en crée un.
+pub(super) fn no_checkpoint_error(action: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{action} : le dépôt n'a encore aucun checkpoint ; `nemo history checkpoint` en crée un"
+    )
+}
+
 pub(super) fn git_bytes<I, S>(vault_root: &Path, args: I, action: &str) -> Result<Vec<u8>>
 where
     I: IntoIterator<Item = S>,

@@ -358,6 +358,82 @@ impl MaterialRepository for SqliteStore {
         Ok(())
     }
 
+    fn refresh_material_fingerprint(
+        &self,
+        material_id: MaterialId,
+        sha256: &str,
+        size_bytes: u64,
+    ) -> CoreResult<()> {
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
+        let id = material_id.to_string();
+        let course_id = transaction
+            .query_row(
+                "SELECT course_id FROM materials WHERE id=?1 AND archived_at IS NULL",
+                params![&id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?
+            .ok_or_else(|| CoreError::NotFound { entity: "ressource", reference: id.clone() })?;
+        let active_job = transaction
+            .query_row(
+                "SELECT p.id, p.job_type FROM processing_jobs p
+                    WHERE p.state IN ('queued','running')
+                      AND p.target_type IN ('material','resource') AND p.target_id=?1
+                 ORDER BY p.created_at, p.id LIMIT 1",
+                params![&id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        if let Some((job_id, job_type)) = active_job {
+            return Err(CoreError::Conflict(format!(
+                "la ressource possède un traitement en cours (job {job_id}, {job_type}) ; attends sa fin ou, s'il a été interrompu brutalement, annule-le avec `nemo jobs cancel {job_id}`"
+            )));
+        }
+        let sha256 = sha256.to_ascii_lowercase();
+        let twin = transaction
+            .query_row(
+                "SELECT id,original_name,archived_at IS NOT NULL FROM materials
+                 WHERE course_id=?1 AND sha256=?2 AND id<>?3",
+                params![course_id, &sha256, &id],
+                |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?))
+                },
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        if let Some((twin_id, twin_name, archived)) = twin {
+            let reference = nemo_domain::short_ref_from_str(&twin_id).unwrap_or(twin_id);
+            return Err(CoreError::Conflict(if archived {
+                format!(
+                    "ce contenu est déjà celui de la ressource archivée « {twin_name} » ({reference}) du même cours ; importe le fichier avec `nemo ingest add <fichier> --source <type>` pour la rétablir"
+                )
+            } else {
+                format!(
+                    "ce contenu est déjà celui de « {twin_name} » ({reference}) dans le même cours ; retire l'un des deux documents avec `nemo doc remove`"
+                )
+            }));
+        }
+        transaction
+            .execute(
+                "UPDATE materials SET sha256=?1,size_bytes=?2 WHERE id=?3",
+                params![
+                    &sha256,
+                    i64::try_from(size_bytes).map_err(|_| CoreError::Conflict(
+                        "taille de ressource hors limites SQLite".to_owned()
+                    ))?,
+                    &id
+                ],
+            )
+            .map_err(map_sql_error)?;
+        search::delete_run_documents(&transaction, "extraction", &id, None)?;
+        transaction.commit().map_err(map_sql_error)
+    }
+
     fn archive_material(
         &self,
         material_id: MaterialId,

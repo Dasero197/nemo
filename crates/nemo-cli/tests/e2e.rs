@@ -6684,3 +6684,81 @@ fn unreadable_resources_and_missing_links_are_explained_with_a_way_out() -> Resu
     assert!(!stderr.contains("Contexte non mis à jour"), "{stderr}");
     Ok(())
 }
+
+/// `doc list` dit sur quoi il porte, `doc refresh` sort d'un original modifié à la
+/// main, et un numéro de page hors limites est dit trop grand. Le mot `refresh`
+/// est celui des commandes de profils IA : le garde-fou du trousseau exige Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn doc_list_names_its_scope_and_doc_refresh_accepts_a_hand_edited_original() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let session = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["session", "new", "--course", "Chimie", "--date", "2026-12-03"]),
+    )?;
+    let session_id = required_string(&session, "id")?.to_owned();
+    run_nemo(&vault, &config_home, string_args(&["context", "use", &session_id]))?;
+
+    // La séance courante n'a aucun document : le titre le dit et `--all` est nommé.
+    let (code, stdout, stderr) = run_nemo_raw_human(&vault, &config_home, &["doc", "list"])?;
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("Documents de la séance"), "{stdout}");
+    assert!(!stdout.contains("Documents du vault"), "{stdout}");
+    assert!(stdout.contains("`nemo doc list --all`"), "{stdout}");
+    let (_, stdout, _) = run_nemo_raw_human(&vault, &config_home, &["doc", "list", "--all"])?;
+    assert!(stdout.contains("Documents du vault") && stdout.contains("note.txt"), "{stdout}");
+
+    // Un original modifié bloque le retrait ; le message nomme `doc refresh` et la sauvegarde.
+    let listing = run_nemo(&vault, &config_home, string_args(&["doc", "list", "--all"]))?;
+    let id = required_string(&listing[0], "id")?.to_owned();
+    let original = walkdir_find(&vault, "original.txt")?;
+    fs::write(
+        &original,
+        "Une note de cours sur la chimie organique, corrigée à la main : estérification.",
+    )?;
+    let (code, _, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["--yes", "doc", "remove", &id])?;
+    assert_ne!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("a changé depuis son import"), "{stderr}");
+    assert!(stderr.contains("`nemo doc refresh "), "{stderr}");
+    assert!(stderr.contains("`nemo backup list`"), "{stderr}");
+    assert!(!stderr.contains("paquet digest"), "{stderr}");
+
+    // Sans confirmation en mode non interactif, rien n'est enregistré.
+    let (code, _, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["--no-interactive", "doc", "refresh", &id])?;
+    assert_ne!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("--yes"), "{stderr}");
+
+    let (code, stdout, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["--yes", "doc", "refresh", &id])?;
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("Original actualisé"), "{stdout}");
+    let after = run_nemo(&vault, &config_home, string_args(&["doc", "list", "--all"]))?;
+    assert_ne!(after[0]["sha256"], listing[0]["sha256"], "{after}");
+    // Le texte actuel est cherchable.
+    let found = run_nemo(&vault, &config_home, string_args(&["search", "estérification"]))?;
+    assert!(found.to_string().contains("note.txt"), "{found}");
+
+    // Une seconde actualisation ne change rien ; le retrait fonctionne de nouveau.
+    let (code, stdout, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["--yes", "doc", "refresh", &id])?;
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("déjà à jour"), "{stdout}");
+    let (code, stdout, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["--yes", "doc", "remove", &id])?;
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+
+    // Un numéro de page hors limites n'est pas présenté comme une liste invalide.
+    let (code, _, stderr) = run_nemo_raw_human(
+        &vault,
+        &config_home,
+        &["ingest", "add", "note.txt", "--source", "personal_note", "--pages", "99999999999"],
+    )?;
+    assert_ne!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("trop grand (maximum 4294967295)"), "{stderr}");
+    Ok(())
+}

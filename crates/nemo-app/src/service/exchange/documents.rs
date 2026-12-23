@@ -562,7 +562,7 @@ pub(super) fn verify_original_content(
     if fingerprint.sha256 != sha256 || size_bytes.is_some_and(|size| fingerprint.size_bytes != size)
     {
         return Err(AppError::Refused(format!(
-            "l'original de « {name} » a changé dans le vault depuis son import ; restaure-le depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`), puis relance l'export"
+            "l'original de « {name} » a changé dans le vault depuis son import ; si tu l'as modifié volontairement, `nemo doc refresh <doc>` enregistre son contenu actuel ; sinon restaure-le depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`) ; relance ensuite l'export"
         )));
     }
     Ok(())

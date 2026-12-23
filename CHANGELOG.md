@@ -1903,6 +1903,40 @@
   fournisseurs IA et liaisons de clés) montraient eux aussi l'erreur brute du
   lecteur TOML, anglaise et sur plusieurs lignes. Ils donnent maintenant la même
   forme sur une ligne : la ligne, la colonne et la cause en français.
+- `nemo doc list` sans option dans une séance courante ne liste que les documents
+  de cette séance, mais s'intitulait « Documents du vault » et répondait
+  « Aucun document. » : on croyait le vault vide. Le titre nomme maintenant la
+  séance ou le cours listé, et une liste vide renvoie vers `nemo doc list --all`
+  et `nemo doc link`.
+- `nemo history checkpoint` ajoutait les fichiers à l'index Git avant de
+  committer ; si le commit échouait (identité Git absente, hook refusé), l'index
+  restait modifié et tous les checkpoints suivants étaient refusés sans issue.
+  Nemo vérifie l'identité avant d'ajouter quoi que ce soit, remet l'index en
+  l'état si le commit échoue, et dit comment renseigner l'identité ou vider
+  l'index (`nemo history -- reset`).
+- `nemo history log`, `diff`, `sync` et `restore` montraient « Git a échoué
+  pendant … (code N) » et le message brut de Git dans un dépôt sans checkpoint,
+  sans remote ou avec une révision inconnue. Un dépôt neuf a maintenant un
+  historique vide, et chaque cas nomme la commande qui débloque
+  (`nemo history checkpoint`, `nemo history -- remote add origin <url>`,
+  `nemo history log`).
+- Un numéro de page trop grand (`--pages 99999999999`) était présenté comme une
+  liste de pages invalide. Nemo dit que le numéro dépasse la limite et donne le
+  maximum.
+- Un original modifié à la main mettait le document dans une impasse : `nemo doc
+  remove`, `nemo extract` et `nemo digest prepare` refusaient sans dire quoi
+  faire, et aucune commande ne permettait d'accepter la modification. La
+  nouvelle commande `nemo doc refresh <doc>` enregistre le contenu actuel, met à
+  jour la fiche du document et retire de la recherche le texte des extractions
+  faites sur l'ancien contenu ; les extractions et digests existants sont
+  conservés mais ne sont plus réutilisés. Les refus, y compris celui de
+  `nemo export`, nomment cette commande et la restauration depuis une
+  sauvegarde, et un original devenu un lien ou un dossier indique `nemo doctor`
+  et la restauration.
+- `nemo extract` et la préparation audio sur un original modifié répondaient « le
+  paquet digest est interrompu », phrase du garde-fou du digest. Chaque
+  opération nomme maintenant la sienne (extraction, préparation de l'audio,
+  digest, retrait) avec la même issue.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

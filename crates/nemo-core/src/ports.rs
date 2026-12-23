@@ -129,6 +129,15 @@ pub trait MaterialRepository: Send + Sync {
         material_id: MaterialId,
         session_id: SessionId,
     ) -> CoreResult<()>;
+    /// Enregistre la nouvelle empreinte d'un original modifié à la main et retire de
+    /// l'index le texte des extractions faites sur l'ancien contenu. Refuse si un
+    /// traitement est en cours, ou si un autre document du cours a déjà cette empreinte.
+    fn refresh_material_fingerprint(
+        &self,
+        material_id: MaterialId,
+        sha256: &str,
+        size_bytes: u64,
+    ) -> CoreResult<()>;
     /// Retire une ressource du catalogue actif sans effacer ses preuves ni son historique de runs.
     fn archive_material(
         &self,

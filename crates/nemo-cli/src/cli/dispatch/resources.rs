@@ -174,8 +174,8 @@ pub(super) fn dispatch(
                     }
                 }
                 DocCommand::List(args) => {
-                    let entries = list_doc_entries(app, &args)?;
-                    emit_doc_list(cli.json, app, &entries, args.archived)?;
+                    let (entries, scope) = list_doc_entries_with_scope(app, &args)?;
+                    emit_doc_list(cli.json, app, &entries, args.archived, &scope)?;
                 }
                 DocCommand::Show { reference } => {
                     let material = app
@@ -260,6 +260,33 @@ pub(super) fn dispatch(
                             cli.json,
                             &serde_json::json!({"status":"unlinked", "resource":resource, "session":session.id}),
                         )
+                    })?;
+                }
+                DocCommand::Refresh { references } => {
+                    let references = batch::distinct(&references);
+                    let question = match references.as_slice() {
+                        [only] => format!(
+                            "Accepter le contenu actuel de l'original de `{only}` ? Les extractions et digests faits sur l'ancien contenu ne seront plus réutilisés."
+                        ),
+                        many => format!(
+                            "Accepter le contenu actuel des originaux de {} ressources ({}) ? Les extractions et digests faits sur l'ancien contenu ne seront plus réutilisés.",
+                            many.len(),
+                            batch::listed(many)
+                        ),
+                    };
+                    batch::confirm(
+                        cli,
+                        &question,
+                        "l'actualisation d'un original exige --yes en mode --json ou non interactif",
+                        "actualisation annulée",
+                    )?;
+                    batch::for_each(cli, "Actualisation d'original", &references, |reference| {
+                        let refresh = app
+                            .refresh_material_use_case(&RefreshMaterialInput {
+                                material_reference: reference.to_owned(),
+                            })?
+                            .data;
+                        emit_material_refresh(cli.json, &refresh)
                     })?;
                 }
                 DocCommand::Remove { references } => {
