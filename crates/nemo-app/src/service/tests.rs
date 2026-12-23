@@ -4033,6 +4033,118 @@ fn refreshing_a_hand_edited_original_unblocks_it_and_refuses_twins()
 }
 
 #[test]
+fn a_vanished_original_is_named_with_its_way_out_by_the_guards()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Optique", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let session_ref = session.id.short_ref();
+    let source = dir.path().join("support.txt");
+    std::fs::write(&source, "Définition de la latence.")?;
+    let imported = app.ingest_add(&source, "professor_material", None, Some(&session_ref))?;
+    let material_ref = imported.material.id.short_ref();
+    std::fs::remove_file(app.vault().resolve_relative(&imported.material.stored_path)?)?;
+
+    let message = app
+        .prepare_digest_context(&session_ref, false, "fra+eng", &[])
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(message.contains("est absent du vault"), "{message}");
+    assert!(message.contains("la préparation du digest est interrompue"), "{message}");
+    assert!(message.contains("`nemo backup list`"), "{message}");
+    assert!(message.contains(&format!("`nemo doc remove {material_ref} --yes`")), "{message}");
+    assert!(!message.contains("os error"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn a_vanished_audio_original_is_named_with_its_way_out_on_normalize_and_inspect()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_audio_engine(vault, Arc::new(FakeAudioEngine))?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Audio", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A \0\0\0\0 original audio bytes")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let material_ref = imported.material.id.short_ref();
+    let stored = app.vault().resolve_relative(&imported.material.stored_path)?;
+    std::fs::remove_file(&stored)?;
+
+    let normalize = app.normalize_audio(&material_ref).err().map(|e| e.to_string());
+    let inspect = app.inspect_audio(&material_ref).err().map(|e| e.to_string());
+    for message in [normalize.unwrap_or_default(), inspect.unwrap_or_default()] {
+        assert!(message.contains("est absent du vault"), "{message}");
+        assert!(message.contains("`nemo backup list`"), "{message}");
+        assert!(message.contains(&format!("`nemo doc remove {material_ref} --yes`")), "{message}");
+        assert!(!message.contains("os error"), "{message}");
+    }
+
+    // Modifié à la main : `nemo doc refresh` est nommé.
+    std::fs::write(&stored, b"autre contenu")?;
+    let changed = app.inspect_audio(&material_ref).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(changed.contains(&format!("`nemo doc refresh {material_ref}`")), "{changed}");
+    Ok(())
+}
+
+#[test]
+fn doctor_full_checks_original_fingerprints_and_unknown_resource_folders()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Optique", None)?;
+    let source = dir.path().join("support.txt");
+    std::fs::write(&source, "Définition de la latence.")?;
+    let imported =
+        app.ingest_add(&source, "professor_material", Some(&course.id.short_ref()), None)?;
+    let material_ref = imported.material.id.short_ref();
+    let find = |report: &DoctorReport, name: &str| {
+        report.checks.iter().find(|check| check.name == name).cloned()
+    };
+
+    // Sans l'option, ces contrôles ne tournent pas ; avec elle, un vault sain est vert.
+    assert!(find(&app.doctor(false), "vault_originals").is_none());
+    let healthy = app.doctor(true);
+    for name in ["vault_originals", "vault_orphan_folders"] {
+        let check = find(&healthy, name).ok_or(name)?;
+        assert!(matches!(check.status, CheckStatus::Ok), "{check:?}");
+    }
+
+    // Original modifié à la main : la référence et `nemo doc refresh` sont nommés.
+    let stored = app.vault().resolve_relative(&imported.material.stored_path)?;
+    std::fs::write(&stored, "Définition modifiée.")?;
+    let changed = find(&app.doctor(true), "vault_originals").ok_or("contrôle des originaux")?;
+    assert!(matches!(changed.status, CheckStatus::Warning), "{changed:?}");
+    assert!(changed.detail.contains(&material_ref), "{}", changed.detail);
+    assert!(changed.detail.contains("nemo doc refresh"), "{}", changed.detail);
+    assert!(changed.detail.contains("nemo backup list"), "{}", changed.detail);
+
+    // Dossier de ressource que la base ne connaît pas.
+    let materials = stored.parent().and_then(Path::parent).ok_or("dossier materials")?;
+    let stray = "01900000-0000-7000-8000-000000000001";
+    std::fs::create_dir(materials.join(stray))?;
+    let orphan = find(&app.doctor(true), "vault_orphan_folders").ok_or("contrôle des dossiers")?;
+    assert!(matches!(orphan.status, CheckStatus::Warning), "{orphan:?}");
+    assert!(orphan.detail.contains(stray), "{}", orphan.detail);
+    assert!(orphan.detail.contains("nemo backup list"), "{}", orphan.detail);
+
+    // Un original absent est signalé avec la restauration.
+    std::fs::remove_file(&stored)?;
+    let missing = find(&app.doctor(false), "material_originals").ok_or("originaux")?;
+    assert!(missing.detail.contains("nemo restore"), "{}", missing.detail);
+    Ok(())
+}
+
+#[test]
 fn ended_course_freezes_its_sources_but_keeps_operations_until_reopened()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

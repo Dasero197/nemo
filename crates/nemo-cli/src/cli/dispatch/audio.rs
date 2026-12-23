@@ -89,25 +89,31 @@ pub(super) fn dispatch(
                         voice_enhancement,
                         ..AudioNormalizationOptions::default()
                     };
-                    batch::for_each(cli, "Normalisation audio", &references, |reference| {
-                        let input = NormalizeAudioInput {
-                            material_reference: reference.to_owned(),
-                            options,
-                        };
-                        let outcome = run_with_cli_operation_events(
-                            "audio.normalize",
-                            cli.json,
-                            |progress| {
-                                app.normalize_audio_use_case(&input, progress)
-                                    .map(|result| result.data)
-                            },
-                        )?;
-                        if open {
-                            let path = app.vault().resolve_relative(&outcome.output_path)?;
-                            try_open_created_file(&path, cli.json);
-                        }
-                        emit_audio_normalize_outcome(cli.json, &outcome)
-                    })?;
+                    batch::for_each_restartable(
+                        cli,
+                        "Normalisation audio",
+                        &references,
+                        |reference| hints::audio_normalize(reference).to_string(),
+                        |reference| {
+                            let input = NormalizeAudioInput {
+                                material_reference: reference.to_owned(),
+                                options,
+                            };
+                            let outcome = run_with_cli_operation_events(
+                                "audio.normalize",
+                                cli.json,
+                                |progress| {
+                                    app.normalize_audio_use_case(&input, progress)
+                                        .map(|result| result.data)
+                                },
+                            )?;
+                            if open {
+                                let path = app.vault().resolve_relative(&outcome.output_path)?;
+                                try_open_created_file(&path, cli.json);
+                            }
+                            emit_audio_normalize_outcome(cli.json, &outcome)
+                        },
+                    )?;
                 }
             };
             Ok(None)
@@ -127,9 +133,13 @@ pub(super) fn dispatch(
                     );
                 }
             }
-            batch::for_each(cli, "Transcription", &args.references, |reference| {
-                transcribe_material(app, cli, &args, reference)
-            })?;
+            batch::for_each_restartable(
+                cli,
+                "Transcription",
+                &args.references,
+                |reference| hints::transcribe(reference).to_string(),
+                |reference| transcribe_material(app, cli, &args, reference),
+            )?;
             Ok(None)
         }
         other => Ok(Some(other)),

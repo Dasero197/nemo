@@ -129,10 +129,7 @@ pub(crate) fn run_ingest_record(
         "Rappel : assure-toi d'avoir l'autorisation nécessaire avant d'enregistrer les participants.",
     );
     if let Some(duration) = bounded_duration {
-        preparation.add_paragraph(format!(
-            "Capture bornée : arrêt automatique après {} seconde(s). Ctrl+C interrompt le processus ; la capture restera proposée par `nemo ingest recover`.",
-            duration.as_secs(),
-        ));
+        preparation.add_paragraph(bounded_capture_notice(duration));
     }
     if !json {
         emit_presentation(false, &preparation)?;
@@ -153,6 +150,10 @@ pub(crate) fn run_ingest_record(
             )
         })?;
 
+    // Après Ctrl+C ou SIGTERM, la finalisation est protégée mais le processus quitterait dès
+    // qu'elle se termine, avant que la ressource importée soit affichée : la retenue garde
+    // le processus jusqu'à l'affichage du résultat.
+    let exit_hold = crate::cli::shutdown::ExitHold::arm("Affichage de la capture importée");
     // Toute erreur après le démarrage tente quand même de finaliser la capture : ce qui a
     // été enregistré est importé, ou reste récupérable par `nemo ingest recover`.
     let control = run_capture_until_stop(
@@ -173,6 +174,7 @@ pub(crate) fn run_ingest_record(
             if let Err(emit_error) = emit_recorded_capture(app, event_json, &outcome) {
                 tracing::warn!(%emit_error, "résultat de la capture finalisée non affiché");
             }
+            exit_hold.release();
             return Err(error.context(
                 "capture interrompue par une erreur ; l'enregistrement déjà capturé a été finalisé et importé",
             ));
@@ -184,7 +186,29 @@ pub(crate) fn run_ingest_record(
         }
     };
     app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
-    emit_recorded_capture(app, event_json, &outcome)
+    show_result_then_leave(
+        || emit_recorded_capture(app, event_json, &outcome),
+        || exit_hold.release(),
+        nemo_shutdown::token().is_requested(),
+    )
+}
+
+/// Affiche le résultat, libère la retenue de sortie, puis rend le code d'une interruption
+/// quand l'arrêt a été demandé : la capture est bien importée, mais la commande n'a pas
+/// été menée jusqu'à la fin voulue. L'ordre compte : libérer avant d'afficher laisserait
+/// le superviseur quitter le processus avant que le résultat soit écrit.
+fn show_result_then_leave(
+    show: impl FnOnce() -> Result<()>,
+    release: impl FnOnce(),
+    stop_requested: bool,
+) -> Result<()> {
+    let shown = show();
+    release();
+    shown?;
+    if stop_requested {
+        return Err(anyhow::Error::from(nemo_shutdown::Interrupted));
+    }
+    Ok(())
 }
 
 /// Phase active d'une capture démarrée : préambule de bruit, panneau, puis attente de la
@@ -227,10 +251,8 @@ fn run_capture_until_stop(
         .add("Manifeste", started.manifest_path.clone());
     started_model.add_key_values(started_details);
     if bounded {
-        started_model.add_paragraph(format!(
-            "Arrêt automatique dans {} seconde(s). Ctrl+C avant la fin laisse les artefacts disponibles pour `nemo ingest recover`.",
-            bounded_duration.map_or(0, |duration| duration.as_secs()),
-        ));
+        started_model
+            .add_paragraph(bounded_capture_started_notice(bounded_duration.unwrap_or_default()));
     } else {
         started_model.add_paragraph(capture_controls_hint(function_key_reader.is_some()));
     }
@@ -367,6 +389,22 @@ fn run_capture_control_loop(
         return run_capture_function_key_loop(app, capture, &mut reader);
     }
     run_capture_line_loop(app, capture)
+}
+
+/// Avis avant le démarrage d'une capture bornée : Ctrl+C arrête et importe, il ne laisse
+/// rien à récupérer. `nemo ingest recover` ne sert qu'après un arrêt brutal.
+fn bounded_capture_notice(duration: Duration) -> String {
+    format!(
+        "Capture bornée : arrêt automatique après {} seconde(s). Ctrl+C arrête la capture plus tôt : elle est alors finalisée et importée comme ressource. `nemo ingest recover` ne sert qu'après un arrêt brutal (processus tué, coupure de courant).",
+        duration.as_secs(),
+    )
+}
+
+fn bounded_capture_started_notice(duration: Duration) -> String {
+    format!(
+        "Arrêt automatique dans {} seconde(s). Ctrl+C avant la fin arrête la capture, qui est finalisée et importée comme ressource ; `nemo ingest recover` ne sert qu'après un arrêt brutal.",
+        duration.as_secs(),
+    )
 }
 
 fn capture_controls_hint(function_keys_available: bool) -> &'static str {
@@ -649,8 +687,44 @@ fn emit_recorded_capture(
 
 #[cfg(test)]
 mod tests {
-    use super::{capture_controls_hint, validate_record_noise_sample_seconds};
+    use super::{
+        bounded_capture_notice, bounded_capture_started_notice, capture_controls_hint,
+        validate_record_noise_sample_seconds,
+    };
     use std::time::Duration;
+
+    #[test]
+    fn bounded_capture_notices_say_that_ctrl_c_imports_the_capture() {
+        for notice in [
+            bounded_capture_notice(Duration::from_secs(20)),
+            bounded_capture_started_notice(Duration::from_secs(20)),
+        ] {
+            assert!(notice.contains("20 seconde(s)"), "{notice}");
+            assert!(notice.contains("importée"), "{notice}");
+            assert!(notice.contains("après un arrêt brutal"), "{notice}");
+            assert!(!notice.contains("laisse les artefacts"), "{notice}");
+            assert!(!notice.contains("restera proposée"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn the_result_is_shown_before_the_exit_is_released_then_the_stop_is_reported() {
+        let log = std::cell::RefCell::new(Vec::new());
+        let outcome = super::show_result_then_leave(
+            || {
+                log.borrow_mut().push("affiché");
+                Ok(())
+            },
+            || log.borrow_mut().push("libéré"),
+            true,
+        );
+        assert_eq!(*log.borrow(), vec!["affiché", "libéré"]);
+        let error = outcome.err().map(|error| error.is::<nemo_shutdown::Interrupted>());
+        assert_eq!(error, Some(true));
+
+        let calm = super::show_result_then_leave(|| Ok(()), || (), false);
+        assert!(calm.is_ok());
+    }
 
     #[test]
     fn record_noise_sample_accepts_supported_durations_and_converts_to_milliseconds() {

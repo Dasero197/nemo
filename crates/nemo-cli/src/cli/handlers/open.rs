@@ -20,8 +20,28 @@ pub(crate) fn resolve_open_target(
         .with_context(|| {
             format!("aucune ressource Nemo ne correspond à la référence `{target}`")
         })?;
-    let path = app.vault().resolve_relative(&material.stored_path)?;
+    let path = material_original_path(&app, &material)?;
     Ok((path, Some(material.id.to_string())))
+}
+
+/// Chemin de l'original d'une ressource, ou un refus qui nomme les issues quand le
+/// fichier a disparu du vault (supprimé à la main, dossier de cours renommé).
+pub(crate) fn material_original_path(
+    app: &NemoApp,
+    material: &nemo_domain::Material,
+) -> Result<PathBuf> {
+    let path = app.vault().resolve_relative(&material.stored_path)?;
+    if matches!(
+        fs::symlink_metadata(&path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        bail!(
+            "l'original de « {name} » est absent du vault : restaure-le depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`), ou retire le document avec `{remove}`",
+            name = material.original_name,
+            remove = crate::cli::hints::doc_remove(&material.id.short_ref())
+        );
+    }
+    Ok(path)
 }
 
 pub(crate) fn validate_open_target(path: &Path) -> Result<PathBuf> {

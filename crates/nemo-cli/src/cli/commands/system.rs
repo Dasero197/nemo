@@ -97,7 +97,7 @@ pub(crate) struct InitArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct DoctorArgs {
-    /// Ajoute une entrée informative sans lancer de benchmark ni de traitement lourd.
+    /// Contrôle en plus l'empreinte de chaque original et les dossiers inconnus de la base (lecture complète des fichiers).
     #[arg(long)]
     pub(crate) full: bool,
 }

@@ -1937,6 +1937,38 @@
   paquet digest est interrompu », phrase du garde-fou du digest. Chaque
   opération nomme maintenant la sienne (extraction, préparation de l'audio,
   digest, retrait) avec la même issue.
+- `nemo doctor --full` ne voyait ni un original modifié à la main ni un dossier
+  de ressource que la base ne connaît pas (base remplacée par une copie plus
+  ancienne) et affichait tout en ordre. Il compare maintenant l'empreinte de
+  chaque original actif à celle de l'import (`nemo doc refresh <doc>` pour une
+  modification voulue, sinon restauration) et liste ces dossiers inconnus ; un
+  original absent est signalé avec la restauration depuis une sauvegarde.
+- Un original supprimé à la main (ou un dossier de cours renommé) faisait
+  répondre `nemo extract`, `nemo digest prepare`, `nemo doc open`, `nemo audio
+  normalize`, `nemo audio inspect` et `nemo doc link --pages` par une erreur
+  système brute. Ils disent maintenant que l'original est absent du vault et
+  proposent de le restaurer (`nemo backup list`, `nemo restore`) ou de retirer
+  le document (`nemo doc remove`).
+- Après un Ctrl+C confirmé pendant `nemo extract`, `nemo transcribe` ou `nemo
+  audio normalize`, la question promettait un travail « reprenable » sans dire
+  comment. Elle annonce un travail à relancer, et la commande affiche celle qui
+  refait le traitement (par exemple `nemo extract <doc> --ocr`).
+  Sur une liste de références, un arrêt confirmé laisse les suivantes non
+  commencées : le bilan les compte (`not_started` en `--json`) et la commande
+  sort avec le code 130, que l'arrêt tombe entre deux références ou pendant
+  l'une.
+- Les avis de `nemo ingest record --duration` promettaient que Ctrl+C laissait
+  la capture à `nemo ingest recover`. Ctrl+C finalise et importe la capture ;
+  `nemo ingest recover` ne sert qu'après un arrêt brutal. Les deux avis le
+  disent.
+- Après Ctrl+C ou SIGTERM pendant `nemo ingest record`, la capture était
+  importée mais Nemo quittait avant d'afficher la ressource créée, et `--json`
+  ne rendait aucun résultat. Le résultat s'affiche maintenant avant la sortie
+  (code 130).
+- Après `nemo ingest add`, `ingest record` ou `ingest recover`, l'étape suivante
+  plaçait le titre « Autres ressources de la séance » avant le conseil de digest
+  et listait des commandes nues. Les autres ressources forment une liste à part,
+  chaque ligne nommant le fichier et sa commande.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

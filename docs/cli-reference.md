@@ -48,14 +48,19 @@ pas sur un octet devient 1.
   et demande « Quitter Nemo ? ».
   - Avec « non », le travail continue. Whisper, FFmpeg, Typst et les outils PDF ne
     reçoivent pas le Ctrl+C du terminal : c'est Nemo qui décide de les arrêter.
-  - Avec « oui », le travail s'arrête à son prochain point sûr et reste reprenable :
+  - Avec « oui », le travail s'arrête à son prochain point sûr et tu peux le relancer :
     - les traitements (transcription, normalisation, extraction) sont marqués
-      **interrompus**, pas échoués ;
+      **interrompus**, pas échoués ; Nemo affiche la commande à relancer
+      (`nemo extract <ressource>`, `nemo transcribe <ressource>`…), qui refait le
+      traitement depuis le début ;
     - un téléchargement de modèle garde son fichier partiel et reprend à cet octet ;
-    - relancer la même commande reprend là où elle s'était arrêtée.
+    - un digest, une compaction, une suggestion de notions ou de questions affichent
+      la commande qui reprend les étapes déjà validées.
 - **Capture audio (`nemo ingest record`)** : Ctrl+C, SIGTERM ou la fermeture du terminal
   arrêtent la capture sans question. Le WAV est finalisé puis importé, comme avec
-  « arrêter ».
+  « arrêter » ; Nemo affiche la ressource créée (ou l'objet JSON d'une capture bornée)
+  puis sort avec le code 130. `nemo ingest recover` ne sert qu'après un arrêt brutal
+  (processus tué, coupure de courant).
 - **Écriture sensible en cours** : Nemo attend sa fin, au plus 30 s, avant de quitter.
   Cela concerne l'import, la sauvegarde et la restauration, l'enregistrement d'un
   digest, d'une transcription ou d'une révision, l'extraction PDF, la finalisation
@@ -479,7 +484,7 @@ Diagnostique l'environnement et, s'il existe, le vault
 Usage: nemo doctor [OPTIONS]
 
 Options:
-      --full            Ajoute une entrée informative sans lancer de benchmark ni de traitement lourd
+      --full            Contrôle en plus l'empreinte de chaque original et les dossiers inconnus de la base (lecture complète des fichiers)
 ```
 
 `nemo doctor` exécute toujours les contrôles système du catalogue `nemo-deps`,
@@ -490,6 +495,13 @@ contrôles internes (écriture, espace disque et SQLite) sont également exécut
 Un vault existant mais invalide reste une erreur, mais n'empêche pas les contrôles
 système de s'exécuter. En JSON, l'absence de vault est représentée par le statut
 `not_configured` et ne provoque pas à elle seule un code de sortie en échec.
+Avec `--full`, `nemo doctor` relit aussi chaque original actif pour comparer son
+empreinte à celle de l'import (`vault_originals` : un original modifié à la main
+se garde avec `nemo doc refresh <référence>`, sinon on le restaure depuis une
+sauvegarde) et cherche les dossiers de ressources que la base ne connaît pas
+(`vault_orphan_folders` : signe d'une base remplacée par une copie plus ancienne).
+Un original absent est toujours signalé, avec la restauration depuis une
+sauvegarde ou le retrait du document.
 Le modèle ASR par défaut est sain lorsqu'il a été téléchargé ou vérifié par Nemo
 et que ses fichiers ont gardé la taille enregistrée ; un modèle jamais vérifié
 ou modifié reste un avertissement qui indique la commande

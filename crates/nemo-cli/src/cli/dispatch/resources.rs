@@ -191,7 +191,7 @@ pub(super) fn dispatch(
                             material_reference: reference,
                         })?
                         .data;
-                    let path = app.vault().resolve_relative(&material.stored_path)?;
+                    let path = material_original_path(app, &material)?;
                     let opened_path = open_in_system_app(&path)?;
                     emit(
                         cli.json,

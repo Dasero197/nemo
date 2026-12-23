@@ -5785,6 +5785,72 @@ fn doctor_names_a_symlinked_original_instead_of_calling_it_missing() -> Result<(
 }
 
 #[test]
+fn ingest_next_steps_keep_the_other_resources_under_their_own_heading() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = workspace.path().join("vault");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    run_nemo(&vault, &config_home, string_args(&["course", "new", "Chimie"]))?;
+    run_nemo(&vault, &config_home, string_args(&["session", "new"]))?;
+    let mut last = String::new();
+    for (index, name) in ["premier.pdf", "second.pdf"].iter().enumerate() {
+        let source = workspace.path().join(name);
+        fs::write(&source, format!("%PDF-1.4\n% contenu {index}\n"))?;
+        let source_text = source.to_string_lossy().into_owned();
+        let (code, stdout, stderr) = run_nemo_raw_human(
+            &vault,
+            &config_home,
+            &["ingest", "add", &source_text, "--source", "professor_material"],
+        )?;
+        assert_eq!(code, Some(0), "{stdout}{stderr}");
+        last = stdout;
+    }
+    let next = last.find("Étape suivante").ok_or_else(|| anyhow::anyhow!("{last}"))?;
+    let digest =
+        last.find("Préparer le contexte de digest").ok_or_else(|| anyhow::anyhow!("{last}"))?;
+    let others =
+        last.find("Autres ressources de la séance").ok_or_else(|| anyhow::anyhow!("{last}"))?;
+    assert!(next < digest && digest < others, "{last}");
+    assert!(last[others..].contains("Extraire « premier.pdf »"), "{last}");
+    assert!(!last[next..others].contains("premier.pdf"), "{last}");
+    Ok(())
+}
+
+#[test]
+fn a_vanished_original_is_explained_by_open_and_a_modified_one_by_doctor_full() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let original = walkdir_find(&vault, "original.txt")?;
+    let listing = run_nemo(&vault, &config_home, string_args(&["doc", "list"]))?;
+    let reference = required_string(&listing[0], "id")?[..16].to_owned();
+
+    // Original modifié à la main : `doctor --full` le dit et nomme `nemo doc refresh`.
+    let saved = fs::read(&original)?;
+    fs::write(&original, b"Une note modifiee a la main.")?;
+    let doctor = run_nemo(&vault, &config_home, string_args(&["doctor", "--full"]))?;
+    let detail = doctor["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["name"] == "vault_originals"))
+        .and_then(|check| check["detail"].as_str())
+        .ok_or_else(|| anyhow::anyhow!("contrôle des empreintes absent : {doctor}"))?;
+    assert!(detail.contains("modifié(s) depuis l'import"), "{detail}");
+    assert!(detail.contains("nemo doc refresh"), "{detail}");
+    fs::write(&original, saved)?;
+
+    // Original supprimé : `doc open` ne rend plus une erreur système brute.
+    fs::remove_file(&original)?;
+    let (code, stdout, stderr) =
+        run_nemo_raw_human(&vault, &config_home, &["doc", "open", &reference])?;
+    assert_eq!(code, Some(2), "{stdout}{stderr}");
+    assert!(stderr.contains("est absent du vault"), "{stderr}");
+    assert!(stderr.contains("nemo backup list"), "{stderr}");
+    assert!(!stderr.contains("os error"), "{stderr}");
+    Ok(())
+}
+
+#[test]
 fn a_document_whose_original_vanished_can_be_removed_and_the_vault_still_backs_up() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let config_home = workspace.path().join("config");

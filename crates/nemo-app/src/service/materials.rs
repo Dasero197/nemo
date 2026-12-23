@@ -98,6 +98,7 @@ impl NemoApp {
             ensure_paginated(&material.original_name, material.media_kind, pages)?;
             if pages.ranges().is_some() {
                 let source = self.vault.resolve_relative(&material.stored_path)?;
+                inspect_original(&material, &source, OriginalUse::PageCount)?;
                 let page_count = (self.pdf_page_counter)(&source)?;
                 ensure_pages_within(&material.original_name, pages, page_count)?;
             }

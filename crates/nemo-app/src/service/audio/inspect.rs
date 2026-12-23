@@ -136,13 +136,7 @@ impl NemoApp {
         progress(ExecutionProgress::activity("Préparation de l'inspection audio"));
         let material = self.resolve_audio_material(reference)?;
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
-        let fingerprint = Vault::fingerprint_file(&source_path)?;
-        if fingerprint.sha256 != material.sha256 || fingerprint.size_bytes != material.size_bytes {
-            return Err(CoreError::Conflict(
-                "l'original audio ne correspond plus à l'empreinte enregistrée".to_owned(),
-            )
-            .into());
-        }
+        verify_material_fingerprint(&material, &source_path, OriginalUse::AudioInspection)?;
         progress(ExecutionProgress::activity("Vérification de la ressource audio"));
         let inspection = self
             .audio_engine

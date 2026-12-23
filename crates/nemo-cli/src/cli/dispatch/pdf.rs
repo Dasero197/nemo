@@ -32,73 +32,89 @@ pub(super) fn dispatch(
                         nemo_config::defaults().document_extraction.ocr_languages.clone()
                     });
                 let languages = validate_ocr_languages(&requested_languages)?;
-                batch::for_each(cli, "Extraction PDF", &args.references, |reference| {
-                    let input = ExtractPdfInput {
-                        material_reference: reference.to_owned(),
-                        ocr,
-                        ocr_languages: languages.to_owned(),
-                    };
-                    let result =
-                        run_with_cli_operation_events("pdf.extract", cli.json, |progress| {
-                            app.extract_pdf_use_case(&input, progress).map(|result| result.data)
-                        })?;
-                    let extraction = &result.extraction;
-                    let rendered = extraction
-                        .pages
-                        .iter()
-                        .map(|page| {
-                            let blocks = page
-                                .blocks
-                                .iter()
-                                .map(|block| {
-                                    let origin = match block.origin {
-                                        nemo_docs::ExtractionOrigin::Native => "NATIF",
-                                        nemo_docs::ExtractionOrigin::Ocr => "OCR",
-                                    };
-                                    let image = block
-                                        .image_index
-                                        .map(|index| format!(" · image {index}"))
-                                        .unwrap_or_default();
-                                    let overlap = if block.possible_overlap_with_native {
-                                        " · chevauchement possible avec le natif"
-                                    } else {
-                                        ""
-                                    };
-                                    format!("[{origin}{image}{overlap}]\n{}", block.text)
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n\n");
-                            let content = if page.blocks.is_empty() { &page.text } else { &blocks };
-                            let method = match page.extraction_method {
-                                nemo_docs::ExtractionMethod::Native => "natif",
-                                nemo_docs::ExtractionMethod::Ocr => "OCR",
-                                nemo_docs::ExtractionMethod::Mixed => "mixte",
-                                nemo_docs::ExtractionMethod::Empty => "vide",
-                            };
-                            format!("--- Page {} ({method}) ---\n{}\n", page.page_number, content)
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if let Some(path) = args.output.as_deref() {
-                        let bytes = if cli.json {
-                            serde_json::to_vec_pretty(extraction)?
+                batch::for_each_restartable(
+                    cli,
+                    "Extraction PDF",
+                    &args.references,
+                    |reference| {
+                        if ocr {
+                            hints::extract_with_ocr(reference).to_string()
                         } else {
-                            rendered.into_bytes()
+                            hints::extract(reference).to_string()
+                        }
+                    },
+                    |reference| {
+                        let input = ExtractPdfInput {
+                            material_reference: reference.to_owned(),
+                            ocr,
+                            ocr_languages: languages.to_owned(),
                         };
-                        write_new_export(path, &bytes)?;
-                        emit_pdf_extraction(cli.json, &result, Some(path), ocr)?;
-                        if args.open {
-                            try_open_created_file(path, cli.json);
+                        let result =
+                            run_with_cli_operation_events("pdf.extract", cli.json, |progress| {
+                                app.extract_pdf_use_case(&input, progress).map(|result| result.data)
+                            })?;
+                        let extraction = &result.extraction;
+                        let rendered = extraction
+                            .pages
+                            .iter()
+                            .map(|page| {
+                                let blocks = page
+                                    .blocks
+                                    .iter()
+                                    .map(|block| {
+                                        let origin = match block.origin {
+                                            nemo_docs::ExtractionOrigin::Native => "NATIF",
+                                            nemo_docs::ExtractionOrigin::Ocr => "OCR",
+                                        };
+                                        let image = block
+                                            .image_index
+                                            .map(|index| format!(" · image {index}"))
+                                            .unwrap_or_default();
+                                        let overlap = if block.possible_overlap_with_native {
+                                            " · chevauchement possible avec le natif"
+                                        } else {
+                                            ""
+                                        };
+                                        format!("[{origin}{image}{overlap}]\n{}", block.text)
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n");
+                                let content =
+                                    if page.blocks.is_empty() { &page.text } else { &blocks };
+                                let method = match page.extraction_method {
+                                    nemo_docs::ExtractionMethod::Native => "natif",
+                                    nemo_docs::ExtractionMethod::Ocr => "OCR",
+                                    nemo_docs::ExtractionMethod::Mixed => "mixte",
+                                    nemo_docs::ExtractionMethod::Empty => "vide",
+                                };
+                                format!(
+                                    "--- Page {} ({method}) ---\n{}\n",
+                                    page.page_number, content
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if let Some(path) = args.output.as_deref() {
+                            let bytes = if cli.json {
+                                serde_json::to_vec_pretty(extraction)?
+                            } else {
+                                rendered.into_bytes()
+                            };
+                            write_new_export(path, &bytes)?;
+                            emit_pdf_extraction(cli.json, &result, Some(path), ocr)?;
+                            if args.open {
+                                try_open_created_file(path, cli.json);
+                            }
+                        } else {
+                            emit_pdf_extraction(cli.json, &result, None, ocr)?;
+                            if args.open {
+                                let artifact = app.vault().resolve_relative(&result.output_path)?;
+                                try_open_created_file(&artifact, cli.json);
+                            }
                         }
-                    } else {
-                        emit_pdf_extraction(cli.json, &result, None, ocr)?;
-                        if args.open {
-                            let artifact = app.vault().resolve_relative(&result.output_path)?;
-                            try_open_created_file(&artifact, cli.json);
-                        }
-                    }
-                    Ok(())
-                })?;
+                        Ok(())
+                    },
+                )?;
             };
             Ok(None)
         }

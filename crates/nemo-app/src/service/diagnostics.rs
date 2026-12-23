@@ -31,6 +31,105 @@ impl NemoApp {
         ok_check("crash_leftovers", "aucun reste d'un arrêt brutal")
     }
 
+    /// Contrôles du contenu du vault réservés à `doctor --full` : l'empreinte de chaque
+    /// original actif (lecture complète des fichiers) et les dossiers de ressource que la
+    /// base ne connaît pas (base remplacée par une copie plus ancienne).
+    fn vault_files_checks(&self) -> Vec<DoctorCheck> {
+        let mut checks = Vec::new();
+        let active = match self.repository.list_materials(None) {
+            Ok(materials) => materials,
+            Err(error) => {
+                checks.push(error_check("vault_originals", error.to_string()));
+                return checks;
+            }
+        };
+        let mut changed: Vec<String> = Vec::new();
+        let mut unreadable: Vec<String> = Vec::new();
+        for material in &active {
+            let Ok(path) = self.vault.resolve_relative(&material.stored_path) else {
+                continue;
+            };
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => match Vault::fingerprint_file(&path) {
+                    Ok(fingerprint) => {
+                        if fingerprint.sha256 != material.sha256
+                            || fingerprint.size_bytes != material.size_bytes
+                        {
+                            changed.push(material.id.short_ref());
+                        }
+                    }
+                    Err(_) => unreadable.push(material.id.short_ref()),
+                },
+                // Absent ou pas un fichier ordinaire : déjà signalé par `material_originals`.
+                _ => {}
+            }
+        }
+        if changed.is_empty() && unreadable.is_empty() {
+            checks.push(ok_check(
+                "vault_originals",
+                "l'empreinte de chaque original actif correspond à celle de son import",
+            ));
+        }
+        if !changed.is_empty() {
+            checks.push(DoctorCheck {
+                name: "vault_originals".to_owned(),
+                status: CheckStatus::Warning,
+                detail: format!(
+                    "{} original(aux) modifié(s) depuis l'import ({}) ; si tu les as modifiés volontairement, accepte-les avec `nemo doc refresh <référence>` ; sinon restaure-les depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`)",
+                    changed.len(),
+                    changed.join(", ")
+                ),
+            });
+        }
+        if !unreadable.is_empty() {
+            checks.push(DoctorCheck {
+                name: "vault_originals".to_owned(),
+                status: CheckStatus::Warning,
+                detail: format!(
+                    "{} original(aux) illisible(s) ({}) ; vérifie les droits du fichier, ou restaure-le depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`)",
+                    unreadable.len(),
+                    unreadable.join(", ")
+                ),
+            });
+        }
+        checks.push(self.orphan_material_folders_check(&active));
+        checks
+    }
+
+    /// Dossiers `materials/<id>` dont aucune ressource (active ou retirée) de la base ne
+    /// porte l'identifiant : signe d'une base remplacée par une copie plus ancienne.
+    fn orphan_material_folders_check(&self, active: &[Material]) -> DoctorCheck {
+        let archived = match self.repository.list_archived_materials(None, None) {
+            Ok(archived) => archived,
+            Err(error) => return error_check("vault_orphan_folders", error.to_string()),
+        };
+        let known: std::collections::HashSet<String> =
+            active.iter().chain(archived.iter()).map(|material| material.id.to_string()).collect();
+        let orphans: Vec<String> = self
+            .vault
+            .material_directories()
+            .iter()
+            .filter_map(|directory| directory.file_name()?.to_str().map(str::to_owned))
+            .filter(|name| !known.contains(name))
+            .collect();
+        if orphans.is_empty() {
+            return ok_check(
+                "vault_orphan_folders",
+                "tous les dossiers de ressources du vault sont connus de la base",
+            );
+        }
+        let shown = orphans.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        let more = if orphans.len() > 5 { ", …" } else { "" };
+        DoctorCheck {
+            name: "vault_orphan_folders".to_owned(),
+            status: CheckStatus::Warning,
+            detail: format!(
+                "{} dossier(s) de ressource absent(s) de la base ({shown}{more}) : la base a peut-être été remplacée par une copie plus ancienne, ou un import est en cours ; restaure la base depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`) ou, si ces fichiers ne servent plus, supprime ces dossiers à la main",
+                orphans.len()
+            ),
+        }
+    }
+
     /// Diagnostics internes du vault et de l'application.
     /// Les dépendances système sont ajoutées par l'orchestrateur CLI depuis `nemo-deps`.
     pub fn doctor(&self, full: bool) -> DoctorReport {
@@ -128,7 +227,7 @@ impl NemoApp {
                         name: "material_originals".to_owned(),
                         status: CheckStatus::Warning,
                         detail: format!(
-                            "{} document(s) actif(s) sans original sur le disque ({}) ; retire chacun avec `nemo doc remove <référence> --yes`, puis réimporte-le si besoin",
+                            "{} document(s) actif(s) sans original sur le disque ({}) ; restaure-les depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`), ou retire chacun avec `nemo doc remove <référence> --yes` puis réimporte-le si besoin",
                             missing.len(),
                             missing.join(", ")
                         ),
@@ -148,6 +247,7 @@ impl NemoApp {
             Err(error) => checks.push(error_check("sqlite_migrations", error.to_string())),
         }
         if full {
+            checks.extend(self.vault_files_checks());
             checks.push(ok_check(
                 "full_mode",
                 "aucun benchmark ou traitement lourd n'est lancé implicitement",

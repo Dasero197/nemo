@@ -201,19 +201,8 @@ impl NemoApp {
                     }
                 }
                 MediaKind::Text => {
-                    let metadata = fs::symlink_metadata(&source_path).map_err(|error| {
-                        CoreError::Persistence(format!(
-                            "inspection du texte {} : {error}",
-                            source_path.display()
-                        ))
-                    })?;
-                    if !metadata.is_file() || metadata.file_type().is_symlink() {
-                        return Err(CoreError::Conflict(format!(
-                            "la ressource texte n'est pas un fichier régulier : {}",
-                            source_path.display()
-                        ))
-                        .into());
-                    }
+                    let metadata =
+                        inspect_original(&material, &source_path, OriginalUse::DigestPreparation)?;
                     if metadata.len() > MAX_DIGEST_TEXT_SOURCE_BYTES {
                         omitted_materials.push(DigestOmittedMaterial {
                             source_id,

@@ -140,9 +140,9 @@ impl Vault {
         total
     }
 
-    /// `academic-years/*/courses/*/materials/*/derived/audio/run-*`, sans suivre
-    /// de lien symbolique.
-    fn audio_run_directories(&self) -> Vec<PathBuf> {
+    /// Dossiers `academic-years/*/courses/*/materials/*` (un par ressource), triés,
+    /// sans suivre de lien symbolique.
+    pub fn material_directories(&self) -> Vec<PathBuf> {
         let mut directories = vec![self.root.join("academic-years")];
         for segment in [None, Some("courses"), None, Some("materials"), None] {
             directories = directories
@@ -154,6 +154,12 @@ impl Vault {
                 .collect();
         }
         directories
+    }
+
+    /// `academic-years/*/courses/*/materials/*/derived/audio/run-*`, sans suivre
+    /// de lien symbolique.
+    fn audio_run_directories(&self) -> Vec<PathBuf> {
+        self.material_directories()
             .iter()
             .flat_map(|material| child_directories(&material.join("derived").join("audio")))
             .filter(|run| {

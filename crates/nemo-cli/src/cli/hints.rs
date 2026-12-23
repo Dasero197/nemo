@@ -847,6 +847,11 @@ pub(crate) fn extract(resource: &str) -> NemoCommand {
     NemoCommand::new(&["extract"]).value("ressource", resource)
 }
 
+/// `nemo doc remove <ressource> --yes`.
+pub(crate) fn doc_remove(resource: &str) -> NemoCommand {
+    NemoCommand::new(&["doc", "remove"]).value("ressource", resource).flag("--yes")
+}
+
 /// `nemo doc show`.
 pub(crate) fn doc_show(resource: &str) -> NemoCommand {
     NemoCommand::new(&["doc", "show"]).value("ressource", resource)
@@ -882,6 +887,11 @@ pub(crate) fn transcript_reconcile(resource: &str) -> NemoCommand {
 /// `nemo transcript validate`.
 pub(crate) fn transcript_validate(resource: &str) -> NemoCommand {
     NemoCommand::new(&["transcript", "validate"]).value("ressource", resource)
+}
+
+/// `nemo audio normalize`.
+pub(crate) fn audio_normalize(resource: &str) -> NemoCommand {
+    NemoCommand::new(&["audio", "normalize"]).value("ressource", resource)
 }
 
 /// `nemo transcribe`.
@@ -1294,6 +1304,8 @@ mod tests {
             questions_new_example(),
             pdf_theme_list(),
             pdf_theme_init("cours"),
+            audio_normalize("r1"),
+            doc_remove("r1"),
         ]
     }
 

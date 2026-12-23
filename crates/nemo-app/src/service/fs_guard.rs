@@ -8,6 +8,8 @@ use super::*;
 pub(super) enum OriginalUse {
     Extraction,
     AudioNormalization,
+    AudioInspection,
+    PageCount,
     DigestPreparation,
     Removal,
 }
@@ -17,6 +19,8 @@ impl OriginalUse {
         match self {
             Self::Extraction => "l'extraction est interrompue",
             Self::AudioNormalization => "la préparation de l'audio est interrompue",
+            Self::AudioInspection => "l'inspection de l'audio est interrompue",
+            Self::PageCount => "le comptage des pages est interrompu",
             Self::DigestPreparation => "la préparation du digest est interrompue",
             Self::Removal => "le retrait est refusé pour éviter une perte accidentelle",
         }
@@ -37,14 +41,37 @@ pub(super) fn changed_original_error(material: &Material, operation: OriginalUse
     ))
 }
 
-pub(super) fn verify_material_fingerprint(
+/// Refus d'un original que le vault ne contient plus (supprimé à la main, dossier de
+/// cours renommé) : le message dit ce qui manque et les deux issues, restaurer ou retirer.
+pub(super) fn missing_original_error(material: &Material, operation: OriginalUse) -> AppError {
+    AppError::Refused(format!(
+        "l'original de « {name} » est absent du vault : {consequence}. Restaure-le depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`), ou retire le document avec `nemo doc remove {material_ref} --yes`",
+        name = material.original_name,
+        consequence = operation.consequence(),
+        material_ref = material.id.short_ref(),
+    ))
+}
+
+/// Inspecte l'original sans suivre de lien : absent, remplacé par autre chose qu'un
+/// fichier ordinaire ou illisible, le refus nomme l'opération et la sortie.
+pub(super) fn inspect_original(
     material: &Material,
     path: &Path,
     operation: OriginalUse,
-) -> Result<(), AppError> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| {
-        CoreError::Persistence(format!("inspection de {} : {error}", path.display()))
-    })?;
+) -> Result<fs::Metadata, AppError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(missing_original_error(material, operation));
+        }
+        Err(error) => {
+            return Err(CoreError::Persistence(format!(
+                "inspection de {} : {error}",
+                path.display()
+            ))
+            .into());
+        }
+    };
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(AppError::Refused(format!(
             "l'original de « {} » n'est plus un fichier ordinaire du vault : {} ; {RESTORE_OR_REPLACE}",
@@ -52,6 +79,15 @@ pub(super) fn verify_material_fingerprint(
             operation.consequence()
         )));
     }
+    Ok(metadata)
+}
+
+pub(super) fn verify_material_fingerprint(
+    material: &Material,
+    path: &Path,
+    operation: OriginalUse,
+) -> Result<(), AppError> {
+    inspect_original(material, path, operation)?;
     let fingerprint = Vault::fingerprint_file(path)?;
     if fingerprint.sha256 != material.sha256 || fingerprint.size_bytes != material.size_bytes {
         return Err(changed_original_error(material, operation));

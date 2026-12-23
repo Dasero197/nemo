@@ -85,15 +85,7 @@ impl NemoApp {
         self.ensure_operations_allowed(material.course_id)?;
         self.sweep_legacy_audio_scratch();
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
-        let input_fingerprint = Vault::fingerprint_file(&source_path)?;
-        if input_fingerprint.sha256 != material.sha256
-            || input_fingerprint.size_bytes != material.size_bytes
-        {
-            return Err(CoreError::Conflict(
-                "l'original audio ne correspond plus à l'empreinte enregistrée".to_owned(),
-            )
-            .into());
-        }
+        verify_material_fingerprint(&material, &source_path, OriginalUse::AudioNormalization)?;
 
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
         let options = effective_normalization_options(&material, options)?;

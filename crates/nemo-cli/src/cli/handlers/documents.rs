@@ -438,21 +438,26 @@ pub(crate) fn emit_ingest_next_actions(
         MediaKind::Audio => crate::cli::hints::transcribe(reference),
         _ => crate::cli::hints::doc_show(reference),
     };
-    let mut actions = vec![match material.media_kind {
+    let main_action = match material.media_kind {
         MediaKind::Pdf => format!("Extraire ce PDF : `{}`", next_command(&reference)),
         MediaKind::Audio => format!("Transcrire cet audio : `{}`", next_command(&reference)),
         _ => format!("Consulter la ressource : `{}`", next_command(&reference)),
-    }];
+    };
+    model.add_list(PresentationList::bullet(vec![main_action]));
 
     if let Ok(result) = app.current_context_use_case(&CurrentContextInput {})
         && let Some(session_id) = result.data.session_id
     {
         let session_reference = session_id.short_ref();
+        model.add_paragraph(format!(
+            "Préparer le contexte de digest : `{}`",
+            crate::cli::hints::digest_prepare(&session_reference)
+        ));
         if let Ok(result) = app.list_materials_use_case(&ListMaterialsInput {
             course_reference: None,
             session_reference: Some(session_id.to_string()),
         }) {
-            let remaining = result
+            let others = result
                 .data
                 .iter()
                 .filter(|candidate| candidate.id != material.id)
@@ -462,19 +467,26 @@ pub(crate) fn emit_ingest_next_actions(
                     _ => false,
                 })
                 .take(5)
-                .map(|candidate| next_command(&candidate.id.short_ref()).to_string())
+                .map(|candidate| {
+                    let verb = if material.media_kind == MediaKind::Audio {
+                        "Transcrire"
+                    } else {
+                        "Extraire"
+                    };
+                    format!(
+                        "{verb} « {} » ({}) : `{}`",
+                        candidate.original_name,
+                        candidate.id.short_ref(),
+                        next_command(&candidate.id.short_ref())
+                    )
+                })
                 .collect::<Vec<_>>();
-            if !remaining.is_empty() {
+            if !others.is_empty() {
                 model.add_heading(format!("Autres ressources de la séance {session_reference}"));
-                actions.extend(remaining);
+                model.add_list(PresentationList::bullet(others));
             }
         }
-        model.add_paragraph(format!(
-            "Préparer le contexte de digest : `{}`",
-            crate::cli::hints::digest_prepare(&session_reference)
-        ));
     }
 
-    model.add_list(PresentationList::bullet(actions));
     emit_presentation(false, &model)
 }

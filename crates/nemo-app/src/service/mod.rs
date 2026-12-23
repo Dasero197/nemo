@@ -179,7 +179,8 @@ pub use digest_types::{
     DigestSourceCoverageDiff, DigestSourceCoverageSnapshot,
 };
 use fs_guard::{
-    OriginalUse, changed_original_error, read_regular_file_limited, verify_material_fingerprint,
+    OriginalUse, changed_original_error, inspect_original, read_regular_file_limited,
+    verify_material_fingerprint,
 };
 pub use ingest_types::{IngestOutcome, MaterialRefresh, PdfExtractionOutcome};
 pub use question_types::{

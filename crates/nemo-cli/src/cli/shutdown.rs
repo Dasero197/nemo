@@ -136,7 +136,7 @@ impl ShutdownUi for CliShutdownUi {
             BadgeTone::Warning,
         );
         follow_the_interrupt_when_unanswered(super::interactions::prompt_yes_no_on_terminal(
-            "Quitter Nemo ? Le travail en cours s'arrêtera à son prochain point sûr et restera reprenable.",
+            "Quitter Nemo ? Le travail en cours s'arrêtera à son prochain point sûr ; tu pourras le relancer ensuite.",
         ))
     }
 
