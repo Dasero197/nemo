@@ -47,7 +47,7 @@ pub(crate) fn parse_lexicon_contents(content: &str) -> Result<Vec<String>> {
         if term.chars().count() > MAX_LEXICON_TERM_CHARS {
             bail!("le terme à la ligne {} dépasse {MAX_LEXICON_TERM_CHARS} caractères", index + 1);
         }
-        if !seen.insert(term.to_lowercase()) {
+        if !seen.insert(nemo_domain::lexicon_key(&term)) {
             continue;
         }
         if terms.len() >= MAX_LEXICON_TERMS {

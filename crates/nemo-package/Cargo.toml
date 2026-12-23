@@ -12,11 +12,13 @@ age.workspace = true
 chrono.workspace = true
 hex.workspace = true
 nemo-fs.workspace = true
+nemo-redact.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
 thiserror.workspace = true
+unicode-normalization.workspace = true
 uuid.workspace = true
 zstd.workspace = true
 

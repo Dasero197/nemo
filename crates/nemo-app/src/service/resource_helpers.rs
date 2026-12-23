@@ -292,7 +292,7 @@ impl NemoApp {
                 std::iter::once(other.name.as_str())
                     .chain(std::iter::once(other.slug.as_str()))
                     .chain(other.aliases.iter().map(String::as_str))
-                    .any(|term| term.to_lowercase() == candidate)
+                    .any(|term| nemo_search::same_term(term, candidate))
             })
         }))
     }

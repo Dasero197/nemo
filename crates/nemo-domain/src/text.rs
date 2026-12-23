@@ -28,6 +28,17 @@ pub fn clean_lexicon_term(raw: &str) -> String {
     visible.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Clé de dédoublonnage d'un terme de lexique : formes de compatibilité Unicode remplacées
+/// (`ﬂux`, `Ｆlux` donnent `flux`), puis minuscules. Les accents sont conservés : ils
+/// changent l'orthographe voulue (`Hélène` n'est pas `Helene`), contrairement à la
+/// comparaison des noms ([`nemo_search::same_term`]). Une règle pour tous les chemins qui
+/// lisent un lexique (fichier, options de transcription, transcript approuvé, Digest).
+#[must_use]
+pub fn lexicon_key(term: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    term.nfkc().flat_map(char::to_lowercase).collect()
+}
+
 /// Un terme sans aucun caractère alphanumérique (ponctuation seule, ligne
 /// décorative) n'aide pas la transcription : il est ignoré.
 #[must_use]
@@ -117,6 +128,14 @@ fn checked_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lexicon_key_folds_compatibility_forms_but_keeps_accents() {
+        assert_eq!(lexicon_key("ﬂux"), lexicon_key("Ｆlux"));
+        assert_eq!(lexicon_key("ﬂux"), "flux");
+        assert_eq!(lexicon_key("Hélène"), "hélène");
+        assert_ne!(lexicon_key("Hélène"), lexicon_key("Helene"));
+    }
 
     #[test]
     fn controls_and_invisible_marks_are_refused() {

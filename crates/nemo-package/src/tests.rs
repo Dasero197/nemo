@@ -510,6 +510,39 @@ fn check_codes_are_short_stable_and_tolerant_when_typed() {
 }
 
 #[test]
+fn a_pasted_check_code_is_accepted_whatever_its_dashes_spaces_and_invisible_marks() {
+    let code =
+        crate::check_code("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+    let groups: Vec<&str> = code.split('-').collect();
+    for dash in ['\u{2010}', '\u{2011}', '\u{2013}', '\u{2014}', '\u{2212}', '\u{ff0d}'] {
+        assert!(crate::check_code_matches(&code, &groups.join(&dash.to_string())), "{dash:?}");
+    }
+    assert!(crate::check_code_matches(&code, &format!("{code}\u{200b}")));
+    assert!(crate::check_code_matches(&code, &groups.join("\u{a0}")));
+    assert!(crate::check_code_matches(&code, &format!("\u{202a}{code}\u{202c}")));
+    assert!(crate::check_code_matches(&code, &format!("{}\u{ad}{}", &code[..4], &code[4..])));
+    let fullwidth: String = code
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                char::from_u32(0xff00 + u32::from(c) - 0x20).unwrap_or(c)
+            } else {
+                c
+            }
+        })
+        .collect();
+    assert!(crate::check_code_matches(&code, &fullwidth), "{fullwidth}");
+    let other =
+        crate::check_code("10112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+    assert!(!crate::check_code_matches(&code, &other.replace('-', "\u{2011}")));
+}
+
+#[test]
+fn a_displayed_code_shows_every_character_outside_ascii() {
+    assert_eq!(crate::displayable_code("AB\u{2011}CD \u{200b}"), "AB\\u{2011}CD \\u{200B}");
+}
+
+#[test]
 fn record_data_must_be_a_flat_object_of_scalars() -> TestResult {
     let parse = |data: &str| {
         serde_json::from_str::<PackageRecord>(&format!(

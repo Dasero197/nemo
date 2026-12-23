@@ -1707,3 +1707,88 @@ fn names_that_differ_only_by_unicode_form_or_case_collide() {
     assert!(refuse_path_collisions([composed, "a/\u{c9}.txt"].into_iter()).is_err());
     assert!(refuse_path_collisions([composed, "a/e.txt"].into_iter()).is_ok());
 }
+
+#[test]
+fn a_course_whose_name_is_taken_in_the_year_is_refused_even_with_another_slug() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = NemoApp::initialize(directory.path().join("source"), None)?;
+    let year = source.create_year("2026-2027", None, None, None)?;
+    source.use_year(&year.label)?;
+    let course = source.create_course("Definition", None)?;
+    let package = directory.path().join("cours.nemo-pack");
+    export(&source, ExchangeScope::Course, &course.id.short_ref(), &package)?;
+    // Le slug du package porte la référence d'origine, comme celui d'un cours d'un autre vault.
+    let tagged = directory.path().join("cours-slug.nemo-pack");
+    repack(&package, &tagged, &|records, _| {
+        if let Some(record) = record_of(records, "course") {
+            record.data["slug"] = serde_json::Value::from("definition-01a236d347f43d9e");
+        }
+    })?;
+    let package = tagged;
+
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let local_year = destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year(&local_year.label)?;
+    let local = destination.create_course("Définition", None)?;
+    assert_eq!(local.slug, "definition");
+    let message = destination
+        .plan_import(
+            &package,
+            &target(Some(&local_year.label), None),
+            &ImportPackageOptions::default(),
+            &mut |_| {},
+        )
+        .err()
+        .ok_or_else(|| invalid("le nom déjà pris aurait dû être refusé au plan"))?
+        .to_string();
+    assert!(message.contains("--into-course"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn a_year_import_merges_courses_and_topics_that_share_a_name_with_another_slug() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("annee.nemo-pack");
+    export(&source.app, ExchangeScope::AcademicYear, &source.year_label, &package)?;
+    let tagged = directory.path().join("annee-slugs.nemo-pack");
+    repack(&package, &tagged, &|records, _| {
+        if let Some(record) = record_of(records, "course") {
+            record.data["slug"] = serde_json::Value::from("apprentissage-automatique-01a236d3");
+        }
+        if let Some(record) = record_of(records, "topic") {
+            record.data["slug"] = serde_json::Value::from("regularisation-01a236d3");
+        }
+    })?;
+    let package = tagged;
+
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let year = destination.create_year("Cible", None, None, None)?;
+    destination.use_year(&year.label)?;
+    // Même nom que « Apprentissage automatique », sans accent ni majuscule : autre slug.
+    let local = destination.create_course("APPRENTISSAGE AUTOMATIQUE", None)?;
+    destination.create_topic(
+        "Regularisation",
+        Some(&local.id.short_ref()),
+        None,
+        Vec::new(),
+        None,
+    )?;
+    let plan = destination.plan_import(
+        &package,
+        &target(Some(&year.label), None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    assert_eq!(count(&destination, "courses")?, 1);
+    assert_eq!(count(&destination, "topics")?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_refused_check_code_shows_the_typed_code_in_plain_ascii() {
+    let message = super::check_code_mismatch("AAAA\u{2011}BBBB\u{200b}", "CCCC-DDDD").to_string();
+    assert!(message.contains(r"AAAA\u{2011}BBBB\u{200B}"), "{message}");
+    assert!(message.contains("ne l'importe pas"), "{message}");
+}

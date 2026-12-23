@@ -89,7 +89,7 @@ impl TranscriptionOptions {
                     "un terme du lexique dépasse {MAX_LEXICON_TERM_CHARS} caractères"
                 )));
             }
-            if seen_terms.insert(term.to_lowercase()) {
+            if seen_terms.insert(nemo_domain::lexicon_key(&term)) {
                 lexicon_terms.push(term);
             }
         }
@@ -598,6 +598,12 @@ mod tests {
         }
         .validate()?;
         assert_eq!(options.lexicon_terms, ["Réseau de neurones", "NoSQL"]);
+        let forms = TranscriptionOptions {
+            lexicon_terms: vec!["ﬂux".to_owned(), "Ｆlux".to_owned(), "flux".to_owned()],
+            ..TranscriptionOptions::default()
+        }
+        .validate()?;
+        assert_eq!(forms.lexicon_terms, ["ﬂux"]);
         Ok(())
     }
 

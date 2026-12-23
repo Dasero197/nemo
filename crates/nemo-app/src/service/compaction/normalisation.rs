@@ -186,10 +186,11 @@ fn collapse_spaces(line: &str) -> String {
     collapsed
 }
 
-/// Lettres du mot, sans ponctuation attenante, en minuscules ; vide s'il n'en
-/// reste rien.
+/// Lettres du mot, sans ponctuation attenante, en minuscules et sous leur forme de
+/// compatibilité Unicode (`ofﬁce` donne `office`, comme le texte recollé d'une césure) ;
+/// vide s'il n'en reste rien. Les accents sont conservés.
 fn bare_word(word: &str) -> String {
-    word.trim_matches(|character: char| !character.is_alphanumeric()).to_lowercase()
+    nemo_domain::lexicon_key(word.trim_matches(|character: char| !character.is_alphanumeric()))
 }
 
 /// Retire d'une transcription les hésitations isolées de la liste réglée. Une répétition de mot
@@ -553,6 +554,18 @@ mod tests {
         );
         // Aucune preuve : le trait d'union reste.
         assert_eq!(normalize_text("Une dé-\nfinie ici.", TextLayout::Paged), "Une dé-finie ici.");
+    }
+
+    #[test]
+    fn a_ligature_in_the_proof_word_does_not_hide_the_break() {
+        assert_eq!(
+            normalize_text("Un of-\nfice ici.\nLe ofﬁce plus bas.", TextLayout::Paged),
+            "Un office ici.\nLe ofﬁce plus bas."
+        );
+        assert_eq!(
+            normalize_text("Un ofﬁ-\ncier ici.\nLe officier plus bas.", TextLayout::Paged),
+            "Un ofﬁcier ici.\nLe officier plus bas."
+        );
     }
 
     #[test]

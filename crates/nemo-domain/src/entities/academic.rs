@@ -212,7 +212,9 @@ impl CourseTranscriptionProfile {
                 ));
             }
             let term = crate::text::clean_lexicon_term(&value);
-            if !crate::text::is_usable_lexicon_term(&term) || !seen.insert(term.to_lowercase()) {
+            if !crate::text::is_usable_lexicon_term(&term)
+                || !seen.insert(crate::text::lexicon_key(&term))
+            {
                 continue;
             }
             if term.chars().count() > crate::text::MAX_LEXICON_TERM_CHARS {

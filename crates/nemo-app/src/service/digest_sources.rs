@@ -285,7 +285,7 @@ impl NemoApp {
                         continue;
                     };
                     for term in approved.lexicon_terms {
-                        let normalized = term.to_lowercase();
+                        let normalized = nemo_domain::lexicon_key(&term);
                         if seen_lexicon_terms.insert(normalized)
                             && lexicon_terms.len() < MAX_DIGEST_LEXICON_TERMS
                         {

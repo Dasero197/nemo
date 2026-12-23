@@ -48,12 +48,38 @@ fn label_of(text: &str) -> String {
     cut
 }
 
+/// Repli d'un énoncé avant comparaison : le repli commun de Nemo ([`nemo_search::normalize`] :
+/// ligatures, lettres pleine chasse, accents, casse, caractères invisibles) est appliqué
+/// aux lettres, aux chiffres et aux marques, jamais aux signes. Un signe garde ainsi son
+/// sens (« ≠ » ne devient pas « = », « x² » reste distinct de « x2 »), sauf sa forme pleine
+/// chasse, ramenée à sa forme ordinaire.
+pub(crate) fn fold_statement(text: &str) -> String {
+    let mut folded = String::with_capacity(text.len());
+    let mut run = String::new();
+    for character in text.chars() {
+        let foldable = character.is_alphabetic()
+            || nemo_search::is_without_glyph(character)
+            || ('\u{0300}'..='\u{036f}').contains(&character)
+            || ('\u{ff01}'..='\u{ff5e}').contains(&character)
+            || (character.is_numeric()
+                && !matches!(character, '\u{b2}' | '\u{b3}' | '\u{b9}' | '\u{2070}'..='\u{209f}'));
+        if foldable {
+            run.push(character);
+        } else {
+            folded.push_str(&nemo_search::normalize(&std::mem::take(&mut run)));
+            folded.extend(character.to_lowercase());
+        }
+    }
+    folded.push_str(&nemo_search::normalize(&run));
+    folded
+}
+
 /// Découpe un texte en jetons comparables : les lettres et chiffres sont conservés, la
 /// ponctuation ordinaire sépare les mots, mais les symboles qui portent un sens (opérateurs,
 /// exposants, `#`, `%`...) restent des jetons à part et la virgule décimale vaut le point.
 /// Ainsi « 3,5 + 2 » et « 35 - 2 » ou « x^2 » et « x2 » restent distincts.
 fn normalize(text: &str) -> String {
-    let characters = text.trim().chars().collect::<Vec<_>>();
+    let characters = fold_statement(text.trim()).chars().collect::<Vec<_>>();
     let mut output = String::new();
     for (index, &character) in characters.iter().enumerate() {
         if character.is_alphanumeric() {
@@ -140,6 +166,30 @@ mod tests {
         }
         let same = compare_resource_text("a", "Calcule 3,5 + 2 ?", "b", "calcule 3.5+2");
         assert!(same.exact_duplicate);
+    }
+
+    #[test]
+    fn one_formulation_written_with_ligatures_soft_hyphens_or_fullwidth_letters_is_a_duplicate() {
+        let plain = "Quelle est la définition formelle d'une application linéaire ?";
+        for variant in [
+            "Quelle est la déﬁnition formelle d'une application linéaire ?",
+            "Quelle est la défi\u{ad}nition formelle d'une application linéaire ?",
+            "Quelle est la défi\u{200b}nition formelle d'une application linéaire ?",
+            "Ｑuelle est la définition formelle d'une application linéaire ？",
+            "Quelle est la definition formelle d'une application lineaire ?",
+        ] {
+            let result = compare_resource_text("a", plain, "b", variant);
+            assert!(result.exact_duplicate, "{variant}");
+            assert_eq!(result.similarity_percent, 100, "{variant}");
+        }
+    }
+
+    #[test]
+    fn signs_keep_their_meaning_through_the_fold() {
+        for (left, right) in [("x ≠ 0", "x = 0"), ("Calcule x²", "Calcule x2"), ("a ≤ b", "a < b")]
+        {
+            assert!(!compare_resource_text("a", left, "b", right).exact_duplicate, "{left}");
+        }
     }
 
     #[test]

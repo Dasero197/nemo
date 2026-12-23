@@ -42,6 +42,15 @@ fn object(record: &PackageRecord) -> ExchangeRow {
     record.data.as_object().cloned().unwrap_or_default()
 }
 
+/// Deux lignes portent le même nom pour l'utilisateur (règle commune des noms : casse,
+/// accents, ligatures et caractères invisibles ignorés), même quand leurs slugs diffèrent.
+fn same_name(left: &ExchangeRow, right: &ExchangeRow) -> bool {
+    match (column_text(left, "name"), column_text(right, "name")) {
+        (Some(left), Some(right)) => nemo_search::same_term(&left, &right),
+        _ => false,
+    }
+}
+
 fn origin_of(record_id: &str) -> &str {
     record_id.split_once('/').map_or(record_id, |(_, origin)| origin)
 }
@@ -209,7 +218,8 @@ impl NemoApp {
             for record in indexed.records(ExchangeTable::Courses) {
                 let row = object(record);
                 if let Some(local) = local.iter().find(|course| {
-                    column_text(course, "slug") == column_text(&row, "slug")
+                    (column_text(course, "slug") == column_text(&row, "slug")
+                        || same_name(course, &row))
                         && column_text(course, "id") != Some(record.origin_id.clone())
                 }) {
                     tokens.insert(
@@ -239,7 +249,8 @@ impl NemoApp {
             let course = final_course(record, &tokens);
             if let Some(local) = local_topics.iter().find(|topic| {
                 column_text(topic, "course_id") == course
-                    && column_text(topic, "slug") == column_text(&row, "slug")
+                    && (column_text(topic, "slug") == column_text(&row, "slug")
+                        || same_name(topic, &row))
                     && column_text(topic, "id") != Some(record.origin_id.clone())
             }) {
                 tokens
@@ -826,10 +837,7 @@ impl NemoApp {
         if let Some(expected) = &options.expect_code
             && !nemo_package::check_code_matches(expected, &check_code)
         {
-            return Err(CoreError::Conflict(format!(
-                "code de contrôle différent : attendu {expected}, package {check_code}. Ce fichier n'est pas celui qui a été annoncé ; ne l'importe pas"
-            ))
-            .into());
+            return Err(super::check_code_mismatch(expected, &check_code));
         }
         let reader = nemo_package::PackageReader::open(&path)
             .map_err(package_error)?

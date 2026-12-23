@@ -335,6 +335,17 @@ fn imports_relative(plan_id: &str) -> PathBuf {
     Path::new(IMPORTS_DIRECTORY).join(plan_id)
 }
 
+/// Refus d'un package dont le code de contrôle n'est pas celui qui a été annoncé. Le code
+/// saisi est écrit en ASCII (les autres caractères en `\u{...}`) : un caractère invisible
+/// ou d'une autre forme se voit au lieu de laisser deux codes identiques à l'écran.
+pub(super) fn check_code_mismatch(expected: &str, actual: &str) -> AppError {
+    CoreError::Conflict(format!(
+        "code de contrôle différent : attendu {}, package {actual}. Ce fichier n'est pas celui qui a été annoncé ; ne l'importe pas",
+        nemo_package::displayable_code(expected)
+    ))
+    .into()
+}
+
 /// Texte d'une colonne de ligne portable.
 fn column_text(row: &ExchangeRow, column: &str) -> Option<String> {
     row.get(column).and_then(serde_json::Value::as_str).map(str::to_owned)
@@ -557,10 +568,7 @@ impl NemoApp {
         let check_code_confirmed = match &options.expect_code {
             Some(expected) if nemo_package::check_code_matches(expected, &check_code) => true,
             Some(expected) => {
-                return Err(CoreError::Conflict(format!(
-                    "code de contrôle différent : attendu {expected}, package {check_code}. Ce fichier n'est pas celui qui a été annoncé ; ne l'importe pas"
-                ))
-                .into());
+                return Err(check_code_mismatch(expected, &check_code));
             }
             None => false,
         };

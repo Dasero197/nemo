@@ -2121,6 +2121,14 @@ fn lexicon_parser_trims_empty_lines_and_deduplicates_case_insensitively()
 }
 
 #[test]
+fn lexicon_parser_deduplicates_compatibility_forms_but_keeps_accents()
+-> Result<(), Box<dyn std::error::Error>> {
+    let terms = super::parse_lexicon_contents("ﬂux\nＦlux\nflux\nHélène\nHelene\n")?;
+    assert_eq!(terms, vec!["ﬂux", "Hélène", "Helene"]);
+    Ok(())
+}
+
+#[test]
 fn lexicon_parser_drops_byte_order_mark_and_invisible_characters()
 -> Result<(), Box<dyn std::error::Error>> {
     let terms = super::parse_lexicon_contents("\u{feff}OSPF\r\nVoIP\r\n")?;

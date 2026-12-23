@@ -114,11 +114,10 @@ impl NemoApp {
                         conflict("indique l'année de destination avec --into-year, ou un cours existant avec --into-course")
                     })?;
                     let year = self.resolve_year(reference)?;
-                    if let Some(course) = self
-                        .repository
-                        .list_courses(Some(year.id))?
-                        .into_iter()
-                        .find(|course| course.slug == slug)
+                    if let Some(course) =
+                        self.repository.list_courses(Some(year.id))?.into_iter().find(|course| {
+                            course.slug == slug || nemo_search::same_term(&course.name, &name)
+                        })
                     {
                         return Err(CoreError::Conflict(format!(
                             "un cours « {} » existe déjà dans « {} » ; ajoute --into-course \"{}\" pour fusionner",

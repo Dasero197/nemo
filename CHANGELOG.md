@@ -2346,6 +2346,30 @@
 - Le dossier d'un cours et sa référence `--course` viennent de la même règle de
   repli que la comparaison des noms : `Tiếng Việt` donne `tieng-viet`, `ﬂux`
   donne `flux`, au lieu de `ti-ng-vi-t` et `ux`.
+- L'import d'un package applique la même règle de noms que le reste de Nemo :
+  un cours dont le nom se replie comme celui d'un cours de l'année (`Definition`
+  et `Définition`) est refusé avec la commande `--into-course` au lieu de créer
+  deux cours indiscernables, et une fusion d'année ou de notions rapproche les
+  éléments de même nom même quand leurs dossiers diffèrent.
+- Le code de contrôle d'un package collé depuis une messagerie ou un traitement
+  de texte (tirets insécables ou longs, espace insécable, espace de largeur nulle,
+  marques de direction, lettres pleine chasse) est reconnu ; Nemo ne dit plus
+  « ne l'importe pas » à tort. Quand le code est vraiment différent, le message
+  écrit le code saisi en ASCII (`\u{2011}` pour un tiret insécable) pour que la
+  différence se voie.
+- Une même question écrite avec une ligature (`déﬁnition`, copiée d'un PDF),
+  un trait d'union conditionnel, une espace de largeur nulle ou en lettres
+  pleine chasse est reconnue comme doublon dans `questions compare`, `topics
+  compare` et le dédoublonnage des questions générées, accumulées ou extraites.
+  Les signes gardent leur sens : `x ≠ 0` reste distinct de `x = 0`, `x²` de `x2`.
+- Les termes d'un lexique de transcription qui ne diffèrent que par une forme de
+  compatibilité Unicode (`ﬂux`, `Ｆlux`, `flux`) ne sont plus envoyés plusieurs
+  fois à Whisper ; les accents restent significatifs (`Hélène` et `Helene` sont
+  deux termes).
+- `compact run` n'écarte plus une compaction fidèle dont la source garde des
+  ligatures de PDF (`ofﬁce`, `workﬂow`), et la normalisation d'une page PDF
+  reconnaît une césure (`of-` puis `fice`) quand le mot recollé apparaît
+  ailleurs avec une ligature.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

@@ -1068,6 +1068,14 @@ fn cli_e2e_exports_a_course_and_imports_it_into_another_vault() -> Result<()> {
     let inspected =
         run_nemo_with_input(&target_vault, &config_home, inspect, Some("phrase de test\n"))?;
     assert_eq!(inspected["check_code_confirmed"], true);
+    // Code collé depuis une messagerie : tirets insécables, espace de largeur nulle.
+    let pasted = format!("{}\u{200b}", code.replace('-', "\u{2011}"));
+    let mut inspect_pasted = string_args(&["import", "inspect"]);
+    inspect_pasted.push(encrypted.as_os_str().to_owned());
+    inspect_pasted.extend(string_args(&["--passphrase-stdin", "--expect", &pasted]));
+    let inspected =
+        run_nemo_with_input(&target_vault, &config_home, inspect_pasted, Some("phrase de test\n"))?;
+    assert_eq!(inspected["check_code_confirmed"], true);
     let mut wrong = string_args(&["import", "verify"]);
     wrong.push(encrypted.as_os_str().to_owned());
     wrong.extend(string_args(&["--passphrase-stdin", "--expect", "0000-0000-0000-0000"]));

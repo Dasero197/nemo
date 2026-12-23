@@ -57,7 +57,7 @@ mod tests;
 pub use compression::{CompressionProfile, is_precompressed_name};
 pub use crypto::{
     DEFAULT_WORK_FACTOR, MAX_WORK_FACTOR, PackageEncryption, SecretString, check_code,
-    check_code_matches, is_encrypted,
+    check_code_matches, displayable_code, is_encrypted,
 };
 pub use hash::{is_sha256_hex, sha256_file};
 pub use manifest::{

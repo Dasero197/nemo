@@ -220,7 +220,9 @@ fn approved_lexicon_terms(artifact: &serde_json::Value) -> Vec<String> {
         if nemo_domain::is_usable_lexicon_term(&term)
             && term.chars().count() <= nemo_domain::MAX_LEXICON_TERM_CHARS
             && !term.chars().any(char::is_control)
-            && !terms.iter().any(|current| current.to_lowercase() == term.to_lowercase())
+            && !terms
+                .iter()
+                .any(|current| nemo_domain::lexicon_key(current) == nemo_domain::lexicon_key(&term))
         {
             terms.push(term);
         }
@@ -240,5 +242,7 @@ mod lexicon_tests {
         ]}});
         assert_eq!(approved_lexicon_terms(&artifact), ["Réseau de neurones", "NoSQL"]);
         assert!(approved_lexicon_terms(&serde_json::json!({})).is_empty());
+        let forms = serde_json::json!({"options": {"lexicon_terms": ["ﬂux", "Ｆlux", "flux"]}});
+        assert_eq!(approved_lexicon_terms(&forms), ["ﬂux"]);
     }
 }
