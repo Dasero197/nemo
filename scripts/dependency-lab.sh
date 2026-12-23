@@ -234,7 +234,7 @@ case "$ACTION" in
     compose down --remove-orphans
     ;;
   clean)
-    compose down --remove-orphans --rmi local --volumes
+    compose down --remove-orphans --rmi all --volumes
     ;;
   local-build)
     (($# == 0)) || fail 'local-build n’accepte aucun argument'

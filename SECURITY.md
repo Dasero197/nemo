@@ -6,9 +6,7 @@ Les appels configurés vers des fournisseurs LLM distants transmettent au fourni
 
 ## Signaler une vulnérabilité
 
-Ne publiez pas de secret, de donnée personnelle ou de procédure d'exploitation dans une issue publique. Pour un dépôt GitHub dont le signalement privé est activé, utilisez l'onglet **Security → Report a vulnerability** afin d'ouvrir un avis privé. Si cette fonction n'est pas disponible, ne publiez pas de détails sensibles : demandez d'abord au mainteneur un canal privé via le moyen de contact officiel affiché sur le dépôt. Fournissez une description, l'impact, les versions concernées et un moyen de reproduire sans données réelles.
-
-Avant la première publication publique, les mainteneurs doivent activer le signalement privé GitHub. Si cette fonction n'est pas activée, la procédure actuelle demande de solliciter un canal privé sans publier les détails; il faut configurer un canal de sécurité dédié avant d'annoncer le dépôt.
+Ne publiez pas de secret, de donnée personnelle ou de procédure d'exploitation dans une issue publique. Utilisez de préférence le signalement privé de GitHub : onglet **Security → Report a vulnerability** du dépôt, qui ouvre un avis visible des seuls mainteneurs. Si cette fonction n'est pas disponible, écrivez à l'adresse de contact publiée dans [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md), sans détail sensible dans un premier message si possible. Fournissez une description, l'impact, les versions concernées et un moyen de reproduire sans données réelles.
 
 ## Règles de développement
 
@@ -17,7 +15,7 @@ Avant la première publication publique, les mainteneurs doivent activer le sign
 - Valider les chemins et refuser les traversées (`..`) ainsi que les liens symboliques non autorisés.
 - Préserver les originaux ; toute transformation doit produire une dérivation.
 - Borner les tailles, durées, retries et ressources des traitements futurs.
-- Garder le serveur web local désactivé par défaut ; le mode LAN exigera appairage, jeton à durée courte et périmètre réduit.
+- Garder le serveur web local désactivé par défaut ; l'import LAN n'est ouvert que sur demande : il utilise un jeton temporaire, accepte un seul fichier et s'arrête à l'expiration du jeton.
 - Utiliser SQLite avec transactions, clés étrangères et API Backup dédiée ; ne pas copier la base active par `cp`.
 
 ## Versions prises en charge

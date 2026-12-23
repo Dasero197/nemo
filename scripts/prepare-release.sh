@@ -240,7 +240,8 @@ if command -v pwsh >/dev/null 2>&1; then
     $files = @(
       "scripts/install.ps1",
       "scripts/uninstall.ps1",
-      "scripts/test-uninstall.ps1"
+      "scripts/test-uninstall.ps1",
+      "scripts/start-from-source.ps1"
     )
     foreach ($file in $files) {
       $path = Join-Path $root $file

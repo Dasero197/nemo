@@ -38,6 +38,16 @@ assert_contains "$TEMP_DIR/help.txt" 'local-build'
 assert_contains "$TEMP_DIR/help.txt" 'local-start'
 assert_contains "$TEMP_DIR/help.txt" 'local-shell'
 
+# `clean` doit réellement supprimer les images : les services portent un nom
+# d'image personnalisé, que `--rmi local` laisse en place.
+STUB_BIN="$TEMP_DIR/stub-bin"
+mkdir -p "$STUB_BIN"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/docker.log"\n' "$TEMP_DIR" > "$STUB_BIN/docker"
+chmod 0755 "$STUB_BIN/docker"
+PATH="$STUB_BIN:$PATH" "$ROOT_DIR/scripts/dependency-lab.sh" clean >/dev/null
+assert_contains "$TEMP_DIR/docker.log" '--rmi all'
+assert_not_contains "$TEMP_DIR/docker.log" '--rmi local'
+
 # Le builder s'exécute avec les UID/GID numériques de l'hôte. Il ne doit pas
 # créer un compte nommé dont l'UID peut déjà exister dans ubuntu:24.04.
 BUILDER_DOCKERFILE="$ROOT_DIR/docker/dependency-lab/Dockerfile.builder"

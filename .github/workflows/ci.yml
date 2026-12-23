@@ -56,6 +56,7 @@ jobs:
         run: |
           $null = [scriptblock]::Create((Get-Content scripts/install.ps1 -Raw))
           $null = [scriptblock]::Create((Get-Content scripts/uninstall.ps1 -Raw))
+          $null = [scriptblock]::Create((Get-Content scripts/start-from-source.ps1 -Raw))
           & scripts/test-uninstall.ps1
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'

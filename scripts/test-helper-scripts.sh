@@ -85,4 +85,14 @@ else
   printf 'Ignoré : binaire Nemo ou jq absent, contrôle de gemini-nemo-config.sh sauté.\n'
 fi
 
+# --- start-from-source.ps1 : la variable du worker est rétablie ---------------
+PS1="$ROOT_DIR/scripts/start-from-source.ps1"
+grep -Fq 'finally' "$PS1" || fail "start-from-source.ps1 : pas de bloc finally"
+grep -Fq '$PreviousWorkerBin' "$PS1" || fail "start-from-source.ps1 ne mémorise pas la valeur d'origine"
+grep -Fq '.SYNOPSIS' "$PS1" || fail "start-from-source.ps1 : aide absente"
+if command -v pwsh >/dev/null 2>&1; then
+  NEMO_PS1="$PS1" pwsh -NoLogo -NoProfile -NonInteractive -Command '[void][scriptblock]::Create((Get-Content -LiteralPath $env:NEMO_PS1 -Raw))' \
+    || fail "start-from-source.ps1 : erreur de syntaxe"
+fi
+
 printf 'Scripts d aide : OK\n'

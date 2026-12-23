@@ -2261,6 +2261,23 @@
   set-whisper-cpp-program` pour l'exécutable, renvoie vers `nemo deps
   asr-models` pour les modèles, et ne signale plus l'absence de modèle comme un
   état incomplet.
+- `scripts/dependency-lab.sh clean` laissait les images en place (`--rmi local`
+  ignore les images au nom personnalisé) ; il les supprime désormais.
+- `scripts/start-from-source.ps1` laissait `NEMO_FASTER_WHISPER_WORKER_BIN` posée
+  dans la session de l'appelant : tous les `nemo` lancés ensuite utilisaient le
+  worker de développement. La valeur d'origine est rétablie à la sortie. Le
+  script a aussi les contrôles et les messages français de la version bash
+  (`uv.lock` non vide, worker régulier non symbolique), un mode d'emploi, et la
+  CI en vérifie la syntaxe.
+- `scripts/install-cloudflared.sh` est supprimé : il téléchargeait la dernière
+  version de `cloudflared` sans somme de contrôle et l'exécutait, hors de
+  `nemo deps`. Installe `cloudflared` par le gestionnaire de paquets ou la page
+  officielle de Cloudflare.
+- `SECURITY.md` donne le canal réel de signalement d'une vulnérabilité (avis
+  privé GitHub, sinon l'adresse de `CODE_OF_CONDUCT.md`), ne parle plus d'une
+  « première publication » à venir et décrit l'import LAN tel qu'il est (jeton
+  temporaire). `docs/project-vision.md` n'annonce plus la version 0.2.0 comme
+  prochaine publication.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

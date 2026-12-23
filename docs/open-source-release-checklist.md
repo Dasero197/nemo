@@ -22,7 +22,7 @@ Cette liste distingue les éléments déjà présents dans le dépôt de ceux qu
 ## À décider/faire avant l'annonce publique
 
 - [ ] Faire vérifier par un juriste les modalités de licence commerciale et les droits sur les contributions avant de proposer des exceptions propriétaires. L'AGPL n'impose pas de redevance automatique sur les usages commerciaux conformes.
-- [ ] Activer GitHub Private Vulnerability Reporting / Security Advisories ou publier une adresse de contact sécurité dédiée dans `SECURITY.md`.
+- [ ] Activer GitHub Private Vulnerability Reporting / Security Advisories sur le dépôt (`SECURITY.md` renvoie à cet onglet, puis à l'adresse de `CODE_OF_CONDUCT.md`).
 - [ ] Définir les responsables/mainteneurs et le processus de revue des pull requests.
 - [ ] Vérifier les notices et obligations de licence des dépendances Rust, des outils externes documentés (FFmpeg, Poppler, Tesseract, Typst, whisper.cpp) et des modèles ASR ; distinguer code, binaires et poids téléchargés. Si le worker faster-whisper est distribué, joindre aussi les licences transitives Python/native, le SBOM et les notices du bundle.
 - [ ] Avant d'annoncer la transcription comme disponible sur les quatre plateformes, qualifier le worker faster-whisper (voir l'élément suivant) et vérifier la licence des poids DeepFilterNet3 téléchargés ; les modèles ASR, Silero VAD et RNNoise sont déjà épinglés (révision, taille et empreinte) et installés de façon atomique.
