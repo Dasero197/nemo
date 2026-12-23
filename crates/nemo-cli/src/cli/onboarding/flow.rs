@@ -241,7 +241,10 @@ fn run_steps(
                 return Err(anyhow::Error::new(InterruptedInStep(error)));
             }
             Err(error) => {
-                return Ok(OnboardingOutcome::Failed { step, cause: format!("{error:#}") });
+                return Ok(OnboardingOutcome::Failed {
+                    step,
+                    cause: crate::cli::support::error_text(&error),
+                });
             }
         }
         state.complete_step(step);

@@ -30,7 +30,7 @@ pub(crate) fn emit_source_compaction_outcome(
     };
     let mut model = presentation_from_data(title, outcome)?.with_badge(badge);
     let mut kv = KeyValueGroup::new();
-    kv.add("Séance", format!("{} · {}", outcome.session_title, outcome.session_id))
+    kv.add("Séance", format!("{} · {}", outcome.session_title, short_or_full(&outcome.session_id)))
         .add("Mode", outcome.mode.as_str())
         .add(
             "Extraits",
@@ -85,15 +85,16 @@ pub(crate) fn emit_source_compaction_status(
     let count = |select: fn(&nemo_app::SourceCompactionEntry) -> Option<usize>| {
         status.entries.iter().filter(|entry| select(entry).is_some()).count()
     };
-    kv.add("Séance", format!("{} · {}", status.session_title, status.session_id)).add(
-        "Extraits",
-        format!(
-            "{} au total · {} nettoyé(s) · {} condensé(s)",
-            status.entries.len(),
-            count(|entry| entry.cleaned_chars),
-            count(|entry| entry.condensed_chars)
-        ),
-    );
+    kv.add("Séance", format!("{} · {}", status.session_title, short_or_full(&status.session_id)))
+        .add(
+            "Extraits",
+            format!(
+                "{} au total · {} nettoyé(s) · {} condensé(s)",
+                status.entries.len(),
+                count(|entry| entry.cleaned_chars),
+                count(|entry| entry.condensed_chars)
+            ),
+        );
     model.add_key_values(kv);
     if !status.entries.is_empty() {
         let mut table =

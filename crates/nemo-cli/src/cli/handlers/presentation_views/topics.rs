@@ -220,7 +220,7 @@ pub(crate) fn emit_topic_suggestions_outcome(
         .with_data(data)
         .with_badge(PresentationBadge::info("REVUE"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Séance", format!("{} · {}", outcome.session_title, outcome.session_id))
+    kv.add("Séance", format!("{} · {}", outcome.session_title, short_or_full(&outcome.session_id)))
         .add(
             "Fournisseur",
             format!(
@@ -228,7 +228,10 @@ pub(crate) fn emit_topic_suggestions_outcome(
                 outcome.provider_profile_id, outcome.provider_kind, outcome.model
             ),
         )
-        .add("Suggestions / run", format!("{} · {}", outcome.suggestion_count, outcome.run_id))
+        .add(
+            "Suggestions / run",
+            format!("{} · {}", outcome.suggestion_count, short_or_full(&outcome.run_id)),
+        )
         .add("Artefact", outcome.output_path.clone());
     model.add_key_values(kv);
 
@@ -400,7 +403,7 @@ pub(crate) fn emit_accumulated_topics(
 ) -> Result<()> {
     let mut model = presentation_from_data("Notions accumulées (multi-runs)", outcome)?;
     let mut kv = KeyValueGroup::new();
-    kv.add("Séance", outcome.session_id.clone())
+    kv.add("Séance", short_or_full(&outcome.session_id))
         .add("Runs utilisés", outcome.runs_used.len().to_string())
         .add("Total accumulé", outcome.total_accumulated.to_string())
         .add("Doublons détectés", outcome.deduplicated_count.to_string());

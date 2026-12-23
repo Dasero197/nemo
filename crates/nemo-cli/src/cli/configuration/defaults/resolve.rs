@@ -100,9 +100,12 @@ pub(crate) fn digest_route_overrides(defaults: &DefaultsRegistry) -> Result<AiRo
         temperature: defaults
             .values
             .get("digest.temperature")
-            .map(|value| value.parse::<f32>())
-            .transpose()
-            .context("digest.temperature invalide dans les defaults")?,
+            .map(|value| {
+                nemo_config::parse_decimal(value).map(|number| number as f32).with_context(|| {
+                    format!("digest.temperature invalide dans les defaults : `{value}`")
+                })
+            })
+            .transpose()?,
         timeout_seconds: defaults
             .values
             .get("digest.timeout_seconds")

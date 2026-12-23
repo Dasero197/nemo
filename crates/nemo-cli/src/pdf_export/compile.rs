@@ -169,7 +169,8 @@ fn compile_in_group(
         let cleanup = fs::remove_file(output);
         if let Err(cleanup_error) = cleanup {
             bail!(
-                "{error:#}; le PDF publié n'a pas pu être retiré après l'échec du manifeste {}: {cleanup_error}",
+                "{}; le PDF publié n'a pas pu être retiré après l'échec du manifeste {}: {cleanup_error}",
+                crate::cli::error_text(&error),
                 output.display()
             );
         }

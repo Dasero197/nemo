@@ -51,7 +51,7 @@ pub(crate) fn configured_postpone_hours() -> u32 {
     match super::super::defaults_config_path() {
         Ok(path) => postpone_hours_in(&path),
         Err(error) => {
-            tracing::warn!(error = %format!("{error:#}"), "dossier de configuration introuvable ; délai de « Plus tard » livré");
+            tracing::warn!(error = %crate::cli::support::error_text(&error), "dossier de configuration introuvable ; délai de « Plus tard » livré");
             postpone_hours_from(None)
         }
     }
@@ -62,7 +62,7 @@ fn postpone_hours_in(path: &Path) -> u32 {
     match super::super::load_defaults(path) {
         Ok(defaults) => postpone_hours_from(Some(&defaults.values)),
         Err(error) => {
-            tracing::warn!(error = %format!("{error:#}"), "defaults.toml illisible ; délai de « Plus tard » livré");
+            tracing::warn!(error = %crate::cli::support::error_text(&error), "defaults.toml illisible ; délai de « Plus tard » livré");
             postpone_hours_from(None)
         }
     }
@@ -140,7 +140,7 @@ impl std::fmt::Display for OfferFailure {
         | Self::Lock(error)
         | Self::Launch(error)
         | Self::Relaunch(error)) = self;
-        write!(formatter, "{error:#}")
+        formatter.write_str(&crate::cli::support::error_text(error))
     }
 }
 
@@ -205,7 +205,7 @@ fn offer_with(
     let store = match store {
         Ok(store) => store,
         Err(error) => {
-            tracing::warn!(error = %format!("{error:#}"), "état de l'accueil inaccessible");
+            tracing::warn!(error = %crate::cli::support::error_text(&error), "état de l'accueil inaccessible");
             return OfferOutcome::RunCommand;
         }
     };

@@ -25,7 +25,10 @@ pub(super) fn run(
                 args.full,
                 nemo_app::CheckStatus::Error,
                 "vault_configuration",
-                format!("impossible de résoudre la configuration du vault : {error:#}"),
+                format!(
+                    "impossible de résoudre la configuration du vault : {}",
+                    crate::cli::support::error_text(error)
+                ),
             )
         }
     } else if let Some(path) = vault_path {

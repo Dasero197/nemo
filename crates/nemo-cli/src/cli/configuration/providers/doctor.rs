@@ -43,7 +43,8 @@ pub(crate) fn provider_doctor_checks() -> Vec<DoctorCheck> {
             "ai_providers",
             CheckStatus::Warning,
             format!(
-                "configuration des fournisseurs IA illisible : {error:#} ; les commandes IA échoueront tant qu'elle ne sera pas corrigée"
+                "configuration des fournisseurs IA illisible : {} ; les commandes IA échoueront tant qu'elle ne sera pas corrigée",
+                crate::cli::support::error_text(&error)
             ),
         )],
     }

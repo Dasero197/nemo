@@ -28,10 +28,7 @@ pub(super) fn dispatch(
                     let defaults = load_defaults(&defaults_config_path()?)?;
                     let (count, repeat_after_days) = resolve_quiz_settings(&args, &defaults)?;
                     let _mode = args.mode;
-                    let interactive = !cli.json
-                        && !cli.no_interactive
-                        && io::stdin().is_terminal()
-                        && io::stdout().is_terminal();
+                    let interactive = can_ask(cli.json, cli.no_interactive);
                     if !interactive && args.answers.is_empty() && cli.no_interactive {
                         bail!(
                             "`nemo quiz --no-interactive` exige au moins un --answer ; sinon lance la commande dans un terminal"
@@ -137,10 +134,7 @@ pub(super) fn dispatch(
                             session_reference: reference.clone(),
                         })?
                         .data;
-                    let interactive = !cli.json
-                        && !cli.no_interactive
-                        && io::stdin().is_terminal()
-                        && io::stdout().is_terminal();
+                    let interactive = can_ask(cli.json, cli.no_interactive);
                     if !interactive
                         && answers.is_empty()
                         && details.session.state == nemo_app::QuizSessionState::InProgress
@@ -267,11 +261,7 @@ pub(super) fn dispatch_stats_and_iterations(
                     if iteration.state == nemo_app::ReviewIterationState::Suspended {
                         iteration = app.resume_review_iteration_use_case()?.data;
                     }
-                    if cli.json
-                        || cli.no_interactive
-                        || !io::stdin().is_terminal()
-                        || !io::stdout().is_terminal()
-                    {
+                    if !can_ask(cli.json, cli.no_interactive) {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
                         run_review_iteration_interactive(app)?;
@@ -320,11 +310,7 @@ pub(super) fn dispatch_stats_and_iterations(
                             "adaptateur de revue inconnu `{kind}` ; disponibles : topics, questions, digest"
                         ),
                     };
-                    if cli.json
-                        || cli.no_interactive
-                        || !io::stdin().is_terminal()
-                        || !io::stdout().is_terminal()
-                    {
+                    if !can_ask(cli.json, cli.no_interactive) {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
                         run_review_iteration_interactive(app)?;
@@ -355,11 +341,7 @@ pub(super) fn dispatch_stats_and_iterations(
                     } else {
                         current
                     };
-                    if cli.json
-                        || cli.no_interactive
-                        || !io::stdin().is_terminal()
-                        || !io::stdout().is_terminal()
-                    {
+                    if !can_ask(cli.json, cli.no_interactive) {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
                         run_review_iteration_interactive(app)?;
@@ -423,7 +405,7 @@ pub(super) fn dispatch_stats_and_iterations(
                     emit_review_iteration(cli.json, &iteration)?;
                 }
                 Some(IterCommand::Confirm) => {
-                    if !cli.yes && (cli.json || cli.no_interactive || !io::stdin().is_terminal()) {
+                    if !cli.yes && !can_ask(cli.json, cli.no_interactive) {
                         anyhow::bail!("la confirmation non interactive exige --yes");
                     }
                     let iteration = if cli.yes {
@@ -496,7 +478,8 @@ fn finish_web_quiz(
                 "le serveur de quiz web n'a pas démarré ; la session {session_reference} a été abandonnée"
             )),
             Err(abandon_error) => error.context(format!(
-                "le serveur de quiz web n'a pas démarré ; la session {session_reference} reste ouverte ({abandon_error:#}) : `{}`",
+                "le serveur de quiz web n'a pas démarré ; la session {session_reference} reste ouverte ({}) : `{}`",
+                crate::cli::support::typed_error_text(&abandon_error),
                 crate::cli::hints::quiz_abandon(session_reference)
             )),
         });

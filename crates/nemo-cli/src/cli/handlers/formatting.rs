@@ -25,6 +25,16 @@ pub(crate) fn format_decimal(value: f64) -> String {
     format!("{value:.1}").replace('.', ",")
 }
 
+/// Écrit un nombre enregistré avec un point décimal (`0.5`) avec la virgule du français (`0,5`) ;
+/// une valeur qui n'est pas un nombre est rendue telle quelle.
+pub(crate) fn decimal_comma_text(stored: &str) -> String {
+    if nemo_config::parse_decimal(stored).is_some() {
+        stored.replace('.', ",")
+    } else {
+        stored.to_owned()
+    }
+}
+
 /// Formate un montant : milliers séparés par une fine espace, virgule décimale, au moins
 /// deux décimales et jusqu'à six pour ne pas arrondir à zéro un coût de quelques jetons.
 pub(crate) fn format_money(value: f64, currency: &str) -> String {
@@ -54,11 +64,23 @@ pub(crate) fn format_instant<Tz: chrono::TimeZone>(instant: &chrono::DateTime<Tz
     nemo_core::format_instant(instant)
 }
 
+/// Niveau de détail en français pour l'affichage ; les valeurs des options (`--detail-level`)
+/// et du `--json` restent `concise`, `standard`, `detailed`. Une valeur inconnue reste telle quelle.
+pub(crate) fn detail_level_label(value: &str) -> String {
+    match value {
+        "concise" | "compact" => "concis",
+        "standard" => "standard",
+        "detailed" => "détaillé",
+        other => other,
+    }
+    .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        count_noun, format_decimal, format_duration_ms, format_money, format_percent,
-        format_size_bytes,
+        count_noun, detail_level_label, format_decimal, format_duration_ms, format_money,
+        format_percent, format_size_bytes,
     };
 
     #[test]
@@ -102,5 +124,14 @@ mod tests {
         assert_eq!(format_size_bytes(1_024), "1 Kio");
         assert_eq!(format_size_bytes(1_536), "1,5 Kio");
         assert_eq!(format_size_bytes(1_572_864), "1,5 Mio");
+    }
+
+    #[test]
+    fn detail_levels_are_shown_in_french_and_unknown_values_are_kept() {
+        assert_eq!(detail_level_label("detailed"), "détaillé");
+        assert_eq!(detail_level_label("concise"), "concis");
+        assert_eq!(detail_level_label("compact"), "concis");
+        assert_eq!(detail_level_label("standard"), "standard");
+        assert_eq!(detail_level_label("autre"), "autre");
     }
 }

@@ -98,7 +98,7 @@ pub(super) fn install(interactive: bool) {
     let values = match super::defaults_config_path().and_then(|path| super::load_defaults(&path)) {
         Ok(defaults) => defaults.values,
         Err(error) => {
-            tracing::warn!(error = %format!("{error:#}"), "préférences de notification illisibles ; réglages livrés appliqués");
+            tracing::warn!(error = %crate::cli::support::error_text(&error), "préférences de notification illisibles ; réglages livrés appliqués");
             std::collections::BTreeMap::new()
         }
     };

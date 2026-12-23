@@ -75,7 +75,8 @@ pub(crate) fn emit_digest_prepared(
         .collect::<Vec<_>>()
         .join(" · ");
     // Le plan dépend du profil fournisseur : il est calculé à la demande.
-    let plan_command = crate::cli::hints::digest_plan(&packet.session_id.to_string()).to_string();
+    let plan_command =
+        crate::cli::hints::digest_plan(&short_or_full(&packet.session_id)).to_string();
     let data = serde_json::json!({
         "status": packet.status,
         "reused_existing": preparation.reused_existing,
@@ -101,7 +102,7 @@ pub(crate) fn emit_digest_prepared(
     };
     let mut model = presentation_from_data(title, &data)?;
     let mut kv = KeyValueGroup::new();
-    kv.add("Séance", format!("{} · {}", packet.session_title, packet.session_id))
+    kv.add("Séance", format!("{} · {}", packet.session_title, short_or_full(&packet.session_id)))
         .add(
             "Contenu",
             format!(
@@ -184,9 +185,9 @@ fn digest_plan_presentation_model(
     let mut model = presentation_from_data(format!("Plan Digest — {mode}"), report)?
         .with_badge(PresentationBadge::info("SANS APPEL IA"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Séance", report.session_id.clone())
-        .add("Paquet", report.packet_id.clone())
-        .add("Niveau de détail", report.detail_level.clone())
+    kv.add("Séance", short_or_full(&report.session_id))
+        .add("Paquet", short_or_full(&report.packet_id))
+        .add("Niveau de détail", detail_level_label(&report.detail_level))
         .add("Profil / modèle", format!("{} / {}", plan.provider_profile_id, plan.model))
         .add(
             "Tokenizer",
@@ -303,7 +304,7 @@ fn digest_run_outcome_presentation_model(
     let mut model =
         presentation_from_data(title, outcome)?.with_badge(PresentationBadge::info("À RELIRE"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Séance", format!("{} · {}", outcome.session_title, outcome.session_id))
+    kv.add("Séance", format!("{} · {}", outcome.session_title, short_or_full(&outcome.session_id)))
         .add(
             "Fournisseur demandé",
             format!(
@@ -338,7 +339,7 @@ fn digest_run_outcome_presentation_model(
         )
         .add("Compléments IA", outcome.enriched_item_count.to_string())
         .add("Job / run", format!("{} · {}", outcome.job_reference, outcome.run_reference))
-        .add("Paquet source", outcome.packet_id.clone())
+        .add("Paquet source", short_or_full(&outcome.packet_id))
         .add("Digest", outcome.digest_path.clone())
         .add("Requête envoyée", outcome.request_path.clone())
         .add("Réponse brute", outcome.raw_response_path.clone())
@@ -548,6 +549,8 @@ mod specialized_output_tests {
         digest_run_outcome_presentation_model,
     };
 
+    const SESSION_UUID: &str = "01a29d12-f539-744b-a0d2-ecf3b35d268f";
+
     #[test]
     fn digest_plan_view_explains_the_engine_decision_and_map_units()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -595,7 +598,7 @@ mod specialized_output_tests {
         let workload = nemo_app::AiWorkload::from_digest_plans(&plan, None, false);
         let assessment = workload.assess(&nemo_app::WorkloadThresholds::default());
         let report = nemo_app::DigestPlanningReport {
-            session_id: "session-id".to_owned(),
+            session_id: SESSION_UUID.to_owned(),
             packet_id: "packet-id".to_owned(),
             packet_sha256: "sha".to_owned(),
             detail_level: "detailed".to_owned(),
@@ -618,9 +621,13 @@ mod specialized_output_tests {
             "appel (Map 1)",
             "map-0123",
             "plan-profile / plan-model",
+            "01a2ecf3b35d268f",
+            "détaillé",
         ] {
             assert!(pretty.contains(expected), "information de plan absente : {expected}");
         }
+        assert!(!pretty.contains(SESSION_UUID), "l'identifiant complet ne doit pas s'afficher");
+        assert!(!pretty.contains("detailed"));
         Ok(())
     }
 
@@ -632,7 +639,7 @@ mod specialized_output_tests {
             job_reference: "job-ref".to_owned(),
             run_id: "run-id".to_owned(),
             run_reference: "run-ref".to_owned(),
-            session_id: "session-id".to_owned(),
+            session_id: SESSION_UUID.to_owned(),
             session_title: "Séance de test".to_owned(),
             packet_id: "packet-id".to_owned(),
             provider_profile_id: "provider".to_owned(),
@@ -666,9 +673,11 @@ mod specialized_output_tests {
             "run existant réutilisé, aucun appel IA",
             "old-run",
             "nemo review run-ref approve <item-id>",
+            "Séance de test · 01a2ecf3b35d268f",
         ] {
             assert!(pretty.contains(expected), "information Digest absente : {expected}");
         }
+        assert!(!pretty.contains(SESSION_UUID), "l'identifiant complet ne doit pas s'afficher");
 
         let mut json_output = Cursor::new(Vec::new());
         crate::cli::output::render_model_to(&mut json_output, true, &model, false)?;

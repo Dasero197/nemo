@@ -21,7 +21,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(cli::BROKEN_PIPE_EXIT_CODE);
             }
             // Une cause tierce (corps HTTP, en-tête) peut contenir un jeton.
-            crate::nemo_eprintln!("erreur: {}", nemo_core::redact_secrets(&format!("{error:#}")));
+            crate::nemo_eprintln!(
+                "erreur: {}",
+                nemo_core::redact_secrets(&cli::error_text(&error))
+            );
             if let Some(hint) = cli::missing_credential_hint(&error) {
                 crate::nemo_eprintln!("{hint}");
             }

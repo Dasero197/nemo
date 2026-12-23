@@ -175,7 +175,7 @@ pub(crate) fn run_asr_model_command(
                                 &views::model_download(&download_record(
                                     &report,
                                     None,
-                                    Some((artifact.id, &format!("{error:#}"))),
+                                    Some((artifact.id, &crate::cli::support::error_text(&error))),
                                 )),
                             )?;
                         }
@@ -593,8 +593,9 @@ fn companion_failure(
     error: &anyhow::Error,
 ) -> anyhow::Error {
     anyhow::anyhow!(
-        "le modèle {model} est installé et vérifié, mais {companion} n'a pas pu l'être ({error:#}) ; \
+        "le modèle {model} est installé et vérifié, mais {companion} n'a pas pu l'être ({}) ; \
          relance `{}`",
+        crate::cli::support::error_text(error),
         crate::cli::hints::asr_model_download(companion, Some(engine), false)
     )
 }

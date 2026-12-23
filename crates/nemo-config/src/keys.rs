@@ -36,6 +36,28 @@ pub const ASR_MODELS: &[&str] = &["tiny", "base", "small", "medium", "large-v3"]
 
 const BOOLEANS: &[&str] = &["true", "false"];
 
+/// Lit un nombre décimal saisi par l'utilisateur : la virgule ou le point séparent la partie
+/// décimale (`0,5` comme `0.5`). Un nombre qui contient les deux (`1,000.5`), plusieurs
+/// virgules, un espace ou une valeur non finie (`inf`, `NaN`) est refusé. Les formes
+/// historiques `1e0` restent lisibles, pour les fichiers déjà écrits.
+#[must_use]
+pub fn parse_decimal(text: &str) -> Option<f64> {
+    let separators = text.matches(',').count();
+    let value = match separators {
+        0 => text.parse::<f64>().ok()?,
+        1 if !text.contains('.') => text.replacen(',', ".", 1).parse::<f64>().ok()?,
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
+/// Forme enregistrée d'un nombre décimal : point décimal, plus courte écriture
+/// (`0,50` donne `0.5`, `1e0` donne `1`). `None` si `text` n'est pas un nombre.
+#[must_use]
+pub fn normalize_decimal(text: &str) -> Option<String> {
+    parse_decimal(text).map(|value| value.to_string())
+}
+
 /// Valeurs acceptées par une clé.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ValueRule {
@@ -177,9 +199,9 @@ impl ValueRule {
             Self::Integer { min, max } => {
                 value.parse::<u64>().is_ok_and(|number| (min..=max).contains(&number))
             }
-            Self::Decimal { min, max } => value
-                .parse::<f64>()
-                .is_ok_and(|number| number.is_finite() && (min..=max).contains(&number)),
+            Self::Decimal { min, max } => {
+                parse_decimal(value).is_some_and(|number| (min..=max).contains(&number))
+            }
             Self::AbsolutePath => std::path::Path::new(value).is_absolute(),
             Self::Slug { max_len } => {
                 value.len() <= max_len
@@ -206,7 +228,9 @@ impl ValueRule {
             Self::OneOf(choices) => join_choices(choices),
             Self::ListOf(choices) => format!("{} (séparés par des virgules)", choices.join(", ")),
             Self::Integer { min, max } => format!("entier de {min} à {max}"),
-            Self::Decimal { min, max } => format!("nombre de {min} à {max}"),
+            Self::Decimal { min, max } => {
+                format!("nombre de {min} à {max} (virgule ou point décimal)")
+            }
             Self::AbsolutePath => "chemin absolu".to_owned(),
             Self::Slug { max_len } => format!(
                 "identifiant de {max_len} caractères au plus (minuscules, chiffres et tirets, commençant par une lettre)"
@@ -297,6 +321,12 @@ mod tests {
         let decimal = Decimal { min: 0.0, max: 2.0 };
         assert!(decimal.accepts("0.7") && !decimal.accepts("NaN") && !decimal.accepts("2.1"));
         assert!(!decimal.accepts(" 0.7"));
+        // La virgule décimale du français est acceptée ; les formes ambiguës ne le sont pas.
+        assert!(decimal.accepts("0,5") && decimal.accepts("1e0") && decimal.accepts("2"));
+        assert!(
+            !decimal.accepts("1,000.5") && !decimal.accepts("1,5,5") && !decimal.accepts("inf")
+        );
+        assert!(!decimal.accepts("2,1") && !decimal.accepts(""));
         assert!(ListOf(NOTIFICATION_EVENTS).accepts("task_failed, input_required"));
         assert!(!ListOf(NOTIFICATION_EVENTS).accepts("task_failed,unknown"));
         assert!(Slug { max_len: 48 }.accepts("cours-2"));
@@ -315,5 +345,14 @@ mod tests {
             message,
             "digest.detail_level doit valoir concise, standard ou detailed (reçu `maximum`)"
         );
+    }
+
+    #[test]
+    fn decimals_are_normalised_to_a_point_and_their_shortest_form() {
+        assert_eq!(normalize_decimal("0,50").as_deref(), Some("0.5"));
+        assert_eq!(normalize_decimal("1e0").as_deref(), Some("1"));
+        assert_eq!(normalize_decimal("0.5000000000000000001").as_deref(), Some("0.5"));
+        assert_eq!(normalize_decimal("1,0,0"), None);
+        assert_eq!(parse_decimal("0,7"), Some(0.7));
     }
 }

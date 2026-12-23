@@ -41,7 +41,7 @@ pub(super) fn remove_dependencies(
     };
     if !yes {
         let names = targets.iter().map(describe).collect::<Vec<_>>().join(", ");
-        if !json && !no_interactive && std::io::stdin().is_terminal() {
+        if super::interactions::can_ask(json, no_interactive) {
             let mut model = PresentationModel::with_title("Suppression des dépendances");
             model.add_paragraph(format!(
                 "Seront retirés de {} : {names}. Les paquets du système et les modèles ASR ne sont jamais touchés.",

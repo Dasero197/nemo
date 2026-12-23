@@ -21,7 +21,6 @@ use nemo_deps::transfer::HttpClient;
 use nemo_deps::{
     Decision, Importance, InstallPlan, PlanNode, ResourceId, ResourceState, resource_key,
 };
-use std::io::IsTerminal;
 
 mod doctor;
 mod install;

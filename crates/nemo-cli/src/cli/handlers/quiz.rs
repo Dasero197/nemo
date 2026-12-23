@@ -163,7 +163,8 @@ pub(crate) fn check_new_session_answers(
     {
         Ok(_) => bail!("{problem}. La session {reference} créée a été abandonnée."),
         Err(error) => bail!(
-            "{problem}. La session {reference} reste ouverte ({error:#}) : abandonne-la avec `{}`.",
+            "{problem}. La session {reference} reste ouverte ({}) : abandonne-la avec `{}`.",
+            crate::cli::support::typed_error_text(&error),
             crate::cli::hints::quiz_abandon(&reference),
         ),
     }

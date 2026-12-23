@@ -377,6 +377,24 @@ fn daily_reset_settings_are_validated() {
 }
 
 #[test]
+fn daily_reset_errors_name_the_options_that_fix_them() {
+    let config = |zone: Option<&str>, time: Option<&str>| ProviderRuntimeConfig {
+        daily_reset_timezone: zone.map(str::to_owned),
+        daily_reset_time: time.map(str::to_owned),
+        ..ProviderRuntimeConfig::default()
+    };
+    let message = |config: ProviderRuntimeConfig| {
+        config.validate().err().map(|error| error.to_string()).unwrap_or_default()
+    };
+    let without_zone = message(config(None, Some("07:30")));
+    assert!(without_zone.contains("--daily-reset-timezone"), "{without_zone}");
+    assert!(without_zone.contains("--clear-daily-reset"), "{without_zone}");
+    assert!(message(config(Some("Mars/Olympus"), None)).contains("--daily-reset-timezone"));
+    assert!(message(config(Some("UTC"), Some("25:00"))).contains("--daily-reset-time"));
+    assert!(!without_zone.contains("daily_reset_timezone"), "{without_zone}");
+}
+
+#[test]
 fn reservations_are_shared_between_managers_and_quota_groups() -> TestResult {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("runtime.sqlite3");

@@ -157,8 +157,7 @@ fn transcribe_material(
     args: &TranscribeArgs,
     reference: &str,
 ) -> Result<()> {
-    let interactive =
-        !cli.json && !cli.no_interactive && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let interactive = can_ask(cli.json, cli.no_interactive);
     // Une transcription réussie existe déjà : tout recalculer coûte du
     // temps (local) ou des requêtes du quota (distant). L'utilisateur le
     // décide explicitement. Un run incomplet n'est pas concerné : sa

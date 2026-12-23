@@ -34,7 +34,10 @@ impl TypedValueParser for Checked {
         (self.0)(text).map(|()| text.to_owned()).map_err(|error| {
             // Le message du domaine, en français ; la valeur refusée reste lisible
             // par les tests qui distinguent une valeur d'exemple d'une vraie erreur.
-            let mut refused = clap::Error::raw(ErrorKind::InvalidValue, format!("{error:#}\n"));
+            let mut refused = clap::Error::raw(
+                ErrorKind::InvalidValue,
+                format!("{}\n", crate::cli::support::error_text(&error)),
+            );
             refused.insert(ContextKind::InvalidValue, ContextValue::String(text.to_owned()));
             refused
         })
@@ -80,7 +83,10 @@ impl TypedValueParser for Percent {
             return Err(clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(command));
         };
         self.check(text).map_err(|error| {
-            let mut refused = clap::Error::raw(ErrorKind::InvalidValue, format!("{error:#}\n"));
+            let mut refused = clap::Error::raw(
+                ErrorKind::InvalidValue,
+                format!("{}\n", crate::cli::support::error_text(&error)),
+            );
             refused.insert(ContextKind::InvalidValue, ContextValue::String(text.to_owned()));
             refused
         })
@@ -110,6 +116,58 @@ pub(crate) fn uncertainty_percent() -> Percent {
 /// `--jitter-percent` : 0 à 50.
 pub(crate) fn jitter_percent() -> Percent {
     Percent { option: "--jitter-percent", minimum: 0, maximum: 50 }
+}
+
+/// Nombre décimal borné d'une option : la virgule et le point sont acceptés (`0,5` comme `0.5`) ;
+/// une valeur refusée nomme l'option, la valeur reçue et les bornes.
+#[derive(Clone, Copy)]
+pub(crate) struct DecimalOption {
+    option: &'static str,
+    minimum: f64,
+    maximum: f64,
+}
+
+impl DecimalOption {
+    pub(crate) fn check(self, text: &str) -> Result<f64> {
+        let Self { option, minimum, maximum } = self;
+        let value = nemo_config::parse_decimal(text).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{option} attend un nombre de {minimum} à {maximum} (virgule ou point décimal, par exemple 0,5), reçu `{text}`"
+            )
+        })?;
+        if !(minimum..=maximum).contains(&value) {
+            anyhow::bail!("{option} doit être compris entre {minimum} et {maximum}, reçu `{text}`");
+        }
+        Ok(value)
+    }
+}
+
+impl TypedValueParser for DecimalOption {
+    type Value = f32;
+
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        _argument: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<f32, clap::Error> {
+        let Some(text) = value.to_str() else {
+            return Err(clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(command));
+        };
+        self.check(text).map(|number| number as f32).map_err(|error| {
+            let mut refused = clap::Error::raw(
+                ErrorKind::InvalidValue,
+                format!("{}\n", crate::cli::support::error_text(&error)),
+            );
+            refused.insert(ContextKind::InvalidValue, ContextValue::String(text.to_owned()));
+            refused
+        })
+    }
+}
+
+/// `--temperature` : 0 à 2.
+pub(crate) fn temperature() -> DecimalOption {
+    DecimalOption { option: "--temperature", minimum: 0.0, maximum: 2.0 }
 }
 
 /// Date civile au format AAAA-MM-JJ ; une saisie refusée dit le format attendu et, pour
@@ -149,7 +207,10 @@ impl TypedValueParser for IsoDate {
             return Err(clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(command));
         };
         Self::parse(text).map_err(|error| {
-            let mut refused = clap::Error::raw(ErrorKind::InvalidValue, format!("{error:#}\n"));
+            let mut refused = clap::Error::raw(
+                ErrorKind::InvalidValue,
+                format!("{}\n", crate::cli::support::error_text(&error)),
+            );
             refused.insert(ContextKind::InvalidValue, ContextValue::String(text.to_owned()));
             refused
         })
@@ -301,5 +362,34 @@ mod percent_tests {
         assert!(refusal(jitter_percent(), "51")?.contains("entre 0 et 50, reçu 51"));
         assert_eq!(jitter_percent().check("50")?, 50);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod decimal_option_tests {
+    use super::*;
+
+    #[test]
+    fn the_temperature_accepts_the_decimal_comma_and_the_point() -> Result<()> {
+        assert!((temperature().check("0,5")? - 0.5).abs() < f64::EPSILON);
+        assert!((temperature().check("1.5")? - 1.5).abs() < f64::EPSILON);
+        assert!((temperature().check("2")? - 2.0).abs() < f64::EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_temperature_says_how_to_write_it_in_french() {
+        for text in ["abc", "1,5,5", "1,000.5", "inf", ""] {
+            let message = temperature().check(text).err().map(|error| error.to_string());
+            let message = message.unwrap_or_default();
+            assert!(
+                message.starts_with("--temperature attend un nombre de 0 à 2")
+                    && message.contains("virgule ou point décimal"),
+                "{text} : {message}"
+            );
+        }
+        let message =
+            temperature().check("2,5").err().map(|error| error.to_string()).unwrap_or_default();
+        assert_eq!(message, "--temperature doit être compris entre 0 et 2, reçu `2,5`");
     }
 }

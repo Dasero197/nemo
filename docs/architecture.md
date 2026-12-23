@@ -497,7 +497,9 @@ démarrage aux callbacks de l'adaptateur CLI, qui les transforme en `Presentatio
 persistants sont connus ; les événements `Progress`, `Completed` et `Error` gardent ainsi la
 corrélation complète même lorsqu'un ProcessingRun ou une opération IA est créé après le début
 du cas d'utilisation. Les identifiants absents sont omis du JSON plutôt que sérialisés comme
-`null`. La CLI conserve ces métadonnées dans les événements NDJSON de progression sur `stderr`.
+`null`. La CLI conserve ces métadonnées dans les événements NDJSON de progression sur `stderr` :
+un document compact par ligne, sans `ai_operation_id` ni `run_id` quand ils sont absents
+(`percent` vaut `null` tant que l'avancement est inconnu).
 
 Le démarrage d'un `ProcessingRun`, ses changements d'état, ses reprises, ses interruptions et
 son annulation émettent des événements `tracing` structurés avec les identifiants du job et du

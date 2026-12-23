@@ -156,7 +156,15 @@ impl DefaultsRegistry {
                 "valeur de default vide, trop longue ou invalide pour `{key}`"
             )));
         }
-        let previous = self.values.insert(key.to_owned(), value.to_owned());
+        // Un nombre décimal s'écrit toujours avec un point et sa plus courte forme : la virgule
+        // saisie par l'utilisateur et les écritures comme `1e0` ne sont pas gardées telles quelles.
+        let stored = match crate::key_spec(key).map(|spec| spec.rule) {
+            Some(crate::ValueRule::Decimal { .. }) => {
+                crate::normalize_decimal(value).unwrap_or_else(|| value.to_owned())
+            }
+            _ => value.to_owned(),
+        };
+        let previous = self.values.insert(key.to_owned(), stored);
         if let Err(error) = self.validate() {
             match previous {
                 Some(previous) => {
@@ -355,5 +363,21 @@ mod tests {
         assert!(defaults.set("notifications.when_focus_unknown", "skip").is_ok());
         assert!(defaults.set("notifications.backend", "dbus").is_err());
         assert!(defaults.set("notifications.focus_detection", "true").is_ok());
+    }
+
+    #[test]
+    fn a_decimal_is_stored_with_a_point_whatever_the_way_it_was_typed() {
+        for (typed, stored) in [("0,5", "0.5"), ("1e0", "1"), ("0.50", "0.5"), ("2", "2")] {
+            let mut defaults = DefaultsRegistry::default();
+            assert!(defaults.set("digest.temperature", typed).is_ok(), "{typed}");
+            assert_eq!(
+                defaults.values.get("digest.temperature").map(String::as_str),
+                Some(stored),
+                "{typed}"
+            );
+        }
+        let mut defaults = DefaultsRegistry::default();
+        assert!(defaults.set("digest.temperature", "2,5").is_err());
+        assert!(!defaults.values.contains_key("digest.temperature"));
     }
 }

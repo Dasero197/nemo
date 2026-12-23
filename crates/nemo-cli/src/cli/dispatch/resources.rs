@@ -117,11 +117,7 @@ pub(super) fn dispatch(
                     })?
                     .data;
                 emit_recovery_report(cli.json, &report)?;
-                if !cli.json
-                    && !cli.no_interactive
-                    && io::stdin().is_terminal()
-                    && io::stdout().is_terminal()
-                {
+                if can_ask(cli.json, cli.no_interactive) {
                     let candidates = report
                         .candidates
                         .iter()

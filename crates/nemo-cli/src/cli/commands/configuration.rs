@@ -596,7 +596,7 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long)]
         max_supported_output_tokens: Option<u32>,
         /// Température (0 à 2) ; sans elle, celle du profil existant, sinon le défaut de Nemo.
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::temperature())]
         temperature: Option<f32>,
         /// Capacité déclarée : text_generation, decision, transcription ou embeddings ;
         /// option répétable. Sans elle, les capacités d'un profil existant de même

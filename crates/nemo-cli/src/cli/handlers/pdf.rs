@@ -42,7 +42,7 @@ pub(crate) fn with_export_hint(error: anyhow::Error) -> anyhow::Error {
         }
     });
     match hint {
-        Some(hint) => anyhow::anyhow!("{error:#} ; {hint}"),
+        Some(hint) => anyhow::anyhow!("{} ; {hint}", error_text(&error)),
         None => error,
     }
 }
@@ -86,7 +86,10 @@ pub(crate) fn emit_pdf_export_catalog(
                 )
             ),
         )
-        .add("Sélection", format!("profil {} · détail {}", profile.as_str(), detail_level));
+        .add(
+            "Sélection",
+            format!("profil {} · détail {}", profile.as_str(), detail_level_label(detail_level)),
+        );
     model.add_key_values(summary);
 
     if catalog.catalog.entries.is_empty() {
@@ -331,7 +334,7 @@ pub(crate) fn emit_pdf_builds(
             if available { "présent" } else { "introuvable" }.to_owned(),
             record.review_revision.to_string(),
             record.profile.clone(),
-            record.detail_level.clone(),
+            detail_level_label(&record.detail_level),
             record.output_path.clone(),
             record.manifest_path.clone().unwrap_or_else(|| "—".to_owned()),
             command,

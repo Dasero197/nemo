@@ -116,7 +116,7 @@ pub(crate) fn explain_insecure_http(
     let refused = error.chain().any(|cause| {
         matches!(cause.downcast_ref(), Some(nemo_ai::ProviderConfigError::InsecureHttp))
     });
-    if refused { anyhow::anyhow!("{error:#} ; {}", fix()) } else { error }
+    if refused { anyhow::anyhow!("{} ; {}", error_text(&error), fix()) } else { error }
 }
 
 /// Pour `providers add`, `connections add`, `providers models` et `providers test`, qui acceptent l'option.

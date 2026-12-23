@@ -448,7 +448,14 @@ pub(crate) fn prompt_function_key_choice_from<R: BufRead, W: Write>(
 /// sans `--no-interactive`, et avec un terminal en entrée comme en sortie. Sinon elle
 /// exige `--yes` ou n'exécute rien.
 pub(crate) fn can_ask(json: bool, no_interactive: bool) -> bool {
-    !json && !no_interactive && super::output::is_interactive_terminal()
+    can_ask_given(json, no_interactive, super::output::is_interactive_terminal())
+}
+
+/// La règle de [`can_ask`], pour un état de terminal donné. La question s'écrit sur la sortie
+/// standard : redirigée vers un fichier, elle y serait perdue et la commande attendrait une
+/// réponse que personne ne voit.
+fn can_ask_given(json: bool, no_interactive: bool, terminal_in_and_out: bool) -> bool {
+    !json && !no_interactive && terminal_in_and_out
 }
 
 pub(crate) fn prompt_yes_no(prompt: &str) -> Result<bool> {
@@ -822,5 +829,46 @@ mod tests {
     fn a_function_key_read_in_the_loop_selects_its_option() -> Result<()> {
         assert_eq!(choice_from_bytes(b"\x1bOQ")?, 1);
         Ok(())
+    }
+
+    #[test]
+    fn a_question_needs_a_terminal_on_input_and_output() {
+        assert!(super::can_ask_given(false, false, true));
+        assert!(!super::can_ask_given(false, false, false));
+        assert!(!super::can_ask_given(true, false, true));
+        assert!(!super::can_ask_given(false, true, true));
+    }
+
+    /// Les confirmations passent toutes par `can_ask` : tester seulement l'entrée standard
+    /// laisserait la question partir dans un fichier quand la sortie est redirigée.
+    #[test]
+    fn commands_never_decide_to_ask_from_the_input_alone() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli");
+        // Ces deux usages n'écrivent aucune question sur la sortie standard : la saisie masquée
+        // passe par le terminal de contrôle, et l'ouverture d'une application n'en pose pas.
+        let allowed = ["dispatch/exchange.rs", "dispatch/transcript.rs"];
+        for directory in ["dispatch", "dependency_commands", "configuration"] {
+            let mut stack = vec![source.join(directory)];
+            while let Some(path) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&path) else {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    let relative = path.strip_prefix(&source).unwrap_or(&path);
+                    let relative = relative.to_string_lossy().replace('\\', "/");
+                    if allowed.contains(&relative.as_str()) {
+                        continue;
+                    }
+                    for (number, line) in text.lines().enumerate() {
+                        assert!(
+                            !(line.contains("stdin().is_terminal()")
+                                && !text.contains("stdout().is_terminal()")),
+                            "{relative}:{} teste seulement l'entrée standard : utilise `can_ask`",
+                            number + 1
+                        );
+                    }
+                    continue;
+                };
+                stack.extend(entries.filter_map(Result::ok).map(|entry| entry.path()));
+            }
+        }
     }
 }

@@ -24,7 +24,14 @@ fn recovery_report_presentation_model(
                     "État / artefact",
                     format!("{} / {}", candidate.manifest_state, candidate.artifact_kind),
                 )
-                .add("Séance", format!("{} · {}", candidate.session_title, candidate.session_id))
+                .add(
+                    "Séance",
+                    format!(
+                        "{} · {}",
+                        candidate.session_title,
+                        short_or_full(&candidate.session_id)
+                    ),
+                )
                 .add("Origine", candidate.source_kind.clone())
                 .add("Démarrée", super::format_instant_text(&candidate.started_at))
                 .add("Périphérique", candidate.device_name.clone())
@@ -155,7 +162,7 @@ pub(crate) fn transcript_presentation_model(
     let mut model = presentation_from_data("Transcription NEMO", draft)?;
     let mut metadata = KeyValueGroup::with_title("Métadonnées");
     metadata
-        .add("Ressource", draft.material_id.to_string())
+        .add("Ressource", short_or_full(&draft.material_id))
         .add("Job / run", format!("{} / {}", draft.job_reference, draft.run_reference))
         .add("Langue", draft.detected_language.as_deref().unwrap_or("inconnue"))
         .add("Segments", draft.segments.len().to_string());

@@ -2864,6 +2864,91 @@ fn argument_errors_are_french_for_values_numbers_and_negatives() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn an_error_names_its_system_cause_once() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let output = run_nemo_raw(&config_home, &["restore", "absente", "--to", "ailleurs"])?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("erreur de fichier `absente`"), "{stderr}");
+    assert_eq!(stderr.matches("(os error").count(), 1, "cause répétée : {stderr}");
+    Ok(())
+}
+
+#[test]
+fn json_progress_events_on_stderr_are_ndjson_without_null_identifiers() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    let output = isolated_nemo_command(&config_home)
+        .arg("--vault")
+        .arg(&vault)
+        .args(["backup", "--json"])
+        .output()?;
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    let mut events = 0;
+    for line in stderr.lines().filter(|line| !line.trim().is_empty()) {
+        let document: Value = serde_json::from_str(line)
+            .with_context(|| format!("ligne de stderr qui n'est pas un document JSON : {line}"))?;
+        if document["data"]["event"] == "progress" {
+            events += 1;
+            for absent in ["ai_operation_id", "run_id"] {
+                assert!(document["data"].get(absent).is_none(), "{absent} écrit null : {line}");
+            }
+        }
+    }
+    assert!(events >= 2, "événements de progression attendus : {stderr}");
+    Ok(())
+}
+
+#[test]
+fn decimal_settings_and_options_accept_the_decimal_comma() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let json = run_nemo_raw(
+        &config_home,
+        &["--json", "config", "defaults", "set", "digest.temperature", "0,5"],
+    )?;
+    assert!(json.status.success(), "{}", String::from_utf8_lossy(&json.stderr));
+    let document: Value = serde_json::from_slice(&json.stdout)?;
+    assert_eq!(document["data"]["value"], "0.5");
+    let human =
+        run_nemo_raw(&config_home, &["config", "defaults", "set", "digest.temperature", "1e0"])?;
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("Réglage `digest.temperature` : 1."), "{text}");
+    let refused =
+        run_nemo_raw(&config_home, &["config", "defaults", "set", "digest.temperature", "3,5"])?;
+    assert!(!refused.status.success());
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(message.contains("virgule ou point décimal"), "{message}");
+
+    let option = run_nemo_raw(
+        &config_home,
+        &[
+            "config",
+            "providers",
+            "add",
+            "p",
+            "--kind",
+            "openai-compatible",
+            "--model",
+            "m",
+            "--base-url",
+            "http://127.0.0.1:9",
+            "--temperature",
+            "abc",
+        ],
+    )?;
+    assert!(!option.status.success());
+    let message = String::from_utf8_lossy(&option.stderr);
+    assert!(message.contains("--temperature attend un nombre de 0 à 2"), "{message}");
+    assert!(!message.contains("invalid float literal"), "{message}");
+    Ok(())
+}
+
 /// Référence courte d'un UUID : ses 4 premiers et ses 12 derniers caractères hexadécimaux.
 fn short_reference(id: &str) -> String {
     let simple = id.replace('-', "");

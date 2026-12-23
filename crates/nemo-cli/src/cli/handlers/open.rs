@@ -88,7 +88,8 @@ pub(crate) fn try_open_created_file(path: &Path, json: bool) -> bool {
         Ok(_) => true,
         Err(error) => {
             let message = format!(
-                "ouverture impossible ({error:#}) ; le fichier est disponible : {}",
+                "ouverture impossible ({}) ; le fichier est disponible : {}",
+                error_text(&error),
                 path.display()
             );
             if let Err(emit_error) = crate::cli::output::emit_notice_to_stderr(

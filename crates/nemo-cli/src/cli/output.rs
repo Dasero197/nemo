@@ -251,7 +251,7 @@ pub(crate) fn emit_model_to_stderr(json: bool, model: &PresentationModel) -> Res
     }
     let stderr = io::stderr();
     let mut lock = stderr.lock();
-    render_model_to(&mut lock, json, model, stderr_color())
+    render_event_to(&mut lock, json, model, stderr_color())
 }
 
 /// Sérialise une donnée métier dans l'enveloppe de présentation commune et la rend une seule fois.
@@ -272,10 +272,27 @@ pub(crate) fn render_model_to<W: Write>(
     model: &PresentationModel,
     color: bool,
 ) -> Result<()> {
-    let rendered = if json {
-        JsonRenderer::new(true).render(model)?
-    } else {
-        PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {})
+    render_model_as(writer, json.then_some(JsonLayout::Indented), model, color)
+}
+
+/// Mise en forme d'un document JSON : les résultats sur stdout sont indentés pour la lecture,
+/// les événements sur stderr tiennent sur une seule ligne (NDJSON : un document par ligne).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonLayout {
+    Indented,
+    SingleLine,
+}
+
+/// Rend un modèle en JSON (`layout` donné) ou en texte lisible (`None`), terminé par un saut de ligne.
+fn render_model_as<W: Write>(
+    writer: &mut W,
+    layout: Option<JsonLayout>,
+    model: &PresentationModel,
+    color: bool,
+) -> Result<()> {
+    let rendered = match layout {
+        Some(layout) => JsonRenderer::new(layout == JsonLayout::Indented).render(model)?,
+        None => PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {}),
     };
     let written = writer
         .write_all(rendered.as_bytes())
@@ -283,6 +300,16 @@ pub(crate) fn render_model_to<W: Write>(
         .and_then(|()| writer.flush());
     written.map_err(mark_output_error)?;
     Ok(())
+}
+
+/// Rend un événement destiné à stderr : en JSON, un document par ligne.
+fn render_event_to<W: Write>(
+    writer: &mut W,
+    json: bool,
+    model: &PresentationModel,
+    color: bool,
+) -> Result<()> {
+    render_model_as(writer, json.then_some(JsonLayout::SingleLine), model, color)
 }
 
 /// Déduit la classe d'un modèle standard à partir de sa sémantique de présentation.
@@ -334,7 +361,7 @@ pub(crate) fn emit_event_to_stderr(
     }
     let stderr = io::stderr();
     let mut lock = stderr.lock();
-    render_model_to(&mut lock, json, model, stderr_color())
+    render_event_to(&mut lock, json, model, stderr_color())
 }
 
 /// Affiche un état transitoire de progression via PrettyRenderer.
@@ -491,6 +518,25 @@ mod tests {
         assert_eq!(value["title"], "Cours");
         assert_eq!(value["data"]["id"], "c1");
         assert_eq!(value["sections"][0]["kind"], "key_values");
+        Ok(())
+    }
+
+    #[test]
+    fn json_events_on_stderr_are_one_document_per_line() -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = notice_model("Première ligne\nseconde ligne", "Info", BadgeTone::Info);
+        model.add_paragraph("détail\nsur deux lignes");
+        let mut output = Cursor::new(Vec::new());
+        super::render_event_to(&mut output, true, &model, false)?;
+        let rendered = String::from_utf8(output.into_inner())?;
+        assert_eq!(rendered.lines().count(), 1, "{rendered}");
+        assert!(rendered.ends_with('\n'));
+        let value: serde_json::Value = serde_json::from_str(rendered.trim_end())?;
+        assert_eq!(value["badge"]["tone"], "info");
+
+        // Les résultats sur stdout restent indentés.
+        let mut indented = Cursor::new(Vec::new());
+        render_model_to(&mut indented, true, &model, false)?;
+        assert!(String::from_utf8(indented.into_inner())?.lines().count() > 1);
         Ok(())
     }
 

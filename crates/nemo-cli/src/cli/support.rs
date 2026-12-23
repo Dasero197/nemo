@@ -5,11 +5,13 @@ use super::*;
 mod ai_failure;
 mod ai_route;
 mod emit;
+mod error_text;
 mod progress;
 
 pub(crate) use ai_failure::*;
 pub(crate) use ai_route::*;
 pub(crate) use emit::*;
+pub(crate) use error_text::{error_text, typed_error_text};
 pub(crate) use progress::*;
 
 /// Vrai quand la sortie d'erreur est un terminal capable de réécrire une ligne (donc pas

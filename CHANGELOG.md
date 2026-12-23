@@ -2069,6 +2069,43 @@
   référence courte, que ces commandes acceptent comme l'identifiant complet ou
   un préfixe ; une référence qui en désigne plusieurs est refusée avec les
   références courtes des candidats.
+- `nemo digest prepare`, `nemo digest plan`, `nemo digest estimate`, `nemo
+  questions accumulate`, `nemo compact`, `nemo topics suggest` et le résumé d'un
+  enregistrement affichaient l'identifiant complet de la séance, du paquet ou
+  du run (`01a29d12-f539-744b-…`), et `nemo digest plan` le niveau de détail
+  sous son nom technique (`detailed`). Ils donnent la référence courte que le
+  reste de la CLI emploie, la commande proposée pour le plan la reprend, et le
+  niveau de détail s'écrit en français (« détaillé », « concis »). Le `--json`
+  garde les identifiants complets et les valeurs d'origine.
+- Les erreurs répétaient leur cause : « file is not a database: file is not a
+  database », « No such file or directory (os error 2): No such file or
+  directory (os error 2) ». Chaque cause n'est écrite qu'une fois, dans
+  l'erreur finale comme dans les avertissements qui la citent.
+- Avec `--json`, les événements de progression sortaient sur stderr en JSON
+  indenté, sur une vingtaine de lignes chacun, et écrivaient `ai_operation_id`
+  et `run_id` à `null` quand ils n'existaient pas, alors que la documentation
+  promet du NDJSON (un document par ligne) sans identifiant absent. Chaque
+  événement tient maintenant sur une seule ligne et un identifiant absent est
+  omis ; `percent` vaut `null` tant que l'avancement est inconnu.
+- Les réglages décimaux refusaient la virgule : `nemo config defaults set
+  digest.temperature 0,5` répondait « nombre de 0 à 2 » sans dire comment
+  l'écrire, `nemo config providers add --temperature 1,5` répondait « invalid
+  float literal », et des écritures comme `1e0` étaient gardées telles quelles
+  dans `defaults.toml`. La virgule et le point sont acceptés, le message donne
+  les bornes et le séparateur, la valeur est enregistrée avec un point sous sa
+  plus courte forme (`0.5`) et le texte lisible l'affiche avec la virgule.
+- `nemo config providers set-runtime` citait des champs du fichier
+  (`daily_reset_timezone`) au lieu des options à corriger : une heure de remise
+  à zéro sans fuseau, un fuseau inconnu ou une heure invalide nomment
+  maintenant `--daily-reset-timezone`, `--daily-reset-time` et
+  `--clear-daily-reset`.
+- `nemo doc remove` et les autres commandes qui demandent une confirmation
+  (`nemo questions archive`, `nemo iter confirm`, `nemo deps tools install`,
+  `upgrade` et `remove`, `nemo setup`, `nemo search --use`) ne vérifiaient que
+  l'entrée standard : avec la sortie redirigée vers un fichier, la question
+  partait dans le fichier et la commande attendait une réponse sans fin. Elles
+  posent la question seulement avec un terminal en entrée et en sortie ; sinon
+  elles exigent `--yes` avec le message habituel.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

@@ -146,19 +146,19 @@ impl ProviderRuntimeConfig {
             && zone.parse::<chrono_tz::Tz>().is_err()
         {
             return Err(ProviderConfigError::Invalid(format!(
-                "fuseau de remise à zéro des quotas `{zone}` inconnu (attendu un nom IANA, par exemple America/Los_Angeles, Europe/Paris ou UTC)"
+                "--daily-reset-timezone `{zone}` : fuseau inconnu (attendu un nom IANA, par exemple America/Los_Angeles, Europe/Paris ou UTC)"
             )));
         }
         if let Some(time) = &self.daily_reset_time {
             if self.daily_reset_timezone.is_none() {
                 return Err(ProviderConfigError::Invalid(
-                    "l'heure de remise à zéro des quotas exige un fuseau (daily_reset_timezone)"
+                    "--daily-reset-time exige un fuseau : ajoute --daily-reset-timezone <fuseau> (par exemple Europe/Paris), ou retire l'heure avec --clear-daily-reset"
                         .to_owned(),
                 ));
             }
             if chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err() {
                 return Err(ProviderConfigError::Invalid(format!(
-                    "heure de remise à zéro des quotas `{time}` invalide (attendu HH:MM, par exemple 00:00 ou 07:30)"
+                    "--daily-reset-time `{time}` : heure invalide (attendu HH:MM, par exemple 00:00 ou 07:30)"
                 )));
             }
         }

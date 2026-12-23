@@ -163,7 +163,7 @@ pub(crate) fn emit_accumulated_questions(
 ) -> Result<()> {
     let mut model = presentation_from_data("Questions accumulées (multi-runs)", outcome)?;
     let mut kv = KeyValueGroup::new();
-    kv.add("Séance", outcome.session_id.clone())
+    kv.add("Séance", short_or_full(&outcome.session_id))
         .add("Runs utilisés", outcome.runs_used.len().to_string())
         .add("Total accumulé", outcome.total_accumulated.to_string())
         .add("Doublons détectés", outcome.deduplicated_count.to_string());

@@ -74,7 +74,7 @@ pub(super) fn install_dependencies(
         }
         return Ok(());
     }
-    let interactive = !no_interactive && !json && std::io::stdin().is_terminal();
+    let interactive = super::interactions::can_ask(json, no_interactive);
     if !yes {
         if !interactive {
             if json {

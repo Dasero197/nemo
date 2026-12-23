@@ -176,7 +176,7 @@ fn with_section_context(section: SetupSectionArg, error: anyhow::Error) -> anyho
     }
     let name = clap::ValueEnum::to_possible_value(&section)
         .map_or_else(String::new, |value| value.get_name().to_owned());
-    let cause = format!("{error:#}");
+    let cause = crate::cli::support::error_text(&error);
     anyhow::anyhow!(
         "Section « {} » interrompue : {}. `{}` la reprend.",
         setup_section_title(section),

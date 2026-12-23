@@ -98,7 +98,7 @@ fn automatic_check_enabled() -> bool {
     }) {
         Ok(defaults) => defaults,
         Err(error) => {
-            tracing::warn!(error = %format!("{error:#}"), "préférences de mise à jour illisibles ; vérification désactivée");
+            tracing::warn!(error = %crate::cli::support::error_text(&error), "préférences de mise à jour illisibles ; vérification désactivée");
             return false;
         }
     };

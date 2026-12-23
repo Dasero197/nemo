@@ -90,7 +90,10 @@ pub(super) fn run() -> Result<ExitCode> {
     // Les journaux techniques sont un confort de diagnostic : un répertoire de logs
     // inaccessible ne doit pas empêcher la commande de s'exécuter.
     if let Err(error) = super::logging::initialize(&cli, log_vault_path) {
-        crate::nemo_eprintln!("Avertissement : journaux techniques désactivés ({error:#}).");
+        crate::nemo_eprintln!(
+            "Avertissement : journaux techniques désactivés ({}).",
+            super::error_text(&error)
+        );
     }
     super::shutdown::install(cli.json, cli.no_interactive);
     super::notifications::install(
@@ -467,7 +470,8 @@ fn run_retired_settings_migrations() {
         Ok(directory) => directory,
         Err(error) => {
             crate::nemo_eprintln!(
-                "Avertissement : reprise des réglages retirés impossible ({error:#})."
+                "Avertissement : reprise des réglages retirés impossible ({}).",
+                super::typed_error_text(&error)
             );
             return;
         }
@@ -485,7 +489,10 @@ fn run_retired_settings_migrations() {
             }
             Err(error) if super::configuration::user_defaults_file_error(&error).is_some() => {}
             Err(error) => {
-                crate::nemo_eprintln!("Avertissement : migration {what} impossible ({error:#}).");
+                crate::nemo_eprintln!(
+                    "Avertissement : migration {what} impossible ({}).",
+                    super::error_text(&error)
+                );
             }
         }
     }

@@ -187,7 +187,7 @@ pub(super) fn dispatch(
                 QuestionsCommand::Archive { references, course } => {
                     let references = batch::distinct(&references);
                     if !cli.yes {
-                        if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
+                        if !can_ask(cli.json, cli.no_interactive) {
                             bail!("l'archivage exige une confirmation interactive ou --yes");
                         }
                         let question = match references.as_slice() {

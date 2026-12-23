@@ -332,7 +332,9 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                 crate::nemo_println!(
                     "Digest : modèle {} · température {} · budgets issus du profil provider · timeout {} s",
                     result["effective"]["digest.model"].as_str().unwrap_or("—"),
-                    result["effective"]["digest.temperature"].as_str().unwrap_or("—"),
+                    result["effective"]["digest.temperature"]
+                        .as_str()
+                        .map_or_else(|| "—".to_owned(), decimal_comma_text),
                     result["effective"]["digest.timeout_seconds"].as_str().unwrap_or("—")
                 );
                 crate::nemo_println!(
@@ -404,6 +406,9 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
         DefaultsCommand::Set { key, value } => {
             validate_default_value(&key, &value)?;
             defaults.set(&key, &value)?;
+            // La valeur enregistrée est la forme normalisée (point décimal) : c'est elle que
+            // le `--json` rend ; le texte lisible l'écrit avec la virgule du français.
+            let value = defaults.values.get(&key).cloned().unwrap_or(value);
             if key.starts_with("workload.") {
                 // Une paire de seuils incohérente ferait échouer chaque digest, suggestion
                 // et génération de questions : elle est refusée ici, avant l'écriture.
@@ -418,7 +423,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                 json,
                 "Réglage enregistré",
                 vec![
-                    format!("Réglage `{key}` : {value}."),
+                    format!("Réglage `{key}` : {}.", decimal_comma_text(&value)),
                     format!("Il est écrit dans {}.", defaults_path.display()),
                 ],
                 &serde_json::json!({"status":"saved", "key":key, "value":value, "config":defaults_path.display().to_string()}),

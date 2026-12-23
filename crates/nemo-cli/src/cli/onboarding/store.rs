@@ -129,7 +129,7 @@ impl OnboardingStore {
             Err(error) => Resolved::Stuck {
                 notice: format!(
                     "l'état de l'accueil {why} et n'a pas pu être mis de côté ({}) ; déplace ou supprime {} à la main, puis relance `nemo onboarding`.",
-                    one_line(&format!("{error:#}")),
+                    one_line(&crate::cli::support::error_text(&error)),
                     self.path.display()
                 ),
             },

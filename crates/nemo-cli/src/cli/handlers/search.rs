@@ -1,7 +1,5 @@
 //! Commande `nemo search` : recherche, rendu par type et sélection du contexte.
 
-use std::io::IsTerminal;
-
 use nemo_app::{SearchKind, SearchProximity, SearchResultItem, SearchResults, SearchSelection};
 
 use super::*;
@@ -37,7 +35,7 @@ pub(crate) fn run_search(
             )
         })?
     } else {
-        if json || no_interactive || !std::io::stdin().is_terminal() {
+        if !can_ask(json, no_interactive) {
             anyhow::bail!(
                 "--use sans numéro demande un terminal interactif ; indique le numéro du résultat, par exemple --use 3"
             );

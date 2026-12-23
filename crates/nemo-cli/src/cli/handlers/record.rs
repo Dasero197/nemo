@@ -181,7 +181,8 @@ pub(crate) fn run_ingest_record(
         }
         (Err(error), Err(stop_error)) => {
             return Err(error.context(format!(
-                "capture interrompue ; sa finalisation a aussi échoué ({stop_error:#}) : elle reste récupérable avec `nemo ingest recover`"
+                "capture interrompue ; sa finalisation a aussi échoué ({}) : elle reste récupérable avec `nemo ingest recover`",
+                error_text(&stop_error)
             )));
         }
     };
@@ -247,7 +248,7 @@ fn run_capture_until_stop(
         .add("Séance", format!("{} ({})", started.session_title, started.session_reference))
         .add("Source", started.source_kind.clone())
         .add("Périphérique", started.device.name.clone())
-        .add("Job / run", format!("{} / {}", started.job_reference, started.run_id))
+        .add("Job / run", format!("{} / {}", started.job_reference, short_or_full(&started.run_id)))
         .add("Manifeste", started.manifest_path.clone());
     started_model.add_key_values(started_details);
     if bounded {
@@ -527,7 +528,7 @@ fn toggle_capture_pause(
     let warn_and_continue = |action: &str, error: anyhow::Error| {
         let mut model = PresentationModel::with_title(format!("{action} impossible"))
             .with_badge(PresentationBadge::warning("Capture inchangée"));
-        model.add_paragraph(format!("{error:#}"));
+        model.add_paragraph(error_text(&error));
         emit_presentation(false, &model)
     };
     if *paused {

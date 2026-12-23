@@ -240,7 +240,7 @@ pub(crate) fn is_ai_cancelled(error: &anyhow::Error) -> bool {
 /// d'erreur). Sans elle, la sortie dépendait de la course entre le fil principal
 /// (code 2 et « erreur : appel annulé ») et l'arrêt propre (code 130).
 pub(crate) fn interruption_after_cancellation(error: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::from(nemo_shutdown::Interrupted).context(format!("{error:#}"))
+    anyhow::Error::from(nemo_shutdown::Interrupted).context(crate::cli::support::error_text(error))
 }
 
 /// Texte affiché après l'interruption d'un Digest ; `resume` est la commande de

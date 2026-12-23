@@ -696,7 +696,9 @@ fn apply_profile_updates(
             return Err(IntentError::Failed(error.to_string()));
         }
     }
-    registry.upsert(profile).map_err(|error| IntentError::Failed(format!("{error:#}")))?;
+    registry
+        .upsert(profile)
+        .map_err(|error| IntentError::Failed(crate::cli::support::typed_error_text(&error)))?;
     Ok(())
 }
 

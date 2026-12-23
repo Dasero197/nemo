@@ -44,7 +44,7 @@ pub(super) fn confirm(
     if cli.yes {
         return Ok(());
     }
-    if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
+    if !can_ask(cli.json, cli.no_interactive) {
         bail!("{requires_yes}");
     }
     if !prompt_yes_no(question)? {
@@ -207,7 +207,7 @@ fn run_batch(
                     .collect::<Vec<_>>(),
             })),
             Err(error) => {
-                let message = format!("{error:#}");
+                let message = crate::cli::support::error_text(&error);
                 if !cli.json {
                     crate::nemo_eprintln!("Échec pour `{reference}` : {message}");
                 }

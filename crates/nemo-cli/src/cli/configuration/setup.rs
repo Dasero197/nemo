@@ -87,7 +87,7 @@ pub(crate) fn run_setup_with_config_directory(
         bail!("{}", unsupported_section_message(*section, can_ask(json, no_interactive)));
     }
     let (wants_vault, wants_ai) = legacy_sections(&args)?;
-    let interactive = !no_interactive && !json && io::stdin().is_terminal();
+    let interactive = can_ask(json, no_interactive);
     let mut selected_path = default_path;
     let mut chosen = None;
     if let Some(timezone) = args.timezone.as_deref() {
@@ -408,9 +408,12 @@ pub(crate) fn validate_setup_timezone(value: &str) -> Result<()> {
 
 pub(crate) fn prompt_timezone(ui: &mut dyn Prompter, default: &str) -> Result<String> {
     ask(ui, Question::with_default("Fuseau IANA", default), |value| {
-        validate_setup_timezone(value)
-            .map(|()| value.to_owned())
-            .map_err(|error| Refusal::invalid(format!("{error:#} (par exemple Africa/Porto-Novo)")))
+        validate_setup_timezone(value).map(|()| value.to_owned()).map_err(|error| {
+            Refusal::invalid(format!(
+                "{} (par exemple Africa/Porto-Novo)",
+                crate::cli::support::error_text(&error)
+            ))
+        })
     })
 }
 
@@ -433,8 +436,8 @@ fn check_vault_candidate(path: &Path, timezone_given: bool) -> Result<bool, Refu
             path.display()
         )));
     }
-    let has_config =
-        vault_config_file_exists(path).map_err(|error| Refusal::invalid(format!("{error:#}")))?;
+    let has_config = vault_config_file_exists(path)
+        .map_err(|error| Refusal::invalid(crate::cli::support::error_text(&error)))?;
     if has_config && timezone_given {
         return Err(Refusal::invalid(
             "ce vault existe déjà : son fuseau est conservé et `--timezone` ne s'y applique pas ; choisis un autre dossier ou relance sans `--timezone`",
@@ -463,7 +466,7 @@ pub(crate) fn choose_vault(
             let has_config = check_vault_candidate(path, timezone_given)?;
             let non_empty = !has_config
                 && directory_has_entries(path)
-                    .map_err(|error| Refusal::invalid(format!("{error:#}")))?;
+                    .map_err(|error| Refusal::invalid(crate::cli::support::error_text(&error)))?;
             Ok((path.to_path_buf(), has_config, non_empty))
         })?;
         if non_empty

@@ -667,16 +667,24 @@ fn render_progress_event_with_class(
 
     let safe_message = nemo_core::redact_secrets(&event.message);
     if json {
-        let data = serde_json::json!({
+        // Un identifiant absent est omis, pas écrit `null` ; `percent` vaut `null` tant que
+        // l'avancement n'est pas connu.
+        let mut data = serde_json::json!({
             "event": "progress",
             "operation_id": event.operation_id,
-            "ai_operation_id": event.ai_operation_id,
-            "run_id": event.run_id,
             "percent": event.percent,
             "kind": event.kind.redacted(),
             "message": safe_message,
             "presentation_class": class.as_str(),
         });
+        if let Some(fields) = data.as_object_mut() {
+            if let Some(id) = &event.ai_operation_id {
+                fields.insert("ai_operation_id".to_owned(), serde_json::json!(id));
+            }
+            if let Some(id) = &event.run_id {
+                fields.insert("run_id".to_owned(), serde_json::json!(id));
+            }
+        }
         let mut model = nemo_core::PresentationModel::with_title("Progression")
             .with_data(data)
             .with_badge(progress_badge(&event.kind));

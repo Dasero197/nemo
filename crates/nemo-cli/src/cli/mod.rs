@@ -119,7 +119,8 @@ pub(crate) use interactions::*;
 pub(crate) use shutdown::{BROKEN_PIPE_EXIT_CODE, interruption_exit_code, is_broken_pipe};
 use support::*;
 pub(crate) use support::{
-    explain_insecure_http, insecure_http_flag_fix, insecure_http_setup_fix, missing_credential_hint,
+    error_text, explain_insecure_http, insecure_http_flag_fix, insecure_http_setup_fix,
+    missing_credential_hint, typed_error_text,
 };
 
 pub(crate) fn run() -> Result<ExitCode> {
@@ -133,6 +134,8 @@ pub(crate) fn run() -> Result<ExitCode> {
 mod claims_scan_tests;
 #[cfg(test)]
 mod command_scan_tests;
+#[cfg(test)]
+mod error_chain_scan_tests;
 #[cfg(test)]
 mod plural_scan_tests;
 #[cfg(test)]

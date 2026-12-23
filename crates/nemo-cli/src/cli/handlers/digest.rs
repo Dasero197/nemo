@@ -8,7 +8,7 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
 
     let mut summary = presentation::KeyValueGroup::with_title("Revue");
     summary
-        .add("Séance", review.session_id.clone())
+        .add("Séance", short_or_full(&review.session_id))
         .add(
             "Révision",
             format!(

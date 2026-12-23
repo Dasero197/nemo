@@ -49,7 +49,7 @@ pub(super) fn initialize(cli: &Cli, vault_path: Option<&Path>) -> Result<()> {
         .try_init()
         .context("initialisation du système de journalisation")?;
     if let Some(error) = prune_error {
-        tracing::warn!(error = %format!("{error:#}"), "nettoyage des anciens journaux impossible");
+        tracing::warn!(error = %crate::cli::support::error_text(&error), "nettoyage des anciens journaux impossible");
     }
     Ok(())
 }

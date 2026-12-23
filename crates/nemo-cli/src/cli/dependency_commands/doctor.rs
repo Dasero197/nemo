@@ -18,7 +18,8 @@ pub(crate) fn doctor_checks() -> Vec<nemo_app::DoctorCheck> {
             checks.push(failed_check(
                 "user_defaults",
                 format!(
-                    "{error:#} Les contrôles suivants portent sur les valeurs livrées avec Nemo."
+                    "{} Les contrôles suivants portent sur les valeurs livrées avec Nemo.",
+                    crate::cli::support::error_text(&error)
                 ),
             ));
             DefaultsRegistry::default()
@@ -74,7 +75,7 @@ fn record_failure<T>(
     match result {
         Ok(value) => Some(value),
         Err(error) => {
-            checks.push(failed_check(name, format!("{error:#}")));
+            checks.push(failed_check(name, crate::cli::support::error_text(&error)));
             None
         }
     }
@@ -385,7 +386,10 @@ fn asr_remote_doctor_check(preferences: &AsrPreferences) -> nemo_app::DoctorChec
                     return nemo_app::DoctorCheck {
                         name: "asr_remote_profile".to_owned(),
                         status: nemo_app::CheckStatus::Warning,
-                        detail: format!("configuration IA illisible : {error:#}"),
+                        detail: format!(
+                            "configuration IA illisible : {}",
+                            crate::cli::support::error_text(&error)
+                        ),
                     };
                 }
             };

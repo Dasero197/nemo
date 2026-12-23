@@ -706,7 +706,8 @@ fn store_entered_key(
             let updated = read_key_from_variable(ui, store, registry, connection, &error)
                 .map_err(|failure| {
                     anyhow::anyhow!(
-                        "{failure:#} ; la connexion `{}` et le profil `{profile_id}` sont enregistrés, sans clé : `{}` ou `{}` termine le réglage",
+                        "{} ; la connexion `{}` et le profil `{profile_id}` sont enregistrés, sans clé : `{}` ou `{}` termine le réglage",
+                        crate::cli::support::error_text(&failure),
                         connection.id,
                         hints::connection_set_credential(&connection.id),
                         hints::setup_section("ai")
@@ -718,8 +719,8 @@ fn store_entered_key(
             Ok((updated, false))
         }
         Err(error) => Err(anyhow::anyhow!(
-            "{:#} ; la connexion `{}` et le profil `{profile_id}` sont enregistrés",
-            connection_store_failure(&error, connection),
+            "{} ; la connexion `{}` et le profil `{profile_id}` sont enregistrés",
+            crate::cli::support::error_text(&connection_store_failure(&error, connection)),
             connection.id
         )),
     }
@@ -916,7 +917,7 @@ fn list_models(
                 let error = discovery_error(error, KeyOwner::Connection(connection));
                 let mut failure = PresentationModel::with_title("Liste des modèles indisponible")
                     .with_badge(PresentationBadge::warning("Attention"));
-                failure.add_paragraph(format!("{error:#}"));
+                failure.add_paragraph(crate::cli::support::error_text(&error));
                 if matches!(kind, ProviderKind::Ollama | ProviderKind::LlamaCpp) {
                     failure.add_paragraph(
                         "Vérifie que le serveur est lancé (`ollama serve`, ou llama-server), puis réessaie.",
