@@ -5,10 +5,44 @@ use serde::{Deserialize, Serialize};
 /// Version de la normalisation déterministe ; toute règle nouvelle l'incrémente.
 pub(super) const NORMALISATION_VERSION: &str = "normalisation@3";
 
-/// Hésitations retirées quand elles forment un mot isolé.
-///
-/// « um » n'y figure pas : c'est un mot courant en portugais et en allemand.
-const HESITATIONS: &[&str] = &["euh", "heu", "hum", "hmm", "mmh", "uh", "erm"];
+/// Hésitations retirées d'une transcription d'oral, telles que l'utilisateur les règle
+/// (`transcript.hesitations`) : minuscules, sans doublon, triées. Aucune n'est connue du
+/// code ; la liste livrée vient de la configuration des valeurs par défaut.
+#[must_use]
+pub(crate) fn hesitation_words(setting: &str) -> Vec<String> {
+    let mut words = nemo_config::parse_word_list(
+        setting,
+        nemo_config::MAX_WORD_LIST_WORDS,
+        nemo_config::MAX_WORD_LIST_WORD_CHARS,
+    )
+    .unwrap_or_default();
+    words.sort_unstable();
+    words
+}
+
+/// Hésitations livrées avec Nemo (configuration des valeurs par défaut).
+#[must_use]
+pub(crate) fn shipped_hesitation_words() -> Vec<String> {
+    hesitation_words(
+        nemo_config::defaults()
+            .user_defaults
+            .get(nemo_config::TRANSCRIPT_HESITATIONS_KEY)
+            .map_or("", String::as_str),
+    )
+}
+
+/// Version de la normalisation d'un extrait, à tracer avec lui : la version des règles, suivie
+/// d'une empreinte de la liste d'hésitations quand elle diffère de la liste livrée. Ainsi une
+/// liste modifiée invalide les paquets préparés avec une autre, et la liste livrée garde la
+/// version historique.
+#[must_use]
+pub(crate) fn normalisation_version(hesitations: &[String]) -> String {
+    if hesitations == shipped_hesitation_words().as_slice() {
+        return NORMALISATION_VERSION.to_owned();
+    }
+    let digest = super::record::sha256_text(&hesitations.join(","));
+    format!("{NORMALISATION_VERSION}+hesitations-{}", digest.get(..8).unwrap_or(&digest))
+}
 
 /// Sépare le préfixe temporel `[début-fin ms] ` d'un extrait de transcription.
 #[must_use]
@@ -33,7 +67,6 @@ pub(super) fn split_timestamp_prefix(content: &str) -> (&str, &str) {
     }
 }
 
-/// Normalisation déterministe d'un texte (mode `normalisation`, version 1).
 /// Mise en forme d'origine d'un extrait : elle décide des règles de
 /// normalisation qui ne détruisent pas son contenu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -77,7 +110,7 @@ const MIN_REPEATED_LINE_CHARS: usize = 20;
 /// répétés pour l'oral et le PDF. Un fichier texte garde ses lignes et son
 /// indentation (code, tableaux, formules).
 #[must_use]
-pub fn normalize_text(text: &str, layout: TextLayout) -> String {
+pub fn normalize_text(text: &str, layout: TextLayout, hesitations: &[String]) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let cleaned = text
         .chars()
@@ -98,7 +131,7 @@ pub fn normalize_text(text: &str, layout: TextLayout) -> String {
         TextLayout::Spoken => join_lines(
             &cleaned
                 .split('\n')
-                .map(|line| clean_spoken_words(&collapse_spaces(line.trim())))
+                .map(|line| clean_spoken_words(&collapse_spaces(line.trim()), hesitations))
                 .collect::<Vec<_>>(),
             false,
         ),
@@ -159,14 +192,14 @@ fn bare_word(word: &str) -> String {
     word.trim_matches(|character: char| !character.is_alphanumeric()).to_lowercase()
 }
 
-/// Retire d'une transcription les hésitations isolées. Une répétition de mot
+/// Retire d'une transcription les hésitations isolées de la liste réglée. Une répétition de mot
 /// reste : rien dans le texte ne distingue « had had » ou « nous nous » d'un
 /// bégaiement ; le mode `nettoyage` (IA) en juge avec le contexte.
-fn clean_spoken_words(line: &str) -> String {
+fn clean_spoken_words(line: &str, hesitations: &[String]) -> String {
     let mut kept: Vec<&str> = Vec::new();
     for word in line.split(' ').filter(|word| !word.is_empty()) {
         let bare = bare_word(word);
-        if HESITATIONS.contains(&bare.as_str()) {
+        if !bare.is_empty() && hesitations.contains(&bare) {
             continue;
         }
         kept.push(word);
@@ -411,15 +444,29 @@ fn join_lines(lines: &[String], page: bool) -> Vec<String> {
 
 /// Applique la normalisation au contenu d'un extrait, préfixe temporel conservé.
 #[must_use]
-pub(super) fn normalize_chunk_content(content: &str, layout: TextLayout) -> String {
+pub(super) fn normalize_chunk_content(
+    content: &str,
+    layout: TextLayout,
+    hesitations: &[String],
+) -> String {
     let (prefix, body) = split_timestamp_prefix(content);
-    let normalized = normalize_text(body, layout);
+    let normalized = normalize_text(body, layout, hesitations);
     if normalized.is_empty() { String::new() } else { format!("{prefix}{normalized}") }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Les tests de règles s'écrivent avec la liste livrée ; ceux de la liste réglable la
+    /// passent explicitement.
+    fn normalize_text(text: &str, layout: TextLayout) -> String {
+        super::normalize_text(text, layout, &shipped_hesitation_words())
+    }
+
+    fn normalize_chunk_content(content: &str, layout: TextLayout) -> String {
+        super::normalize_chunk_content(content, layout, &shipped_hesitation_words())
+    }
 
     #[test]
     fn normalisation_cleans_layout_without_touching_words() {
@@ -575,6 +622,58 @@ mod tests {
         // Le code introduit par une ligne en `:` garde son retrait.
         let code = "Exemple :\n    return x\n    return y";
         assert_eq!(normalize_text(code, TextLayout::Paged), code);
+    }
+
+    fn words(setting: &str) -> Vec<String> {
+        hesitation_words(setting)
+    }
+
+    #[test]
+    fn the_hesitation_list_is_the_one_that_is_set_not_a_fixed_one() {
+        let text = "Alors euh, bon, ben voilà hum.";
+        let spoken = |list: &[String]| super::normalize_text(text, TextLayout::Spoken, list);
+        // Livrée : les sept mots d'origine.
+        assert_eq!(spoken(&shipped_hesitation_words()), "Alors bon, ben voilà");
+        // Mot ajouté : retiré (ponctuation de bord comprise, casse ignorée).
+        assert_eq!(spoken(&words("euh,hum,Ben")), "Alors bon, voilà");
+        // Mot retiré de la liste : gardé.
+        assert_eq!(spoken(&words("hum")), "Alors euh, bon, ben voilà");
+        // Liste vide : aucun retrait.
+        assert_eq!(spoken(&[]), "Alors euh, bon, ben voilà hum.");
+        // Un mot n'est retiré qu'isolé : « euh-bien » reste.
+        assert_eq!(
+            super::normalize_text("euh-bien euh", TextLayout::Spoken, &words("euh")),
+            "euh-bien"
+        );
+        // Les autres mises en forme ne sont pas touchées par la liste.
+        assert_eq!(super::normalize_text(text, TextLayout::Plain, &words("euh")), text);
+    }
+
+    #[test]
+    fn normalisation_stays_idempotent_with_any_list() {
+        let text = "euh, , hum ,\nben euh euh voilà, ben.";
+        for list in ["", "euh", "euh,hum,ben"] {
+            let list = words(list);
+            let once = super::normalize_text(text, TextLayout::Spoken, &list);
+            assert_eq!(super::normalize_text(&once, TextLayout::Spoken, &list), once);
+        }
+    }
+
+    #[test]
+    fn the_list_is_part_of_the_normalisation_version() {
+        let shipped = shipped_hesitation_words();
+        assert_eq!(normalisation_version(&shipped), NORMALISATION_VERSION);
+        // Même liste écrite autrement : même version ; liste différente : autre version.
+        assert_eq!(
+            normalisation_version(&words("ERM, uh,mmh,hmm,hum,heu,euh,euh")),
+            NORMALISATION_VERSION
+        );
+        let changed = normalisation_version(&words("euh,hum,ben"));
+        let empty = normalisation_version(&[]);
+        assert!(changed.starts_with(&format!("{NORMALISATION_VERSION}+hesitations-")), "{changed}");
+        assert_ne!(changed, empty);
+        assert_ne!(changed, NORMALISATION_VERSION);
+        assert_eq!(changed, normalisation_version(&words("ben,hum,euh")));
     }
 
     #[test]

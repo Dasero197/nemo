@@ -125,8 +125,12 @@ impl NemoApp {
             ExclusionOffer::Offered,
         )?;
         let raw_chunks = std::mem::take(&mut collected.chunks);
-        let (chunks, unusable_compactions) =
-            compaction::apply_compaction(&self.vault, raw_chunks, selection)?;
+        let (chunks, unusable_compactions) = compaction::apply_compaction(
+            &self.vault,
+            raw_chunks,
+            selection,
+            &self.spoken_hesitations(),
+        )?;
         collected.chunks = chunks;
         self.publish_prepared_packet(collected, ocr, ocr_languages, true, unusable_compactions)
     }
@@ -149,8 +153,13 @@ impl NemoApp {
             ExclusionOffer::NotOffered,
         )?;
         let raw_chunks = std::mem::take(&mut collected.chunks);
-        collected.chunks =
-            compaction::apply_compaction(&self.vault, raw_chunks, CompactionSelection::Auto)?.0;
+        collected.chunks = compaction::apply_compaction(
+            &self.vault,
+            raw_chunks,
+            CompactionSelection::Auto,
+            &self.spoken_hesitations(),
+        )?
+        .0;
         self.publish_prepared_packet(collected, ocr, ocr_languages, false, Vec::new())
             .map(|preparation| preparation.packet)
     }

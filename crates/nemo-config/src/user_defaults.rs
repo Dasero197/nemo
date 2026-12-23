@@ -49,6 +49,7 @@ impl DefaultsRegistry {
         "digest.max_output_tokens",
         "digest.timeout_seconds",
         "digest.compaction",
+        "transcript.hesitations",
         "question_generation.max_questions",
         "quiz.count",
         "quiz.repeat_after_days",
@@ -125,7 +126,7 @@ impl DefaultsRegistry {
                     Self::SUPPORTED_KEYS.join(", ")
                 )));
             }
-            if value.trim().is_empty()
+            if (value.trim().is_empty() && !Self::allows_empty(key))
                 || value.chars().count() > 2_048
                 || value.chars().any(char::is_control)
             {
@@ -141,6 +142,14 @@ impl DefaultsRegistry {
         Ok(())
     }
 
+    /// Vrai si `key` accepte une valeur vide (liste de mots : aucun mot).
+    fn allows_empty(key: &str) -> bool {
+        matches!(
+            crate::key_spec(key).map(|spec| spec.rule),
+            Some(crate::ValueRule::WordList { .. })
+        )
+    }
+
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), UserDefaultsError> {
         let key = key.trim();
         let value = value.trim();
@@ -150,7 +159,9 @@ impl DefaultsRegistry {
                 Self::SUPPORTED_KEYS.join(", ")
             )));
         }
-        if value.is_empty() || value.chars().count() > 2_048 || value.chars().any(char::is_control)
+        if (value.is_empty() && !Self::allows_empty(key))
+            || value.chars().count() > 2_048
+            || value.chars().any(char::is_control)
         {
             return Err(UserDefaultsError::Invalid(format!(
                 "valeur de default vide, trop longue ou invalide pour `{key}`"
@@ -158,9 +169,14 @@ impl DefaultsRegistry {
         }
         // Un nombre décimal s'écrit toujours avec un point et sa plus courte forme : la virgule
         // saisie par l'utilisateur et les écritures comme `1e0` ne sont pas gardées telles quelles.
+        // Une liste de mots s'écrit en minuscules, sans doublon, séparée par des virgules.
         let stored = match crate::key_spec(key).map(|spec| spec.rule) {
             Some(crate::ValueRule::Decimal { .. }) => {
                 crate::normalize_decimal(value).unwrap_or_else(|| value.to_owned())
+            }
+            Some(crate::ValueRule::WordList { max_words, max_chars }) => {
+                crate::parse_word_list(value, max_words, max_chars)
+                    .map_or_else(|_| value.to_owned(), |words| words.join(","))
             }
             _ => value.to_owned(),
         };
@@ -363,6 +379,26 @@ mod tests {
         assert!(defaults.set("notifications.when_focus_unknown", "skip").is_ok());
         assert!(defaults.set("notifications.backend", "dbus").is_err());
         assert!(defaults.set("notifications.focus_detection", "true").is_ok());
+    }
+
+    #[test]
+    fn the_hesitation_list_is_stored_normalised_and_may_be_empty() -> Result<(), UserDefaultsError>
+    {
+        let key = "transcript.hesitations";
+        let mut defaults = DefaultsRegistry::default();
+        defaults.set(key, " Euh, HUM ,euh,ben ")?;
+        assert_eq!(defaults.values.get(key).map(String::as_str), Some("euh,hum,ben"));
+        assert!(defaults.set(key, "euh,,hum").is_err());
+        assert!(defaults.set(key, "a1").is_err());
+        assert_eq!(defaults.values.get(key).map(String::as_str), Some("euh,hum,ben"));
+        // Liste vide : le filtre est désactivé, la valeur reste dans le fichier.
+        defaults.set(key, "")?;
+        assert_eq!(defaults.values.get(key).map(String::as_str), Some(""));
+        defaults.validate()?;
+        assert!(defaults.set("quiz.count", "").is_err());
+        defaults.reset(Some(key))?;
+        assert!(!defaults.values.contains_key(key));
+        Ok(())
     }
 
     #[test]

@@ -347,7 +347,7 @@ Les anciennes formes restent reconnues, cachées de l'aide, et échouent en nomm
 
 Les blocs suivants reproduisent l’aide Clap de toutes les commandes et sous-commandes, dans l'ordre de `nemo --help` : arguments positionnels, options, valeurs de `ValueEnum`, defaults et règles de conflit/requis. Les options globales (`--vault`, `--json`, `--quiet`, `--info`, `--debug`, `--no-interactive`, `--yes`, `-h/--help`), décrites plus haut, sont acceptées par toutes les commandes et ne sont pas répétées. Les defaults d'application sont validés avant l'analyse des arguments puis lus depuis l'instance partagée en mémoire.
 
-`nemo config defaults show|list|set|reset` gère les préférences utilisateur persistées dans `defaults.toml`. `list` décrit les clés prises en charge, leurs types et contraintes. Ce mécanisme est distinct du fichier livré `config/defaults.json` : les valeurs applicatives ne sont pas modifiées par `set` ou `reset`. Les arguments explicites d'une commande priment sur les préférences utilisateur, elles-mêmes prioritaires sur les defaults livrés.
+`nemo config defaults show|list|set|add|remove|reset` gère les préférences utilisateur persistées dans `defaults.toml`. `list` décrit les clés prises en charge, leurs types et contraintes. Ce mécanisme est distinct du fichier livré `config/defaults.json` : les valeurs applicatives ne sont pas modifiées par `set` ou `reset`. Les arguments explicites d'une commande priment sur les préférences utilisateur, elles-mêmes prioritaires sur les defaults livrés.
 
 ## `nemo`
 
@@ -1255,10 +1255,12 @@ Consulte et modifie les choix par défaut, séparés du contexte courant
 Utilisation : nemo config defaults [OPTIONS] <COMMAND>
 
 Commandes :
-  show   Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
-  list   Liste les clés prises en charge, leurs types et leurs contraintes
-  set    Définit un default (voir `nemo config defaults list`)
-  reset  Efface un default ; sans clé, efface toute la table
+  show    Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
+  list    Liste les clés prises en charge, leurs types et leurs contraintes
+  set     Définit un default (voir `nemo config defaults list`)
+  add     Ajoute des éléments à un default qui est une liste (mots, événements)
+  remove  Retire des éléments d'un default qui est une liste
+  reset   Efface un default ; sans clé, efface toute la table
 ```
 
 ## `nemo config defaults show`
@@ -1292,6 +1294,39 @@ Arguments :
   <KEY>    Clé à définir (voir `nemo config defaults list`)
   <VALUE>  Valeur, validée selon le type et les contraintes de la clé
 ```
+
+## `nemo config defaults add`
+
+```text
+Ajoute des éléments à un default qui est une liste (mots, événements)
+
+Utilisation : nemo config defaults add [OPTIONS] <KEY> <ITEMS>...
+
+Arguments :
+  <KEY>       Clé de liste (voir `nemo config defaults list`, types « liste »)
+  <ITEMS>...  Éléments à ajouter ; la liste livrée sert de base tant que la clé n'est pas réglée
+```
+
+Valable pour toute clé de type « liste » : `notifications.events` et
+`transcript.hesitations` (les mots retirés d'une transcription). Un élément déjà
+présent est signalé et ne change rien ; un mot invalide est nommé et rien n'est
+enregistré. Une virgule sépare plusieurs mots d'un même argument.
+
+## `nemo config defaults remove`
+
+```text
+Retire des éléments d'un default qui est une liste
+
+Utilisation : nemo config defaults remove [OPTIONS] <KEY> <ITEMS>...
+
+Arguments :
+  <KEY>       Clé de liste (voir `nemo config defaults list`, types « liste »)
+  <ITEMS>...  Éléments à retirer
+```
+
+Un élément absent de la liste est signalé et ne change rien. La liste de
+`transcript.hesitations` peut rester vide (aucun mot n'est alors retiré) ;
+`nemo config defaults reset transcript.hesitations` rétablit la liste livrée.
 
 ## `nemo config defaults reset`
 

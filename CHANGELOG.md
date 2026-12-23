@@ -464,6 +464,18 @@
   pas validé par `nemo transcript validate`. L'aide de `nemo transcript
   show|edit|validate|reconcile` dit qu'elles visent le run le plus récent, ce
   qu'elles ont toujours fait (elle annonçait la dernière version approuvée).
+- Les hésitations que la normalisation retire d'une transcription (« euh »,
+  « hum »…) ne sont plus une liste fixe du programme : elles se règlent par la
+  clé `transcript.hesitations`, livrée avec les mêmes sept mots (euh, heu, hum,
+  hmm, mmh, uh, erm). `nemo config defaults add transcript.hesitations ben`
+  et `nemo config defaults remove transcript.hesitations hum` ajoutent et
+  retirent des mots (`add` et `remove` valent pour toute clé qui est une
+  liste, par exemple `notifications.events`), `set` remplace la liste entière,
+  une liste vide ne retire rien et `reset` rétablit la liste livrée.
+  `nemo config defaults show` l'affiche. La liste entre dans la version de
+  normalisation tracée avec chaque extrait : la changer rend les paquets Digest
+  préparés avec l'ancienne liste périmés, alors que la liste livrée garde la
+  version `normalisation@3` et les paquets existants.
 
 ### Compatibilité et migration
 

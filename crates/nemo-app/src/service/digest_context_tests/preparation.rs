@@ -420,7 +420,7 @@ fn digest_uses_only_approved_transcription_revisions_and_keeps_lexicon()
         segments: vec![TranscriptionSegment {
             start_ms: 250,
             end_ms: 1_250,
-            text: "La qualité de service.".to_owned(),
+            text: "La qualité de service. Euh, ben voilà.".to_owned(),
             speaker_label: None,
             confidence: None,
         }],
@@ -433,7 +433,7 @@ fn digest_uses_only_approved_transcription_revisions_and_keeps_lexicon()
     let approved = app.load_approved_transcription(&imported.material)?.ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "révision approuvée non chargée")
     })?;
-    assert_eq!(approved.revision.segments[0].text, "La qualité de service.");
+    assert_eq!(approved.revision.segments[0].text, "La qualité de service. Euh, ben voilà.");
     assert!(!approved.revision.revision_id.is_empty());
     assert_eq!(approved.lexicon_terms, vec!["QoS".to_owned(), "MikroTik".to_owned()]);
 
@@ -445,6 +445,39 @@ fn digest_uses_only_approved_transcription_revisions_and_keeps_lexicon()
     assert_eq!(packet.chunks[0].end_ms, Some(1_250));
     assert!(packet.chunks[0].content.contains("La qualité de service."));
     assert_eq!(packet.lexicon_terms, vec!["QoS".to_owned(), "MikroTik".to_owned()]);
+
+    // Les hésitations retirées viennent du réglage `transcript.hesitations`, pas du code :
+    // la liste livrée retire « Euh », une liste réglée retire d'autres mots et change la
+    // version de normalisation tracée (donc l'empreinte du paquet), la liste vide ne retire rien.
+    let content_of =
+        |app: &NemoApp| -> Result<(String, String, String), Box<dyn std::error::Error>> {
+            let packet =
+                app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+            let chunk = &packet.chunks[0];
+            let version =
+                chunk.compaction.as_ref().map(|c| c.mode_version.clone()).unwrap_or_default();
+            Ok((
+                chunk.content.clone(),
+                version,
+                packet.input_fingerprint.clone().unwrap_or_default(),
+            ))
+        };
+    let (shipped, shipped_version, shipped_fingerprint) = content_of(&app)?;
+    assert!(shipped.ends_with("La qualité de service. ben voilà."), "{shipped}");
+    app.set_spoken_hesitations("ben");
+    let (custom, custom_version, custom_fingerprint) = content_of(&app)?;
+    assert!(custom.ends_with("La qualité de service. Euh, voilà."), "{custom}");
+    assert_ne!(custom_version, shipped_version);
+    assert_ne!(custom_fingerprint, shipped_fingerprint);
+    app.set_spoken_hesitations("");
+    let (none, _, _) = content_of(&app)?;
+    assert!(none.ends_with("La qualité de service. Euh, ben voilà."), "{none}");
+    app.set_spoken_hesitations("euh,heu,hum,hmm,mmh,uh,erm");
+    let (again, again_version, again_fingerprint) = content_of(&app)?;
+    assert_eq!(
+        (again, again_version, again_fingerprint),
+        (shipped, shipped_version, shipped_fingerprint)
+    );
 
     std::fs::write(transcript_absolute, b"tampered")?;
     assert!(app.load_approved_transcription(&imported.material).is_err());

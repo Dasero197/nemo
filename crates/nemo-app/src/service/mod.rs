@@ -270,6 +270,9 @@ pub struct NemoApp {
     pdf_page_counter: PdfPageCounter,
     /// Restes d'un arrêt brutal retirés à l'ouverture du vault (`nemo doctor` les signale).
     swept_crash_leftovers: nemo_fs::scratch::SweepReport,
+    /// Hésitations retirées des transcriptions d'oral (réglage `transcript.hesitations`,
+    /// posé par la CLI) : triées, en minuscules, sans doublon.
+    spoken_hesitations: std::sync::RwLock<Vec<String>>,
 }
 
 /// Compteur de pages d'un PDF.

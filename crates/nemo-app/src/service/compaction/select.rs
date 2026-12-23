@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 
 use super::normalisation::{
-    NORMALISATION_VERSION, TextLayout, normalize_chunk_content, normalize_text,
+    TextLayout, normalisation_version, normalize_chunk_content, normalize_text,
     split_timestamp_prefix,
 };
 use super::record::{CompactionLookup, lookup_compaction, sha256_text};
@@ -80,18 +80,21 @@ pub struct UnusableCompaction {
 
 /// Fusionne les fragments puis remplace le contenu de chaque extrait par sa
 /// compaction retenue ; un extrait vide après normalisation est retiré. Retourne aussi les
-/// compactions enregistrées qui n'ont pas pu servir.
+/// compactions enregistrées qui n'ont pas pu servir. `hesitations` est la liste réglée par
+/// l'utilisateur : elle entre dans la version de la normalisation tracée avec chaque extrait.
 pub(crate) fn apply_compaction(
     vault: &Vault,
     chunks: Vec<DigestContextChunk>,
     selection: CompactionSelection,
+    hesitations: &[String],
 ) -> Result<(Vec<DigestContextChunk>, Vec<UnusableCompaction>), AppError> {
     let mut compacted = Vec::new();
     let mut unusable_counts: Vec<UnusableCompaction> = Vec::new();
+    let version = normalisation_version(hesitations);
     for mut chunk in merge_transcript_fragments(chunks, COMPACTION_TRANSCRIPT_BLOCK_CHARS) {
         let source_sha256 = sha256_text(&chunk.content);
         let layout = TextLayout::of(&chunk.source_format);
-        let source = normalize_text(split_timestamp_prefix(&chunk.content).1, layout);
+        let source = normalize_text(split_timestamp_prefix(&chunk.content).1, layout, hesitations);
         // Un enregistrement (importé, édité) n'est servi au Digest que s'il
         // repasse les contrôles de fidélité et porte une date valide.
         let mut usable =
@@ -130,9 +133,13 @@ pub(crate) fn apply_compaction(
                 (format!("{prefix}{}", record.text.trim()), record.mode, record.mode_version)
             }
             None => (
-                normalize_chunk_content(&chunk.content, TextLayout::of(&chunk.source_format)),
+                normalize_chunk_content(
+                    &chunk.content,
+                    TextLayout::of(&chunk.source_format),
+                    hesitations,
+                ),
                 CompactionMode::Normalisation,
-                NORMALISATION_VERSION.to_owned(),
+                version.clone(),
             ),
         };
         if split_timestamp_prefix(&content).1.trim().is_empty() {
@@ -148,6 +155,10 @@ pub(crate) fn apply_compaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use super::super::normalisation::NORMALISATION_VERSION;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn transcript_chunk(source: &str, start: u64, end: u64, text: &str) -> DigestContextChunk {
         DigestContextChunk {
@@ -181,5 +192,40 @@ mod tests {
             Some("[0-2000 ms] Premier segment. Deuxième segment.")
         );
         assert_eq!(merged.first().and_then(|chunk| chunk.end_ms), Some(2_000));
+    }
+
+    #[test]
+    fn the_preparation_uses_the_hesitation_list_and_traces_it_in_the_version() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let prepare = |hesitations: &[String]| -> Result<DigestContextChunk, AppError> {
+            let chunk = transcript_chunk("a", 0, 1_000, "Alors euh, ben voilà.");
+            let (chunks, _) =
+                apply_compaction(app.vault(), vec![chunk], CompactionSelection::Auto, hesitations)?;
+            chunks
+                .into_iter()
+                .next()
+                .ok_or_else(|| AppError::from(CoreError::Conflict("extrait absent".to_owned())))
+        };
+        let shipped = prepare(&app.spoken_hesitations())?;
+        assert_eq!(shipped.content, "[0-1000 ms] Alors ben voilà.");
+        let version = |chunk: &DigestContextChunk| {
+            chunk.compaction.as_ref().map(|compaction| compaction.mode_version.clone())
+        };
+        assert_eq!(version(&shipped).as_deref(), Some(NORMALISATION_VERSION));
+        let custom = prepare(&["ben".to_owned()])?;
+        assert_eq!(custom.content, "[0-1000 ms] Alors euh, voilà.");
+        assert_ne!(version(&custom), version(&shipped));
+        let none = prepare(&[])?;
+        assert_eq!(none.content, "[0-1000 ms] Alors euh, ben voilà.");
+        assert_ne!(version(&none), version(&custom));
+        // La liste de l'application suit le réglage, validé.
+        app.set_spoken_hesitations("Ben, ALORS");
+        assert_eq!(app.spoken_hesitations(), ["alors", "ben"]);
+        app.set_spoken_hesitations("pas valide 12");
+        assert_eq!(app.spoken_hesitations(), ["alors", "ben"]);
+        app.set_spoken_hesitations("");
+        assert!(app.spoken_hesitations().is_empty());
+        Ok(())
     }
 }

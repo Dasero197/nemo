@@ -146,9 +146,9 @@ fn renaming_a_topic_many_times_never_gets_stuck() -> TestResult {
 #[test]
 fn a_session_without_date_takes_the_date_of_its_year_time_zone() -> TestResult {
     let Fixture { app, .. } = fixture()?;
-    // Pago Pago (UTC-11) et Kiritimati (UTC+14) ont toujours un jour d'écart.
+    // Pago Pago (UTC-11) et Tongatapu (UTC+13) ont exactement 24 h d'écart : toujours un jour.
     app.create_year("Ouest", None, None, Some("Pacific/Pago_Pago"))?;
-    app.create_year("Est", None, None, Some("Pacific/Kiritimati"))?;
+    app.create_year("Est", None, None, Some("Pacific/Tongatapu"))?;
     let west = app.create_course("Cours ouest", Some("Ouest"))?;
     let east = app.create_course("Cours est", Some("Est"))?;
     let west_session = app.create_session(&west.name, None, None)?;

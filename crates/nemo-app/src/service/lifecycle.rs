@@ -238,6 +238,7 @@ impl NemoApp {
             context_observer: std::sync::Mutex::new(None),
             pdf_page_counter: poppler_page_counter(),
             swept_crash_leftovers: nemo_fs::scratch::SweepReport::default(),
+            spoken_hesitations: std::sync::RwLock::new(compaction::shipped_spoken_hesitations()),
         };
         if let Some((preferences, engine)) = injected {
             let runtime = app.build_asr_runtime(preferences, Some(engine))?;

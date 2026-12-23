@@ -479,3 +479,26 @@ fn load_from_path_names_the_file_and_speaks_french_on_a_syntax_error() {
         "{error}"
     );
 }
+
+#[test]
+fn the_hesitation_list_is_shipped_with_the_seven_words_and_filled_into_older_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let key = "transcript.hesitations";
+    let shipped = DefaultsFile::parse(EMBEDDED_DEFAULTS)?;
+    assert_eq!(
+        shipped.user_defaults.get(key).map(String::as_str),
+        Some("euh,heu,hum,hmm,mmh,uh,erm")
+    );
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    value["user_defaults"].as_object_mut().ok_or("user_defaults")?.remove(key);
+    let older = DefaultsFile::parse(&value.to_string())?;
+    assert_eq!(
+        older.user_defaults.get(key).map(String::as_str),
+        Some("euh,heu,hum,hmm,mmh,uh,erm")
+    );
+    value["user_defaults"][key] = "".into();
+    assert!(DefaultsFile::parse(&value.to_string()).is_ok(), "liste vide");
+    value["user_defaults"][key] = "euh,12".into();
+    assert!(DefaultsFile::parse(&value.to_string()).is_err());
+    Ok(())
+}

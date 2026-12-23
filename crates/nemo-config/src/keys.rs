@@ -31,6 +31,12 @@ pub const RNNOISE_MODELS: &[&str] = &["std", "sh", "bd", "cb", "lq", "mp"];
 pub const NOTIFICATION_EVENTS: &[&str] = &["task_completed", "task_failed", "input_required"];
 /// Modes de compaction d'une transcription avant un digest.
 pub const DIGEST_COMPACTIONS: &[&str] = &["auto", "normalisation", "nettoyage", "condensation"];
+/// Clé de la liste des hésitations retirées d'une transcription d'oral.
+pub const TRANSCRIPT_HESITATIONS_KEY: &str = "transcript.hesitations";
+/// Plus grand nombre de mots d'une liste libre (`transcript.hesitations`).
+pub const MAX_WORD_LIST_WORDS: usize = 64;
+/// Plus long mot d'une liste libre, en caractères.
+pub const MAX_WORD_LIST_WORD_CHARS: usize = 32;
 /// Modèles du catalogue ASR local.
 pub const ASR_MODELS: &[&str] = &["tiny", "base", "small", "medium", "large-v3"];
 
@@ -67,6 +73,16 @@ pub enum ValueRule {
     OneOf(&'static [&'static str]),
     /// Des valeurs de la liste, séparées par des virgules.
     ListOf(&'static [&'static str]),
+    /// Des mots libres, séparés par des virgules : lettres Unicode seules
+    /// (trait d'union et apostrophe admis à l'intérieur), 1 à `max_chars`
+    /// caractères, au plus `max_words` mots. La liste vide est admise : elle
+    /// désactive ce que la liste alimente.
+    WordList {
+        /// Nombre maximal de mots.
+        max_words: usize,
+        /// Longueur maximale d'un mot, en caractères.
+        max_chars: usize,
+    },
     /// Un entier compris entre les deux bornes, incluses.
     Integer {
         /// Plus petite valeur acceptée.
@@ -126,7 +142,9 @@ const fn spec(key: &'static str, rule: ValueRule, owner: KeyOwner) -> KeySpec {
 }
 
 use KeyOwner::{Asr, Audio, Defaults, Migration, Obsolete};
-use ValueRule::{AbsolutePath, Bool, Decimal, Integer, Language, ListOf, OneOf, Slug, Text};
+use ValueRule::{
+    AbsolutePath, Bool, Decimal, Integer, Language, ListOf, OneOf, Slug, Text, WordList,
+};
 
 /// Toutes les clés de `defaults.toml`, dans l'ordre où `nemo config defaults list`
 /// les présente.
@@ -137,6 +155,11 @@ pub const KEY_SPECS: &[KeySpec] = &[
     spec("digest.timeout_seconds", Integer { min: 1, max: 600 }, Defaults),
     spec("digest.enrichment", Bool, Defaults),
     spec("digest.compaction", OneOf(DIGEST_COMPACTIONS), Defaults),
+    spec(
+        TRANSCRIPT_HESITATIONS_KEY,
+        WordList { max_words: MAX_WORD_LIST_WORDS, max_chars: MAX_WORD_LIST_WORD_CHARS },
+        Defaults,
+    ),
     spec(
         "question_generation.max_questions",
         Integer { min: 1, max: crate::MAX_QUESTION_GENERATION_COUNT as u64 },
@@ -196,6 +219,9 @@ impl ValueRule {
                 .map(str::trim)
                 .filter(|item| !item.is_empty())
                 .all(|item| choices.contains(&item)),
+            Self::WordList { max_words, max_chars } => {
+                parse_word_list(value, max_words, max_chars).is_ok()
+            }
             Self::Integer { min, max } => {
                 value.parse::<u64>().is_ok_and(|number| (min..=max).contains(&number))
             }
@@ -227,6 +253,9 @@ impl ValueRule {
             Self::Bool => join_choices(BOOLEANS),
             Self::OneOf(choices) => join_choices(choices),
             Self::ListOf(choices) => format!("{} (séparés par des virgules)", choices.join(", ")),
+            Self::WordList { max_words, max_chars } => format!(
+                "mots séparés par des virgules (lettres seulement, {max_chars} caractères au plus chacun, {max_words} mots au plus ; vide pour n'en garder aucun)"
+            ),
             Self::Integer { min, max } => format!("entier de {min} à {max}"),
             Self::Decimal { min, max } => {
                 format!("nombre de {min} à {max} (virgule ou point décimal)")
@@ -257,6 +286,7 @@ impl ValueRule {
             Self::Bool => "booléen",
             Self::OneOf(_) => "enum",
             Self::ListOf(_) => "liste",
+            Self::WordList { .. } => "liste de mots",
             Self::Integer { .. } => "entier",
             Self::Decimal { .. } => "nombre",
             Self::AbsolutePath => "chemin",
@@ -273,6 +303,11 @@ impl KeySpec {
         if self.rule.accepts(value) {
             return Ok(());
         }
+        if let ValueRule::WordList { max_words, max_chars } = self.rule
+            && let Err(reason) = parse_word_list(value, max_words, max_chars)
+        {
+            return Err(UserDefaultsError::Invalid(format!("{} : {reason}", self.key)));
+        }
         let expected = match self.rule {
             ValueRule::Bool | ValueRule::OneOf(_) => {
                 format!("doit valoir {}", self.rule.describe())
@@ -281,6 +316,72 @@ impl KeySpec {
             _ => format!("doit être : {}", self.rule.describe()),
         };
         Err(UserDefaultsError::Invalid(format!("{} {expected} (reçu `{value}`)", self.key)))
+    }
+}
+
+/// Mots d'une liste libre, tels qu'ils sont enregistrés : minuscules, sans
+/// doublon, dans l'ordre de saisie. Une valeur vide donne la liste vide. L'erreur
+/// nomme le premier mot refusé.
+///
+/// # Errors
+/// Un mot vide, trop long, qui contient autre chose que des lettres (trait
+/// d'union et apostrophe admis à l'intérieur), ou une liste trop longue.
+pub fn parse_word_list(
+    text: &str,
+    max_words: usize,
+    max_chars: usize,
+) -> Result<Vec<String>, String> {
+    let mut words: Vec<String> = Vec::new();
+    if text.trim().is_empty() {
+        return Ok(words);
+    }
+    for raw in text.split(',') {
+        let word = raw.trim().to_lowercase();
+        if word.is_empty() {
+            return Err("un mot est vide (virgule en trop)".to_owned());
+        }
+        let count = word.chars().count();
+        let letters_only = word.chars().all(|character| {
+            character.is_alphabetic() || matches!(character, '-' | '\'' | '\u{2019}')
+        });
+        let edges_are_letters = word.chars().next().is_some_and(char::is_alphabetic)
+            && word.chars().next_back().is_some_and(char::is_alphabetic);
+        if count > max_chars || !letters_only || !edges_are_letters {
+            return Err(format!(
+                "`{}` n'est pas un mot valide ({max_chars} caractères au plus, lettres seulement ; trait d'union et apostrophe admis à l'intérieur)",
+                raw.trim()
+            ));
+        }
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    if words.len() > max_words {
+        return Err(format!(
+            "la liste est trop longue : nombre de mots {}, maximum {max_words}",
+            words.len()
+        ));
+    }
+    Ok(words)
+}
+
+/// Éléments d'une clé de liste (`ListOf` ou `WordList`), dans l'ordre ; `None`
+/// si la règle n'est pas une liste.
+#[must_use]
+pub fn list_items(rule: &ValueRule, value: &str) -> Option<Vec<String>> {
+    match *rule {
+        ValueRule::ListOf(_) => Some(
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        ),
+        ValueRule::WordList { max_words, max_chars } => {
+            Some(parse_word_list(value, max_words, max_chars).unwrap_or_default())
+        }
+        _ => None,
     }
 }
 
@@ -345,6 +446,33 @@ mod tests {
             message,
             "digest.detail_level doit valoir concise, standard ou detailed (reçu `maximum`)"
         );
+    }
+
+    #[test]
+    fn a_word_list_accepts_letters_lowercases_and_drops_duplicates() {
+        let rule = WordList { max_words: 4, max_chars: 8 };
+        assert!(rule.accepts("euh, Hum ,l'euh,eh-bien") && rule.accepts(""));
+        assert_eq!(
+            parse_word_list("Euh, hum,EUH ,ÉÈ", 4, 8),
+            Ok(vec!["euh".to_owned(), "hum".to_owned(), "éè".to_owned()])
+        );
+        assert_eq!(parse_word_list("  ", 4, 8), Ok(Vec::new()));
+        for refused in
+            ["euh,,hum", "e u h", "euh2", "-euh", "euh'", "neuvième!", "a,b,c,d,e", "x\u{200B}"]
+        {
+            assert!(!rule.accepts(refused), "{refused}");
+        }
+        let error = parse_word_list("euh,ab12", 4, 8).err().unwrap_or_default();
+        assert!(error.contains("`ab12`"), "{error}");
+        let key = key_spec(TRANSCRIPT_HESITATIONS_KEY);
+        assert!(key.is_some_and(|spec| spec.owner == KeyOwner::Defaults && spec.check("").is_ok()));
+        let Some(Err(UserDefaultsError::Invalid(message))) = key.map(|spec| spec.check("euh,ab12"))
+        else {
+            panic!("`ab12` devrait être refusé");
+        };
+        assert!(message.starts_with("transcript.hesitations : `ab12`"), "{message}");
+        assert_eq!(list_items(&rule, "b,a,b"), Some(vec!["b".to_owned(), "a".to_owned()]));
+        assert_eq!(list_items(&Bool, "true"), None);
     }
 
     #[test]

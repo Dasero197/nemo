@@ -25,8 +25,9 @@ pub use keys::{
     ASR_MODELS, AUDIO_DEEP_FILTER_ATTENUATION_KEY, AUDIO_DEEP_FILTER_POST_FILTER_KEY,
     AUDIO_PROFILE_KEY, AUDIO_PROFILES, AUDIO_RNNOISE_MIX_PERCENT_KEY, AUDIO_RNNOISE_MODEL_KEY,
     AUDIO_VOICE_ENHANCEMENT_KEY, DIGEST_COMPACTIONS, KEY_SPECS, KeyOwner, KeySpec,
-    NOTIFICATION_EVENTS, RNNOISE_MODELS, VOICE_ENHANCEMENT_METHODS, ValueRule, key_spec,
-    normalize_decimal, parse_decimal,
+    MAX_WORD_LIST_WORD_CHARS, MAX_WORD_LIST_WORDS, NOTIFICATION_EVENTS, RNNOISE_MODELS,
+    TRANSCRIPT_HESITATIONS_KEY, VOICE_ENHANCEMENT_METHODS, ValueRule, key_spec, list_items,
+    normalize_decimal, parse_decimal, parse_word_list,
 };
 pub use legacy::RetiredAudioProfile;
 pub use load::{defaults, initialize, load_from_path, load_user_default_overrides};

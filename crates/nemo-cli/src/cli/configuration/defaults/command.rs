@@ -15,11 +15,18 @@ pub(crate) fn validate_default_value(key: &str, value: &str) -> Result<()> {
             "`{key}` appartient à l’ancienne configuration de transcription ; elle est migrée automatiquement vers `nemo config asr`. Les nouveaux réglages sont gérés par `nemo config asr` (voir `nemo config asr --help`)."
         );
     }
+    let spec = settable_spec(key)?;
+    spec.check(value).map_err(anyhow::Error::from)
+}
+
+/// Déclaration d'une clé que `config defaults` règle ; une clé réglée ailleurs ou
+/// obsolète renvoie vers la bonne commande.
+fn settable_spec(key: &str) -> Result<&'static nemo_config::KeySpec> {
     let Some(spec) = nemo_config::key_spec(key) else {
         bail!("clé de default non prise en charge : {key}");
     };
     match spec.owner {
-        nemo_config::KeyOwner::Defaults => spec.check(value).map_err(anyhow::Error::from),
+        nemo_config::KeyOwner::Defaults => Ok(spec),
         // Toute la configuration ASR vit sous `nemo config asr`, qui vérifie les
         // dépendances entre moteur, Transcribe Set, modèle et profil distant.
         nemo_config::KeyOwner::Asr | nemo_config::KeyOwner::Migration => {
@@ -138,6 +145,175 @@ pub(crate) fn validate_ocr_languages(value: &str) -> Result<&'static str> {
         "fra+eng" => Ok("fra+eng"),
         _ => bail!("langues OCR autorisées : fra, eng, fra+eng"),
     }
+}
+
+/// Éléments à ajouter ou retirer, tels que l'utilisateur les a saisis : des mots (en
+/// minuscules, une virgule sépare plusieurs mots d'un même argument) ou des valeurs
+/// de la liste fermée de la clé.
+fn list_edit_items(spec: &nemo_config::KeySpec, items: &[String]) -> Result<Vec<String>> {
+    let mut parsed: Vec<String> = Vec::new();
+    for item in items {
+        let found = match spec.rule {
+            nemo_config::ValueRule::WordList { max_words, max_chars } => {
+                nemo_config::parse_word_list(item, max_words, max_chars)
+                    .map_err(|reason| anyhow::anyhow!("{} : {reason}", spec.key))?
+            }
+            _ => item
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        };
+        for word in found {
+            if !parsed.contains(&word) {
+                parsed.push(word);
+            }
+        }
+    }
+    if let nemo_config::ValueRule::ListOf(choices) = spec.rule
+        && let Some(unknown) = parsed.iter().find(|item| !choices.contains(&item.as_str()))
+    {
+        bail!("{} : `{unknown}` n'est pas accepté ; valeurs : {}", spec.key, choices.join(", "));
+    }
+    if parsed.is_empty() {
+        bail!("{} : indique au moins un élément", spec.key);
+    }
+    Ok(parsed)
+}
+
+/// Résultat de `config defaults add` et `config defaults remove` sur une clé de liste.
+struct ListEdit {
+    /// Liste après la commande, dans l'ordre.
+    list: Vec<String>,
+    /// Éléments réellement ajoutés ou retirés.
+    changed: Vec<String>,
+    /// Éléments déjà présents (ajout) ou absents (retrait) : rien n'a changé pour eux.
+    unchanged: Vec<String>,
+}
+
+/// Applique l'ajout ou le retrait d'éléments à la liste effective de `key` (valeur
+/// réglée, sinon valeur livrée) et enregistre le résultat dans `defaults`.
+fn edit_default_list(
+    defaults: &mut DefaultsRegistry,
+    key: &str,
+    items: &[String],
+    adding: bool,
+) -> Result<ListEdit> {
+    let spec = settable_spec(key)?;
+    let current = effective_default_value(defaults, key)?;
+    let Some(mut list) = nemo_config::list_items(&spec.rule, &current) else {
+        bail!(
+            "`{key}` n'est pas une liste : règle-la avec `nemo config defaults set <clé> <valeur>`"
+        );
+    };
+    let items = list_edit_items(spec, items)?;
+    let (mut changed, mut unchanged) = (Vec::new(), Vec::new());
+    for item in items {
+        let position = list.iter().position(|existing| *existing == item);
+        match (adding, position) {
+            (true, None) => {
+                list.push(item.clone());
+                changed.push(item);
+            }
+            (false, Some(position)) => {
+                list.remove(position);
+                changed.push(item);
+            }
+            (_, _) => unchanged.push(item),
+        }
+    }
+    if !changed.is_empty() {
+        let candidate = list.join(",");
+        if candidate.is_empty() && !matches!(spec.rule, nemo_config::ValueRule::WordList { .. }) {
+            bail!(
+                "{key} ne peut pas rester vide : garde au moins un élément, ou rétablis la valeur livrée avec `nemo config defaults reset <clé>`"
+            );
+        }
+        defaults.set(key, &candidate)?;
+    }
+    Ok(ListEdit { list, changed, unchanged })
+}
+
+/// Phrase qui nomme des éléments : `a`, `b` et `c`.
+fn quoted_items(items: &[String]) -> String {
+    let quoted = items.iter().map(|item| format!("`{item}`")).collect::<Vec<_>>();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [single] => single.clone(),
+        [head @ .., last] => format!("{} et {last}", head.join(", ")),
+    }
+}
+
+fn run_list_edit(
+    defaults: &mut DefaultsRegistry,
+    defaults_path: &Path,
+    key: &str,
+    items: &[String],
+    adding: bool,
+    json: bool,
+) -> Result<()> {
+    let edit = edit_default_list(defaults, key, items, adding)?;
+    let value = edit.list.join(",");
+    let mut sentences = Vec::new();
+    if !edit.changed.is_empty() {
+        sentences.push(format!(
+            "{} {} {}.",
+            quoted_items(&edit.changed),
+            if edit.changed.len() == 1 {
+                if adding { "est ajouté à" } else { "est retiré de" }
+            } else if adding {
+                "sont ajoutés à"
+            } else {
+                "sont retirés de"
+            },
+            key
+        ));
+    }
+    if !edit.unchanged.is_empty() {
+        sentences.push(format!(
+            "{} {}.",
+            quoted_items(&edit.unchanged),
+            match (adding, edit.unchanged.len() == 1) {
+                (true, true) => "était déjà présent",
+                (true, false) => "étaient déjà présents",
+                (false, true) => "n'était pas dans la liste",
+                (false, false) => "n'étaient pas dans la liste",
+            }
+        ));
+    }
+    sentences.push(if edit.list.is_empty() {
+        format!("`{key}` est vide.")
+    } else {
+        format!("`{key}` : {}.", edit.list.join(", "))
+    });
+    let data = serde_json::json!({
+        "status": if edit.changed.is_empty() { "unchanged" } else { "saved" },
+        "key": key,
+        "value": value,
+        "items": edit.list,
+        "changed": edit.changed,
+        "unchanged": edit.unchanged,
+        "config": defaults_path.display().to_string(),
+    });
+    if edit.changed.is_empty() {
+        return emit_outcome(
+            json,
+            "Réglage inchangé",
+            nemo_core::PresentationBadge::info("INCHANGÉ"),
+            sentences,
+            &data,
+        );
+    }
+    save_defaults(defaults_path, defaults)?;
+    sentences.push(format!("Il est écrit dans {}.", defaults_path.display()));
+    emit_saved(json, "Réglage enregistré", sentences, &data)
+}
+
+/// Liste des hésitations retirées des transcriptions d'oral : le default réglé, sinon
+/// la liste livrée.
+pub(crate) fn resolve_spoken_hesitations(defaults: &DefaultsRegistry) -> Result<String> {
+    effective_default_value(defaults, nemo_config::TRANSCRIPT_HESITATIONS_KEY)
 }
 
 pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
@@ -290,6 +466,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     "extract.ocr": defaults.values.get("extract.ocr").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr.to_string()),
                     "extract.ocr_languages": defaults.values.get("extract.ocr_languages").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone()),
                     "update.check": defaults.values.get("update.check").cloned().unwrap_or_else(|| "true".to_owned()),
+                    "transcript.hesitations": effective_user_default(&defaults, "transcript.hesitations"),
                     "notifications.enabled": effective_user_default(&defaults, "notifications.enabled"),
                     "notifications.events": effective_user_default(&defaults, "notifications.events"),
                     "notifications.min_task_seconds": effective_user_default(&defaults, "notifications.min_task_seconds"),
@@ -312,7 +489,11 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     crate::nemo_println!("  Aucun default explicite configuré.");
                 } else {
                     for (key, value) in &defaults.values {
-                        crate::nemo_println!("  {key} = {value}");
+                        if value.is_empty() {
+                            crate::nemo_println!("  {key} = (vide)");
+                        } else {
+                            crate::nemo_println!("  {key} = {value}");
+                        }
                     }
                 }
                 match effective_provider.get("value").and_then(serde_json::Value::as_str) {
@@ -345,6 +526,12 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                             .get("digest.detail_level")
                             .map(String::as_str)
                             .unwrap_or("")
+                    )
+                );
+                crate::nemo_println!(
+                    "Hésitations retirées des transcriptions : {}",
+                    hesitations_line(
+                        result["effective"]["transcript.hesitations"].as_str().unwrap_or("")
                     )
                 );
                 crate::nemo_println!(
@@ -423,15 +610,35 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                 json,
                 "Réglage enregistré",
                 vec![
-                    format!("Réglage `{key}` : {}.", decimal_comma_text(&value)),
+                    if value.trim().is_empty() && key == nemo_config::TRANSCRIPT_HESITATIONS_KEY {
+                        format!("`{key}` est vide : aucune hésitation n'est retirée.")
+                    } else if value.trim().is_empty() {
+                        format!("Réglage `{key}` : (vide).")
+                    } else {
+                        format!("Réglage `{key}` : {}.", decimal_comma_text(&value))
+                    },
                     format!("Il est écrit dans {}.", defaults_path.display()),
                 ],
                 &serde_json::json!({"status":"saved", "key":key, "value":value, "config":defaults_path.display().to_string()}),
             )?;
         }
+        DefaultsCommand::Add { key, items } => {
+            run_list_edit(&mut defaults, &defaults_path, &key, &items, true, json)?;
+        }
+        DefaultsCommand::Remove { key, items } => {
+            run_list_edit(&mut defaults, &defaults_path, &key, &items, false, json)?;
+        }
         DefaultsCommand::Reset { .. } => bail!("le reset des defaults n'a pas été traité"),
     }
     Ok(())
+}
+
+/// Liste des hésitations pour l'affichage : mots séparés par une virgule et une espace, ou
+/// « aucune » quand la liste est vide (le filtre est désactivé).
+fn hesitations_line(setting: &str) -> String {
+    let words = setting.split(',').map(str::trim).filter(|word| !word.is_empty());
+    let words = words.collect::<Vec<_>>();
+    if words.is_empty() { "aucune".to_owned() } else { words.join(", ") }
 }
 
 /// Un réglage entier suivi de son nom accordé (`1 jour`, `3 jours`) ; une valeur qui n'est pas
@@ -514,5 +721,81 @@ mod generation_setting_tests {
         assert_eq!(counted_setting("0", "jour", "jours"), "0 jour");
         assert_eq!(counted_setting("10", "question", "questions"), "10 questions");
         assert_eq!(counted_setting("", "jour", "jours"), " jours");
+    }
+
+    fn edit(
+        defaults: &mut DefaultsRegistry,
+        key: &str,
+        items: &[&str],
+        adding: bool,
+    ) -> Result<ListEdit> {
+        let items = items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
+        edit_default_list(defaults, key, &items, adding)
+    }
+
+    #[test]
+    fn adding_and_removing_words_start_from_the_shipped_list_and_report_each_word() -> Result<()> {
+        let key = "transcript.hesitations";
+        let mut defaults = DefaultsRegistry::default();
+        let added = edit(&mut defaults, key, &["Ben", "euh", "bah,ouais"], true)?;
+        assert_eq!(added.changed, ["ben", "bah", "ouais"]);
+        assert_eq!(added.unchanged, ["euh"]);
+        assert_eq!(
+            defaults.values.get(key).map(String::as_str),
+            Some("euh,heu,hum,hmm,mmh,uh,erm,ben,bah,ouais")
+        );
+        let removed = edit(&mut defaults, key, &["HUM", "inconnu"], false)?;
+        assert_eq!(removed.changed, ["hum"]);
+        assert_eq!(removed.unchanged, ["inconnu"]);
+        assert!(!removed.list.contains(&"hum".to_owned()));
+        // Rien à changer : le fichier n'est pas touché.
+        let before = defaults.clone();
+        let unchanged = edit(&mut defaults, key, &["inconnu"], false)?;
+        assert!(unchanged.changed.is_empty());
+        assert_eq!(defaults, before);
+        // Tout retirer laisse une liste vide, admise.
+        let list = removed.list.iter().map(String::as_str).collect::<Vec<_>>();
+        let emptied = edit(&mut defaults, key, &list, false)?;
+        assert!(emptied.list.is_empty());
+        assert_eq!(defaults.values.get(key).map(String::as_str), Some(""));
+        Ok(())
+    }
+
+    #[test]
+    fn an_invalid_word_is_named_and_nothing_is_saved() {
+        let key = "transcript.hesitations";
+        let mut defaults = DefaultsRegistry::default();
+        let error = edit(&mut defaults, key, &["bon", "a1b"], true).err().map(|e| e.to_string());
+        assert!(error.is_some_and(|message| message.contains("`a1b`")));
+        assert!(defaults.values.is_empty());
+    }
+
+    #[test]
+    fn a_closed_list_only_takes_its_values_and_a_scalar_key_is_not_a_list() -> Result<()> {
+        let mut defaults = DefaultsRegistry::default();
+        let error = edit(&mut defaults, "notifications.events", &["inconnu"], true)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("`inconnu`") && error.contains("task_failed"), "{error}");
+        let edit_result = edit(&mut defaults, "notifications.events", &["task_failed"], false)?;
+        assert_eq!(edit_result.list, ["task_completed", "input_required"]);
+        let all = ["task_completed", "input_required"];
+        let error = edit(&mut defaults, "notifications.events", &all, false)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("ne peut pas rester vide"), "{error}");
+        let error = edit(&mut defaults, "quiz.count", &["3"], true)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("n'est pas une liste"), "{error}");
+        let error = edit(&mut defaults, "asr.language", &["fr"], true)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("nemo config asr"), "{error}");
+        Ok(())
     }
 }

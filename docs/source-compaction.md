@@ -17,9 +17,13 @@ Elle a trois modes.
 
 La normalisation ne touche qu'à ce qui est sûr pour chaque format :
 
-- transcription : espaces multiples, hésitations isolées (« euh », « hum »…),
-  en-têtes répétés à la suite ; les mots répétés restent (« had had », « nous
-  nous » sont corrects), le mode `nettoyage` en juge avec le contexte ;
+- transcription : espaces multiples, hésitations isolées (la liste vient du
+  réglage `transcript.hesitations`, livrée avec « euh », « heu », « hum »,
+  « hmm », « mmh », « uh » et « erm » ; `nemo config defaults add
+  transcript.hesitations <mot>…` et `remove` la modifient, une liste vide ne
+  retire rien), en-têtes répétés à la suite ; les mots répétés restent
+  (« had had », « nous nous » sont corrects), le mode `nettoyage` en juge avec
+  le contexte ;
 - page PDF : espaces multiples, lignes coupées par la mise en page, en-têtes
   répétés à la suite ; une césure n'est recollée que si le texte de la page
   prouve la coupure (la forme recollée apparaît ailleurs, jamais avec un trait

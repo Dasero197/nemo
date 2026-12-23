@@ -86,6 +86,7 @@ impl DefaultsFile {
         self.validate_pdf_theme()?;
         for key in [
             "digest.detail_level",
+            "transcript.hesitations",
             "question_generation.max_questions",
             "quiz.count",
             "quiz.repeat_after_days",

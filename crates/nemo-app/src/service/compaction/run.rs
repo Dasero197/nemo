@@ -102,6 +102,7 @@ impl NemoApp {
             excluded_material_references,
             ExclusionOffer::Offered,
         )?;
+        let hesitations = self.spoken_hesitations();
         let candidates =
             merge_transcript_fragments(collected.chunks, COMPACTION_TRANSCRIPT_BLOCK_CHARS)
                 .into_iter()
@@ -109,6 +110,7 @@ impl NemoApp {
                     let normalized = normalize_text(
                         split_timestamp_prefix(&chunk.content).1,
                         TextLayout::of(&chunk.source_format),
+                        &hesitations,
                     );
                     (!normalized.is_empty()).then(|| CompactionCandidate {
                         source_sha256: sha256_text(&chunk.content),
@@ -208,6 +210,7 @@ impl NemoApp {
 
         let strategy_input = CompactionInput {
             mode,
+            hesitations: self.spoken_hesitations(),
             units: pending
                 .iter()
                 .map(|candidate| CompactionUnitInput {

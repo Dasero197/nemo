@@ -20,6 +20,7 @@
   "user_defaults": {
     "digest.detail_level": "detailed",
     "digest.enrichment": "false",
+    "transcript.hesitations": "euh,heu,hum,hmm,mmh,uh,erm",
     "question_generation.max_questions": "50",
     "quiz.count": "5",
     "quiz.repeat_after_days": "0",

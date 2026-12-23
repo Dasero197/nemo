@@ -2908,6 +2908,84 @@ fn config_defaults_show_agrees_counted_nouns_with_their_value() -> Result<()> {
     Ok(())
 }
 
+/// La liste des hésitations retirées des transcriptions n'est pas dans le code : elle se lit,
+/// s'allonge, se raccourcit, se vide et se rétablit par `config defaults`.
+#[test]
+fn the_hesitation_list_is_editable_through_config_defaults() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let key = "transcript.hesitations";
+    let shipped = "euh,heu,hum,hmm,mmh,uh,erm";
+    let run = |args: &[&str]| -> Result<Value> {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let output = run_nemo_raw(&config_home, &all)?;
+        if !output.status.success() {
+            bail!("{args:?} : {}", String::from_utf8_lossy(&output.stderr));
+        }
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let effective = || -> Result<String> {
+        let shown = run(&["config", "defaults", "show"])?;
+        Ok(required_string(&shown["data"]["effective"], key)?.to_owned())
+    };
+    assert_eq!(effective()?, shipped);
+    // Elle figure dans le catalogue des clés réglables.
+    let listed = run(&["config", "defaults", "list"])?;
+    let entry = listed["data"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["key"] == key))
+        .context("clé absente de la liste")?;
+    assert_eq!(entry["type"], "liste de mots", "{entry}");
+
+    let added = run(&["config", "defaults", "add", key, "Ben", "euh", "bah,ouais"])?;
+    assert_eq!(added["data"]["status"], "saved", "{added}");
+    assert_eq!(added["data"]["changed"], serde_json::json!(["ben", "bah", "ouais"]), "{added}");
+    assert_eq!(added["data"]["unchanged"], serde_json::json!(["euh"]), "{added}");
+    assert_eq!(effective()?, format!("{shipped},ben,bah,ouais"));
+
+    let removed = run(&["config", "defaults", "remove", key, "hum", "inconnu"])?;
+    assert_eq!(removed["data"]["changed"], serde_json::json!(["hum"]), "{removed}");
+    assert_eq!(removed["data"]["unchanged"], serde_json::json!(["inconnu"]), "{removed}");
+    let unchanged = run(&["config", "defaults", "remove", key, "inconnu"])?;
+    assert_eq!(unchanged["data"]["status"], "unchanged", "{unchanged}");
+
+    // Un mot invalide est nommé et rien n'est enregistré.
+    let output = run_nemo_raw(&config_home, &["config", "defaults", "add", key, "a1b"])?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("`a1b`"), "{stderr}");
+    let output = run_nemo_raw(&config_home, &["config", "defaults", "set", key, "euh,,hum"])?;
+    assert!(!output.status.success());
+    // Une clé qui n'est pas une liste est refusée avec la bonne commande.
+    let output = run_nemo_raw(&config_home, &["config", "defaults", "add", "quiz.count", "3"])?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("n'est pas une liste"));
+
+    // Liste vide : le filtre est désactivé, et c'est dit.
+    let emptied = run_nemo_raw(&config_home, &["config", "defaults", "set", key, ""])?;
+    let said = String::from_utf8_lossy(&emptied.stdout);
+    assert!(
+        said.contains("`transcript.hesitations` est vide : aucune hésitation n'est retirée."),
+        "{said}"
+    );
+    assert_eq!(effective()?, "");
+    let listed = run_nemo_raw(&config_home, &["config", "defaults", "show"])?;
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("transcript.hesitations = (vide)"), "{listed}");
+    let human = run_nemo_raw(&config_home, &["config", "defaults", "show"])?;
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(stdout.contains("Hésitations retirées des transcriptions : aucune"), "{stdout}");
+
+    // `reset` rétablit la liste livrée.
+    run(&["config", "defaults", "reset", key])?;
+    assert_eq!(effective()?, shipped);
+    let human = run_nemo_raw(&config_home, &["config", "defaults", "show"])?;
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(stdout.contains("Hésitations retirées des transcriptions : euh, heu, hum"), "{stdout}");
+    Ok(())
+}
+
 /// Les erreurs d'arguments que clap écrit lui-même sont en français jusque dans les
 /// messages des analyseurs de nombres et les valeurs refusées.
 #[test]

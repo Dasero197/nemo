@@ -370,6 +370,14 @@ fn dispatch_vault_command(app: NemoApp, cli: &DispatchOptions, command: Command)
         .map(|target| app.pin_context_target(target))
         .collect::<Vec<_>>();
     let manages_context = matches!(command, Command::Year { .. } | Command::Context { .. });
+    // Les commandes qui normalisent des transcriptions (préparation du Digest,
+    // compaction, suggestion de topics) retirent les hésitations réglées par
+    // l'utilisateur ; les autres n'ont pas besoin de lire les defaults.
+    if matches!(command, Command::Compact { .. } | Command::Digest { .. } | Command::Topics { .. })
+    {
+        let defaults = load_defaults(&defaults_config_path()?)?;
+        app.set_spoken_hesitations(&resolve_spoken_hesitations(&defaults)?);
+    }
     let context_before = app.current_context().ok();
     install_context_breadcrumb(&app, cli);
     let mut command = command;

@@ -362,6 +362,22 @@ pub(crate) enum DefaultsCommand {
         /// Valeur, validée selon le type et les contraintes de la clé
         value: String,
     },
+    /// Ajoute des éléments à un default qui est une liste (mots, événements).
+    Add {
+        /// Clé de liste (voir `nemo config defaults list`, types « liste »)
+        key: String,
+        /// Éléments à ajouter ; la liste livrée sert de base tant que la clé n'est pas réglée
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+    },
+    /// Retire des éléments d'un default qui est une liste.
+    Remove {
+        /// Clé de liste (voir `nemo config defaults list`, types « liste »)
+        key: String,
+        /// Éléments à retirer
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+    },
     /// Efface un default ; sans clé, efface toute la table.
     Reset {
         /// Clé à effacer ; absente, toutes les valeurs sont effacées
