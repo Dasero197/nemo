@@ -260,6 +260,26 @@ pub(crate) fn run_provider_config(
             let interaction = KeyInteraction { json, no_interactive, yes };
             set_provider_context_limit(&mut registry, &store, interaction, id, tokens, clear)?;
         }
+        ProviderConfigCommand::SetPricing {
+            id,
+            currency,
+            input_per_million,
+            output_per_million,
+            pricing_version,
+            clear,
+        } => {
+            let pricing = if clear {
+                None
+            } else {
+                Some(PricingRequest {
+                    currency: currency.unwrap_or_default(),
+                    input_per_million: input_per_million.unwrap_or_default(),
+                    output_per_million: output_per_million.unwrap_or_default(),
+                    version: pricing_version,
+                })
+            };
+            set_provider_pricing(&mut registry, &store, json, id, pricing)?;
+        }
         ProviderConfigCommand::SetModelLimits {
             id,
             max_context_tokens,

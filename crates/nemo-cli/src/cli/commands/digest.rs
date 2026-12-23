@@ -91,7 +91,9 @@ pub(crate) struct AiUsageArgs {
     /// Modèle.
     #[arg(long)]
     pub(crate) model: Option<String>,
-    /// Regroupe les totaux par profil, type de fournisseur, modèle, capacité, opération ou jour.
+    /// Regroupe les totaux par profil, type de fournisseur, modèle, capacité, type d'opération
+    /// (digest, question_drafts...) ou jour UTC (le jour d'un appel se compte à minuit UTC, pas
+    /// à l'heure du coffre).
     #[arg(long, value_enum)]
     pub(crate) by: Option<AiUsageBy>,
 }

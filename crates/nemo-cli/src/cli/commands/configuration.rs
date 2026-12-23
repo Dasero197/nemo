@@ -709,6 +709,36 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long)]
         clear: bool,
     },
+    /// Déclare le tarif du modèle pour calculer le coût dans `nemo ai usage` ; Nemo n'en connaît aucun.
+    SetPricing {
+        /// Identifiant du profil fournisseur
+        id: String,
+        /// Devise du tarif, code ISO à trois lettres (EUR, USD...)
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        currency: Option<String>,
+        /// Prix d'un million de tokens d'entrée, dans cette devise (virgule ou point décimal)
+        #[arg(
+            long,
+            required_unless_present = "clear",
+            conflicts_with = "clear",
+            value_parser = super::values::input_price_per_million()
+        )]
+        input_per_million: Option<f64>,
+        /// Prix d'un million de tokens de sortie, dans cette devise (virgule ou point décimal)
+        #[arg(
+            long,
+            required_unless_present = "clear",
+            conflicts_with = "clear",
+            value_parser = super::values::output_price_per_million()
+        )]
+        output_per_million: Option<f64>,
+        /// Nom du barème, gardé avec chaque coût calculé ; par défaut le mois courant (AAAA-MM)
+        #[arg(long, conflicts_with = "clear")]
+        pricing_version: Option<String>,
+        /// Retire le tarif : le coût n'est plus calculé pour ce profil
+        #[arg(long)]
+        clear: bool,
+    },
     /// Déclare les capacités techniques du modèle associé au profil.
     SetModelLimits {
         /// Identifiant du profil fournisseur

@@ -1085,3 +1085,30 @@ fn undeclared_limits_advice_carries_the_profile_identifier() {
     let ollama = profile("local", ProviderKind::Ollama);
     assert!(ollama.declare_limits_advice().contains("set-context-limit local"));
 }
+
+#[test]
+fn an_invalid_pricing_names_the_profile_the_cause_and_the_command() {
+    let mut cloud = profile("cloud", ProviderKind::OpenAi);
+    cloud.pricing = Some(ProviderPricing {
+        version: "2026-12".to_owned(),
+        currency: "eur".to_owned(),
+        input_per_million: 1.0,
+        output_per_million: 2.0,
+    });
+    let message = cloud.validate().err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(message.contains("profil `cloud`"), "{message}");
+    assert!(message.contains("devise `eur`"), "{message}");
+    assert!(message.contains("`[providers.providers.pricing]`"), "{message}");
+    assert!(message.contains("`ai/providers.toml`"), "{message}");
+    assert!(!message.contains("--clear"), "{message}");
+    assert!(!message.contains("pricing exige"), "{message}");
+
+    cloud.pricing = Some(ProviderPricing {
+        version: "2026-12".to_owned(),
+        currency: "EUR".to_owned(),
+        input_per_million: -1.0,
+        output_per_million: 2.0,
+    });
+    let message = cloud.validate().err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(message.contains("prix doivent être"), "{message}");
+}

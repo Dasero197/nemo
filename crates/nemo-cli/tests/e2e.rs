@@ -5019,6 +5019,92 @@ fn providers_add_and_set_context_limit_report_their_outcome() -> Result<()> {
     Ok(())
 }
 
+/// `providers set-pricing` déclare le tarif (virgule décimale acceptée), le profil le garde,
+/// `--clear` le retire, et une devise ou un prix refusés sont dits en français.
+#[cfg(target_os = "linux")]
+#[test]
+fn providers_set_pricing_declares_and_clears_the_price() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    nemo(&[
+        "config",
+        "providers",
+        "add",
+        "qwen",
+        "--kind",
+        "openai-compatible",
+        "--base-url",
+        "http://127.0.0.1:9/v1",
+        "--model",
+        "qwen-test",
+        "--max-context-tokens",
+        "65536",
+        "--max-supported-output-tokens",
+        "16384",
+    ])?;
+    let priced = nemo(&[
+        "config",
+        "providers",
+        "set-pricing",
+        "qwen",
+        "--currency",
+        "eur",
+        "--input-per-million",
+        "0,15",
+        "--output-per-million",
+        "0.6",
+        "--pricing-version",
+        "2026-12",
+    ])?;
+    assert_eq!(priced["status"], "pricing_saved", "{priced}");
+    assert_eq!(priced["pricing"]["currency"], "EUR");
+    assert_eq!(priced["pricing"]["input_per_million"], 0.15);
+    assert_eq!(priced["pricing"]["output_per_million"], 0.6);
+    let listed = nemo(&["config", "providers", "inspect", "qwen"])?;
+    assert!(listed.to_string().contains("2026-12"), "{listed}");
+
+    let refused = run_nemo_raw(
+        &config_home,
+        &[
+            "--vault",
+            vault.to_str().context("chemin")?,
+            "config",
+            "providers",
+            "set-pricing",
+            "qwen",
+            "--currency",
+            "EUR",
+            "--input-per-million=-1",
+            "--output-per-million",
+            "1",
+        ],
+    )?;
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("--input-per-million"), "{stderr}");
+
+    let text = run_nemo_raw(
+        &config_home,
+        &[
+            "--vault",
+            vault.to_str().context("chemin")?,
+            "config",
+            "providers",
+            "set-pricing",
+            "qwen",
+            "--clear",
+        ],
+    )?;
+    assert!(text.status.success(), "{}", String::from_utf8_lossy(&text.stderr));
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(stdout.contains("Tarif enregistré") && stdout.contains("retiré"), "{stdout}");
+    let after = nemo(&["config", "providers", "inspect", "qwen"])?;
+    assert!(after["pricing"].is_null() || after.get("pricing").is_none(), "{after}");
+    Ok(())
+}
+
 /// Séance prête pour une commande IA, face à un fournisseur qui accepte la
 /// requête sans jamais répondre : la commande attend le réseau jusqu'au signal.
 struct SilentProviderSession {

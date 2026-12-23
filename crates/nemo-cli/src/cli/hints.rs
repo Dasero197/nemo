@@ -463,6 +463,16 @@ pub(crate) fn provider_set_context_limit(
         .flag_if("--yes", confirmed)
 }
 
+/// `nemo config providers set-pricing <p> --currency <devise> --input-per-million <prix>
+/// --output-per-million <prix>` : tarif à déclarer.
+pub(crate) fn provider_set_pricing_choose(profile: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "set-pricing"])
+        .value("profil", profile)
+        .option("--currency", Text::Placeholder("devise"))
+        .option("--input-per-million", Text::Placeholder("prix"))
+        .option("--output-per-million", Text::Placeholder("prix"))
+}
+
 /// `nemo ai cooldowns clear <profil>` : lève l'attente de quota d'un profil.
 pub(crate) fn ai_cooldowns_clear(profile: &str) -> NemoCommand {
     NemoCommand::new(&["ai", "cooldowns", "clear"]).value("profil", profile)
@@ -1180,6 +1190,7 @@ mod tests {
             provider_refresh("gemini-main"),
             provider_refresh_profile("gemini-main"),
             provider_set_context_limit_choose("local"),
+            provider_set_pricing_choose("local"),
             doctor(),
             asr_remote_set_provider_choose(),
             asr_engine_set_choose(),

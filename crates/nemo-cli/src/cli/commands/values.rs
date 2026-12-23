@@ -165,6 +165,52 @@ impl TypedValueParser for DecimalOption {
     }
 }
 
+/// Prix d'un million de tokens : même analyseur décimal que [`DecimalOption`], en `f64` pour ne
+/// pas arrondir un tarif (`0,15` reste `0,15`).
+#[derive(Clone, Copy)]
+pub(crate) struct PriceOption(DecimalOption);
+
+impl TypedValueParser for PriceOption {
+    type Value = f64;
+
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        _argument: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<f64, clap::Error> {
+        let Some(text) = value.to_str() else {
+            return Err(clap::Error::new(ErrorKind::InvalidUtf8).with_cmd(command));
+        };
+        self.0.check(text).map_err(|error| {
+            let mut refused = clap::Error::raw(
+                ErrorKind::InvalidValue,
+                format!("{}\n", crate::cli::support::error_text(&error)),
+            );
+            refused.insert(ContextKind::InvalidValue, ContextValue::String(text.to_owned()));
+            refused
+        })
+    }
+}
+
+/// `--input-per-million` : 0 à 1 000 000 000 (devise du tarif).
+pub(crate) fn input_price_per_million() -> PriceOption {
+    PriceOption(DecimalOption {
+        option: "--input-per-million",
+        minimum: 0.0,
+        maximum: 1_000_000_000.0,
+    })
+}
+
+/// `--output-per-million` : 0 à 1 000 000 000 (devise du tarif).
+pub(crate) fn output_price_per_million() -> PriceOption {
+    PriceOption(DecimalOption {
+        option: "--output-per-million",
+        minimum: 0.0,
+        maximum: 1_000_000_000.0,
+    })
+}
+
 /// `--temperature` : 0 à 2.
 pub(crate) fn temperature() -> DecimalOption {
     DecimalOption { option: "--temperature", minimum: 0.0, maximum: 2.0 }

@@ -162,6 +162,27 @@ fn a_transcript_without_word_timestamps_is_refused() {
 }
 
 #[test]
+fn a_word_timestamped_after_the_end_of_its_piece_is_dropped_even_for_the_last_piece() {
+    let transcript = |words: Vec<TranscribedWord>| RemotePieceTranscript {
+        text: "x".to_owned(),
+        words,
+        detected_language: None,
+        operation_id: None,
+    };
+    let pieces = [Piece { start_ms: 0, end_ms: 10_000 }];
+    let merged = merge_pieces(
+        &pieces,
+        &[transcript(vec![
+            word("fin", 9_000, 9_900),
+            word("arrondi", 10_100, 10_300),
+            word("tail", 15_000, 15_300),
+        ])],
+    );
+    let texts: Vec<String> = merged.unwrap_or_default().into_iter().map(|word| word.text).collect();
+    assert_eq!(texts, ["fin", "arrondi"]);
+}
+
+#[test]
 fn bcp47_languages_keep_their_primary_subtag() {
     assert_eq!(primary_language("fr-FR"), Some("fr".to_owned()));
     assert_eq!(primary_language("en"), Some("en".to_owned()));

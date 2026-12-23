@@ -97,12 +97,20 @@ pub(crate) fn target_change_lines(reports: &[nemo_ai::TargetChangeReport]) -> Ve
         .map(|report| {
             let reset: Vec<&str> = report.reset.iter().map(|value| value.label()).collect();
             format!(
-                "`{}` vise maintenant {} sur {} : valeurs de l'ancienne cible remises à zéro ({}) ; `{}` relit ce que publie le fournisseur.",
+                "`{}` vise maintenant {} sur {} : valeurs de l'ancienne cible remises à zéro ({}) ; `{}` relit ce que publie le fournisseur{}.",
                 report.profile,
                 report.target.model,
                 report.target.base_url,
                 reset.join(", "),
-                crate::cli::hints::provider_refresh(&report.profile)
+                crate::cli::hints::provider_refresh(&report.profile),
+                if report.reset.contains(&nemo_ai::ModelBoundValue::Pricing) {
+                    format!(
+                        ", mais pas le tarif, que `{}` redéclare",
+                        crate::cli::hints::provider_set_pricing_choose(&report.profile)
+                    )
+                } else {
+                    String::new()
+                }
             )
         })
         .collect()
@@ -278,6 +286,7 @@ mod credentials;
 mod doctor;
 mod limits;
 mod models;
+mod pricing;
 mod profile;
 mod refresh;
 mod runtime;
@@ -289,6 +298,7 @@ pub(crate) use credentials::*;
 pub(crate) use doctor::provider_doctor_checks;
 pub(crate) use limits::*;
 pub(crate) use models::*;
+pub(crate) use pricing::*;
 pub(crate) use profile::*;
 pub(crate) use refresh::*;
 pub(crate) use runtime::*;
@@ -325,9 +335,15 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "`cloud` vise maintenant gpt-b sur https://api.openai.com/v1 : valeurs de l'ancienne cible remises à zéro (fenêtre de contexte, tarification) ; `nemo config providers refresh --profile cloud --no-probe` relit ce que publie le fournisseur."
+                "`cloud` vise maintenant gpt-b sur https://api.openai.com/v1 : valeurs de l'ancienne cible remises à zéro (fenêtre de contexte, tarification) ; `nemo config providers refresh --profile cloud --no-probe` relit ce que publie le fournisseur, mais pas le tarif, que `nemo config providers set-pricing cloud --currency <devise> --input-per-million <prix> --output-per-million <prix>` redéclare."
             ]
         );
+    }
+
+    #[test]
+    fn a_target_change_without_pricing_does_not_mention_set_pricing() {
+        let lines = target_change_lines(&[report(vec![nemo_ai::ModelBoundValue::ContextWindow])]);
+        assert!(lines.iter().all(|line| !line.contains("set-pricing")), "{lines:?}");
     }
 
     fn key_target(base_url: &str) -> nemo_ai::KeyTarget {

@@ -199,7 +199,9 @@ Cas d'usage :
   `nemo ai usage --operation <operation-id>` montrent qu'aucune nouvelle
   tentative HTTP n'a été enregistrée.
 - **Suivre sa consommation** : `nemo ai usage --by profile|kind|model|capability|operation|day`
-  agrège les tentatives sur tous les vaults de l'utilisateur.
+  agrège les tentatives sur tous les vaults de l'utilisateur ; `day` compte les
+  jours UTC et `operation` regroupe par type d'opération. Le coût n'apparaît que
+  pour un profil dont le tarif est déclaré (`nemo config providers set-pricing`).
 
 `nemo digest runs list` et `nemo digest runs show <run-ref>` présentent les mêmes
 informations du point de vue d'un run Digest.
@@ -506,7 +508,8 @@ Garanties couvertes par les tests de `nemo-ai` :
 - **Usage par tentative.** Chaque tentative HTTP envoyée produit une ligne
   `http_attempt` (entrée estimée, sortie réservée, étape, unité, numéro, code
   d'échec, attente, `finish_reason`). Le coût n'est calculé que depuis un
-  `pricing` versionné déclaré dans le profil ; sinon il reste inconnu.
+  `pricing` versionné déclaré dans le profil (`nemo config providers set-pricing`) ;
+  sinon il reste inconnu.
 - **Événements versionnés.** `AiEvent` porte `schema_version`,
   `operation_type`, le numéro d'`execution` et une `sequence` qui repart à 1 à
   chaque exécution. Les clients tolèrent les variantes inconnues.

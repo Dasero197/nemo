@@ -2131,6 +2131,24 @@
   alors que des opérations existent, et une limite démesurée était acceptée.
   La limite doit être comprise entre 1 et 100 ; sinon le message cite
   `--limit`.
+- Le tarif d'un modèle n'était déclarable nulle part : la colonne « Coût » de
+  `nemo ai usage` restait vide, sauf à écrire à la main un bloc dans
+  `ai/providers.toml`. `nemo config providers set-pricing <profil> --currency EUR
+  --input-per-million 0,15 --output-per-million 0,6` le déclare (virgule ou point
+  décimal, `--pricing-version` pour nommer le barème, `--clear` pour le retirer).
+  Un tarif invalide nomme maintenant le profil, la cause et cette commande, et le
+  message d'un changement de cible ne laisse plus croire que `providers refresh`
+  relit la tarification.
+- `nemo ai usage --by day` compte les jours à minuit UTC, sans que l'aide ou le
+  tableau le dise : la colonne s'appelle maintenant « Jour (UTC) », l'aide le précise,
+  et `--by operation` s'intitule « Type d'opération » (la clé JSON ne change pas).
+- `nemo ai usage` devenait illisible (« integer overflow ») quand deux lignes de
+  consommation portaient des compteurs démesurés, par exemple d'un fournisseur
+  défaillant. Les sommes sont maintenant plafonnées au lieu de faire échouer la lecture.
+- Transcription distante : un mot que le fournisseur horodatait après la fin du
+  dernier morceau était ramené à la fin de l'audio et gardé, alors que le même mot
+  dans un morceau intermédiaire était écarté. Il est maintenant écarté partout
+  (une tolérance de 0,25 s absorbe les arrondis).
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

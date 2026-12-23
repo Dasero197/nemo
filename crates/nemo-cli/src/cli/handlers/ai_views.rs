@@ -150,8 +150,8 @@ fn usage_grouping_label(grouping: nemo_ai::AiUsageGrouping) -> &'static str {
         nemo_ai::AiUsageGrouping::ProviderKind => "Fournisseur",
         nemo_ai::AiUsageGrouping::Model => "Modèle",
         nemo_ai::AiUsageGrouping::Capability => "Capacité",
-        nemo_ai::AiUsageGrouping::OperationType => "Opération",
-        nemo_ai::AiUsageGrouping::Day => "Jour",
+        nemo_ai::AiUsageGrouping::OperationType => "Type d'opération",
+        nemo_ai::AiUsageGrouping::Day => "Jour (UTC)",
     }
 }
 
@@ -192,7 +192,7 @@ pub(crate) fn ai_usage_model(report: &AiUsageReport) -> Result<PresentationModel
     model.add_table(table);
     if report.total.uncosted_count > 0 {
         model.add_paragraph(
-            "Les appels « sans tarif » n'ont pas de coût connu : aucun tarif n'est configuré pour leur modèle.",
+            "Les appels « sans tarif » n'ont pas de coût connu : aucun tarif n'est déclaré pour leur profil ; déclare-le avec `nemo config providers set-pricing <profil> --currency <devise> --input-per-million <prix> --output-per-million <prix>`.",
         );
     }
     Ok(model)

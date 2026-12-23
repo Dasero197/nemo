@@ -60,6 +60,25 @@ fn usage_is_filtered_grouped_and_costed_only_when_priced() -> Result<(), AiStora
 }
 
 #[test]
+fn saturated_token_counts_do_not_make_the_whole_usage_unreadable() -> Result<(), AiStorageError> {
+    let store = AiUsageStore::open_in_memory()?;
+    for _ in 0..2 {
+        let mut event = attempt("gemini", "flash", "succeeded", None);
+        event.estimated_input_tokens = u64::MAX;
+        event.reported_input_tokens = Some(u64::MAX);
+        event.duration_ms = u64::MAX;
+        store.record(&event)?;
+    }
+    let all = store.summary(&AiUsageQuery::default())?;
+    assert_eq!(all.request_count, 2);
+    assert_eq!(all.estimated_input_tokens, i64::MAX as u64);
+    assert_eq!(all.reported_input_tokens, i64::MAX as u64);
+    let by_day = store.aggregate(&AiUsageQuery::default(), AiUsageGrouping::Day)?;
+    assert_eq!(by_day.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn legacy_catalogue_is_migrated_additively() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("usage.sqlite3");

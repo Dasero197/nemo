@@ -18,17 +18,28 @@ pub struct ProviderPricing {
 
 impl ProviderPricing {
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
+        self.check().map_err(|reason| {
+            ProviderConfigError::Invalid(format!(
+                "la tarification déclarée est invalide : {reason}"
+            ))
+        })
+    }
+
+    /// Ce qui rend le tarif invalide, en une phrase, ou `Ok` s'il est utilisable.
+    pub fn check(&self) -> Result<(), String> {
         let valid_price = |value: f64| value.is_finite() && value >= 0.0;
-        if self.version.trim().is_empty()
-            || self.version.len() > 64
-            || self.currency.len() != 3
-            || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
-            || !valid_price(self.input_per_million)
-            || !valid_price(self.output_per_million)
+        if self.version.trim().is_empty() || self.version.len() > 64 {
+            return Err("la version du barème est vide ou dépasse 64 caractères".to_owned());
+        }
+        if self.currency.len() != 3 || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         {
-            return Err(ProviderConfigError::Invalid(
-                "pricing exige une version, une devise ISO à trois lettres majuscules et des prix positifs ou nuls".to_owned(),
+            return Err(format!(
+                "la devise `{}` n'est pas un code ISO à trois lettres majuscules (par exemple EUR)",
+                self.currency
             ));
+        }
+        if !valid_price(self.input_per_million) || !valid_price(self.output_per_million) {
+            return Err("les prix doivent être des nombres positifs ou nuls".to_owned());
         }
         Ok(())
     }

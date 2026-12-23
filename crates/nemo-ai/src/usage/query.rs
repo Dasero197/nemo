@@ -127,6 +127,9 @@ impl AiUsageStore {
         Ok(rows)
     }
 
+    /// Les sommes passent par `TOTAL` (réel) puis `CAST` (entier saturé à `i64::MAX`) : `SUM`
+    /// d'entiers lève « integer overflow » dès que deux lignes aberrantes dépassent `i64`, et
+    /// rendrait toute la consommation illisible.
     pub(super) fn aggregate_by(
         &self,
         key_expression: &str,
@@ -150,17 +153,17 @@ impl AiUsageStore {
                     COUNT(*),
                     COALESCE(SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN status <> 'succeeded' THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(estimated_input_tokens), 0),
-                    COALESCE(SUM(reported_input_tokens), 0),
-                    COALESCE(SUM(reported_output_tokens), 0),
-                    COALESCE(SUM(reported_total_tokens), 0),
-                    COALESCE(SUM(duration_ms), 0),
-                    COALESCE(SUM(quota_wait_ms), 0),
+                    CAST(TOTAL(estimated_input_tokens) AS INTEGER),
+                    CAST(TOTAL(reported_input_tokens) AS INTEGER),
+                    CAST(TOTAL(reported_output_tokens) AS INTEGER),
+                    CAST(TOTAL(reported_total_tokens) AS INTEGER),
+                    CAST(TOTAL(duration_ms) AS INTEGER),
+                    CAST(TOTAL(quota_wait_ms) AS INTEGER),
                     COALESCE(SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN attempt_number > 1 THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(reserved_output_tokens), 0),
-                    COALESCE(SUM(input_audio_bytes), 0),
-                    COALESCE(SUM(input_audio_ms), 0)
+                    CAST(TOTAL(reserved_output_tokens) AS INTEGER),
+                    CAST(TOTAL(input_audio_bytes) AS INTEGER),
+                    CAST(TOTAL(input_audio_ms) AS INTEGER)
              FROM ai_usage_events WHERE {FILTER}
              GROUP BY grouping_key ORDER BY grouping_key"
             ))

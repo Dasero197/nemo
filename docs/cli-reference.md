@@ -263,7 +263,7 @@ Suivi des opérations :
 
 - `nemo ai list [--type <type>] [--limit <n>]` liste les opérations du moteur dans le vault, les plus récentes d'abord (`digest`, `digest_source_questions`, `digest_enrichment`, `question_drafts`, `topic_suggestions`, `source_compaction_cleaning`, `source_compaction_condensation`) ; `--limit` va de 1 à 100 (défaut 20).
 - `nemo ai show <opération>` (identifiant complet ou référence courte de `nemo ai list`) affiche l'état, le rapport d'exécution et les unités validées (checkpoints) : étape, profil, modèle, version de prompt, appel fournisseur et usage.
-- `nemo ai usage [--days <n>] [--operation <id>] [--type <type>] [--provider <profil>] [--model <modèle>] [--by profile|kind|model|capability|operation|day]` totalise la consommation enregistrée par `nemo-ai` pour tous les vaults (requêtes, jetons estimés et rapportés, durée, attentes de quota, coûts connus) et peut la regrouper. `--operation` accepte l'identifiant complet ou la référence courte de `nemo ai list` (résolue dans le vault courant ; une référence inconnue est une erreur). Les coûts n'apparaissent que si une tarification est configurée. L'affichage est un tableau (une ligne par groupe, puis le total) ; le document `--json` garde les champs complets.
+- `nemo ai usage [--days <n>] [--operation <id>] [--type <type>] [--provider <profil>] [--model <modèle>] [--by profile|kind|model|capability|operation|day]` totalise la consommation enregistrée par `nemo-ai` pour tous les vaults (requêtes, jetons estimés et rapportés, durée, attentes de quota, coûts connus) et peut la regrouper. `--operation` accepte l'identifiant complet ou la référence courte de `nemo ai list` (résolue dans le vault courant ; une référence inconnue est une erreur). Les coûts n'apparaissent que si un tarif est déclaré pour le profil (`nemo config providers set-pricing`). `--by day` compte les jours UTC ; `--by operation` regroupe par type d'opération. L'affichage est un tableau (une ligne par groupe, puis le total) ; le document `--json` garde les champs complets.
 - `nemo digest runs show <run>` donne le diagnostic d'un run Digest précis (étapes, budgets, usage, opération nemo-ai).
 
 ## Comparaison des ressources
@@ -1324,6 +1324,7 @@ Commandes :
   set-capabilities        Remplace les capacités déclarées d'un profil
   set-fallbacks           Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne
   set-context-limit       Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil
+  set-pricing             Déclare le tarif du modèle pour calculer le coût dans `nemo ai usage` ; Nemo n'en connaît aucun
   set-model-limits        Déclare les capacités techniques du modèle associé au profil
   set-tokenizer           Configure le backend tokenizer et ses métadonnées locales pour un provider
   set-request-accounting  Configure les surcoûts en tokens ajoutés par le format de requête
@@ -1680,6 +1681,29 @@ Arguments :
 Options :
       --tokens <TOKENS>  Taille de contexte déclarée, en tokens
       --clear            Efface la limite déclarée ; le profil n'a plus de taille de contexte connue
+```
+
+## `nemo config providers set-pricing`
+
+```text
+Déclare le tarif du modèle pour calculer le coût dans `nemo ai usage` ; Nemo n'en connaît aucun
+
+Utilisation : nemo config providers set-pricing [OPTIONS] <ID>
+
+Arguments :
+  <ID>  Identifiant du profil fournisseur
+
+Options :
+      --currency <CURRENCY>
+          Devise du tarif, code ISO à trois lettres (EUR, USD...)
+      --input-per-million <INPUT_PER_MILLION>
+          Prix d'un million de tokens d'entrée, dans cette devise (virgule ou point décimal)
+      --output-per-million <OUTPUT_PER_MILLION>
+          Prix d'un million de tokens de sortie, dans cette devise (virgule ou point décimal)
+      --pricing-version <PRICING_VERSION>
+          Nom du barème, gardé avec chaque coût calculé ; par défaut le mois courant (AAAA-MM)
+      --clear
+          Retire le tarif : le coût n'est plus calculé pour ce profil
 ```
 
 ## `nemo config providers set-model-limits`
@@ -3842,7 +3866,7 @@ Options :
       --type <OPERATION_TYPE>  Type d'opération (digest, question_drafts…)
       --provider <PROVIDER>    Profil fournisseur
       --model <MODEL>          Modèle
-      --by <BY>                Regroupe les totaux par profil, type de fournisseur, modèle, capacité, opération ou jour [valeurs possibles : profile, kind, model, capability, operation, day]
+      --by <BY>                Regroupe les totaux par profil, type de fournisseur, modèle, capacité, type d'opération (digest, question_drafts...) ou jour UTC (le jour d'un appel se compte à minuit UTC, pas à l'heure du coffre) [valeurs possibles : profile, kind, model, capability, operation, day]
 ```
 
 ## `nemo ai cooldowns`

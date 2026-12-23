@@ -189,7 +189,12 @@ impl ProviderProfile {
             ));
         }
         if let Some(pricing) = &self.pricing {
-            pricing.validate()?;
+            pricing.check().map_err(|reason| {
+                ProviderConfigError::Invalid(format!(
+                    "la tarification du profil `{}` est invalide : {reason} ; corrige ou supprime le bloc `[providers.providers.pricing]` de ce profil dans `ai/providers.toml`, puis redéclare le tarif si besoin avec `nemo config providers set-pricing`",
+                    self.id
+                ))
+            })?;
         }
         if !self.kind.supports_structured_output_mode(self.structured_output_mode) {
             return Err(ProviderConfigError::Invalid(format!(
