@@ -317,7 +317,10 @@
   let edge_color = if is_enriched { enriched-accent } else if is_uncertain { warning-accent } else { accent }
   // Un mot de 30 signes ou plus sans espace, « / » ni « - » (hachage, base64)
   // se coupe en bout de ligne au lieu de sortir de la carte et de la page.
-  show regex("[^\\s/\\-]{30,}"): it => it.text.clusters().join(sym.zws)
+  // Le code (bloc ou expression) reste exact, quelle que soit la police du
+  // thème : la langue « zxx » (sans contenu linguistique) le distingue de la prose.
+  show raw: set text(lang: "zxx")
+  show regex("[^\\s/\\-]{30,}"): it => context { if text.lang == "zxx" { it } else { it.text.clusters().join(sym.zws) } }
   block(
     breakable: false,
     inset: (x: 11pt, y: 9pt),

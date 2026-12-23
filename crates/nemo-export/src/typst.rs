@@ -83,7 +83,7 @@ pub fn render_typst_source(
     .map_err(render_error)?;
     writeln!(
         source,
-        "#show regex(\"[^\\\\s/\\\\-]{{30,}}\"): it => it.text.clusters().join(sym.zws)\n#set heading(numbering: none)\n#show heading: set text(font: ({}, {}, {}), weight: \"bold\")",
+        "#show raw: set text(lang: \"zxx\")\n#show regex(\"[^\\\\s/\\\\-]{{30,}}\"): it => context {{ if text.lang == \"zxx\" {{ it }} else {{ it.text.clusters().join(sym.zws) }} }}\n#set heading(numbering: none)\n#show heading: set text(font: ({}, {}, {}), weight: \"bold\")",
         typst_string(&theme.typography.heading_font),
         typst_string(&theme.typography.body_font),
         typst_string(crate::GLYPH_COMPLEMENT_FONT_FAMILY)
@@ -917,17 +917,21 @@ mod tests {
 
     #[test]
     fn long_unbreakable_words_get_break_points_in_every_rendering_path() {
-        let rule = r#"show regex("[^\\s/\\-]{30,}"): it => it.text.clusters().join(sym.zws)"#;
+        let rule = r#"show regex("[^\\s/\\-]{30,}"): it => context { if text.lang == "zxx" { it } else { it.text.clusters().join(sym.zws) } }"#;
+        let raw_rule = r#"show raw: set text(lang: "zxx")"#;
         let source = render_typst_source(
             &document(&format!("Mot {}", "x".repeat(400))),
             &PdfTheme::default(),
         )
         .expect("source Typst");
-        assert!(source.contains(&format!("#{rule}\n")), "{source}");
+        assert!(source.contains(&format!("#{raw_rule}\n#{rule}\n")), "{source}");
         let modules =
             render_typst_template_modules(&document("a"), &PdfTheme::default()).expect("modules");
         assert!(modules.nemo_kit.contains(rule));
-        assert!(include_str!("../../../templates/default.typ").contains(rule));
+        assert!(modules.nemo_kit.contains(raw_rule));
+        let default_template = include_str!("../../../templates/default.typ");
+        assert!(default_template.contains(rule));
+        assert!(default_template.contains(raw_rule));
     }
 
     #[test]

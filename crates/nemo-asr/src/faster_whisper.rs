@@ -560,17 +560,17 @@ fn run_worker_process(
     let guard = nemo_shutdown::process::supervise("worker faster-whisper", &child);
     let shutdown = nemo_shutdown::token();
     let Some(stdin) = child.stdin.take() else {
-        terminate_worker_tree(&mut child);
+        terminate_worker_tree(&mut child, &guard);
         let _ = child.wait();
         return Err(external_error("spawn", "stdin worker indisponible"));
     };
     let Some(stdout) = child.stdout.take() else {
-        terminate_worker_tree(&mut child);
+        terminate_worker_tree(&mut child, &guard);
         let _ = child.wait();
         return Err(external_error("spawn", "stdout worker indisponible"));
     };
     let Some(stderr) = child.stderr.take() else {
-        terminate_worker_tree(&mut child);
+        terminate_worker_tree(&mut child, &guard);
         let _ = child.wait();
         return Err(external_error("spawn", "stderr worker indisponible"));
     };
@@ -621,7 +621,7 @@ fn run_worker_process(
                             Ok(None) => {}
                             Err(error) => {
                                 protocol_error = Some(error.to_string());
-                                terminate_worker_tree(&mut child);
+                                terminate_worker_tree(&mut child, &guard);
                             }
                         }
                     } else {
@@ -629,7 +629,7 @@ fn run_worker_process(
                             "stdout non vide alors que les événements de progression sont désactivés"
                                 .to_owned(),
                         );
-                        terminate_worker_tree(&mut child);
+                        terminate_worker_tree(&mut child, &guard);
                     }
                 }
             }
@@ -640,7 +640,7 @@ fn run_worker_process(
             }
             Ok(ReaderMessage::ReaderError(message)) => {
                 protocol_error = Some(message);
-                terminate_worker_tree(&mut child);
+                terminate_worker_tree(&mut child, &guard);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => receive_timed_out = true,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -661,7 +661,7 @@ fn run_worker_process(
                 Ok(Some(exit_status)) => status = Some(exit_status),
                 Ok(None) => {}
                 Err(error) => {
-                    terminate_worker_tree(&mut child);
+                    terminate_worker_tree(&mut child, &guard);
                     let _ = child.wait();
                     drop(receiver);
                     join_abandoning(request_thread);
@@ -717,7 +717,7 @@ fn run_worker_process(
         if Instant::now() >= deadline
             && (status.is_none() || !request_done || !stdout_done || !stderr_done)
         {
-            terminate_worker_tree(&mut child);
+            terminate_worker_tree(&mut child, &guard);
             let _ = child.wait();
             drop(receiver);
             join_abandoning(request_thread);
@@ -733,7 +733,7 @@ fn run_worker_process(
         }
 
         if protocol_error.is_some() && status.is_none() {
-            terminate_worker_tree(&mut child);
+            terminate_worker_tree(&mut child, &guard);
         }
     }
 
@@ -805,9 +805,13 @@ fn format_elapsed(duration: Duration) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn terminate_worker_tree(child: &mut std::process::Child) {
+fn terminate_worker_tree(
+    child: &mut std::process::Child,
+    guard: &nemo_shutdown::process::ChildGuard,
+) {
     #[cfg(windows)]
     {
+        let _ = guard;
         let process_id = child.id().to_string();
         let _ = Command::new("taskkill")
             .args(["/PID", process_id.as_str(), "/T", "/F"])
@@ -817,7 +821,9 @@ fn terminate_worker_tree(child: &mut std::process::Child) {
     }
     #[cfg(not(windows))]
     {
-        let _ = child.kill();
+        // Tout le groupe, pas seulement le worker : ses sous-processus ne survivent pas.
+        let _ = child;
+        guard.terminate();
     }
 }
 

@@ -1209,7 +1209,9 @@
   issue avec `--to`.
 - Un mot très long sans espace ni `/` ni `-` (hachage, chaîne en base64)
   sortait de la carte et de la page dans un PDF, et le texte au-delà du bord
-  était perdu. Ces mots se coupent maintenant en fin de ligne.
+  était perdu. Ces mots se coupent maintenant en fin de ligne, sauf dans les
+  blocs de code (commande clé, expression LaTeX) dont le texte reste exact et
+  se copie sans caractère invisible.
 - `nemo config pdf theme list` échouait entièrement, sans nommer le dossier
   fautif, dès que le répertoire des thèmes contenait un dossier parasite
   (`.git`, nom avec espace) ou un lien symbolique. Les thèmes valides sont
@@ -1228,7 +1230,10 @@
   « PDF créé ». Nemo contrôle maintenant le texte avant la compilation et
   refuse le PDF en listant les caractères (point de code), l'élément concerné
   et la commande qui corrige ; une police du dossier `assets/` d'un thème qui
-  les couvre lève le refus.
+  les couvre lève le refus. Les collections `.ttc` et `.otc` sont lues et
+  acceptées comme les autres polices, le texte d'origine que le gabarit affiche
+  dans `glossary_table` est contrôlé aussi, et un fichier de police illisible
+  n'annule jamais le contrôle : il est nommé dans le refus.
 - Les installateurs n'installaient pas les textes de licence des polices
   intégrées (Inter, DejaVu) : ils sont désormais copiés dans le dossier
   `font-licenses`, à côté de `defaults.json`, et retirés par la désinstallation.
@@ -2577,6 +2582,34 @@
   preuve audio avec `page_number` à `null`. L'exclusivité page ou audio se
   vérifie maintenant sur les valeurs et non sur la présence des clés, et un test
   valide les deux formes, avec et sans `null`.
+- La compilation d'un PDF ne tenait pas son délai de 120 secondes quand Typst
+  passe par un script d'enveloppe (shim asdf, nix, snap) dont un processus
+  enfant garde la sortie d'erreur ouverte : `nemo build` attendait ce
+  processus, parfois plusieurs minutes. Au dépassement du délai, comme à l'arrêt
+  demandé, tout le groupe de processus de Typst est terminé et l'attente de ses
+  sorties reste bornée.
+- `nemo build`, `nemo config pdf theme validate` et `nemo config pdf theme demo`
+  restaient figés tant que `typst --version` ne répondait pas : seule la
+  compilation avait un délai. La lecture de la version est maintenant
+  supervisée (20 secondes, arrêt demandé respecté) et un Typst muet donne
+  « ne répond pas » avec `nemo deps tools install typst` pour le réinstaller.
+- Les sondes de `nemo deps` (`ffmpeg -version`, `typst --version`,
+  `tesseract --version`...) pouvaient figer la commande quand le programme est
+  un script d'enveloppe (shim asdf, mise, nix) qui laisse un processus enfant
+  garder la sortie ouverte : `nemo deps` attendait ce processus sans fin, et
+  Ctrl+C ne le terminait pas. Chaque sonde tourne maintenant dans son propre
+  groupe de processus : au dépassement du délai, à l'arrêt demandé ou si un
+  descendant garde la sortie ouverte, tout le groupe est terminé et l'attente
+  reste bornée.
+- Au dépassement du délai, la normalisation FFmpeg, la reconnaissance Whisper
+  et le worker faster-whisper ne terminaient que le processus principal et
+  attendaient deux secondes que ses sous-processus ferment leurs sorties. Tout
+  le groupe est maintenant terminé aussitôt.
+- `nemo open` et les ouvertures de fichier après une commande restaient
+  suspendus tant que la visionneuse lancée par `xdg-open` ou `open` était
+  ouverte, quand elle gardait les sorties de l'ouvreur. Nemo n'attend plus que
+  10 secondes l'ouvreur, ignore sa sortie standard et laisse la visionneuse
+  tourner.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

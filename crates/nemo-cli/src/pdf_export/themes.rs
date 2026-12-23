@@ -320,7 +320,10 @@ fn copy_asset_directory(
             .and_then(OsStr::to_str)
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "svg" | "ttf" | "otf") {
+        if !matches!(
+            extension.as_str(),
+            "png" | "jpg" | "jpeg" | "svg" | "ttf" | "otf" | "ttc" | "otc"
+        ) {
             bail!("extension d'asset non prise en charge : {}", source_path.readable());
         }
         *file_count = file_count.saturating_add(1);

@@ -537,3 +537,52 @@ fn uncovered_text_names_the_element_and_the_characters() {
     // Les liaisons ZWJ ne demandent aucun glyphe ; chaque caractère n'est cité qu'une fois.
     assert_eq!(item.characters, vec!['👨', '👩', '👧', 'ह', 'ि', 'न', '्', 'द', 'ी', '中']);
 }
+
+/// Enveloppe une police TrueType dans une collection `ttcf` d'une seule police : les
+/// décalages des tables sont comptés depuis le début du fichier, ils sont donc décalés.
+fn single_font_collection(font: &[u8]) -> Vec<u8> {
+    const HEADER: usize = 16;
+    let mut collection = Vec::with_capacity(HEADER + font.len());
+    collection.extend_from_slice(b"ttcf");
+    collection.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+    collection.extend_from_slice(&1_u32.to_be_bytes());
+    collection.extend_from_slice(&u32::try_from(HEADER).expect("en-tête").to_be_bytes());
+    collection.extend_from_slice(font);
+    let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    for index in 0..tables {
+        let at = HEADER + 12 + index * 16 + 8;
+        let offset = u32::from_be_bytes(collection[at..at + 4].try_into().expect("décalage"));
+        let shifted = offset + u32::try_from(HEADER).expect("en-tête");
+        collection[at..at + 4].copy_from_slice(&shifted.to_be_bytes());
+    }
+    collection
+}
+
+#[test]
+fn a_font_collection_is_read_like_the_fonts_it_holds() {
+    let font = crate::BUNDLED_FONTS
+        .iter()
+        .find(|font| font.path.ends_with(".ttf"))
+        .expect("police fournie")
+        .bytes;
+    let single = FontCoverage::from_font_bytes(font).expect("police lisible");
+    let collection =
+        FontCoverage::from_font_bytes(&single_font_collection(font)).expect("collection lisible");
+    assert_eq!(collection, single);
+    // Une collection tronquée ou dont aucune police n'est lisible reste refusée.
+    assert!(FontCoverage::from_font_bytes(&single_font_collection(font)[..40]).is_none());
+    assert!(FontCoverage::from_font_bytes(b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10xxxx").is_none());
+}
+
+#[test]
+fn the_original_text_shown_by_the_glossary_helper_is_checked_too() {
+    let mut document = document_with("Séance", "Définition courte");
+    document.sections[0].items[0].canonical_content = "Définition 中 d'origine".to_owned();
+    let found = uncovered_text(&document, FontCoverage::bundled());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].location,
+        TextLocation::Item { id: "a".to_owned(), field: "contenu canonique" }
+    );
+    assert_eq!(found[0].characters, vec!['中']);
+}

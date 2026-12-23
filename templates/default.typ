@@ -37,7 +37,8 @@
     fill: rgb(theme.colors.text),
   )
   show raw: set text(font: ("DejaVu Sans Mono", "DejaVu Sans"))
-  show regex("[^\\s/\\-]{30,}"): it => it.text.clusters().join(sym.zws)
+  show raw: set text(lang: "zxx")
+  show regex("[^\\s/\\-]{30,}"): it => context { if text.lang == "zxx" { it } else { it.text.clusters().join(sym.zws) } }
   set heading(numbering: none)
   show heading: set text(
     font: (theme.typography.heading_font, theme.typography.body_font, "DejaVu Sans"),

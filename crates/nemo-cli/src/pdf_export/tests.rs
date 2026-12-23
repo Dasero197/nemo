@@ -15,7 +15,10 @@ use std::{
 use nemo_export::{ApprovedDigestDocument, ElementCategory, PdfTheme};
 
 use super::{
-    compile::{COMPILE_TIMEOUT, TypstDiagnostics, compile_pdf_document_with_binary, typst_version},
+    compile::{
+        COMPILE_TIMEOUT, TypstDiagnostics, compile_pdf_document_with_binary, theme_font_coverage,
+        typst_version, typst_version_within,
+    },
     demo::validation_fixture,
     manifest::sha256_hex,
     publish::{pdf_manifest_path, resolve_pdf_output},
@@ -740,25 +743,178 @@ fn a_character_no_font_covers_refuses_the_build_instead_of_drawing_empty_boxes()
     .expect("texte couvert accepté");
 }
 
+fn succeeding_typst(directory: &Path) -> PathBuf {
+    fake_typst(
+        directory,
+        "#!/bin/sh\nfor a do output=\"$a\"; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    )
+}
+
 #[test]
-fn a_theme_font_that_cannot_be_read_does_not_block_the_build() {
+fn a_theme_font_that_cannot_be_read_never_disables_the_glyph_check() {
     let root = tempfile::tempdir().expect("répertoire temporaire");
     let themes = root.path().join("themes");
     initialize_theme(&themes, "wide").expect("thème");
     fs::write(themes.join("wide/assets/Custom.ttf"), b"not a font").expect("police illisible");
     let bundle = load_theme(&themes, "wide").expect("chargement");
-    let fake = fake_typst(
-        root.path(),
-        "#!/bin/sh\nfor a do output=\"$a\"; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    let fake = succeeding_typst(root.path());
+    let build = |document: &ApprovedDigestDocument, name: &str| {
+        compile_pdf_document_with_binary(
+            document,
+            &bundle.theme,
+            Some(&bundle),
+            &root.path().join(name),
+            &fake,
+            COMPILE_TIMEOUT,
+        )
+    };
+    let error = format!(
+        "{:#}",
+        build(&document_with_text("Séance 中文", "texte"), "wide.pdf").expect_err("refus")
     );
-    let document = document_with_text("Séance 中文", "texte");
-    compile_pdf_document_with_binary(
-        &document,
-        &bundle.theme,
-        Some(&bundle),
-        &root.path().join("wide.pdf"),
+    assert!(error.contains("PDF refusé") && error.contains("U+4E2D"), "{error}");
+    assert!(error.contains("Custom.ttf"), "le fichier illisible est nommé : {error}");
+    // Un texte entièrement couvert reste accepté malgré le fichier illisible.
+    build(&document_with_text("Séance ∀ε", "texte"), "ok.pdf").expect("texte couvert");
+}
+
+/// Enveloppe une police TrueType dans une collection `ttcf` d'une seule police.
+fn single_font_collection(font: &[u8]) -> Vec<u8> {
+    const HEADER: u32 = 16;
+    let mut collection = b"ttcf".to_vec();
+    collection.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+    collection.extend_from_slice(&1_u32.to_be_bytes());
+    collection.extend_from_slice(&HEADER.to_be_bytes());
+    collection.extend_from_slice(font);
+    let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    for index in 0..tables {
+        let at = HEADER as usize + 12 + index * 16 + 8;
+        let offset = u32::from_be_bytes(collection[at..at + 4].try_into().expect("décalage"));
+        collection[at..at + 4].copy_from_slice(&(offset + HEADER).to_be_bytes());
+    }
+    collection
+}
+
+#[test]
+fn font_collections_of_a_theme_are_read_and_copied_like_other_fonts() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "wide").expect("thème");
+    let font = nemo_export::BUNDLED_FONTS
+        .iter()
+        .find(|font| font.path.ends_with(".ttf"))
+        .expect("police fournie")
+        .bytes;
+    let assets = themes.join("wide/assets");
+    fs::write(assets.join("Wide.TTC"), single_font_collection(font)).expect("collection");
+    fs::write(assets.join("Wide.otc"), b"pas une police").expect("collection abîmée");
+    let fonts = theme_font_coverage(&assets);
+    assert_eq!(
+        Some(fonts.coverage.clone()),
+        nemo_export::FontCoverage::from_font_bytes(font),
+        "la collection couvre ce que couvre sa police"
+    );
+    assert_eq!(fonts.unreadable, vec!["Wide.otc".to_owned()]);
+    // Le staging accepte les collections : Typst les charge.
+    let staged = root.path().join("staged");
+    fs::create_dir(&staged).expect("dossier");
+    copy_theme_assets(&assets, &staged).expect("les collections sont des assets valides");
+    assert!(staged.join("Wide.TTC").is_file());
+}
+
+fn raw_script(directory: &Path, name: &str, body: &str) -> PathBuf {
+    let path = directory.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}")).expect("script");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("droits");
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn a_typst_wrapper_whose_child_keeps_stderr_open_still_hits_the_deadline() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    // Comme un shim asdf ou nix : le compilateur lance un petit-enfant qui garde stderr.
+    let fake = fake_typst(root.path(), "#!/bin/sh\nsleep 300 &\nwait\n");
+    let started = std::time::Instant::now();
+    let error = compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &root.path().join("wrapper.pdf"),
         &fake,
-        COMPILE_TIMEOUT,
+        Duration::from_millis(300),
     )
-    .expect("couverture inconnue : aucun refus");
+    .expect_err("le délai doit être tenu");
+    assert!(format!("{error:#}").contains("dépassé le délai"), "{error:#}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_typst_that_never_answers_the_version_probe_is_cut_off_with_a_repair_command() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let hanging = raw_script(root.path(), "typst", "sleep 300 &\nwait\necho typst 0.15.1\n");
+    let started = std::time::Instant::now();
+    let error = format!(
+        "{:#}",
+        typst_version_within(&hanging, Duration::from_millis(300)).expect_err("délai")
+    );
+    assert!(error.contains("ne répond pas"), "{error}");
+    assert!(error.contains("`nemo deps tools install typst`"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+}
+
+#[test]
+fn code_blocks_keep_their_text_while_long_prose_words_get_break_points() {
+    let Ok(version) = Command::new("typst").arg("--version").output() else {
+        return;
+    };
+    assert!(version.status.success());
+    let probe = root_pdftotext_available();
+    if !probe {
+        return;
+    }
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let word = "abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+    let mut document = demo_document().expect("dataset complet");
+    for item in document.sections.iter_mut().flat_map(|section| &mut section.items) {
+        match item.category {
+            ElementCategory::Definition => {
+                item.content = format!("Prose {word}");
+                item.canonical_content.clone_from(&item.content);
+            }
+            ElementCategory::KeyCommand => {
+                item.content = format!("echo {word}");
+                item.canonical_content.clone_from(&item.content);
+            }
+            ElementCategory::Formula => item.latex = Some(format!("f(x)\\,dx={word}")),
+            _ => {}
+        }
+    }
+
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "kit").expect("thème");
+    let bundle = load_theme(&themes, "kit").expect("chargement");
+    for (name, custom) in [("builtin.pdf", None), ("custom.pdf", Some(&bundle))] {
+        let theme = custom.map_or_else(PdfTheme::default, |bundle| bundle.theme.clone());
+        let output = root.path().join(name);
+        compile_pdf_document(&document, &theme, custom, &output).expect("compilation");
+        let text = pdf_text(&output);
+        let zws = '\u{200b}';
+        assert!(text.contains(&format!("echo {word}")), "{name} : commande intacte : {text:?}");
+        assert!(text.contains(&format!("dx={word}")), "{name} : formule intacte : {text:?}");
+        assert!(
+            text.lines().any(|line| line.starts_with("Prose") && line.contains(zws)),
+            "{name} : la prose garde ses points de coupe : {text:?}"
+        );
+    }
+}
+
+fn root_pdftotext_available() -> bool {
+    Command::new("pdftotext").arg("-v").output().is_ok()
+}
+
+fn pdf_text(path: &Path) -> String {
+    let output = Command::new("pdftotext").arg(path).arg("-").output().expect("pdftotext");
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }

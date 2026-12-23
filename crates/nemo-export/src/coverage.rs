@@ -13,6 +13,12 @@ use crate::{ApprovedDigestDocument, BUNDLED_FONTS};
 /// malformée ou malveillante.
 const MAX_COVERED_CHARACTERS: usize = 400_000;
 
+/// Marque `ttcf` d'une collection de polices (`.ttc`, `.otc`).
+const COLLECTION_TAG: u32 = 0x7474_6366;
+
+/// Plus grand nombre de polices lues dans une collection.
+const MAX_COLLECTION_FONTS: usize = 256;
+
 /// Ensemble des caractères qu'une ou plusieurs polices savent dessiner.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FontCoverage {
@@ -35,12 +41,26 @@ impl FontCoverage {
         })
     }
 
-    /// Lit la table `cmap` d'un fichier TrueType ou OpenType ; `None` si le fichier n'est
-    /// pas une police lisible (collection `.ttc`, fichier tronqué ou malformé).
+    /// Lit la table `cmap` d'un fichier TrueType ou OpenType, ou de toutes les polices d'une
+    /// collection (`.ttc`, `.otc`) ; `None` si le fichier n'est pas une police lisible
+    /// (fichier tronqué ou malformé, collection sans aucune police lisible).
     #[must_use]
     pub fn from_font_bytes(bytes: &[u8]) -> Option<Self> {
         let mut covered = BTreeSet::new();
-        read_cmap(bytes, &mut covered)?;
+        if u32_at(bytes, 0)? == COLLECTION_TAG {
+            // Une collection porte plusieurs polices ; Typst les charge toutes, la couverture
+            // est donc leur union. Une police illisible de la collection ne couvre rien.
+            let count = usize::try_from(u32_at(bytes, 8)?).ok()?.min(MAX_COLLECTION_FONTS);
+            let mut usable = false;
+            for index in 0..count {
+                let Some(start) = u32_at(bytes, 12 + index * 4) else { break };
+                let Ok(start) = usize::try_from(start) else { continue };
+                usable |= read_cmap(bytes, start, &mut covered).is_some();
+            }
+            usable.then_some(())?;
+        } else {
+            read_cmap(bytes, 0, &mut covered)?;
+        }
         Some(Self { covered })
     }
 
@@ -120,6 +140,11 @@ pub fn uncovered_text(
                 check(TextLocation::Item { id: item.id.clone(), field: name }, text);
             };
             field("contenu", &item.content);
+            // Le gabarit (`glossary_table`) affiche le texte d'origine quand l'élément n'a pas
+            // d'explication : en niveau de détail compact ou détaillé, il diffère du contenu.
+            if item.canonical_content != item.content {
+                field("contenu canonique", &item.canonical_content);
+            }
             if let Some(latex) = &item.latex {
                 field("expression", latex);
             }
@@ -163,16 +188,18 @@ fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
 
 /// Remplit `covered` avec les caractères de tous les sous-tableaux `cmap` Unicode
 /// (formats 4 et 12) ; `None` si la police est illisible ou n'a aucun sous-tableau utilisable.
-fn read_cmap(font: &[u8], covered: &mut BTreeSet<u32>) -> Option<()> {
-    // 0x00010000 (TrueType), `OTTO` (CFF) et `true` ; une collection `ttcf` n'est pas lue.
-    let version = u32_at(font, 0)?;
+fn read_cmap(font: &[u8], start: usize, covered: &mut BTreeSet<u32>) -> Option<()> {
+    // 0x00010000 (TrueType), `OTTO` (CFF) et `true` ; `start` est le début de la police dans
+    // le fichier (0, ou le décalage d'une police de collection : les décalages des tables
+    // restent comptés depuis le début du fichier).
+    let version = u32_at(font, start)?;
     if !matches!(version, 0x0001_0000 | 0x4F54_544F | 0x7472_7565) {
         return None;
     }
-    let table_count = usize::from(u16_at(font, 4)?);
+    let table_count = usize::from(u16_at(font, start.checked_add(4)?)?);
     let cmap = (0..table_count).find_map(|index| {
-        let record = 12 + index * 16;
-        (font.get(record..record + 4)? == b"cmap")
+        let record = start.checked_add(12)?.checked_add(index * 16)?;
+        (font.get(record..record.checked_add(4)?)? == b"cmap")
             .then(|| {
                 Some((u32_at(font, record + 8)? as usize, u32_at(font, record + 12)? as usize))
             })

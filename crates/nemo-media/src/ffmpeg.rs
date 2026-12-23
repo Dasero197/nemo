@@ -1259,7 +1259,7 @@ fn run_command_observed(
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
-            let _kill_result = child.kill();
+            guard.terminate();
             let _wait_result = child.wait();
             return Err(external_error(component, operation, "flux stdout indisponible"));
         }
@@ -1267,7 +1267,7 @@ fn run_command_observed(
     let stderr = match child.stderr.take() {
         Some(stderr) => stderr,
         None => {
-            let _kill_result = child.kill();
+            guard.terminate();
             let _wait_result = child.wait();
             return Err(external_error(component, operation, "flux stderr indisponible"));
         }
@@ -1334,7 +1334,7 @@ fn run_command_observed(
             }
             Ok(None) => {
                 timed_out = true;
-                let _kill_result = child.kill();
+                guard.terminate();
                 break child.wait().map_err(|error| {
                     external_error(
                         component,
@@ -1344,7 +1344,7 @@ fn run_command_observed(
                 })?;
             }
             Err(error) => {
-                let _kill_result = child.kill();
+                guard.terminate();
                 let _wait_result = child.wait();
                 let _wait_readers = nemo_shutdown::process::wait_for_readers(
                     &guard,
@@ -1607,6 +1607,28 @@ mod tests {
             "l'attente des flux doit être bornée, pas suivre le descendant (30 s)"
         );
         outcome?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_timeout_ends_the_whole_group_without_waiting_for_the_grace()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("fake-ffmpeg");
+        // Un descendant tient les flux ouverts pendant que l'outil dépasse son délai.
+        write_executable(&tool, "#!/bin/sh\nsleep 30 &\nsleep 30\n")?;
+        let started = std::time::Instant::now();
+        let outcome = super::run_command(
+            std::process::Command::new(&tool),
+            Duration::from_millis(300),
+            "ffmpeg",
+            "t",
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(1800),
+            "tout le groupe doit être terminé au délai, sans attendre la grâce des flux"
+        );
+        assert!(outcome.is_err());
         Ok(())
     }
 

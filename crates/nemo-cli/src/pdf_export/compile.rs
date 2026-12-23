@@ -5,7 +5,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -208,17 +208,85 @@ fn is_text_file_busy(error: &std::io::Error) -> bool {
     }
 }
 
-fn typst_version_output(binary: &Path) -> std::io::Result<std::process::Output> {
+/// Délai de la sonde `typst --version` : une réponse immédiate pour un Typst sain.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Lance Typst (réessaie `ETXTBSY`) ; un Typst absent ou non exécutable nomme la commande
+/// qui le répare.
+fn spawn_typst(command: &mut Command, binary: &Path) -> Result<Child> {
     let mut attempt = 0;
     loop {
-        match Command::new(binary).arg("--version").output() {
-            Ok(output) => return Ok(output),
+        match command.spawn() {
+            Ok(child) => return Ok(child),
             Err(error) if is_text_file_busy(&error) && attempt < MAX_EXEC_BUSY_RETRIES => {
                 attempt += 1;
                 thread::sleep(EXEC_BUSY_RETRY_DELAY);
             }
-            Err(error) => return Err(error),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                bail!("{}", typst_missing_message(binary, &error));
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("lancement de Typst depuis {}", binary.readable()));
+            }
         }
+    }
+}
+
+/// Issue de l'attente d'un Typst supervisé.
+enum TypstWait {
+    Exited(ExitStatus),
+    TimedOut,
+}
+
+/// Attend la fin de Typst sans jamais dépasser `timeout` ni suspendre un arrêt demandé.
+/// À l'expiration du délai ou à l'arrêt, tout le groupe de processus est terminé (un script
+/// d'enveloppe ou un petit-enfant qui garde stderr ouvert ne retient pas la commande), puis
+/// l'attente des lecteurs de flux reste bornée.
+fn wait_for_typst(
+    child: &mut Child,
+    guard: &nemo_shutdown::process::ChildGuard,
+    timeout: Duration,
+    readers_finished: impl Fn() -> bool,
+    activity: &str,
+) -> Result<TypstWait> {
+    use nemo_shutdown::process::{ReaderLimits, ReaderWait, wait_for_readers};
+    let shutdown = nemo_shutdown::token();
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().context("attente de Typst")? {
+            break status;
+        }
+        let stop = if shutdown.is_requested() {
+            Some(false)
+        } else if started.elapsed() >= timeout {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(timed_out) = stop {
+            guard.terminate();
+            let _status = child.wait();
+            let _readers = wait_for_readers(guard, &readers_finished, ReaderLimits::standard());
+            if timed_out {
+                return Ok(TypstWait::TimedOut);
+            }
+            bail!("arrêt demandé : {activity} interrompue");
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    // Typst a fini, mais un descendant peut garder ses flux ouverts : attente bornée.
+    match wait_for_readers(guard, &readers_finished, ReaderLimits::standard()) {
+        ReaderWait::Finished => Ok(TypstWait::Exited(status)),
+        ReaderWait::Interrupted => bail!("arrêt demandé : {activity} interrompue"),
+        ReaderWait::TimedOut | ReaderWait::Abandoned => bail!(
+            "un processus lancé par Typst garde sa sortie ouverte après sa fin ; vérifie le programme Typst installé (`nemo doctor` montre son état) ou réinstalle-le avec `nemo deps tools install typst`"
+        ),
     }
 }
 
@@ -231,33 +299,54 @@ fn typst_missing_message(binary: &Path, cause: &std::io::Error) -> String {
 }
 
 pub(super) fn typst_version(binary: &Path) -> Result<String> {
-    let output = match typst_version_output(binary) {
-        Ok(output) => output,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            bail!("{}", typst_missing_message(binary, &error));
-        }
-        Err(error) => {
-            return Err(error).with_context(|| {
-                format!("lecture de la version Typst depuis {}", binary.readable())
-            });
-        }
+    typst_version_within(binary, VERSION_TIMEOUT)
+}
+
+pub(super) fn typst_version_within(binary: &Path, timeout: Duration) -> Result<String> {
+    let mut command = Command::new(binary);
+    command.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    nemo_shutdown::process::isolate(&mut command);
+    nemo_shutdown::process::scrub_secrets(&mut command);
+    let mut child = spawn_typst(&mut command, binary)?;
+    let guard = nemo_shutdown::process::supervise("sonde de version Typst", &child);
+    let stdout = child.stdout.take().context("capture de la version Typst indisponible")?;
+    let stderr = child.stderr.take().context("capture des diagnostics Typst indisponible")?;
+    let stdout =
+        nemo_shutdown::process::spawn_capture(stdout, CapturePolicy::Complete { max: 1024 });
+    let stderr = nemo_shutdown::process::spawn_capture(stderr, CapturePolicy::Diagnostic);
+    let status = match wait_for_typst(
+        &mut child,
+        &guard,
+        timeout,
+        || stdout.is_finished() && stderr.is_finished(),
+        "lecture de la version Typst",
+    )? {
+        TypstWait::Exited(status) => status,
+        TypstWait::TimedOut => bail!(
+            "Typst ({}) ne répond pas : sa version n'est pas arrivée en {} ; réinstalle-le avec `nemo deps tools install typst` (`nemo doctor` montre son état)",
+            binary.readable(),
+            nemo_core::count_noun(timeout.as_secs(), "seconde", "secondes")
+        ),
     };
-    if !output.status.success() {
+    let join = |handle: thread::JoinHandle<std::io::Result<HeadTailCapture>>| {
+        handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("la lecture de la version Typst a échoué"))?
+            .context("lecture de la version Typst")
+    };
+    let stdout = join(stdout)?;
+    let stderr = join(stderr)?;
+    if !status.success() {
         bail!(
             "Typst n'a pas pu fournir sa version ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            status,
+            String::from_utf8_lossy(&stderr.bytes()).trim()
         );
     }
-    if output.stdout.len() > 1024 {
+    if !stdout.is_complete() {
         bail!("la sortie de version Typst dépasse la limite autorisée");
     }
-    let version = String::from_utf8(output.stdout)
+    let version = String::from_utf8(stdout.bytes())
         .context("la version Typst retournée n'est pas en UTF-8")?
         .trim()
         .to_owned();
@@ -289,13 +378,11 @@ fn ensure_glyph_coverage(
     custom_theme: Option<&ThemeBundle>,
 ) -> Result<()> {
     let mut coverage = nemo_export::FontCoverage::bundled().clone();
+    let mut unreadable = Vec::new();
     if let Some(bundle) = custom_theme {
-        match theme_font_coverage(&bundle.directory.join("assets")) {
-            Some(theme_coverage) => coverage.extend(&theme_coverage),
-            // Une police du thème que Nemo ne sait pas lire : sa couverture est inconnue, le
-            // contrôle ne peut rien affirmer.
-            None => return Ok(()),
-        }
+        let fonts = theme_font_coverage(&bundle.directory.join("assets"));
+        coverage.extend(&fonts.coverage);
+        unreadable = fonts.unreadable;
     }
     let uncovered = nemo_export::uncovered_text(document, &coverage);
     if uncovered.is_empty() {
@@ -331,44 +418,85 @@ fn ensure_glyph_coverage(
         &document.metadata.digest_run_ref,
         crate::cli::hints::ReviewStep::Edit,
     );
+    let unreadable = if unreadable.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Nemo n'a pas pu lire ces polices du thème, qui ne couvrent donc rien dans ce contrôle : {}. Remplace-les par des fichiers de police valides.",
+            unreadable.join(", ")
+        )
+    };
     bail!(
-        "PDF refusé : des caractères ne sont dessinés par aucune police disponible, le PDF afficherait des cases vides à leur place. {listed}. \
+        "PDF refusé : des caractères ne sont dessinés par aucune police disponible, le PDF afficherait des cases vides à leur place. {listed}.{unreadable} \
          Nemo fournit Inter et DejaVu (latin, grec, cyrillique, arabe, hébreu, symboles mathématiques), pas le chinois, le japonais, le coréen, le devanagari ni la plupart des emojis composés. \
          Remplace ces caractères dans l'élément avec `{edit}` ou dans le titre avec `nemo session rename <session> <titre>` ou `nemo course rename <course> <nom>`, \
          ou ajoute au dossier assets/ d'un thème (`nemo config pdf theme init <nom>`, puis `--theme <nom>`) une police qui les couvre"
     )
 }
 
-/// Couverture des polices `.ttf` et `.otf` du dossier `assets/` d'un thème ; `None` si l'une
-/// d'elles n'est pas lisible.
-fn theme_font_coverage(assets: &Path) -> Option<nemo_export::FontCoverage> {
-    let mut coverage = nemo_export::FontCoverage::default();
+/// Polices du dossier `assets/` d'un thème, telles que le contrôle de glyphes les lit.
+#[derive(Default)]
+pub(super) struct ThemeFonts {
+    /// Union des caractères des polices lisibles.
+    pub(super) coverage: nemo_export::FontCoverage,
+    /// Fichiers de police que Nemo n'a pas su lire : ils ne couvrent rien dans le calcul, et
+    /// un refus les nomme pour qu'on les remplace.
+    pub(super) unreadable: Vec<String>,
+}
+
+/// Extensions des polices que Typst charge, collections comprises.
+const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
+
+/// Plus grande police lue pour le contrôle.
+const MAX_FONT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Nombre maximal d'entrées parcourues dans `assets/`.
+const MAX_ASSET_ENTRIES: usize = 1024;
+
+/// Couverture des polices (`.ttf`, `.otf`, `.ttc`, `.otc`) du dossier `assets/` d'un thème.
+/// Un fichier illisible, trop gros ou au-delà de la limite d'entrées n'annule jamais le
+/// contrôle : il est ignoré dans l'union (il ne couvre rien) et signalé.
+pub(super) fn theme_font_coverage(assets: &Path) -> ThemeFonts {
+    let mut fonts = ThemeFonts::default();
     let mut pending = vec![assets.to_path_buf()];
     let mut visited = 0_usize;
     while let Some(directory) = pending.pop() {
         let Ok(entries) = fs::read_dir(&directory) else { continue };
         for entry in entries.flatten() {
             visited += 1;
-            if visited > 1024 {
-                return None;
+            if visited > MAX_ASSET_ENTRIES {
+                fonts.unreadable.push(format!(
+                    "{} (au-delà de {MAX_ASSET_ENTRIES} entrées, la suite n'est pas lue)",
+                    assets.readable()
+                ));
+                return fonts;
             }
             let path = entry.path();
             let Ok(metadata) = fs::symlink_metadata(&path) else { continue };
             if metadata.is_dir() {
                 pending.push(path);
             } else if metadata.is_file()
-                && (super::publish::has_extension(&path, "ttf")
-                    || super::publish::has_extension(&path, "otf"))
+                && FONT_EXTENSIONS
+                    .iter()
+                    .any(|extension| super::publish::has_extension(&path, extension))
             {
-                if metadata.len() > 16 * 1024 * 1024 {
-                    return None;
+                let name = path.strip_prefix(assets).unwrap_or(&path).readable();
+                if metadata.len() > MAX_FONT_BYTES {
+                    fonts.unreadable.push(format!("{name} (plus de 16 Mio)"));
+                    continue;
                 }
-                let bytes = fs::read(&path).ok()?;
-                coverage.extend(&nemo_export::FontCoverage::from_font_bytes(&bytes)?);
+                let covered = fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| nemo_export::FontCoverage::from_font_bytes(&bytes));
+                match covered {
+                    Some(covered) => fonts.coverage.extend(&covered),
+                    None => fonts.unreadable.push(name),
+                }
             }
         }
     }
-    Some(coverage)
+    fonts.unreadable.sort();
+    fonts
 }
 
 /// Dossier de compilation des polices fournies par Nemo.
@@ -517,59 +645,22 @@ fn compile_typst(
     // Ctrl+C n'atteint pas Typst directement : Nemo décide de l'arrêter.
     nemo_shutdown::process::isolate(&mut command);
     nemo_shutdown::process::scrub_secrets(&mut command);
-    let mut child = {
-        let mut attempt = 0;
-        loop {
-            match command.spawn() {
-                Ok(child) => break child,
-                Err(error) if is_text_file_busy(&error) && attempt < MAX_EXEC_BUSY_RETRIES => {
-                    attempt += 1;
-                    thread::sleep(EXEC_BUSY_RETRY_DELAY);
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-                    ) =>
-                {
-                    bail!("{}", typst_missing_message(binary, &error));
-                }
-                Err(error) => {
-                    return Err(error).with_context(|| {
-                        format!("lancement de Typst depuis {}", binary.readable())
-                    });
-                }
-            }
-        }
-    };
+    let mut child = spawn_typst(&mut command, binary)?;
     let guard = nemo_shutdown::process::supervise("compilation Typst", &child);
-    let shutdown = nemo_shutdown::token();
     let stderr = child.stderr.take().context("capture des diagnostics Typst indisponible")?;
     let diagnostics = thread::spawn(move || read_diagnostics(stderr));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait().context("attente du compilateur Typst")? {
-            Some(status) => break status,
-            None if shutdown.is_requested() => {
-                guard.terminate();
-                let _status = child.wait();
-                let _diagnostics = diagnostics.join();
-                bail!("arrêt demandé : compilation Typst interrompue");
-            }
-            None if started.elapsed() >= timeout => {
-                child.kill().context("arrêt du compilateur Typst après expiration du délai")?;
-                child.wait().context("attente de l'arrêt du compilateur Typst")?;
-                diagnostics
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("la lecture des diagnostics Typst a échoué"))?
-                    .context("lecture des diagnostics Typst")?;
-                bail!(
-                    "la compilation Typst a dépassé le délai de {}",
-                    nemo_core::count_noun(timeout.as_secs(), "seconde", "secondes")
-                );
-            }
-            None => thread::sleep(Duration::from_millis(25)),
-        }
+    let status = match wait_for_typst(
+        &mut child,
+        &guard,
+        timeout,
+        || diagnostics.is_finished(),
+        "compilation Typst",
+    )? {
+        TypstWait::Exited(status) => status,
+        TypstWait::TimedOut => bail!(
+            "la compilation Typst a dépassé le délai de {}",
+            nemo_core::count_noun(timeout.as_secs(), "seconde", "secondes")
+        ),
     };
     let diagnostics = diagnostics
         .join()

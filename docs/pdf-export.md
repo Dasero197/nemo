@@ -143,9 +143,14 @@ est refusé : le message liste les caractères (point de code) et l'élément
 concerné, avec la commande qui corrige (`nemo review <run> edit <item-id>`,
 `nemo session rename`, `nemo course rename`) ; une police plus large dans les
 `assets/` d'un thème lève aussi le refus. Les liaisons d'emoji (U+200D) et les
-sélecteurs de variante ne demandent aucun glyphe. Si une police du thème n'est
-pas lisible (collection `.ttc`, fichier abîmé), sa couverture est inconnue et le
-contrôle n'est pas fait. Le manifeste liste les polices
+sélecteurs de variante ne demandent aucun glyphe. Les polices `.ttf`, `.otf` et
+les collections `.ttc` et `.otc` du thème sont lues. Une police que Nemo ne sait
+pas lire (fichier abîmé, plus de 16 Mio) ne couvre rien dans le calcul et le
+contrôle reste fait : si un caractère reste sans glyphe, le refus nomme aussi ce
+fichier. Le texte d'origine d'un élément, affiché par le helper `glossary_table`
+du kit, est contrôlé comme le contenu. Dans un bloc de code (commande clé,
+expression LaTeX), le texte reste exact : les mots de 30 signes ou plus ne
+reçoivent des points de coupe invisibles que dans la prose. Le manifeste liste les polices
 fournies avec leur empreinte SHA-256 (`fonts`), et leurs licences (SIL OFL
 1.1 pour Inter, Bitstream Vera pour DejaVu) sont livrées dans
 `licenses/fonts/` des archives de release et copiées par les installateurs dans

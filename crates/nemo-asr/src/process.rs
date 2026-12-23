@@ -73,11 +73,11 @@ pub(crate) fn run_command_with_progress(
     let guard = nemo_shutdown::process::supervise("processus Whisper", &child);
     let shutdown = nemo_shutdown::token();
     let stdout = child.stdout.take().ok_or_else(|| {
-        let _kill_result = child.kill();
+        guard.terminate();
         external_error(operation, "flux stdout indisponible")
     })?;
     let stderr = child.stderr.take().ok_or_else(|| {
-        let _kill_result = child.kill();
+        guard.terminate();
         external_error(operation, "flux stderr indisponible")
     })?;
     let stdout_reader = spawn_capture(stdout, CapturePolicy::Complete { max: MAX_STDOUT_BYTES });
@@ -136,13 +136,13 @@ pub(crate) fn run_command_with_progress(
             }
             Ok(None) => {
                 timed_out = true;
-                let _kill_result = child.kill();
+                guard.terminate();
                 break child.wait().map_err(|error| {
                     external_error(operation, format!("arrêt après délai dépassé : {error}"))
                 })?;
             }
             Err(error) => {
-                let _kill_result = child.kill();
+                guard.terminate();
                 let _wait_result = child.wait();
                 let _wait_readers = nemo_shutdown::process::wait_for_readers(
                     &guard,
@@ -300,6 +300,25 @@ mod tests {
         // Le groupe est terminé après le délai de grâce : la sortie de l'outil est rendue.
         let output = outcome?;
         assert_eq!(output.stdout.bytes(), b"transcription\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_timeout_ends_the_whole_group_without_waiting_for_the_grace()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("fake-whisper");
+        // Un descendant tient les flux ouverts pendant que l'outil dépasse son délai.
+        std::fs::write(&tool, "#!/bin/sh\nsleep 30 &\nsleep 30\n")?;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))?;
+        let started = Instant::now();
+        let outcome =
+            run_command(std::process::Command::new(&tool), Duration::from_millis(300), "t");
+        assert!(
+            started.elapsed() < Duration::from_millis(1800),
+            "tout le groupe doit être terminé au délai, sans attendre la grâce des flux"
+        );
+        assert!(outcome.is_err());
         Ok(())
     }
 

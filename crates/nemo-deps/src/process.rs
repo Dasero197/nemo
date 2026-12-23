@@ -1,12 +1,17 @@
 //! Exécution de programmes externes : appel direct avec arguments séparés,
 //! jamais de shell, annulation coopérative et délai borné pour les sondes.
+//!
+//! Une sonde tourne dans son propre groupe de processus, supervisé : délai dépassé,
+//! arrêt demandé ou descendant qui garde le tube ouvert, tout le groupe est terminé.
+//! Une commande d'installation reste au premier plan du terminal (sudo y demande un
+//! mot de passe, et un enfant isolé serait suspendu en lisant le terminal) : Ctrl+C
+//! l'atteint avec tout son groupe, et une annulation programmée termine l'enfant direct.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::cell::RefCell;
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -158,19 +163,54 @@ impl SystemRunner {
 
 impl CommandRunner for SystemRunner {
     fn probe(&self, command: &CommandSpec) -> Option<ProbeOutput> {
+        use nemo_shutdown::process::{
+            CapturePolicy, ReaderLimits, ReaderWait, isolate, spawn_capture, supervise,
+            wait_for_readers,
+        };
         let mut process = Self::command(command, false);
         process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        // Groupe propre : un script d'enveloppe qui laisse un descendant derrière lui
+        // (shims asdf, mise, nix...) ne retient ni la sonde ni Ctrl+C.
+        isolate(&mut process);
         let mut child = spawn(&mut process).ok()?;
-        let mut stdout = child.stdout.take()?;
-        let reader = std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            // Une sonde n'a pas besoin de plus de 4 Mio de sortie.
-            let _ = (&mut stdout).take(4 * 1024 * 1024).read_to_end(&mut buffer);
-            buffer
-        });
-        let status = wait_with_deadline(&mut child, self.probe_timeout)?;
-        let stdout = reader.join().ok()?;
-        Some(ProbeOutput { success: status.success(), stdout })
+        let guard = supervise("sonde d'un outil externe", &child);
+        let Some(stdout) = child.stdout.take() else {
+            guard.terminate();
+            let _ = child.wait();
+            return None;
+        };
+        // Une sonde n'a pas besoin de plus de 4 Mio de sortie.
+        let reader = spawn_capture(stdout, CapturePolicy::Complete { max: 4 * 1024 * 1024 });
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None)
+                    if started.elapsed() >= self.probe_timeout
+                        || nemo_shutdown::token().is_requested() =>
+                {
+                    guard.terminate();
+                    let _ = child.wait();
+                    wait_for_readers(&guard, || reader.is_finished(), ReaderLimits::standard());
+                    return None;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => {
+                    guard.terminate();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        };
+        // Le programme a fini, mais un descendant peut garder le tube ouvert : après
+        // un délai de grâce le groupe est terminé (le tube se ferme alors), et le
+        // lecteur est abandonné plutôt qu'attendu si le tube reste tenu.
+        let wait = wait_for_readers(&guard, || reader.is_finished(), ReaderLimits::standard());
+        if wait != ReaderWait::Finished {
+            return None;
+        }
+        let capture = reader.join().ok()?.ok()?;
+        Some(ProbeOutput { success: status.success(), stdout: capture.bytes() })
     }
 
     fn run(&self, command: &CommandSpec, cancel: &dyn Cancellation) -> Result<()> {
@@ -281,22 +321,6 @@ fn spawn_error(program: &OsStr, error: &std::io::Error) -> DepsError {
             format!("exécution de {name} refusée par le système"),
         ),
         _ => DepsError::io(format!("lancement de {name}"), error),
-    }
-}
-
-fn wait_with_deadline(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if started.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(_) => return None,
-        }
     }
 }
 
@@ -516,5 +540,72 @@ mod tests {
         let started = Instant::now();
         assert!(runner.probe(&CommandSpec::new("sleep").arg("5")).is_none());
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    /// Écrit un programme factice exécutable dans `directory`.
+    #[cfg(unix)]
+    fn fake_program(
+        directory: &Path,
+        name: &str,
+        body: &str,
+    ) -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = directory.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(path)
+    }
+
+    /// Vrai si un processus dont la ligne de commande contient `marker` tourne encore.
+    #[cfg(target_os = "linux")]
+    fn marker_alive(marker: &str) -> bool {
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|entry| {
+            std::fs::read(entry.path().join("cmdline"))
+                .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(marker))
+        })
+    }
+
+    /// Un script d'enveloppe qui laisse un descendant tenir la sortie ne bloque pas la
+    /// sonde : la sortie est rendue et le descendant est terminé.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_descendant_holding_the_pipe_does_not_hang_the_probe()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let marker = format!("301{}", std::process::id());
+        let program = fake_program(
+            directory.path(),
+            "enveloppe",
+            &format!("sleep {marker} &\necho version 1.0"),
+        )?;
+        let started = Instant::now();
+        let output = SystemRunner::default().probe(&CommandSpec::new(&program));
+        assert!(started.elapsed() < Duration::from_secs(10), "la sonde a bloqué");
+        assert_eq!(output.map(|output| output.stdout), Some(b"version 1.0\n".to_vec()));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!marker_alive(&format!("sleep\0{marker}")), "le descendant a survécu");
+        Ok(())
+    }
+
+    /// Un programme qui dépasse le délai est terminé avec ses descendants.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_probe_past_its_deadline_ends_the_whole_group()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let marker = format!("302{}", std::process::id());
+        let program = fake_program(
+            directory.path(),
+            "lent",
+            &format!("sleep {marker} &\nsleep {marker}\necho jamais"),
+        )?;
+        let runner =
+            SystemRunner { probe_timeout: Duration::from_millis(300), ..SystemRunner::default() };
+        let started = Instant::now();
+        assert!(runner.probe(&CommandSpec::new(&program)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!marker_alive(&format!("sleep\0{marker}")), "un descendant a survécu");
+        Ok(())
     }
 }
