@@ -124,8 +124,11 @@ impl NemoApp {
                                 let _ = FileExt::unlock(&lock);
                                 can_resume = true;
                             }
-                            Err(error) => {
+                            Err(error) if is_digest_run_busy(&error) => {
                                 locked = true;
+                                unavailable_reason = Some(DIGEST_RUN_BUSY_REASON.to_owned());
+                            }
+                            Err(error) => {
                                 unavailable_reason = Some(error.to_string());
                             }
                         }

@@ -128,7 +128,11 @@ impl DigestFragment {
         }
         let unwrapped = unwrap_model_outcome(raw_json, expected_input_chunk_ids)?;
         let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
-        let fragment: Self = serde_json::from_str(raw_json).map_err(|error| {
+        let mut value: serde_json::Value = serde_json::from_str(raw_json).map_err(|error| {
+            LlmError::InvalidResponse(format!("JSON de fragment non conforme au contrat : {error}"))
+        })?;
+        nemo_domain::digest::strip_invisible_format_from_display_text(&mut value);
+        let fragment: Self = serde_json::from_value(value).map_err(|error| {
             LlmError::InvalidResponse(format!("JSON de fragment non conforme au contrat : {error}"))
         })?;
         fragment.validate(expected_fragment_id, expected_work_unit_id, expected_input_chunk_ids)?;
@@ -643,6 +647,27 @@ mod tests {
             return;
         };
         assert!(error.to_string().contains("caractère de contrôle"));
+    }
+
+    #[test]
+    fn strips_invisible_format_characters_from_displayed_fragment_text() {
+        let mut candidate = fragment(vec![item()]);
+        candidate.items[0].content = "Une \u{202e}définition\u{200b} pédagogique".to_owned();
+        candidate.items[0].explanation = Some("Texte\u{2066} clair".to_owned());
+        let Ok(json) = serde_json::to_string(&candidate) else {
+            panic!("le fragment doit être sérialisable");
+        };
+        let parsed = DigestFragment::parse_and_validate(
+            &json,
+            "fragment-map-000001",
+            "map-000001",
+            &expected_chunks(),
+        );
+        let Ok(parsed) = parsed else {
+            panic!("la sortie déjà payée ne doit pas être refusée : {:?}", parsed.err());
+        };
+        assert_eq!(parsed.items[0].content, "Une définition pédagogique");
+        assert_eq!(parsed.items[0].explanation.as_deref(), Some("Texte clair"));
     }
 
     #[test]

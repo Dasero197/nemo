@@ -6360,3 +6360,26 @@ fn input_refusals_and_warnings_are_in_plain_french() -> Result<()> {
     assert!(String::from_utf8_lossy(&output.stderr).contains("« alias-02 »"));
     Ok(())
 }
+
+/// Une séance jamais préparée : `digest plan`, `digest estimate` et `digest run` disent
+/// de lancer `digest prepare` (avec la référence de la séance), sans erreur système brute.
+#[cfg(target_os = "linux")]
+#[test]
+fn digest_on_a_never_prepared_session_names_digest_prepare() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_silent_provider(workspace.path())?;
+    let session_id = session.session_id.clone();
+    for args in [
+        vec!["digest", "plan", session_id.as_str()],
+        vec!["digest", "estimate", session_id.as_str()],
+        vec!["digest", "run", session_id.as_str(), "--yes"],
+    ] {
+        let (code, _, stderr) = run_nemo_raw_human(&session.vault, &session.config_home, &args)?;
+        assert_eq!(code, Some(2), "{args:?} : {stderr}");
+        assert!(stderr.contains("aucun paquet digest préparé"), "{args:?} : {stderr}");
+        assert!(stderr.contains("`nemo digest prepare <séance>`"), "{args:?} : {stderr}");
+        assert!(!stderr.contains("os error") && !stderr.contains("persistance"), "{stderr}");
+    }
+    session.finish()?;
+    Ok(())
+}

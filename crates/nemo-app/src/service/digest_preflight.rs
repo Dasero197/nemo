@@ -17,7 +17,21 @@ enum DigestRunDecision {
     Reuse(DigestExistingRun),
 }
 
+/// Refus d'un run dont le verrou est tenu par une autre commande : il n'est ni à
+/// reprendre ni à abandonner, il faut attendre sa fin.
+fn busy_run_message(run: &DigestExistingRun) -> String {
+    format!(
+        "le run Digest {} (job {}) {}",
+        run.run_reference,
+        run.job_reference,
+        DIGEST_RUN_BUSY_REASON.strip_prefix("ce run ").unwrap_or(DIGEST_RUN_BUSY_REASON)
+    )
+}
+
 fn blocking_incomplete_message(run: &DigestExistingRun) -> String {
+    if run.locked {
+        return busy_run_message(run);
+    }
     let scope = if run.same_inputs {
         "sur les mêmes entrées"
     } else {
@@ -67,6 +81,9 @@ fn decide_digest_run(
                 if run.can_resume {
                     return Ok(DigestRunDecision::Resume(run.run_reference.clone()));
                 }
+                if run.locked {
+                    return Err(CoreError::Conflict(busy_run_message(run)).into());
+                }
                 return Err(CoreError::Conflict(format!(
                     "le run Digest incomplet {} porte sur les mêmes entrées mais ne peut pas être repris : {}",
                     run.run_reference,
@@ -103,6 +120,9 @@ fn decide_digest_run(
         },
         DigestRunMode::Abandon => {
             if let Some(run) = blocking.find(|run| !run.abandonable) {
+                if run.locked {
+                    return Err(CoreError::Conflict(busy_run_message(run)).into());
+                }
                 return Err(CoreError::Conflict(format!(
                     "le run Digest {} ne peut pas être abandonné maintenant : {}",
                     run.run_reference,
@@ -566,6 +586,7 @@ mod tests {
     fn empty_run(reference: &str) -> DigestExistingRun {
         DigestExistingRun {
             abandonable: true,
+            locked: false,
             unavailable_reason: Some("le résultat était vide".to_owned()),
             ..existing(reference, false, false, false)
         }
@@ -669,9 +690,9 @@ mod tests {
             let message = conflict_message(decide_digest_run(&state, &mode));
             assert!(!message.contains("--resume"), "{message}");
             assert!(!message.contains("--abandon"), "{message}");
-            assert!(message.contains("verrou tenu"), "{message}");
-            assert!(message.contains("attends la fin"), "{message}");
-            assert!(message.contains("nemo digest runs list"), "{message}");
+            assert!(message.contains("est en cours dans une autre commande"), "{message}");
+            assert!(message.contains("nemo jobs list"), "{message}");
+            assert!(!message.contains("conflit : conflit"), "{message}");
         }
     }
 
@@ -679,7 +700,17 @@ mod tests {
     fn auto_refuses_a_locked_incomplete_run_with_the_same_inputs() {
         let state = preflight(None, vec![existing("busy", true, false, false)]);
         let message = conflict_message(decide_digest_run(&state, &DigestRunMode::Auto));
-        assert!(message.contains("verrou tenu"), "{message}");
+        assert!(message.contains("est en cours dans une autre commande"), "{message}");
+    }
+
+    #[test]
+    fn an_abandon_refused_for_a_busy_run_says_to_wait() {
+        let state = preflight(None, vec![existing("busy", false, false, false)]);
+        let message = conflict_message(decide_digest_run(&state, &DigestRunMode::Abandon));
+        assert!(message.contains("attends sa fin"), "{message}");
+        assert!(message.contains("nemo jobs list"), "{message}");
+        assert!(!message.contains("conflit : conflit"), "{message}");
+        assert!(!message.contains("ne peut pas être abandonné"), "{message}");
     }
 
     #[test]

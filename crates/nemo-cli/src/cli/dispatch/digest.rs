@@ -17,10 +17,7 @@ fn resolve_digest_user_instructions(
         (None, None) => None,
     };
     if value.as_ref().is_some_and(|text| {
-        text.trim().is_empty()
-            || text
-                .chars()
-                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        text.trim().is_empty() || nemo_domain::has_disallowed_text_char(text, true)
     }) {
         bail!("la consigne doit être non vide et ne contenir que du texte UTF-8");
     }
@@ -103,6 +100,13 @@ fn digest_resume_candidate(
         bail!(
             "le run {} a échoué faute d'aucun élément dans le résultat ; le reprendre rejouerait le même résultat vide. Vérifie les sources avec `nemo doc list`, précise au besoin `--instructions`, puis relance avec `nemo digest run <séance> --abandon`",
             candidate.run_reference
+        );
+    }
+    if candidate.locked {
+        bail!(
+            "le run {} est en cours dans une autre commande : attends sa fin (suis-la avec `nemo jobs list`), puis relance `{}`",
+            candidate.run_reference,
+            crate::cli::hints::digest_resume(&candidate.run_reference)
         );
     }
     if !candidate.can_resume {

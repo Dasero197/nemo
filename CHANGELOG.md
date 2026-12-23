@@ -1768,6 +1768,36 @@
   maintenant le même contrôle : `compact run` la refait, `compact show` la
   marque « invalide » et `digest prepare` indique combien d'extraits sont
   concernés et la commande `nemo compact run` qui les refait.
+- `nemo digest plan`, `estimate` et `run` sur une séance jamais préparée
+  affichaient « erreur de persistance : … No such file or directory (os error
+  2) », sans dire quoi faire. Le message dit maintenant qu'aucun paquet n'est
+  préparé pour la séance (référence indiquée) et donne la commande
+  `nemo digest prepare <séance>` qui le crée.
+- Quand la capacité de sortie déclarée d'un modèle est très basse (2 048
+  jetons, par exemple) alors que sa fenêtre est grande, `nemo digest plan` et
+  `nemo digest run` accusaient la fenêtre (« Déclare la vraie fenêtre… ») ou
+  parlaient d'une « stratégie IA invalide », sans jamais nommer la vraie cause.
+  Le message nomme maintenant la capacité de sortie, donne une valeur vérifiée
+  par un regroupement d'essai et la commande
+  `nemo config providers set-model-limits <profil> --max-output-capacity-tokens N`.
+  Un plan impossible est refusé avant la création de la tâche : `nemo digest run`
+  ne laisse plus un run « reprenable » dont la reprise échouerait à l'identique.
+- Un run Digest tenu par une autre commande donnait des refus mal formulés :
+  « conflit : … : conflit : ce run digest est déjà utilisé par un autre
+  processus » pour `--abandon`, « n'est pas reprenable » pour `digest resume`,
+  et `digest runs list` proposait de le reprendre. Les trois disent maintenant
+  que le run est en cours dans une autre commande, qu'il faut attendre sa fin
+  (le suivi se fait avec `nemo jobs list`) puis relancer ; `digest runs list` ne
+  propose plus `digest resume` quand aucun run n'est reprenable.
+- Les caractères invisibles qui inversent ou masquent le texte (inversion
+  bidirectionnelle U+202E, largeur nulle, marque d'ordre des octets) passaient
+  dans le texte renvoyé par le modèle pour le digest, ses fragments et son
+  enrichissement, puis dans les fiches, les notes et les PDF, où le texte
+  s'affichait à l'envers. Ils sont retirés du texte affiché (la sortie déjà
+  payée n'est pas refusée ; les liants de largeur nulle utiles aux émojis et à
+  certaines écritures restent), et refusés dans les consignes, les réponses, les
+  corrections et les motifs de rejet que tu saisis. Les caractères de contrôle
+  restent refusés dans tous les champs du digest.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

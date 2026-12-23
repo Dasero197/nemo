@@ -20,6 +20,15 @@ fn is_hex_fingerprint(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Erreur d'une séance sans paquet préparé : elle nomme la commande qui en crée un.
+fn no_prepared_packet_error(session_id: &str) -> CoreError {
+    let reference =
+        nemo_domain::short_ref_from_str(session_id).unwrap_or_else(|| session_id.to_owned());
+    CoreError::Conflict(format!(
+        "aucun paquet digest préparé pour la séance {reference} ; lance d'abord `nemo digest prepare <séance>`"
+    ))
+}
+
 impl NemoApp {
     pub(super) fn load_prepared_digest_packet(
         &self,
@@ -29,9 +38,13 @@ impl NemoApp {
         let directory_relative = PathBuf::from(".nemo/digests/prepared").join(session_id);
         let directory = self.vault.resolve_relative(&directory_relative)?;
         let metadata = fs::symlink_metadata(&directory).map_err(|error| {
-            CoreError::Persistence(format!(
-                "aucun paquet digest préparé pour cette séance : {error}"
-            ))
+            if error.kind() == std::io::ErrorKind::NotFound {
+                no_prepared_packet_error(session_id)
+            } else {
+                CoreError::Persistence(format!(
+                    "lecture du dossier des paquets digest de cette séance : {error}"
+                ))
+            }
         })?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             return Err(CoreError::Conflict(
@@ -168,10 +181,7 @@ impl NemoApp {
                         .cmp(&right.created_at)
                         .then_with(|| left.packet_id.cmp(&right.packet_id))
                 })
-                .ok_or_else(|| CoreError::NotFound {
-                    entity: "paquet digest préparé",
-                    reference: session_id.to_owned(),
-                })?
+                .ok_or_else(|| no_prepared_packet_error(session_id))?
         };
 
         let selected_relative = PathBuf::from(&selected.relative_path);

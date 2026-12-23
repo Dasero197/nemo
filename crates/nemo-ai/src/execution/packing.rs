@@ -176,8 +176,20 @@ impl AiExecutionEngine {
                         // gros que le budget en octets peut être minuscule en jetons.
                         // Si une fenêtre plus grande le contient, la fenêtre est la
                         // cause, pas la stratégie.
-                        if original_content_size
-                            <= usize::try_from(input_budget).unwrap_or(usize::MAX)
+                        let fits_input = original_content_size
+                            <= usize::try_from(input_budget).unwrap_or(usize::MAX);
+                        // L'élément tient en entrée : seule la sortie peut manquer.
+                        if fits_input
+                            && let Some(error) = self.output_capacity_refusal(
+                                profile,
+                                strategy,
+                                output_budget,
+                                suggest_for,
+                            )
+                        {
+                            return Err(error);
+                        }
+                        if fits_input
                             || suggest_for.is_some_and(|source| {
                                 self.smallest_workable_window(profile, strategy, source)
                                     .is_some_and(|window| {
@@ -194,6 +206,14 @@ impl AiExecutionEngine {
                                 output_budget,
                                 suggest_for,
                             )?);
+                        }
+                        if let Some(error) = self.output_capacity_refusal(
+                            profile,
+                            strategy,
+                            output_budget,
+                            suggest_for,
+                        ) {
+                            return Err(error);
                         }
                         return Err(AiError::Strategy(format!(
                             "le découpage métier de `{}` ne réduit pas strictement la taille du contenu ; la subdivision doit progresser à chaque niveau",
@@ -236,6 +256,11 @@ impl AiExecutionEngine {
                 batches.push(vec![item]);
                 cursor += 1;
                 continue;
+            }
+            if let Some(error) =
+                self.output_capacity_refusal(profile, strategy, output_budget, suggest_for)
+            {
+                return Err(error);
             }
             return Err(AiError::CannotReduce(format!(
                 "l'élément `{}` ne tient pas dans la fenêtre sûre du modèle et la stratégie métier ne sait pas le subdiviser",
@@ -375,6 +400,81 @@ impl AiExecutionEngine {
         (found, probes.get())
     }
 
+    /// Capacité de sortie déclarée (multiple de 256 jetons) vérifiée pour ces
+    /// éléments : à fenêtre et réserves inchangées, le même regroupement que la
+    /// planification réelle y réussit. `None` si aucune capacité raisonnable ne
+    /// convient ou si le profil ne déclare pas de capacité.
+    fn smallest_workable_output_capacity(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        source: &[AiWorkItem],
+    ) -> Option<u32> {
+        const STEP: u32 = 256;
+        const CEILING: u32 = 262_144;
+        let probes = std::cell::Cell::new(0_u32);
+        let current = profile.max_supported_output_tokens?;
+        let workable = |capacity: u32| -> bool {
+            probes.set(probes.get() + 1);
+            let mut candidate = profile.clone();
+            candidate.max_supported_output_tokens = Some(capacity);
+            let Ok(budgets) = candidate.token_budgets() else {
+                return false;
+            };
+            self.pack_map_items_suggesting(
+                &candidate,
+                strategy,
+                source,
+                budgets.map_input_tokens,
+                budgets.map_output_tokens,
+                None,
+            )
+            .is_ok()
+        };
+        let mut low = current.div_ceil(STEP).max(1).saturating_mul(STEP);
+        let mut high = low.checked_mul(2)?;
+        while !workable(high) {
+            if probes.get() >= MAX_WINDOW_PROBES {
+                return None;
+            }
+            low = high;
+            high = high.checked_mul(2).filter(|next| *next <= CEILING)?;
+        }
+        while high.saturating_sub(low) > STEP && probes.get() < MAX_WINDOW_PROBES {
+            let middle = low + ((high - low) / 2).div_ceil(STEP) * STEP;
+            if middle >= high {
+                break;
+            }
+            if workable(middle) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        Some(high)
+    }
+
+    /// Quand le contenu ne tient pas faute de capacité de sortie (et non de
+    /// fenêtre), l'erreur qui le dit et nomme la commande qui la corrige.
+    /// `None` si une capacité plus grande ne suffit pas non plus.
+    fn output_capacity_refusal(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        output_budget: u32,
+        suggest_for: Option<&[AiWorkItem]>,
+    ) -> Option<AiError> {
+        let source = suggest_for?;
+        let current = profile.max_supported_output_tokens?;
+        let needed = self
+            .smallest_workable_output_capacity(profile, strategy, source)
+            .filter(|capacity| *capacity > current)?;
+        Some(AiError::CannotReduce(format!(
+            "la capacité de sortie déclarée du modèle `{}` ({current} jetons) est trop petite pour cette opération : le budget de sortie d'une unité ({output_budget} jetons) ne suffit pas à la réponse attendue, même pour le plus petit morceau de contenu. Une capacité de sortie de {needed} jetons suffit pour ce contenu (vérifié par un regroupement d'essai) : déclare la vraie capacité du modèle avec `nemo config providers set-model-limits <profil> --max-output-capacity-tokens N` (profil `{}`), en remplaçant N par cette valeur ou par la valeur publiée par le fournisseur, ou choisis un autre profil avec `--provider`",
+            profile.model, profile.id
+        )))
+    }
+
     /// Erreur « fenêtre trop petite » construite depuis l'unité vide.
     fn window_too_small(
         &self,
@@ -433,6 +533,12 @@ impl AiExecutionEngine {
         let required = suggest_for
             .and_then(|source| self.smallest_workable_window(profile, strategy, source))
             .filter(|window| profile.max_context_tokens.is_none_or(|current| *window > current));
+        if required.is_none()
+            && let Some(error) =
+                self.output_capacity_refusal(profile, strategy, output_budget, suggest_for)
+        {
+            return error;
+        }
         let need = required.map_or_else(String::new, |window| {
             format!(
                 " Une fenêtre de {window} jetons suffit pour ce contenu (vérifié par un regroupement d'essai) : remplace N par cette valeur."

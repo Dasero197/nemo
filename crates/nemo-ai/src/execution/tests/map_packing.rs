@@ -619,3 +619,72 @@ fn the_window_suggestion_bounds_the_packings_of_a_large_source() {
         assert!(bounded >= minimum, "{bounded} < {minimum}");
     }
 }
+
+fn output_starved_profile() -> ProviderProfile {
+    let mut profile = profile();
+    profile.max_context_tokens = Some(128_000);
+    profile.max_input_tokens = Some(128_000);
+    profile.max_supported_output_tokens = Some(2_048);
+    profile.model_contract.output_estimation.expected_output_percent_of_input = 100;
+    profile
+}
+
+#[test]
+fn a_tiny_output_capacity_is_named_instead_of_the_window() -> Result<(), AiError> {
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let profile = output_starved_profile();
+    let budgets =
+        profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
+    for behavior in [None, Some(SplitBehavior::NoProgress)] {
+        let strategy = PackingStrategy { split_behavior: behavior, fixed_instructions: 0 };
+        let item = AiWorkItem {
+            id: "paragraph".to_owned(),
+            payload: serde_json::json!({"content": "x".repeat(6_000)}),
+            provenance: Value::Null,
+        };
+        let result = engine.pack_map_items(
+            &profile,
+            &strategy,
+            &[item],
+            budgets.map_input_tokens,
+            budgets.map_output_tokens,
+        );
+        match result {
+            Err(AiError::CannotReduce(message)) => {
+                assert!(message.contains("capacité de sortie"), "{message}");
+                assert!(
+                    message.contains("set-model-limits <profil> --max-output-capacity-tokens"),
+                    "{message}"
+                );
+                assert!(!message.contains("--max-context-tokens"), "{message}");
+                // La valeur annoncée suffit vraiment.
+                let capacity: u32 = message
+                    .split("Une capacité de sortie de ")
+                    .nth(1)
+                    .and_then(|rest| rest.split(' ').next())
+                    .and_then(|number| number.parse().ok())
+                    .unwrap_or_default();
+                assert!(capacity > 2_048, "{message}");
+                let mut wide = profile.clone();
+                wide.max_supported_output_tokens = Some(capacity);
+                let wide_budgets = wide
+                    .token_budgets()
+                    .map_err(|error| AiError::Configuration(error.to_string()))?;
+                engine.pack_map_items(
+                    &wide,
+                    &strategy,
+                    &[AiWorkItem {
+                        id: "paragraph".to_owned(),
+                        payload: serde_json::json!({"content": "x".repeat(6_000)}),
+                        provenance: Value::Null,
+                    }],
+                    wide_budgets.map_input_tokens,
+                    wide_budgets.map_output_tokens,
+                )?;
+            }
+            Err(other) => panic!("erreur attendue, obtenu {other}"),
+            Ok(batches) => panic!("erreur attendue, obtenu {} unité(s)", batches.len()),
+        }
+    }
+    Ok(())
+}

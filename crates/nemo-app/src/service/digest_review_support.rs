@@ -184,10 +184,10 @@ pub(super) fn validate_stored_review_items(
 pub(super) fn validate_digest_review_reason(reason: &str) -> Result<(), AppError> {
     if reason.trim().is_empty()
         || reason.chars().count() > MAX_DIGEST_REVIEW_REASON_CHARS
-        || reason.chars().any(char::is_control)
+        || nemo_domain::has_disallowed_text_char(reason, false)
     {
         return Err(CoreError::Conflict(format!(
-            "le motif de rejet doit contenir entre 1 et {MAX_DIGEST_REVIEW_REASON_CHARS} caractères sans caractères de contrôle"
+            "le motif de rejet doit contenir entre 1 et {MAX_DIGEST_REVIEW_REASON_CHARS} caractères sans caractères de contrôle ni invisibles"
         )).into());
     }
     Ok(())
@@ -216,12 +216,10 @@ pub(super) fn validate_digest_correction_fields(
         if value.is_some_and(|value| {
             value.is_empty()
                 || value.chars().count() > maximum
-                || value.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
+                || nemo_domain::has_disallowed_text_char(value, true)
         }) {
             return Err(CoreError::Conflict(format!(
-                "{label} doit contenir entre 1 et {maximum} caractères sans caractères de contrôle"
+                "{label} doit contenir entre 1 et {maximum} caractères sans caractères de contrôle ni invisibles"
             ))
             .into());
         }
@@ -775,5 +773,27 @@ mod markdown_note_tests {
         let rendered = markdown_multiline("Texte ```\n# Titre\n<!-- cache\n$$ fin", false);
         assert!(rendered.lines().all(|line| !line.starts_with("$$")), "{rendered}");
         assert!(rendered.lines().last().is_some_and(|line| line.starts_with("\\$$")), "{rendered}");
+    }
+}
+
+#[cfg(test)]
+mod typed_text_tests {
+    use super::{validate_digest_correction_fields, validate_digest_review_reason};
+    use crate::service::digest_prompt::validate_digest_user_instructions;
+
+    #[test]
+    fn typed_digest_text_refuses_bidirectional_and_invisible_characters() {
+        assert!(validate_digest_review_reason("Motif clair").is_ok());
+        assert!(validate_digest_review_reason("Motif \u{202e}inversé").is_err());
+        assert!(
+            validate_digest_correction_fields(Some("Texte\nsur deux lignes"), None, None).is_ok()
+        );
+        for hostile in ["a\u{202e}b", "a\u{200b}b", "a\u{feff}b", "a\u{2066}b"] {
+            assert!(validate_digest_correction_fields(Some(hostile), None, None).is_err());
+            assert!(validate_digest_correction_fields(None, Some(hostile), None).is_err());
+            assert!(validate_digest_correction_fields(None, None, Some(hostile)).is_err());
+            assert!(validate_digest_user_instructions(Some(hostile)).is_err());
+        }
+        assert!(validate_digest_user_instructions(Some("Insiste sur é\u{200d}f")).is_ok());
     }
 }

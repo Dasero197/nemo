@@ -10,9 +10,7 @@ pub(super) fn validate_digest_user_instructions(
     };
     if instructions.trim().is_empty()
         || instructions.len() > crate::MAX_DIGEST_USER_INSTRUCTIONS_BYTES
-        || instructions
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        || nemo_domain::has_disallowed_text_char(instructions, true)
     {
         return Err(nemo_ai::LlmError::InvalidRequest(format!(
             "la consigne Digest doit être non vide, textuelle et limitée à {} octets UTF-8",

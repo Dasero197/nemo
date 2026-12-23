@@ -63,7 +63,11 @@ impl DigestEnrichmentBatch {
             source_items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
         let unwrapped = unwrap_model_outcome(raw_json, &allowed_input_refs)?;
         let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
-        let batch: Self = serde_json::from_str(raw_json).map_err(|error| {
+        let mut value: serde_json::Value = serde_json::from_str(raw_json).map_err(|error| {
+            LlmError::InvalidResult(format!("JSON d'enrichissement non conforme : {error}"))
+        })?;
+        nemo_domain::digest::strip_invisible_format_from_display_text(&mut value);
+        let batch: Self = serde_json::from_value(value).map_err(|error| {
             LlmError::InvalidResult(format!("JSON d'enrichissement non conforme : {error}"))
         })?;
         batch.validate(source_items, allowed_topic_ids)?;

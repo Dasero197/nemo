@@ -219,7 +219,7 @@ use digest_review_support::{
     validate_digest_correction_fields, validate_digest_review_reason, validate_digest_topics,
     validate_fragment_topics, validate_review_item_ids, validate_stored_review_items,
 };
-use digest_storage::acquire_digest_run_lock;
+use digest_storage::{DIGEST_RUN_BUSY_REASON, acquire_digest_run_lock, is_digest_run_busy};
 #[cfg(test)]
 use resource_helpers::split_context_text;
 use resource_helpers::{

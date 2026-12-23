@@ -117,6 +117,10 @@ impl NemoApp {
             .map(|instructions| hex::encode(Sha256::digest(instructions.as_bytes())));
         let user_instructions_bytes = user_instructions.as_ref().map_or(0, String::len);
         let strategy = DigestStrategy::new(operation_input, provider_profile.temperature)?;
+        // Un plan impossible (limites du profil trop basses) est refusé avant de
+        // créer la tâche et le run : ils resteraient sinon listés comme
+        // reprenables alors que la reprise échouerait à l'identique.
+        route.plan(&strategy, &input_value)?;
         let source_ids =
             evidence_sources.iter().map(|source| source.resource_id.clone()).collect::<Vec<_>>();
 

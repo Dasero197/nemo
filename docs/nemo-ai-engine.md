@@ -323,6 +323,16 @@ par la valeur qu'il annonce, et `<profil>` à remplacer par le profil cité. Un
 qu'une fenêtre plus grande le contient (fenêtres de 9 000 à 14 000 jetons), au
 lieu de « stratégie IA invalide ».
 
+Quand la fenêtre suffit mais que la **capacité de sortie** déclarée du profil est
+trop basse (budget de sortie d'une unité Map trop petit pour la réponse
+attendue, même sur le plus petit morceau de contenu), le moteur ne blâme pas la
+fenêtre : il refuse avec « la capacité de sortie déclarée du modèle `X` … est
+trop petite pour cette opération », donne une capacité vérifiée par un
+regroupement d'essai (« Une capacité de sortie de N jetons suffit ») et nomme
+`nemo config providers set-model-limits <profil> --max-output-capacity-tokens N`.
+`nemo digest run` planifie avant de créer la tâche : un plan impossible ne
+laisse aucun run listé comme reprenable.
+
 Ce seuil ne borne pas le coût. Chaque unité repaie les instructions fixes (le
 prompt Digest compte environ 3 800 jetons) : une fenêtre qui passe le seuil de
 justesse peut encore produire beaucoup d'unités pour une source modeste, soit

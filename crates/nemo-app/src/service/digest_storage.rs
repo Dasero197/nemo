@@ -1,6 +1,17 @@
 // Internal helpers for the service layer.
 use super::*;
 
+/// Raison donnée quand le verrou d'un run est tenu par une autre commande : elle
+/// dit quoi faire et n'a aucun préfixe d'erreur, car elle se glisse dans d'autres
+/// messages (reprise, abandon, liste des runs).
+pub(super) const DIGEST_RUN_BUSY_REASON: &str = "ce run est en cours dans une autre commande : attends sa fin (suis-la avec `nemo jobs list`), puis relance";
+
+/// L'erreur vient d'un verrou de run tenu par une autre commande (et non d'un
+/// verrou illisible ou absent).
+pub(super) fn is_digest_run_busy(error: &AppError) -> bool {
+    matches!(error, AppError::Core(CoreError::Conflict(message)) if message == DIGEST_RUN_BUSY_REASON)
+}
+
 pub(super) fn acquire_digest_run_lock(
     vault: &Vault,
     run_directory: &Path,
@@ -66,10 +77,7 @@ pub(super) fn acquire_digest_run_lock(
     let acquired = nemo_fs::lock::try_lock_file(&file)
         .map_err(|error| CoreError::Persistence(format!("verrou du run digest : {error}")))?;
     if !acquired {
-        return Err(CoreError::Conflict(
-            "ce run digest est déjà utilisé par un autre processus".to_owned(),
-        )
-        .into());
+        return Err(CoreError::Conflict(DIGEST_RUN_BUSY_REASON.to_owned()).into());
     }
     Ok(file)
 }

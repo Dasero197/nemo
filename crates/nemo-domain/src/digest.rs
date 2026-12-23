@@ -219,7 +219,11 @@ impl DigestDraft {
                 "la réponse dépasse la limite de {MAX_DIGEST_DRAFT_BYTES} octets"
             )));
         }
-        let draft: Self = serde_json::from_str(raw_json).map_err(|error| {
+        let mut value: serde_json::Value = serde_json::from_str(raw_json).map_err(|error| {
+            DigestValidationError::new(format!("JSON non conforme au contrat : {error}"))
+        })?;
+        strip_invisible_format_from_display_text(&mut value);
+        let draft: Self = serde_json::from_value(value).map_err(|error| {
             DigestValidationError::new(format!("JSON non conforme au contrat : {error}"))
         })?;
         draft.validate(sources)?;
@@ -287,6 +291,18 @@ fn validate_item(
             "contenu vide ou trop long pour l'élément `{}`",
             item.id
         )));
+    }
+    for (field, value) in [
+        ("content", Some(item.content.as_str())),
+        ("latex", item.latex.as_deref()),
+        ("explanation", item.explanation.as_deref()),
+    ] {
+        if value.is_some_and(has_forbidden_control_char) {
+            return Err(DigestValidationError::new(format!(
+                "le champ {field} de l'élément `{}` contient un caractère de contrôle interdit",
+                item.id
+            )));
+        }
     }
     if item.topic_ids.len() > MAX_TOPIC_IDS {
         return Err(DigestValidationError::new(format!(
@@ -449,6 +465,43 @@ pub fn has_forbidden_control_char(value: &str) -> bool {
         .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
 }
 
+/// Champs de texte affiché (fiches, notes, PDF) d'une sortie de modèle Digest :
+/// éléments, fragments et enrichissements. Les identifiants, références de
+/// preuve et extraits exacts n'en font pas partie : ils se comparent aux sources
+/// et un identifiant altéré doit rester refusé.
+const DIGEST_DISPLAY_TEXT_KEYS: [&str; 6] =
+    ["content", "latex", "explanation", "subtype", "compact", "detailed"];
+
+/// Retire des champs de texte affiché d'une sortie de modèle Digest les
+/// caractères invisibles qui faussent l'affichage (inversion bidirectionnelle,
+/// largeur nulle, marque d'ordre des octets). Une sortie déjà payée n'est pas
+/// refusée pour si peu ; les liants `U+200C` et `U+200D` restent. Règle unique des
+/// contrats Digest (One-Shot, Map, Reduce, enrichissement).
+pub fn strip_invisible_format_from_display_text(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                match entry {
+                    serde_json::Value::String(text)
+                        if DIGEST_DISPLAY_TEXT_KEYS.contains(&key.as_str()) =>
+                    {
+                        if text.chars().any(crate::is_invisible_format) {
+                            text.retain(|character| !crate::is_invisible_format(character));
+                        }
+                    }
+                    other => strip_invisible_format_from_display_text(other),
+                }
+            }
+        }
+        serde_json::Value::Array(entries) => {
+            for entry in entries {
+                strip_invisible_format_from_display_text(entry);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn validate_short_label(
     value: &str,
     max_chars: usize,
@@ -457,10 +510,12 @@ pub fn validate_short_label(
 ) -> Result<(), DigestValidationError> {
     if value.trim().is_empty()
         || value.chars().count() > max_chars
-        || value.chars().any(char::is_control)
+        || value
+            .chars()
+            .any(|character| character.is_control() || crate::is_invisible_format(character))
     {
         return Err(DigestValidationError::new(format!(
-            "champ {field} vide, trop long ou contenant des caractères de contrôle pour `{item_id}`"
+            "champ {field} vide, trop long ou contenant des caractères de contrôle ou invisibles pour `{item_id}`"
         )));
     }
     Ok(())

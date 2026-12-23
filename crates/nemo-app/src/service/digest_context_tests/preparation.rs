@@ -574,3 +574,26 @@ fn page_ranges_are_checked_at_import_and_limit_extraction_and_digest()
     assert!(refused_link.is_err());
     Ok(())
 }
+
+#[test]
+fn loading_a_never_prepared_session_names_the_prepare_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Jamais préparé", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let error = app
+        .load_prepared_digest_packet(&session.id.to_string(), None)
+        .err()
+        .ok_or("une séance jamais préparée doit être refusée")?
+        .to_string();
+    assert!(!error.contains("os error"), "{error}");
+    assert!(!error.contains("persistance"), "{error}");
+    assert!(
+        error.contains("`nemo digest prepare <séance>`") && error.contains(&session.id.short_ref()),
+        "{error}"
+    );
+    Ok(())
+}

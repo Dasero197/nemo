@@ -435,7 +435,7 @@ pub(crate) fn emit_resumable_digest_runs(
             )
         })));
     }
-    if runs.iter().any(|run| !run.empty_result) {
+    if runs.iter().any(|run| run.can_resume) {
         model.add_paragraph(
             "Reprendre : `nemo digest resume <run-ref>` ; seules les étapes non validées sont rejouées.",
         );

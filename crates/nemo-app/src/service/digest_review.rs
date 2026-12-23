@@ -310,14 +310,7 @@ impl NemoApp {
             DigestReviewDecision::Approve => ("approved", "approve", None),
             DigestReviewDecision::Reject => {
                 let reason = reason.unwrap_or(DEFAULT_DIGEST_REVIEW_REJECTION_REASON).trim();
-                if reason.is_empty()
-                    || reason.chars().count() > MAX_DIGEST_REVIEW_REASON_CHARS
-                    || reason.chars().any(char::is_control)
-                {
-                    return Err(CoreError::Conflict(format!(
-                        "le motif de rejet doit contenir entre 1 et {MAX_DIGEST_REVIEW_REASON_CHARS} caractères sans caractères de contrôle"
-                    )).into());
-                }
+                super::validate_digest_review_reason(reason)?;
                 ("rejected", "reject", Some(reason.to_owned()))
             }
         };

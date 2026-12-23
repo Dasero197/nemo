@@ -1270,3 +1270,27 @@ fn question_draft_validator_bounds_match_the_embedded_schema()
     );
     Ok(())
 }
+
+#[test]
+fn digest_contracts_strip_invisible_format_characters_instead_of_refusing_the_output()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut value: Value = serde_json::from_str(&v3_json())?;
+    value["items"][0]["content"] =
+        Value::String("Avant \u{202e}RTL\u{200b} fin é\u{200d}f".to_owned());
+    let draft = parse_digest_draft(&value.to_string(), &[source()])?;
+    assert_eq!(draft.items[0].content, "Avant RTL fin é\u{200d}f");
+
+    let draft = parse_digest_draft(&v3_json(), &[source()])?;
+    let raw = enrichment_batch_with(serde_json::json!({
+        "content": "Exemple \u{202e}inversé\u{feff} clair",
+        "kind": "formula",
+        "latex": "x\u{200b}^2",
+        "explanation": "Carré.\u{2066}"
+    }))?;
+    let batch = DigestEnrichmentBatch::parse_and_validate(&raw, &draft.items, &[])?;
+    let items = batch.into_digest_items(Some("user_instructions"));
+    assert_eq!(items[0].content, "Exemple inversé clair");
+    assert_eq!(items[0].latex.as_deref(), Some("x^2"));
+    assert_eq!(items[0].explanation.as_deref(), Some("Carré."));
+    Ok(())
+}

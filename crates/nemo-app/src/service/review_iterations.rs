@@ -237,12 +237,10 @@ impl NemoApp {
         let response = response.trim();
         if response.is_empty()
             || response.chars().count() > 8_000
-            || response
-                .chars()
-                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+            || nemo_domain::has_disallowed_text_char(response, true)
         {
             return Err(CoreError::Conflict(
-                "la réponse doit contenir entre 1 et 8000 caractères".to_owned(),
+                "la réponse doit contenir entre 1 et 8000 caractères, sans caractère de contrôle ni invisible".to_owned(),
             )
             .into());
         }
@@ -276,12 +274,10 @@ impl NemoApp {
                 let value = value.trim();
                 if value.is_empty()
                     || value.chars().count() > maximum
-                    || value.chars().any(|character| {
-                        character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                    })
+                    || nemo_domain::has_disallowed_text_char(value, true)
                 {
                     return Err(CoreError::Conflict(format!(
-                        "le champ `{name}` doit contenir entre 1 et {maximum} caractères"
+                        "le champ `{name}` doit contenir entre 1 et {maximum} caractères, sans caractère de contrôle ni invisible"
                     ))
                     .into());
                 }

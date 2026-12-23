@@ -52,6 +52,19 @@ fn plan_at_window(
     window: u32,
     output: u32,
 ) -> Result<crate::DigestPlanningReport, crate::AppError> {
+    plan_at_window_with(app, session, packet, window, output, false)
+}
+
+/// Comme `plan_at_window`; `verbose_model` simule un modèle dont la réponse est
+/// aussi longue que l'entrée.
+fn plan_at_window_with(
+    app: &NemoApp,
+    session: &nemo_domain::Session,
+    packet: &crate::DigestPreparedPacket,
+    window: u32,
+    output: u32,
+    verbose_model: bool,
+) -> Result<crate::DigestPlanningReport, crate::AppError> {
     let provider = MapReduceDigestProvider {
         prompt_versions: std::sync::Mutex::new(Vec::new()),
         max_context_tokens: window,
@@ -64,6 +77,9 @@ fn plan_at_window(
     profile.max_context_tokens = Some(window);
     profile.max_supported_output_tokens = Some(output);
     profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    if verbose_model {
+        profile.model_contract.output_estimation.expected_output_percent_of_input = 100;
+    }
     app.inspect_digest_plan(
         &crate::InspectDigestPlanInput {
             session_reference: session.id.short_ref(),
@@ -180,5 +196,61 @@ fn digest_workload_calibration() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(path) = std::env::var("NEMO_CALIBRATION_OUT") {
         std::fs::write(path, rows.join("\n"))?;
     }
+    Ok(())
+}
+
+/// Grande fenêtre mais capacité de sortie déclarée très basse : le refus nomme la
+/// capacité de sortie (pas la fenêtre) et `digest run` ne laisse aucun run.
+#[test]
+fn a_tiny_output_capacity_is_refused_by_name_and_leaves_no_run()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Sortie étroite", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let paragraphs = (1..=60).map(|seed| course_text(seed, 1_137)).collect::<Vec<_>>();
+    let path = directory.path().join("cours.txt");
+    std::fs::write(&path, paragraphs.join("\n\n"))?;
+    app.ingest_add(
+        &path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let refusal = plan_at_window_with(&app, &session, &packet, 128_000, 2_048, true)
+        .err()
+        .ok_or("la capacité de sortie de 2 048 jetons devait être refusée")?
+        .to_string();
+    assert!(refusal.contains("capacité de sortie"), "{refusal}");
+    assert!(refusal.contains("--max-output-capacity-tokens"), "{refusal}");
+    assert!(!refusal.contains("--max-context-tokens"), "{refusal}");
+
+    let provider = MapReduceDigestProvider {
+        prompt_versions: std::sync::Mutex::new(Vec::new()),
+        max_context_tokens: 128_000,
+    };
+    let mut profile = ProviderProfile::new(
+        "calibration".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "calibration-model".to_owned(),
+    );
+    profile.max_context_tokens = Some(128_000);
+    profile.max_supported_output_tokens = Some(2_048);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    profile.model_contract.output_estimation.expected_output_percent_of_input = 100;
+    let error = app
+        .run_digest(
+            &session.id.short_ref(),
+            Some(&packet.packet_id),
+            digest_route(&profile, &provider),
+        )
+        .err()
+        .ok_or("le digest devait être refusé")?
+        .to_string();
+    assert!(error.contains("--max-output-capacity-tokens"), "{error}");
+    assert!(app.list_processing_jobs(None, 10)?.is_empty(), "aucune tâche ne doit rester");
     Ok(())
 }

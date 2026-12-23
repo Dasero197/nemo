@@ -997,3 +997,75 @@ fn resuming_a_recomputed_run_reuses_its_completed_source_questions_operation()
     assert!(app.list_resumable_digest_runs(10)?.is_empty());
     Ok(())
 }
+
+/// Un run tenu par une autre commande n'est ni un « conflit » doublé ni un run
+/// « non reprenable » : le refus dit d'attendre et nomme la commande de suivi.
+#[test]
+fn a_run_held_by_another_command_says_to_wait_instead_of_nesting_conflicts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let failing = PipelineCoverageDigestProvider::new(None).with_invalid_map_evidence_call(2);
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Digest verrouillé", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("support-locked.txt");
+    std::fs::write(
+        &source_path,
+        "Une phrase pédagogique décrit un principe, son fonctionnement et son application. "
+            .repeat(2_400),
+    )?;
+    app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let mut profile = ProviderProfile::new(
+        "test-digest-locked".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+    assert!(
+        app.run_digest(
+            &session.id.short_ref(),
+            Some(&packet.packet_id),
+            digest_route(&profile, &failing)
+        )
+        .is_err()
+    );
+    let candidate = app.list_resumable_digest_runs(10)?.remove(0);
+    assert!(candidate.can_resume && !candidate.locked);
+
+    let lock_path = app.vault().resolve_relative(
+        PathBuf::from(".nemo/digests/runs")
+            .join(&candidate.session_id)
+            .join(format!("run-{}", candidate.run_id))
+            .join(".active.lock"),
+    )?;
+    let held = std::fs::OpenOptions::new().read(true).write(true).open(lock_path)?;
+    assert!(nemo_fs::lock::try_lock_file(&held)?);
+
+    let busy = app.list_resumable_digest_runs(10)?.remove(0);
+    assert!(busy.locked && !busy.can_resume && !busy.abandonable);
+    let reason = busy.unavailable_reason.ok_or("raison attendue")?;
+    assert!(reason.contains("en cours dans une autre commande"), "{reason}");
+    assert!(reason.contains("`nemo jobs list`"), "{reason}");
+    assert!(!reason.contains("conflit"), "{reason}");
+
+    let recovery = PipelineCoverageDigestProvider::new(None);
+    let error = app
+        .resume_digest_run(&candidate.run_reference, digest_route(&profile, &recovery))
+        .err()
+        .ok_or("la reprise d'un run tenu doit être refusée")?
+        .to_string();
+    assert!(error.contains("en cours dans une autre commande"), "{error}");
+    assert!(!error.contains("conflit : ce run digest"), "{error}");
+    Ok(())
+}

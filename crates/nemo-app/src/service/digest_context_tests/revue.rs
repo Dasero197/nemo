@@ -463,6 +463,24 @@ fn digest_review_is_versioned_and_adopts_only_approved_items()
         None,
     )?;
     assert_eq!(approval.review_revision, 2);
+    assert!(
+        app.review_digest_item(
+            &run.run_reference,
+            "summary-regression",
+            super::DigestReviewDecision::Reject,
+            Some("mauvais \u{202e} motif"),
+        )
+        .is_err()
+    );
+    assert!(
+        app.review_digest_item(
+            &run.run_reference,
+            "summary-regression",
+            super::DigestReviewDecision::Reject,
+            Some("mauvais\u{200b}motif"),
+        )
+        .is_err()
+    );
     let rejection = app.review_digest_item(
         &run.run_reference,
         "summary-regression",
