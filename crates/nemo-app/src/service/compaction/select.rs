@@ -2,12 +2,11 @@
 
 use chrono::{DateTime, Utc};
 
-use super::checks::check_compaction;
 use super::normalisation::{
     NORMALISATION_VERSION, TextLayout, normalize_chunk_content, normalize_text,
     split_timestamp_prefix,
 };
-use super::record::{load_compaction_record, sha256_text};
+use super::record::{CompactionLookup, lookup_compaction, sha256_text};
 use super::*;
 
 /// Taille visée d'un bloc de transcription (segments consécutifs fusionnés).
@@ -69,34 +68,46 @@ pub(super) fn merge_transcript_fragments(
     merged
 }
 
+/// Compactions IA enregistrées mais écartées d'une préparation parce qu'elles ne passent plus
+/// les contrôles de fidélité (fichier modifié, seuils ou version changés) : l'extrait garde
+/// sa normalisation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnusableCompaction {
+    pub mode: CompactionMode,
+    /// Nombre d'extraits dont la compaction de ce mode est écartée.
+    pub count: usize,
+}
+
 /// Fusionne les fragments puis remplace le contenu de chaque extrait par sa
-/// compaction retenue ; un extrait vide après normalisation est retiré.
+/// compaction retenue ; un extrait vide après normalisation est retiré. Retourne aussi les
+/// compactions enregistrées qui n'ont pas pu servir.
 pub(crate) fn apply_compaction(
     vault: &Vault,
     chunks: Vec<DigestContextChunk>,
     selection: CompactionSelection,
-) -> Result<Vec<DigestContextChunk>, AppError> {
+) -> Result<(Vec<DigestContextChunk>, Vec<UnusableCompaction>), AppError> {
     let mut compacted = Vec::new();
+    let mut unusable_counts: Vec<UnusableCompaction> = Vec::new();
     for mut chunk in merge_transcript_fragments(chunks, COMPACTION_TRANSCRIPT_BLOCK_CHARS) {
         let source_sha256 = sha256_text(&chunk.content);
         let layout = TextLayout::of(&chunk.source_format);
+        let source = normalize_text(split_timestamp_prefix(&chunk.content).1, layout);
         // Un enregistrement (importé, édité) n'est servi au Digest que s'il
         // repasse les contrôles de fidélité et porte une date valide.
-        let usable =
+        let mut usable =
             |mode: CompactionMode| -> Result<Option<(DateTime<Utc>, CompactionRecord)>, AppError> {
-                let Some(record) = load_compaction_record(vault, mode, &source_sha256)? else {
-                    return Ok(None);
-                };
-                let Ok(created_at) = DateTime::parse_from_rfc3339(&record.created_at) else {
-                    tracing::warn!(mode = mode.as_str(), "compaction ignorée : date invalide");
-                    return Ok(None);
-                };
-                let source = normalize_text(split_timestamp_prefix(&chunk.content).1, layout);
-                if let Err(reason) = check_compaction(mode, &source, &record.text) {
-                    tracing::warn!(mode = mode.as_str(), %reason, "compaction ignorée : contrôle de fidélité");
-                    return Ok(None);
+                match lookup_compaction(vault, mode, &source_sha256, &source)? {
+                    CompactionLookup::Absent => Ok(None),
+                    CompactionLookup::Unusable(reason) => {
+                        tracing::warn!(mode = mode.as_str(), %reason, "compaction ignorée");
+                        match unusable_counts.iter_mut().find(|entry| entry.mode == mode) {
+                            Some(entry) => entry.count = entry.count.saturating_add(1),
+                            None => unusable_counts.push(UnusableCompaction { mode, count: 1 }),
+                        }
+                        Ok(None)
+                    }
+                    CompactionLookup::Usable(found) => Ok(Some(*found)),
                 }
-                Ok(Some((created_at.with_timezone(&Utc), record)))
             };
         let record = match selection {
             CompactionSelection::Only(CompactionMode::Normalisation) => None,
@@ -131,7 +142,7 @@ pub(crate) fn apply_compaction(
         chunk.compaction = Some(ChunkCompaction { mode, mode_version, source_sha256 });
         compacted.push(chunk);
     }
-    Ok(compacted)
+    Ok((compacted, unusable_counts))
 }
 
 #[cfg(test)]

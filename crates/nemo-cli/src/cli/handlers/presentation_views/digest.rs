@@ -118,6 +118,14 @@ pub(crate) fn emit_digest_prepared(
         .add("Fichier", path.to_owned())
         .add("Plan de génération", plan_command.clone());
     model.add_key_values(kv);
+    for unusable in &preparation.unusable_compactions {
+        model.add_paragraph(format!(
+            "{} extrait(s) avaient une compaction `{}` qui ne passe plus les contrôles de fidélité (fichier modifié ou seuils changés) : elle est ignorée et la normalisation est appliquée. Refais-la avec `{}`.",
+            unusable.count,
+            unusable.mode.as_str(),
+            crate::cli::hints::compact_run(unusable.mode.as_str(), &packet.session_id)
+        ));
+    }
 
     if !packet.omitted_materials.is_empty() {
         let mut table = PresentationTable::new(["Ressource ignorée", "Média", "Motif"]);
@@ -343,6 +351,9 @@ fn digest_run_outcome_presentation_model(
         kv.add("Runs abandonnés", outcome.abandoned_run_references.join(", "));
     }
     model.add_key_values(kv);
+    if let Some(paragraph) = dropped_questions_paragraph(&outcome.source_questions_dropped) {
+        model.add_paragraph(paragraph);
+    }
     if outcome.disposition == nemo_app::DigestRunDisposition::ResumedReplayed {
         model.add_paragraph(
             "Les étapes validées du premier lancement n'étaient plus réutilisables : les limites du profil (`nemo config providers set-model-limits`), son modèle ou ses entrées ont changé, donc le découpage aussi. Tout a été rejoué et facturé de nouveau.",
@@ -622,6 +633,7 @@ mod specialized_output_tests {
             item_count: 3,
             source_questions_created_count: 1,
             source_questions_revised_count: 0,
+            source_questions_dropped: Vec::new(),
             enriched_item_count: 0,
             review_state: "pending".to_owned(),
             digest_path: "digests/run.md".to_owned(),

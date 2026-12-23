@@ -1726,6 +1726,48 @@
   ligne structurants (dont `$$`) sont neutralisés, tous les sauts de ligne
   (`\r`, U+2028, U+2029) sont normalisés et une formule ne peut ni fermer son
   bloc `$$` ni ouvrir un bloc de code.
+- `nemo topics suggest` échouait avec « le nombre de suggestions doit être
+  compris entre 1 et 100 » quand le modèle répondait, comme son prompt l'y
+  autorise, qu'aucun rattachement n'était assez pertinent, ou quand toutes ses
+  preuves étaient écartées ; en lots, un seul lot sans notion faisait échouer
+  toute l'opération. Une liste vide est maintenant un résultat valide : le run
+  est enregistré sans suggestion et Nemo l'indique, avec `nemo topics new`
+  pour créer une notion à la main.
+- L'enrichissement du digest (`nemo digest run --enrich`) laissait passer les
+  caractères de contrôle (ESC, NUL) dans `content`, `latex` et `explanation` :
+  ils arrivaient dans `digest.json` puis dans les notes Markdown adoptées, où
+  un `cat` pouvait effacer l'écran du terminal. Une seule règle, partagée par le
+  digest, ses fragments et l'enrichissement, les refuse maintenant dans tous
+  ces champs.
+- Une seule question extraite invalide (texte d'option sur deux lignes,
+  citation qui ne se retrouve pas exactement dans la source) faisait échouer
+  tout `nemo digest run`, alors que le digest était valide et déjà facturé, et
+  l'erreur annonçait à tort un digest non conforme. Les questions invalides sont
+  maintenant écartées une à une, le texte d'une option sur plusieurs lignes est
+  ramené à une ligne, les messages distinguent un extrait introuvable d'une
+  preuve sans localisation, et le message général parle du résultat du modèle
+  et non plus du digest. Le nombre de questions écartées et leurs motifs
+  (limités à 300 caractères) sont affichés par `nemo digest run`.
+- `nemo questions generate` rejetait tout le lot pour un saut de ligne dans
+  l'énoncé ou dans un choix, sans dire quel champ ni quelle règle. L'énoncé
+  accepte maintenant les sauts de ligne (comme l'explication), le texte d'un
+  choix est ramené à une ligne, une question invalide est écartée sans faire
+  échouer les autres, chaque cause a son message (affiché avec le nombre de
+  questions écartées, même quand le lot entier est invalide), et le prompt
+  énonce les limites vérifiées : il passe en `question-drafts-v4`, de sorte
+  qu'une génération faite avec l'ancien texte n'est plus reprise comme
+  « entrées identiques ».
+- Le validateur des questions générées acceptait jusqu'à 64 notions par
+  question alors que le schéma envoyé au fournisseur en annonce 8 : un
+  fournisseur sans validation de schéma pouvait en renvoyer davantage. La limite
+  est de 8 partout, et un test confronte les bornes du schéma à celles du code.
+- Une compaction IA enregistrée qui ne passait plus les contrôles de fidélité
+  (fichier modifié, seuils ou version changés) était comptée « déjà compactée »
+  par `nemo compact run` et affichée par `nemo compact show`, alors que
+  `nemo digest prepare` l'ignorait en silence. Les trois commandes appliquent
+  maintenant le même contrôle : `compact run` la refait, `compact show` la
+  marque « invalide » et `digest prepare` indique combien d'extraits sont
+  concernés et la commande `nemo compact run` qui les refait.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

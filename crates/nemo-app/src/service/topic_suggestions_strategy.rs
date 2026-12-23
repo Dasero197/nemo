@@ -339,6 +339,8 @@ mod tests {
     #[derive(Default)]
     struct TopicsProvider {
         requests: Mutex<Vec<usize>>,
+        /// Réponse « aucune suggestion » (un succès valide d'après le prompt).
+        empty: bool,
     }
 
     impl TopicsProvider {
@@ -386,9 +388,10 @@ mod tests {
                 .and_then(|chunk| chunk["content"].as_str())
                 .map(|content| content.chars().take(24).collect::<String>())
                 .unwrap_or_default();
-            let output = serde_json::json!({
-                "schema_version": crate::ai_contracts::TOPIC_SUGGESTION_SCHEMA_VERSION,
-                "suggestions": [{
+            let suggestions = if self.empty {
+                Vec::new()
+            } else {
+                vec![serde_json::json!({
                     "topic_id": null,
                     "new_topic_label": "Dérivation",
                     "confidence": 0.5 + 0.01 * f64::from(u32::try_from(chunks.len()).unwrap_or(0)),
@@ -398,7 +401,11 @@ mod tests {
                         "session_id": SESSION_ID,
                         "quote_or_excerpt": quote
                     }]
-                }]
+                })]
+            };
+            let output = serde_json::json!({
+                "schema_version": crate::ai_contracts::TOPIC_SUGGESTION_SCHEMA_VERSION,
+                "suggestions": suggestions
             });
             Ok(StructuredResponse {
                 provider_id: self.id().to_owned(),
@@ -451,6 +458,23 @@ mod tests {
         assert_eq!(merged.evidence.len(), counts.len().min(MAX_TOPIC_SUGGESTION_EVIDENCE));
         let best = counts.iter().copied().max().unwrap_or_default();
         assert!(merged.reason.starts_with(&best.to_string()), "raison du lot le plus confiant");
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_without_any_suggestion_is_an_empty_success_in_one_shot_and_by_lots() -> TestResult
+    {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        for (context, count, mode) in
+            [(200_000, 2, AiExecutionMode::OneShot), (8_000, 12, AiExecutionMode::MapReduce)]
+        {
+            let provider = TopicsProvider { empty: true, ..TopicsProvider::default() };
+            let (draft, report) = execute(&vault, &profile(context)?, &provider, &input(count))?;
+            assert_eq!(report.mode, mode);
+            assert!(draft.suggestions.is_empty());
+            assert!(!provider.chunk_counts().is_empty());
+        }
         Ok(())
     }
 

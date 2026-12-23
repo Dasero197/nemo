@@ -10,8 +10,8 @@ use super::checks::check_compaction;
 use super::mode::CompactionMode;
 use super::normalisation::{TextLayout, normalize_text, split_timestamp_prefix};
 use super::record::{
-    CompactionRecordAi, CompactionRecordSource, load_compaction_record, new_compaction_record,
-    sha256_text, write_compaction_record,
+    CompactionLookup, CompactionRecordAi, CompactionRecordSource, lookup_compaction,
+    new_compaction_record, sha256_text, write_compaction_record,
 };
 use super::select::{COMPACTION_TRANSCRIPT_BLOCK_CHARS, merge_transcript_fragments};
 use super::strategy::{
@@ -64,6 +64,10 @@ pub struct SourceCompactionEntry {
     pub cleaned_chars: Option<usize>,
     /// Caractères de la compaction `condensation`, si elle existe.
     pub condensed_chars: Option<usize>,
+    /// Modes dont le fichier existe mais ne passe plus les contrôles de fidélité : la
+    /// préparation du Digest l'ignore, `compact run` le refait.
+    #[serde(default)]
+    pub unusable_modes: Vec<CompactionMode>,
 }
 
 /// Résultat de `nemo compact show`.
@@ -161,10 +165,24 @@ impl NemoApp {
         };
         let mut pending = Vec::new();
         for candidate in candidates {
+            // Un enregistrement qui ne passe plus les contrôles de fidélité compte
+            // comme absent : il est refait, comme la préparation du Digest l'ignore.
             let existing = if input.recompute {
                 None
             } else {
-                load_compaction_record(&self.vault, mode, &candidate.source_sha256)?
+                match lookup_compaction(
+                    &self.vault,
+                    mode,
+                    &candidate.source_sha256,
+                    &candidate.normalized,
+                )? {
+                    CompactionLookup::Usable(found) => Some(found.1),
+                    CompactionLookup::Absent => None,
+                    CompactionLookup::Unusable(reason) => {
+                        tracing::warn!(%reason, "compaction enregistrée inutilisable : refaite");
+                        None
+                    }
+                }
             };
             match existing {
                 Some(record) => {
@@ -316,13 +334,30 @@ impl NemoApp {
         )?;
         let mut entries = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            let chars = |mode| -> Result<Option<usize>, AppError> {
-                Ok(load_compaction_record(&self.vault, mode, &candidate.source_sha256)?
-                    .map(|record| record.text.chars().count()))
+            let mut unusable_modes = Vec::new();
+            let mut chars = |mode| -> Result<Option<usize>, AppError> {
+                Ok(
+                    match lookup_compaction(
+                        &self.vault,
+                        mode,
+                        &candidate.source_sha256,
+                        &candidate.normalized,
+                    )? {
+                        CompactionLookup::Usable(found) => Some(found.1.text.chars().count()),
+                        CompactionLookup::Absent => None,
+                        CompactionLookup::Unusable(_) => {
+                            unusable_modes.push(mode);
+                            None
+                        }
+                    },
+                )
             };
+            let cleaned_chars = chars(CompactionMode::Nettoyage)?;
+            let condensed_chars = chars(CompactionMode::Condensation)?;
             entries.push(SourceCompactionEntry {
-                cleaned_chars: chars(CompactionMode::Nettoyage)?,
-                condensed_chars: chars(CompactionMode::Condensation)?,
+                cleaned_chars,
+                condensed_chars,
+                unusable_modes,
                 normalized_chars: candidate.normalized.chars().count(),
                 chunk_id: candidate.chunk.chunk_id,
                 source_title: candidate.chunk.source_title,
@@ -546,6 +581,100 @@ mod tests {
         }));
         assert!(normalised.chunks.iter().any(|chunk| chunk.content.starts_with("Alors euh, la")));
         assert_ne!(auto.input_fingerprint, normalised.input_fingerprint);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stored_compaction_that_fails_the_fidelity_checks_is_unusable_everywhere() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Fidelite", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let session_ref = session.id.to_string();
+        let path = directory.path().join("fidele.txt");
+        std::fs::write(
+            &path,
+            "Alors euh, la régularisation L2 pénalise les coefficients de grande amplitude.",
+        )?;
+        app.ingest_add(
+            &path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
+        let mut profile = ProviderProfile::new(
+            "compaction-test".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "compaction-model".to_owned(),
+        );
+        profile.max_context_tokens.get_or_insert(32_768);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+        let run = |app: &NemoApp| -> Result<SourceCompactionOutcome, AppError> {
+            Ok(app
+                .compact_sources_use_case(
+                    &compact_input(&session_ref, CompactionMode::Nettoyage),
+                    route(&profile, &EchoCompactor),
+                    &mut |_| {},
+                )?
+                .data)
+        };
+        let status = |app: &NemoApp| -> Result<SourceCompactionStatus, AppError> {
+            Ok(app
+                .source_compaction_status_use_case(&crate::ShowSourceCompactionsInput {
+                    session_reference: session_ref.clone(),
+                    ocr: false,
+                    ocr_languages: "fra".to_owned(),
+                    excluded_material_references: Vec::new(),
+                })?
+                .data)
+        };
+        let prepare_unusable = |app: &NemoApp| -> Result<Vec<UnusableCompaction>, AppError> {
+            Ok(app
+                .prepare_digest_context_use_case(
+                    &crate::PrepareDigestContextInput {
+                        session_reference: session_ref.clone(),
+                        ocr: false,
+                        ocr_languages: "fra".to_owned(),
+                        excluded_material_references: Vec::new(),
+                        compaction: crate::CompactionSelection::Auto,
+                    },
+                    &mut |_| {},
+                )?
+                .data
+                .unusable_compactions)
+        };
+        assert_eq!(run(&app)?.compacted, 1);
+        assert!(prepare_unusable(&app)?.is_empty());
+
+        // Le fichier de compaction est modifié à la main : un nombre absent de la source.
+        let directory_of_records = directory.path().join("vault/.nemo/compactions/nettoyage");
+        let record_path = std::fs::read_dir(&directory_of_records)?
+            .next()
+            .ok_or("un enregistrement attendu")??
+            .path();
+        let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path)?)?;
+        let tampered = format!("{} valeur 999", record["text"].as_str().unwrap_or_default());
+        record["text"] = serde_json::json!(tampered);
+        std::fs::write(&record_path, serde_json::to_vec_pretty(&record)?)?;
+
+        // `compact show` le marque invalide, au lieu d'afficher ses caractères.
+        let shown = status(&app)?;
+        assert_eq!(shown.entries.len(), 1);
+        assert_eq!(shown.entries[0].cleaned_chars, None);
+        assert_eq!(shown.entries[0].unusable_modes, vec![CompactionMode::Nettoyage]);
+        // La préparation l'écarte et le dit, avec le mode concerné.
+        assert_eq!(
+            prepare_unusable(&app)?,
+            vec![UnusableCompaction { mode: CompactionMode::Nettoyage, count: 1 }]
+        );
+        // `compact run` ne le compte plus « déjà compacté » : il le refait.
+        let redone = run(&app)?;
+        assert_eq!((redone.compacted, redone.reused), (1, 0));
+        assert!(status(&app)?.entries[0].unusable_modes.is_empty());
+        assert!(prepare_unusable(&app)?.is_empty());
         Ok(())
     }
 

@@ -104,9 +104,14 @@ impl TopicSuggestionDraft {
                 self.schema_version, TOPIC_SUGGESTION_SCHEMA_VERSION
             )));
         }
-        if self.suggestions.is_empty() || self.suggestions.len() > MAX_TOPIC_SUGGESTIONS {
+        // Une liste vide est un résultat valide : le prompt l'autorise quand aucun
+        // rattachement n'est assez pertinent, et `retain_verified_evidence` peut
+        // aussi la produire en écartant toutes les preuves non confirmées.
+        if self.suggestions.len() > MAX_TOPIC_SUGGESTIONS {
             return Err(LlmError::InvalidResponse(format!(
-                "le nombre de suggestions doit être compris entre 1 et {MAX_TOPIC_SUGGESTIONS}"
+                "le modèle propose {} suggestions de notions, au-delà de la limite de \
+                 {MAX_TOPIC_SUGGESTIONS}",
+                self.suggestions.len()
             )));
         }
         let source_map = nemo_domain::digest::DigestSourceMap::new(sources)

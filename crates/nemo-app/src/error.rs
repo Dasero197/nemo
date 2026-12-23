@@ -136,7 +136,7 @@ impl AppError {
             }
             Self::Llm(nemo_ai::LlmError::InvalidResult(_)) | Self::Digest(_) => (
                 "digest_validation_error",
-                "Le résultat du digest ne respecte pas le contrat ou les références aux sources.",
+                "Le résultat renvoyé par le modèle ne respecte pas le contrat attendu ou les références aux sources.",
             ),
             Self::Llm(nemo_ai::LlmError::Cancelled) => (
                 "operation_cancelled",

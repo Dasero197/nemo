@@ -11,7 +11,7 @@ use super::{
     LlmError,
 };
 use nemo_ai::unwrap_model_outcome;
-use nemo_domain::digest::validate_short_label;
+use nemo_domain::digest::{has_forbidden_control_char, validate_short_label};
 
 const MAX_ENRICHMENT_ITEMS: usize = 100;
 const MAX_ENRICHMENT_CONTENT_CHARS: usize = 20_000;
@@ -120,11 +120,22 @@ impl DigestEnrichmentBatch {
             }
             if item.content.trim().is_empty()
                 || item.content.chars().count() > MAX_ENRICHMENT_CONTENT_CHARS
+                || has_forbidden_control_char(&item.content)
             {
                 return Err(LlmError::InvalidResult(format!(
-                    "contenu d'enrichissement vide ou trop long pour `{}`",
+                    "contenu d'enrichissement vide, trop long ou contenant un caractère de \
+                     contrôle pour `{}`",
                     item.id
                 )));
+            }
+            for (field, value) in [("latex", &item.latex), ("explanation", &item.explanation)] {
+                if value.as_deref().is_some_and(has_forbidden_control_char) {
+                    return Err(LlmError::InvalidResult(format!(
+                        "le champ {field} de l'enrichissement `{}` contient un caractère de \
+                         contrôle interdit",
+                        item.id
+                    )));
+                }
             }
             if item.derived_from_item_ids.is_empty() || item.derived_from_item_ids.len() > 32 {
                 return Err(LlmError::InvalidResult(format!(
@@ -189,9 +200,7 @@ impl DigestEnrichmentBatch {
                 if let Some(value) = value
                     && (value.trim().is_empty()
                         || value.chars().count() > max_chars
-                        || value.chars().any(|character| {
-                            character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                        }))
+                        || has_forbidden_control_char(value))
                 {
                     return Err(LlmError::InvalidResult(format!(
                         "représentation {field} invalide pour l'enrichissement `{}`",

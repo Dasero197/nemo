@@ -68,6 +68,10 @@ interrompue reprend sans refaire les appels déjà payés.
 Un extrait déjà compacté dans le mode demandé n'est pas recompacté.
 `--recompute` les refait tous. Un extrait refusé par les contrôles de fidélité
 garde sa normalisation ; une nouvelle exécution le soumet de nouveau au modèle.
+Il en va de même d'une compaction enregistrée qui ne passe plus ces contrôles
+(fichier modifié, seuils ou version changés) : `compact show` la marque
+« invalide », `compact run` la refait sans `--recompute`, et `digest prepare`
+l'ignore en indiquant combien d'extraits sont concernés.
 Un lot que le modèle refuse, ou une unité absente de sa réponse, n'empêche pas
 d'enregistrer les autres extraits : le motif du refus est affiché.
 

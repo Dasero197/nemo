@@ -216,12 +216,16 @@ impl AiOperationStrategy for SourceQuestionsStrategy {
     /// par empreinte a lieu à la persistance.
     fn reduce_locally(&self, children: Vec<AiStageResult>) -> Result<serde_json::Value, AiError> {
         let mut questions = Vec::new();
+        let mut dropped = Vec::new();
         for child in children {
-            questions.extend(stage_batch(&child.value)?.questions);
+            let batch = stage_batch(&child.value)?;
+            questions.extend(batch.questions);
+            dropped.extend(batch.dropped);
         }
         serde_json::to_value(SourceQuestionBatch {
             schema_version: crate::ai_contracts::SOURCE_QUESTIONS_SCHEMA_VERSION,
             questions,
+            dropped,
         })
         .map_err(|error| AiError::Strategy(format!("consolidation des questions : {error}")))
     }
@@ -678,10 +682,10 @@ mod tests {
             &provider,
             &input(vec![chunk("pdf-1", PDF_ID, Some(1), exercise_page(1))]),
         );
-        assert!(
-            matches!(result, Err(AiError::InvalidResult(_) | AiError::ModelOutcome(_))),
-            "{result:?}"
-        );
+        // La question aux preuves étrangères est écartée avant le checkpoint : rien de ce qui
+        // est conservé n'échappe à la vérification, et le reste de l'extraction n'échoue pas.
+        let (batch, _) = result?;
+        assert!(batch.questions.is_empty(), "{batch:?}");
         Ok(())
     }
 }

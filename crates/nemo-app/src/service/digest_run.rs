@@ -583,6 +583,7 @@ impl NemoApp {
                 "source_questions_duplicate_count",
                 serde_json::json!(source_questions.duplicate_count),
             );
+            insert("source_questions_dropped", serde_json::json!(source_questions.dropped));
             insert("digest_enrichment", serde_json::json!(enrich));
             insert("enriched_item_count", serde_json::json!(enrichment.item_count));
             if let Some(operation_id) = enrichment.ai_operation_id.as_deref() {
@@ -657,6 +658,7 @@ impl NemoApp {
             item_count: draft.items.len(),
             source_questions_created_count: source_questions.created_count,
             source_questions_revised_count: source_questions.revised_count,
+            source_questions_dropped: source_questions.dropped,
             enriched_item_count: enrichment.item_count,
             review_state: "needs_review".to_owned(),
             digest_path,

@@ -13,7 +13,7 @@ use super::{
     DigestPurpose, LlmError, model_outcome_schema,
 };
 use nemo_ai::unwrap_model_outcome;
-use nemo_domain::digest::validate_short_label;
+use nemo_domain::digest::{has_forbidden_control_char, validate_short_label};
 
 pub const DIGEST_FRAGMENT_LEGACY_SCHEMA_VERSION: u32 = 1;
 pub const DIGEST_FRAGMENT_SCHEMA_VERSION: u32 = 2;
@@ -225,10 +225,7 @@ fn validate_fragment_item(
     }
     if item.content.trim().is_empty()
         || item.content.chars().count() > MAX_FRAGMENT_ITEM_CONTENT_CHARS
-        || item
-            .content
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        || has_forbidden_control_char(&item.content)
     {
         return Err(LlmError::InvalidResult(format!(
             "contenu vide, trop long ou invalide pour l'élément `{}`",
@@ -289,10 +286,7 @@ fn validate_fragment_item(
             // Ils restent comparés octet pour octet au chunk source lors de la
             // résolution des preuves ; seuls les contrôles non textuels sont
             // interdits ici.
-            if value
-                .chars()
-                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
-            {
+            if has_forbidden_control_char(value) {
                 return Err(LlmError::InvalidResult(format!(
                     "extrait de preuve contenant un caractère de contrôle interdit pour `{}` dans le chunk `{}`",
                     item.id, evidence.chunk_id
@@ -302,6 +296,14 @@ fn validate_fragment_item(
         if !evidence_keys.insert((evidence.chunk_id.as_str(), quote)) {
             return Err(LlmError::InvalidResult(format!(
                 "preuve de chunk dupliquée pour l'élément `{}`",
+                item.id
+            )));
+        }
+    }
+    for (field, value) in [("latex", &item.latex), ("explanation", &item.explanation)] {
+        if value.as_deref().is_some_and(has_forbidden_control_char) {
+            return Err(LlmError::InvalidResult(format!(
+                "le champ {field} de l'élément `{}` contient un caractère de contrôle interdit",
                 item.id
             )));
         }
@@ -344,9 +346,7 @@ fn validate_fragment_item(
         if value.is_some_and(|text| {
             text.trim().is_empty()
                 || text.chars().count() > max_chars
-                || text.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
+                || has_forbidden_control_char(text)
         }) {
             return Err(LlmError::InvalidResult(format!(
                 "représentation {field} vide, trop longue ou invalide pour `{}`",
@@ -498,6 +498,35 @@ mod tests {
             fragment(vec![invalid])
                 .validate("fragment-map-000001", "map-000001", &expected_chunks())
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_control_characters_in_latex_and_explanation() {
+        for bad in ["x\u{1b}[31m", "a\u{0}b", "e\u{7}"] {
+            let mut latex = item();
+            latex.latex = Some(bad.to_owned());
+            assert!(
+                fragment(vec![latex])
+                    .validate("fragment-map-000001", "map-000001", &expected_chunks())
+                    .is_err(),
+                "latex {bad:?}"
+            );
+            let mut explanation = item();
+            explanation.explanation = Some(bad.to_owned());
+            assert!(
+                fragment(vec![explanation])
+                    .validate("fragment-map-000001", "map-000001", &expected_chunks())
+                    .is_err(),
+                "explanation {bad:?}"
+            );
+        }
+        let mut multiline = item();
+        multiline.explanation = Some("ligne 1\nligne 2\tfin".to_owned());
+        assert!(
+            fragment(vec![multiline])
+                .validate("fragment-map-000001", "map-000001", &expected_chunks())
+                .is_ok()
         );
     }
 

@@ -22,4 +22,5 @@ pub use record::{ChunkCompaction, CompactionRecord};
 pub use run::{
     CompactionRejection, SourceCompactionEntry, SourceCompactionOutcome, SourceCompactionStatus,
 };
+pub use select::UnusableCompaction;
 pub(crate) use select::apply_compaction;

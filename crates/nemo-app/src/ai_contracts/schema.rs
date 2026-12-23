@@ -11,7 +11,7 @@ pub const TOPIC_SUGGESTION_PROMPT_VERSION: &str = "topic-assistant-v2";
 /// Version du contrat des questions générées depuis un digest.
 pub const QUESTION_DRAFT_GENERATION_SCHEMA_VERSION: u32 = 1;
 /// Version immuable du prompt de génération des questions.
-pub const QUESTION_DRAFT_GENERATION_PROMPT_VERSION: &str = "question-drafts-v3";
+pub const QUESTION_DRAFT_GENERATION_PROMPT_VERSION: &str = "question-drafts-v4";
 /// Version immuable du prompt système Digest v3 livré avec ce crate.
 pub const DIGEST_PROMPT_VERSION: &str = "digest-v6";
 /// Version du contrat d'enrichissement pédagogique hors sources.

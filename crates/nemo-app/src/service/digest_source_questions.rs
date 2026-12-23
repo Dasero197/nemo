@@ -16,6 +16,8 @@ pub(super) struct SourceQuestionPersistenceSummary {
     pub created_count: usize,
     pub revised_count: usize,
     pub duplicate_count: usize,
+    /// Motif de chaque question extraite écartée car invalide.
+    pub dropped: Vec<String>,
 }
 
 /// Nombre maximal de preuves et de runs sources d'une question (limite de
@@ -126,7 +128,10 @@ impl NemoApp {
             })?;
         }
 
-        let mut summary = SourceQuestionPersistenceSummary::default();
+        let mut summary = SourceQuestionPersistenceSummary {
+            dropped: batch.dropped.clone(),
+            ..Default::default()
+        };
         let mut question_references = Vec::with_capacity(batch.questions.len());
         for proposal in batch.questions {
             let fingerprint = source_question_fingerprint(&proposal);
@@ -204,6 +209,7 @@ impl NemoApp {
             "created_count": summary.created_count,
             "revised_count": summary.revised_count,
             "duplicate_count": summary.duplicate_count,
+            "dropped_questions": summary.dropped,
             "questions": question_references,
         });
         self.write_new_digest_artifact(

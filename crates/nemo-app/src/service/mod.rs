@@ -85,6 +85,7 @@ mod context_targets;
 pub use compaction::{
     ChunkCompaction, CompactionChecks, CompactionMode, CompactionRecord, CompactionRejection,
     CompactionSelection, SourceCompactionEntry, SourceCompactionOutcome, SourceCompactionStatus,
+    UnusableCompaction,
 };
 mod diagnostics;
 mod digest_artifact_io;

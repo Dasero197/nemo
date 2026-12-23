@@ -72,20 +72,64 @@ fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Compaction IA d'un extrait dans ce mode, si elle existe et reste valide.
-pub(super) fn load_compaction_record(
+/// Résultat de la recherche d'une compaction IA pour un extrait.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CompactionLookup {
+    /// Aucun fichier de compaction pour cet extrait et ce mode.
+    Absent,
+    /// Un fichier existe mais ne peut pas être servi (illisible, provenance
+    /// incohérente, date invalide, contrôles de fidélité non respectés).
+    Unusable(String),
+    /// Compaction à servir, avec sa date de création.
+    Usable(Box<(chrono::DateTime<chrono::Utc>, CompactionRecord)>),
+}
+
+/// Cherche la compaction IA d'un extrait dans ce mode et dit si elle reste
+/// utilisable. Prédicat unique de `compact run`, `compact show` et de la
+/// préparation du Digest : un enregistrement édité, importé ou produit avec
+/// d'autres seuils est traité de la même façon partout (voir `normalized_source`,
+/// le texte normalisé de l'extrait, contre lequel la fidélité est vérifiée).
+pub(super) fn lookup_compaction(
     vault: &Vault,
     mode: CompactionMode,
     source_sha256: &str,
-) -> Result<Option<CompactionRecord>, AppError> {
+    normalized_source: &str,
+) -> Result<CompactionLookup, AppError> {
+    let record = match read_compaction_record(vault, mode, source_sha256)? {
+        RecordRead::Absent => return Ok(CompactionLookup::Absent),
+        RecordRead::Invalid(reason) => return Ok(CompactionLookup::Unusable(reason)),
+        RecordRead::Found(record) => record,
+    };
+    let Ok(created_at) = chrono::DateTime::parse_from_rfc3339(&record.created_at) else {
+        return Ok(CompactionLookup::Unusable("date de création invalide".to_owned()));
+    };
+    if let Err(reason) = super::checks::check_compaction(mode, normalized_source, &record.text) {
+        return Ok(CompactionLookup::Unusable(format!("contrôle de fidélité : {reason}")));
+    }
+    Ok(CompactionLookup::Usable(Box::new((created_at.with_timezone(&chrono::Utc), *record))))
+}
+
+enum RecordRead {
+    Absent,
+    Invalid(String),
+    Found(Box<CompactionRecord>),
+}
+
+fn read_compaction_record(
+    vault: &Vault,
+    mode: CompactionMode,
+    source_sha256: &str,
+) -> Result<RecordRead, AppError> {
     if !mode.uses_ai() || !is_sha256_hex(source_sha256) {
-        return Ok(None);
+        return Ok(RecordRead::Absent);
     }
     let relative = record_path(mode, source_sha256);
     let path = vault.resolve_relative(&relative)?;
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RecordRead::Absent);
+        }
         Err(error) => {
             return Err(CoreError::Persistence(format!(
                 "lecture de la compaction {relative} : {error}"
@@ -95,7 +139,7 @@ pub(super) fn load_compaction_record(
     };
     if !metadata.is_file() || metadata.len() > MAX_COMPACTION_RECORD_BYTES {
         tracing::warn!(path = %relative, "compaction ignorée : fichier irrégulier ou trop grand");
-        return Ok(None);
+        return Ok(RecordRead::Invalid("fichier irrégulier ou trop grand".to_owned()));
     }
     let bytes =
         nemo_fs::read_bounded_required(&path, MAX_COMPACTION_RECORD_BYTES).map_err(|error| {
@@ -103,7 +147,7 @@ pub(super) fn load_compaction_record(
         })?;
     let Ok(record) = serde_json::from_slice::<CompactionRecord>(&bytes) else {
         tracing::warn!(path = %relative, "compaction ignorée : contenu illisible");
-        return Ok(None);
+        return Ok(RecordRead::Invalid("contenu illisible".to_owned()));
     };
     let valid = record.schema_version == COMPACTION_RECORD_SCHEMA_VERSION
         && record.artifact_kind == COMPACTION_RECORD_KIND
@@ -112,9 +156,9 @@ pub(super) fn load_compaction_record(
         && !record.text.trim().is_empty();
     if !valid {
         tracing::warn!(path = %relative, "compaction ignorée : provenance incohérente");
-        return Ok(None);
+        return Ok(RecordRead::Invalid("provenance incohérente".to_owned()));
     }
-    Ok(Some(record))
+    Ok(RecordRead::Found(Box::new(record)))
 }
 
 /// Enregistre (ou remplace) la compaction IA d'un extrait.

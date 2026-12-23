@@ -87,17 +87,42 @@ pub(crate) fn emit_source_compaction_status(
     if !status.entries.is_empty() {
         let mut table =
             PresentationTable::new(["Extrait", "Source", "Normalisé", "Nettoyé", "Condensé"]);
-        let chars = |value: Option<usize>| value.map_or_else(|| "—".to_owned(), |n| n.to_string());
+        let chars = |value: Option<usize>, unusable: bool| {
+            if unusable {
+                "invalide".to_owned()
+            } else {
+                value.map_or_else(|| "—".to_owned(), |n| n.to_string())
+            }
+        };
         for entry in &status.entries {
             table.add_row([
                 entry.chunk_id.clone(),
                 entry.source_title.clone(),
                 entry.normalized_chars.to_string(),
-                chars(entry.cleaned_chars),
-                chars(entry.condensed_chars),
+                chars(
+                    entry.cleaned_chars,
+                    entry.unusable_modes.contains(&nemo_app::CompactionMode::Nettoyage),
+                ),
+                chars(
+                    entry.condensed_chars,
+                    entry.unusable_modes.contains(&nemo_app::CompactionMode::Condensation),
+                ),
             ]);
         }
         model.add_table(table);
+        let mut invalid_modes = Vec::new();
+        for mode in [nemo_app::CompactionMode::Nettoyage, nemo_app::CompactionMode::Condensation] {
+            if status.entries.iter().any(|entry| entry.unusable_modes.contains(&mode)) {
+                invalid_modes.push(mode);
+            }
+        }
+        for mode in invalid_modes {
+            model.add_paragraph(format!(
+                "Des compactions `{}` enregistrées ne passent plus les contrôles de fidélité (fichier modifié ou seuils changés) : la préparation du Digest les ignore. Refais-les avec `{}`.",
+                mode.as_str(),
+                crate::cli::hints::compact_run(mode.as_str(), &status.session_id)
+            ));
+        }
     }
     emit_presentation(json, &model)
 }

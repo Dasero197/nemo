@@ -226,6 +226,8 @@ impl NemoApp {
                 max_questions,
                 generated_count: count("generated_count"),
                 duplicate_count: count("duplicate_count"),
+                dropped_reasons: serde_json::from_value(previous["dropped_questions"].clone())
+                    .unwrap_or_default(),
                 questions,
                 manifest_path: previous_manifest_path,
                 reused_existing: true,
@@ -233,6 +235,7 @@ impl NemoApp {
         }
         create_run_directory()?;
         let batch = super::question_drafts_strategy::stage_batch(&value)?;
+        let dropped_reasons = batch.dropped.clone();
         let parsed_batch = serde_json::to_value(&batch).map_err(|error| {
             CoreError::Persistence(format!("sérialisation des questions parsées : {error}"))
         })?;
@@ -280,6 +283,7 @@ impl NemoApp {
             serde_json::json!(QUESTION_DRAFT_GENERATION_SCHEMA_VERSION);
         manifest["generated_count"] = serde_json::json!(summaries.len());
         manifest["duplicate_count"] = serde_json::json!(duplicate_count);
+        manifest["dropped_questions"] = serde_json::json!(dropped_reasons);
         manifest["questions"] = serde_json::json!(summaries);
         manifest["files"] = serde_json::json!({"input": input_path, "drafts": output_path});
         write_json(&manifest_relative, &manifest)?;
@@ -300,6 +304,7 @@ impl NemoApp {
             max_questions,
             generated_count: summaries.len(),
             duplicate_count,
+            dropped_reasons,
             questions: summaries,
             manifest_path,
             reused_existing: false,

@@ -114,6 +114,10 @@ taxonomie. Les topics et leurs suggestions restent limités au cours ciblé.
   [Moteur IA `nemo-ai`](./nemo-ai-engine.md)). Chaque proposition vise soit un
   topic existant du cours, soit un nouveau libellé, et cite des preuves issues
   des ressources liées à la séance.
+- **Aucune proposition.** Si le modèle ne trouve aucun rattachement assez
+  fiable (ou si aucune de ses preuves ne figure dans les sources), le run est
+  enregistré sans suggestion et Nemo le dit ; ajoute des sources ou crée une
+  notion avec `nemo topics new`.
 - **Fournisseur.** `--provider`, sinon le profil par défaut de la capacité
   `text_generation`. `--model` doit
   correspondre au modèle du profil.

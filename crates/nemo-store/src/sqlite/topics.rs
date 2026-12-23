@@ -90,7 +90,6 @@ impl TopicRepository for SqliteStore {
             || input_manifest_path.trim().is_empty()
             || created_at.trim().is_empty()
             || !matches!(validation_state, "valid" | "invalid" | "failed")
-            || (validation_state == "valid" && suggestions.is_empty())
             || (validation_state != "valid" && !suggestions.is_empty())
         {
             return Err(CoreError::Conflict(

@@ -5047,6 +5047,57 @@ fn scripted_topic_suggestion(context: &serde_json::Value) -> serde_json::Value {
     })
 }
 
+fn scripted_empty_topic_suggestion(_: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "schema_version": 1, "suggestions": [] })
+}
+
+/// Le prompt autorise « aucune suggestion » : `topics suggest` aboutit alors avec un message
+/// clair (et une sortie JSON à zéro suggestion) au lieu d'un échec « entre 1 et 100 ».
+#[cfg(target_os = "linux")]
+#[test]
+fn topics_suggest_accepts_an_empty_answer_and_says_so() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let session = a_session_with_a_provider_answering_then_silent(
+        workspace.path(),
+        vec![scripted_digest_answer, scripted_no_source_questions, scripted_empty_topic_suggestion],
+    )?;
+    let nemo = |args: &[&str]| run_nemo(&session.vault, &session.config_home, string_args(args));
+    let session_id = session.session_id.clone();
+    nemo(&[
+        "config",
+        "providers",
+        "set-model-limits",
+        "silent",
+        "--max-context-tokens",
+        "131072",
+        "--max-output-capacity-tokens",
+        "16384",
+    ])?;
+    let bin = workspace.path().join("poppler");
+    fs::create_dir_all(&bin)?;
+    write_executable(
+        &bin.join("pdftotext"),
+        "#!/bin/sh\nprintf 'La fragmentation horizontale repartit les lignes entre sites.\\n\\f'\n",
+    )?;
+    let pdf = workspace.path().join("cours.pdf");
+    fs::write(&pdf, b"%PDF-1.4\n%%EOF\n")?;
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(pdf.as_os_str().to_owned());
+    ingest.extend(string_args(&["--source", "professor_material", "--session", &session_id]));
+    let ingested = nemo_with_path(&session, &bin, ingest)?;
+    let pdf_id = required_string(&ingested["material"], "id")?.to_owned();
+    nemo_with_path(&session, &bin, string_args(&["extract", &pdf_id, "--no-ocr"]))?;
+    nemo(&["digest", "prepare", &session_id])?;
+    let digest = nemo(&["digest", "run", &session_id])?;
+    let run_reference = required_string(&digest, "run_reference")?.to_owned();
+    nemo(&["review", &run_reference, "approve", "notion-cle"])?;
+    let suggested = nemo(&["topics", "suggest", &session_id])?;
+    assert_eq!(suggested["suggestion_count"], 0, "{suggested}");
+    assert_eq!(suggested["suggestions"].as_array().map(Vec::len), Some(0), "{suggested}");
+    session.finish()?;
+    Ok(())
+}
+
 /// Lance une commande avec un `PATH` réduit à `bin`, pour de faux outils externes.
 fn nemo_with_path(
     session: &SilentProviderSession,

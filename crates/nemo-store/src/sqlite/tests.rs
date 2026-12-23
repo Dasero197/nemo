@@ -1156,6 +1156,37 @@ fn material_cannot_be_linked_to_a_session_from_another_course()
 }
 
 #[test]
+fn a_valid_topic_suggestion_run_may_carry_no_suggestion() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Le modèle peut conclure qu'aucun rattachement n'est assez pertinent : le run est
+    // enregistré « valid » sans suggestion. Un run invalide, lui, n'en porte jamais.
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
+    let run_id = uuid::Uuid::now_v7().to_string();
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let persisted = store.create_topic_suggestion_run(
+        &run_id,
+        "openai_compatible",
+        "test-model",
+        ".nemo/assistance/topic-suggestions/input.json",
+        Some(".nemo/assistance/topic-suggestions/suggestions.json"),
+        "valid",
+        &created_at,
+        &[],
+    )?;
+    assert!(persisted.is_empty());
+    let connection =
+        store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM assistance_runs WHERE id=?1 AND validation_state='valid'",
+        rusqlite::params![run_id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(count, 1);
+    Ok(())
+}
+
+#[test]
 fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

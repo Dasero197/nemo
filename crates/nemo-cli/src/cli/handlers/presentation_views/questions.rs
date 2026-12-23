@@ -29,6 +29,9 @@ pub(crate) fn emit_questions_generated_outcome(
         )
         .add("Manifeste", outcome.manifest_path.clone());
     model.add_key_values(kv);
+    if let Some(paragraph) = dropped_questions_paragraph(&outcome.dropped_reasons) {
+        model.add_paragraph(paragraph);
+    }
 
     if outcome.questions.is_empty() {
         model.add_paragraph("Aucune nouvelle question distincte et exploitable n'a été créée.");

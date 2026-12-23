@@ -361,9 +361,7 @@ fn validate_v2_pedagogy(item: &DigestItem) -> Result<(), DigestValidationError> 
         if let Some(value) = value
             && (value.trim().is_empty()
                 || value.chars().count() > max_chars
-                || value.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                }))
+                || has_forbidden_control_char(value))
         {
             return Err(DigestValidationError::new(format!(
                 "représentation {field} vide, trop longue ou contenant des caractères de contrôle pour `{}`",
@@ -438,6 +436,17 @@ fn validate_v3_provenance(
         DigestOriginType::LegacyUnknown => {}
     }
     Ok(())
+}
+
+/// Indique si un texte produit par un modèle contient un caractère de contrôle autre que
+/// le saut de ligne, le retour chariot et la tabulation. Règle unique de tous les contrats
+/// Digest (éléments, fragments, enrichissements) : un ESC ou un NUL arrivé dans un texte
+/// de digest serait recopié tel quel dans les notes Markdown adoptées.
+#[must_use]
+pub fn has_forbidden_control_char(value: &str) -> bool {
+    value
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
 }
 
 pub fn validate_short_label(

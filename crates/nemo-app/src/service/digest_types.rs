@@ -50,6 +50,9 @@ pub struct DigestPreparedPacket {
 pub struct DigestPreparation {
     pub packet: DigestPreparedPacket,
     pub reused_existing: bool,
+    /// Compactions IA enregistrées mais écartées (contrôles de fidélité non respectés) : les
+    /// extraits concernés ont gardé leur normalisation.
+    pub unusable_compactions: Vec<super::compaction::UnusableCompaction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +91,8 @@ pub struct DigestRunOutcome {
     pub item_count: usize,
     pub source_questions_created_count: usize,
     pub source_questions_revised_count: usize,
+    /// Motif de chaque question des sources écartée car invalide.
+    pub source_questions_dropped: Vec<String>,
     pub enriched_item_count: usize,
     pub review_state: String,
     pub digest_path: String,

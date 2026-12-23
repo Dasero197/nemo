@@ -78,7 +78,9 @@ pub(crate) fn emit_topic_suggestions_outcome(
     outcome: &nemo_app::TopicSuggestionRunOutcome,
     names: &TopicNames,
 ) -> Result<()> {
-    let title = if outcome.reused_existing {
+    let title = if outcome.suggestions.is_empty() {
+        "Aucune notion proposée pour cette séance"
+    } else if outcome.reused_existing {
         "Suggestions de notions existantes — entrées identiques, aucun appel IA"
     } else {
         "Suggestions de notions générées — revue humaine requise"
@@ -120,6 +122,13 @@ pub(crate) fn emit_topic_suggestions_outcome(
         model.add_table(table);
     }
     add_topic_suggestion_details(&mut model, &outcome.suggestions, names);
+    if outcome.suggestions.is_empty() {
+        model.add_paragraph(
+            "Le modèle n'a trouvé aucun rattachement assez fiable dans les sources de cette \
+             séance (ou les preuves qu'il citait ne figurent pas dans les sources). Ajoute des \
+             sources, ou crée une notion toi-même avec `nemo topics new`.",
+        );
+    }
     emit_presentation(json, &model)
 }
 

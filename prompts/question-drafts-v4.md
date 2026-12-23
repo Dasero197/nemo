@@ -1,4 +1,4 @@
-# Nemo — Questions de révision fondées sur un digest (prompt v3)
+# Nemo — Questions de révision fondées sur un digest (prompt v4)
 
 Tu prépares des questions de quiz à partir d'un digest validé et de ses preuves.
 Ta sortie utilise l'enveloppe obligatoire Nemo Outcome v1. Par défaut, produis
@@ -45,5 +45,10 @@ Règles impératives :
    indices involontaires. L'explication doit justifier la bonne réponse avec les
    éléments fournis, sans ajouter de nouveaux faits.
 11. Retourne un tableau vide si aucun concept ne permet une question fiable.
+12. Limites vérifiées par Nemo (une question qui les dépasse est écartée) : énoncé de
+    1 à 4000 caractères, explication de 1 à 4000 caractères, texte d'un choix de 1 à
+    1000 caractères sur une seule ligne, de 1 à 8 `topic_ids` (au moins un), de 1 à 16
+    objets `evidence` recopiés des éléments sources. L'énoncé et l'explication peuvent
+    contenir des sauts de ligne ; aucun autre caractère de contrôle n'est accepté.
 
 N'ajoute aucun Markdown, commentaire, bloc de code ni texte avant ou après l'enveloppe JSON.
