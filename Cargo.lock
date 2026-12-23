@@ -2452,6 +2452,7 @@ dependencies = [
  "nemo-shutdown",
  "nemo-store",
  "nemo-vault",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

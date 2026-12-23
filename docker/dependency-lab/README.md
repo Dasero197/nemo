@@ -156,7 +156,7 @@ compilation restent conservés.
 
 Pour les détails du builder, du bundle, de la vérification SHA-256 et des
 limites de compatibilité, voir le
-guide détaillé du mode Local Build.
+[guide détaillé du mode Local Build](../../docs/dependency-lab-local-build.md).
 
 
 ## Composition des images

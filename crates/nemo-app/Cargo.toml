@@ -44,6 +44,7 @@ test-support = []
 [dev-dependencies]
 nemo-deps = { workspace = true, features = ["test-support"] }
 nemo-shutdown = { workspace = true, features = ["test-support"] }
+regex.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
 

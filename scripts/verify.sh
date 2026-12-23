@@ -55,7 +55,7 @@ fi
 TASKS=()
 add_task() {
   local task="$1" existing
-  for existing in "${TASKS[@]}"; do
+  for existing in ${TASKS[@]+"${TASKS[@]}"}; do
     [[ "$existing" == "$task" ]] && return 0
   done
   TASKS+=("$task")
@@ -111,7 +111,7 @@ fi
 needs_cargo=false
 needs_rustfmt=false
 needs_clippy=false
-for task in "${TASKS[@]}"; do
+for task in ${TASKS[@]+"${TASKS[@]}"}; do
   case "$task" in
     format) needs_cargo=true; needs_rustfmt=true ;;
     ai-architecture|check|test|docs|licenses|advisories|msrv) needs_cargo=true ;;
@@ -133,7 +133,7 @@ if [[ "$needs_clippy" == true ]]; then
   cargo clippy --version >/dev/null 2>&1 || fail "Clippy introuvable ; rustup component add clippy"
 fi
 
-for task in "${TASKS[@]}"; do
+for task in ${TASKS[@]+"${TASKS[@]}"}; do
   case "$task" in
     bootstrap)
       section "Prérequis locaux"

@@ -95,4 +95,30 @@ if command -v pwsh >/dev/null 2>&1; then
     || fail "start-from-source.ps1 : erreur de syntaxe"
 fi
 
+# --- portabilité bash 3.2 / BSD (macOS) --------------------------------------
+# Aucune construction réservée à bash 4 ou à GNU dans les scripts d'aide.
+if grep -nE 'mapfile|readarray|declare -A|\$\{[A-Za-z_]+(,,|\^\^)|find .*-printf' \
+  "$ROOT_DIR"/scripts/*.sh | grep -v 'scripts/test-helper-scripts.sh'; then
+  fail "construction bash 4 ou GNU dans un script d'aide (macOS fournit bash 3.2 et BSD)"
+fi
+# Un tableau éventuellement vide ne se développe jamais nu sous `set -u` (bash 3.2).
+for pair in start-from-source.sh:NEMO_ARGS find-whisper.sh:SEARCHED_DIRS find-whisper.sh:BINARY_CANDIDATES find-whisper.sh:MODEL_CANDIDATES \
+  gemini-nemo-config.sh:REMOVE_PROFILE_IDS gemini-nemo-config.sh:FALLBACK_IDS \
+  install-from-source.sh:TEMP_FILES verify.sh:TASKS; do
+  if grep -nF "\"\${${pair#*:}[@]}\"" "$ROOT_DIR/scripts/${pair%%:*}" | grep -vF '[@]+'; then
+    fail "${pair%%:*} : tableau ${pair#*:} développé nu (erreur « unbound variable » sous bash 3.2)"
+  fi
+done
+if grep -nE 'for previous in "\$\{[A-Z_]+\[@\]\}"' "$ROOT_DIR/scripts/find-whisper.sh"; then
+  fail "find-whisper.sh : boucle de dédoublonnage sur un tableau vide développé nu"
+fi
+# La date Retry-After se lit aussi hors GNU ; une date illisible ne donne rien.
+HTTP_DATE="$TEMP_DIR/http-date.sh"
+sed -n '/^http_date_epoch() {/,/^}/p' "$ROOT_DIR/scripts/gemini-audit.sh" > "$HTTP_DATE"
+[[ -s "$HTTP_DATE" ]] || fail "http_date_epoch introuvable"
+# shellcheck disable=SC1090
+source "$HTTP_DATE"
+[[ "$(http_date_epoch 'Wed, 21 Oct 2015 07:28:00 GMT')" == 1445412480 ]] || fail "http_date_epoch : date HTTP mal lue"
+[[ -z "$(http_date_epoch 'pas une date')" ]] || fail "http_date_epoch : une date illisible doit donner une sortie vide"
+
 printf 'Scripts d aide : OK\n'

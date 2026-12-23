@@ -109,4 +109,4 @@ else
 fi
 
 # Le dossier d'appel est conservé : les chemins relatifs passés à Nemo restent ceux de l'utilisateur.
-exec cargo run --manifest-path "$ROOT_DIR/Cargo.toml" --bin nemo -- "${NEMO_ARGS[@]}"
+exec cargo run --manifest-path "$ROOT_DIR/Cargo.toml" --bin nemo -- ${NEMO_ARGS[@]+"${NEMO_ARGS[@]}"}

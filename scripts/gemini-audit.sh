@@ -86,6 +86,18 @@ chmod 600 "$REQUEST_FILE"
 
 urlencode() { jq -nr --arg value "$1" '$value|@uri'; }
 
+# Date HTTP (en-tête Retry-After) en secondes Unix, ou rien si elle est illisible.
+# `date -d` est propre à GNU : sous macOS (BSD), python3 prend le relais.
+http_date_epoch() {
+  local value="$1" epoch
+  epoch="$(date -d "$value" +%s 2>/dev/null || true)"
+  if [[ ! "$epoch" =~ ^[0-9]+$ ]] && command -v python3 >/dev/null 2>&1; then
+    epoch="$(python3 -I -c 'import sys, email.utils as u; print(int(u.parsedate_to_datetime(sys.argv[1]).timestamp()))' "$value" 2>/dev/null || true)"
+  fi
+  [[ "$epoch" =~ ^[0-9]+$ ]] && printf '%s' "$epoch"
+  return 0
+}
+
 # Pagination ListModels. Chaque page est conservée séparément dans le répertoire temporaire.
 page_token=""
 page_count=0
@@ -174,7 +186,7 @@ while IFS= read -r model_json; do
         elif [[ "$api_retry_delay" =~ ^([0-9]+([.][0-9]+)?)s$ ]]; then
           cooldown="${BASH_REMATCH[1]}"
         elif [[ -n "$retry_after" ]]; then
-          retry_epoch="$(date -d "$retry_after" +%s 2>/dev/null || true)"
+          retry_epoch="$(http_date_epoch "$retry_after")"
           now_epoch="$(date +%s)"
           if [[ "$retry_epoch" =~ ^[0-9]+$ ]] && ((retry_epoch > now_epoch)); then
             cooldown=$((retry_epoch - now_epoch))

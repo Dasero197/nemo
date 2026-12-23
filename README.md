@@ -78,7 +78,7 @@ Ensuite, selon ce que tu as :
 | Transcrire un audio | `nemo transcribe <ref>` puis `nemo transcript validate <ref>` | Il faut un moteur : faster-whisper, whisper.cpp (locaux) ou un service distant (`--engine remote`). Voir [ASR](./docs/asr.md). |
 | Résumer la séance | `nemo digest prepare` puis `nemo digest run` | Nécessite un fournisseur IA (`nemo config providers add`, voir [Fournisseurs IA](./docs/llm-providers.md)). |
 | Relire le résumé | `nemo iter start digest --run <run>` | Seuls les éléments approuvés servent ensuite. |
-| Réviser | `nemo questions generate --run <run>`, `nemo iter start questions`, `nemo quiz` | `nemo quiz web` ouvre le quiz dans le navigateur. |
+| Réviser | `nemo questions generate --run <run>`, `nemo iter start questions`, `nemo quiz` | `nemo quiz web` affiche une adresse (et un QR code) à ouvrir dans le navigateur. |
 | Un support PDF | `nemo build --profile understanding --open` | Requiert Typst (`nemo deps tools install typst`). |
 
 Sans IA ni audio, Nemo reste utile : organisation, import, extraction PDF,

@@ -193,7 +193,7 @@ printf '\nRésumé :\n'
 git diff --cached --stat
 
 read -r -p 'Confirmer ce commit ? [o/N] ' answer
-case "${answer,,}" in
+case "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" in
   o|oui|y|yes) ;;
   *)
     printf '\nCommit annulé. Les modifications du working tree sont conservées et seront désindexées.\n' >&2

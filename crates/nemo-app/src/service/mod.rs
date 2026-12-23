@@ -323,4 +323,6 @@ fn take_one<T>(mut values: Vec<T>, reference: &str, entity: &'static str) -> Res
 #[cfg(test)]
 mod digest_context_tests;
 #[cfg(test)]
+mod schema_check;
+#[cfg(test)]
 mod tests;

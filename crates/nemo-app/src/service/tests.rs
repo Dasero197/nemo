@@ -1611,6 +1611,10 @@ fn pdf_extraction_is_traced_persisted_and_indexed_without_mutating_source()
     let artifact: serde_json::Value = serde_json::from_slice(&std::fs::read(artifact_path)?)?;
     assert_eq!(artifact["schema_version"].as_u64(), Some(2));
     assert_eq!(artifact["artifact_kind"].as_str(), Some("pdf_extraction"));
+    assert_follows_schema(
+        include_str!("../../../../schemas/pdf-extraction.schema.json"),
+        &artifact,
+    )?;
     assert_eq!(artifact["engine"]["id"].as_str(), Some(nemo_docs::EXTRACTION_ENGINE_ID));
     assert_eq!(artifact["extraction"]["pages"][0]["blocks"][0]["origin"].as_str(), Some("native"));
     assert_eq!(artifact["source"]["sha256"].as_str(), Some(imported.material.sha256.as_str()));
@@ -1674,6 +1678,49 @@ fn pdf_extraction_is_traced_persisted_and_indexed_without_mutating_source()
         "la ressource réactivée retrouve son extraction dans l'index",
     );
     Ok(())
+}
+
+/// Une extraction partielle d'un polycopié scanné (plus de 512 images) garde ses
+/// plages et le total de pages, et reste conforme au schéma publié.
+#[test]
+fn a_partial_scanned_extraction_follows_the_published_schema()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Documents", None)?;
+    let source = dir.path().join("support.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nfixture PDF bytes\n")?;
+    let imported =
+        app.ingest_add(&source, "professor_material", Some(&course.id.short_ref()), None)?;
+    let outcome =
+        app.extract_pdf_with(&imported.material.id.short_ref(), false, "fra", |_, _| {
+            Ok(nemo_docs::ExtractionOutput {
+                source_path: String::new(),
+                pages: vec![nemo_docs::ExtractedPage {
+                    page_number: 2,
+                    text: String::new(),
+                    extraction_method: nemo_docs::ExtractionMethod::Empty,
+                    blocks: Vec::new(),
+                    ocr_attempted: false,
+                    duplicate_blocks_suppressed: 0,
+                }],
+                native_pages: 0,
+                ocr_pages: 0,
+                mixed_pages: 0,
+                ocr_attempted_pages: 0,
+                embedded_images_detected: 900,
+                empty_pages: 1,
+                total_pages: 12,
+                selected_pages: Some(vec![[2, 4]]),
+            })
+        })?;
+    let path = app.vault().resolve_relative(&outcome.output_path)?;
+    let artifact: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert_eq!(artifact["extraction"]["selected_pages"], serde_json::json!([[2, 4]]));
+    assert_eq!(artifact["extraction"]["total_pages"], 12);
+    assert_follows_schema(include_str!("../../../../schemas/pdf-extraction.schema.json"), &artifact)
 }
 
 #[test]
@@ -2754,6 +2801,33 @@ fn a_vad_changed_during_the_run_fails_it() -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
+/// L'artefact écrit par Nemo respecte le schéma publié dans `schemas/`.
+fn assert_follows_schema(
+    schema: &str,
+    artifact: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let schema: serde_json::Value = serde_json::from_str(schema)?;
+    let violations = super::schema_check::violations(&schema, artifact);
+    assert!(violations.is_empty(), "artefact non conforme au schéma : {violations:#?}");
+    Ok(())
+}
+
+/// Une transcription récupérée (options du run source, rapport de récupération)
+/// respecte aussi le schéma publié.
+#[test]
+fn a_recovered_transcript_follows_the_published_schema() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, app, outcome) = transcribe_with_vad(true)?;
+    let recovered = outcome?;
+    assert_eq!(recovered.run.engine, "nemo-asr-recovery");
+    let path = app.vault().resolve_relative(&recovered.transcript_path)?;
+    let transcript: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert!(transcript.get("transcript_cleanup").is_some());
+    assert_follows_schema(
+        include_str!("../../../../schemas/transcription.schema.json"),
+        &transcript,
+    )
+}
+
 #[test]
 fn transcription_is_traced_and_keeps_original_and_normalized_sources()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -2810,6 +2884,10 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
     let raw_transcript_before = std::fs::read(&transcript_absolute)?;
     let transcript: serde_json::Value = serde_json::from_slice(&raw_transcript_before)?;
     assert_eq!(transcript["artifact_kind"].as_str(), Some("transcription"));
+    assert_follows_schema(
+        include_str!("../../../../schemas/transcription.schema.json"),
+        &transcript,
+    )?;
     assert_eq!(
         transcript["source"]["original_sha256"].as_str(),
         Some(imported.material.sha256.as_str())

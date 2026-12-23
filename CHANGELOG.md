@@ -428,7 +428,8 @@
   avec un badge « Décisions en attente », « Nettoyage suspendu » ou « Langue
   suspecte ». Les anomalies sont comptées par nature, avec dix extraits au
   plus ; la quarantaine donne la suite. Le JSON porte le bilan dans
-  `data.cleanup`, et chaque run consigne sa politique (`transcript_cleanup`).
+  `data.cleanup`, et chaque run consigne sa politique (`transcript_cleanup`) ;
+  le schéma publié `transcription.schema.json` décrit cette clé.
 - Les sets `legacy-threads-N` jamais modifiés suivent désormais le `standard`
   courant, threads conservés ; l'ancienne version est sauvegardée à côté.
   Seules les commandes ASR font cette mise à niveau, et elle ne bloque aucune
@@ -2278,6 +2279,24 @@
   « première publication » à venir et décrit l'import LAN tel qu'il est (jeton
   temporaire). `docs/project-vision.md` n'annonce plus la version 0.2.0 comme
   prochaine publication.
+- Le schéma `pdf-extraction.schema.json` refusait ce que Nemo écrit : il ne
+  connaissait ni `options.pages`, ni `extraction.total_pages`, ni
+  `extraction.selected_pages`, et plafonnait `embedded_images_detected` à 512
+  alors que Nemo compte davantage d'images sur un polycopié scanné. Le schéma
+  les décrit, et des tests valident une vraie extraction (partielle, plus de
+  512 images) et une vraie transcription contre les schémas publiés.
+- Les scripts d'aide pour développeurs fonctionnent aussi sous macOS (bash 3.2
+  et outils BSD) : `scripts/start-from-source.sh` ne s'arrête plus avant
+  `cargo run` quand aucun argument n'est passé, `scripts/find-whisper.sh`,
+  `scripts/gemini-nemo-config.sh`, `scripts/install-from-source.sh` et
+  `scripts/verify.sh` ne butent plus sur un tableau vide, `git-finish-patch.sh`
+  lit la confirmation sans syntaxe réservée à bash 4,
+  `gemini-nemo-config.sh` retrouve le dernier rapport `audit.json` sans
+  `find -printf`, et `gemini-audit.sh` lit un en-tête `Retry-After` donné sous
+  forme de date sans `date -d` propre à GNU.
+- Le `README.md` ne prétend plus que `nemo quiz web` ouvre le navigateur : la
+  commande affiche une adresse (et un QR code) à ouvrir. Le README du
+  laboratoire de dépendances renvoie par un lien au guide du mode Local Build.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié
