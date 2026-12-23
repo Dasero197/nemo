@@ -3450,6 +3450,44 @@ fn ingest_accepts_file_names_with_invisible_marks_and_cleans_the_display_name()
     Ok(())
 }
 
+/// Le manifeste de chaque provenance acceptée par `--source` respecte le schéma publié,
+/// et l'énumération du schéma est exactement celle de `SourceKind`.
+#[test]
+fn material_manifest_schema_covers_every_source_kind() -> Result<(), Box<dyn std::error::Error>> {
+    let schema_text = include_str!("../../../../schemas/material-manifest.schema.json");
+    let schema: serde_json::Value = serde_json::from_str(schema_text)?;
+    let published: std::collections::BTreeSet<String> = schema["properties"]["source_kind"]["enum"]
+        .as_array()
+        .ok_or("énumération absente")?
+        .iter()
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect();
+    let known: std::collections::BTreeSet<String> =
+        nemo_domain::SourceKind::ALL.iter().map(|kind| kind.as_str().to_owned()).collect();
+    assert_eq!(published, known);
+
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Réseaux", None)?;
+    for (index, kind) in nemo_domain::SourceKind::ALL.iter().enumerate() {
+        let source = dir.path().join(format!("note-{index}.txt"));
+        std::fs::write(&source, format!("contenu {index}"))?;
+        let imported =
+            app.ingest_add(&source, kind.as_str(), Some(&course.id.short_ref()), None)?;
+        let manifest_path = std::path::Path::new(&imported.material.stored_path)
+            .parent()
+            .ok_or("chemin sans parent")?
+            .join("metadata.json");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(app.vault().resolve_relative(manifest_path)?)?)?;
+        assert_eq!(manifest["source_kind"].as_str(), Some(kind.as_str()));
+        assert_follows_schema(schema_text, &manifest)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn ingest_is_signature_based_deduplicated_and_keeps_original_unchanged()
 -> Result<(), Box<dyn std::error::Error>> {

@@ -13,6 +13,17 @@ pub enum SourceKind {
     Other,
 }
 impl SourceKind {
+    /// Toutes les provenances, dans l'ordre de déclaration.
+    pub const ALL: [Self; 7] = [
+        Self::ProfessorLecture,
+        Self::ProfessorMaterial,
+        Self::Exercise,
+        Self::LabReport,
+        Self::PersonalNote,
+        Self::ExternalReference,
+        Self::Other,
+    ];
+
     /// Valeur stable de persistance.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

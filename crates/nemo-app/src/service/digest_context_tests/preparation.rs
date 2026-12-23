@@ -1,5 +1,6 @@
 //! Tests de la préparation du paquet Digest (découpage, idempotence, sources approuvées).
 
+use super::support::assert_packet_follows_schema;
 use super::*;
 
 #[test]
@@ -93,12 +94,29 @@ fn digest_prepare_includes_text_and_records_explicit_exclusions()
     let prepared_bytes = std::fs::read(&prepared_absolute)?;
     let stored_packet: DigestPreparedPacket = serde_json::from_slice(&prepared_bytes)?;
     assert_eq!(stored_packet, packet);
-    // Aucun plan tokenisé n'est créé ici : le profil provider n'est connu
-    // qu'au lancement du digest.
-    let plan_relative = PathBuf::from(".nemo/digests/plans")
-        .join(&packet.session_id)
-        .join(format!("{}.json", packet.packet_id));
-    assert!(!app.vault().resolve_relative(&plan_relative)?.exists());
+    assert_packet_follows_schema(&packet)?;
+    // `prepare` ne crée que le paquet : le profil provider n'est connu qu'au lancement du
+    // digest, aucun plan n'est écrit.
+    let mut created = Vec::new();
+    let digests_root = app.vault().resolve_relative(".nemo/digests")?;
+    let mut pending = vec![digests_root.clone()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                created.push(path.strip_prefix(&digests_root)?.to_path_buf());
+            }
+        }
+    }
+    // Le paquet et son index d'activation, rien d'autre : aucun plan.
+    created.sort();
+    assert!(
+        created.iter().all(|path| path.starts_with("prepared")),
+        "fichiers inattendus sous .nemo/digests : {created:?}"
+    );
+    assert!(created.contains(&prepared_relative.strip_prefix(".nemo/digests")?.to_path_buf()));
 
     let excluded = app.prepare_digest_context(
         &session.id.short_ref(),
@@ -110,6 +128,29 @@ fn digest_prepare_includes_text_and_records_explicit_exclusions()
     assert_eq!(excluded.omitted_materials.len(), 1);
     assert!(excluded.omitted_materials[0].explicitly_excluded);
     Ok(())
+}
+
+/// Un fichier texte long tient dans un seul morceau : le schéma publié ne le limite pas.
+#[test]
+fn digest_prepare_of_a_long_text_file_follows_the_published_schema()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Texte long", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let text_path = directory.path().join("long.txt");
+    std::fs::write(&text_path, "Une phrase du support de cours. ".repeat(1_000))?;
+    app.ingest_add(
+        &text_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    assert!(packet.chunks.iter().any(|chunk| chunk.content.chars().count() > 12_000));
+    assert_packet_follows_schema(&packet)
 }
 
 #[test]
@@ -292,6 +333,7 @@ fn digest_prepare_reuses_persisted_ocr_extraction_when_pdf_has_no_native_text()
     assert_eq!(packet.chunks[0].page_number, Some(1));
     assert_eq!(packet.chunks[0].content, recognized_text);
     assert!(packet.omitted_materials.is_empty());
+    assert_packet_follows_schema(&packet)?;
 
     let extraction_jobs = app.repository.list_processing_jobs_for_target(
         nemo_domain::ProcessingTarget::Material(imported.material.id),
@@ -445,6 +487,7 @@ fn digest_uses_only_approved_transcription_revisions_and_keeps_lexicon()
     assert_eq!(packet.chunks[0].end_ms, Some(1_250));
     assert!(packet.chunks[0].content.contains("La qualité de service."));
     assert_eq!(packet.lexicon_terms, vec!["QoS".to_owned(), "MikroTik".to_owned()]);
+    assert_packet_follows_schema(&packet)?;
 
     // Les hésitations retirées viennent du réglage `transcript.hesitations`, pas du code :
     // la liste livrée retire « Euh », une liste réglée retire d'autres mots et change la

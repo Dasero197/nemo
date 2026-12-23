@@ -4,13 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    DigestEvidence, DigestItem, LlmError, QUESTION_DRAFT_GENERATION_SCHEMA_VERSION,
-    model_outcome_schema,
+    DigestEvidence, DigestItem, LlmError, MAX_MODEL_RESPONSE_BYTES,
+    QUESTION_DRAFT_GENERATION_SCHEMA_VERSION, model_outcome_schema,
 };
 use nemo_ai::unwrap_model_outcome;
 
 pub const MAX_SUPPORTED_QUESTION_DRAFTS: usize = nemo_config::MAX_QUESTION_GENERATION_COUNT;
-const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_PROMPT_CHARS: usize = 4_000;
 pub(super) const MAX_EXPLANATION_CHARS: usize = 4_000;
 pub(super) const MAX_TOPIC_IDS_PER_QUESTION: usize = 8;
@@ -62,7 +61,7 @@ impl QuestionDraftBatch {
         allowed_topic_ids: &[String],
         max_questions: usize,
     ) -> Result<Self, LlmError> {
-        if raw_json.len() > MAX_RESPONSE_BYTES {
+        if raw_json.len() > MAX_MODEL_RESPONSE_BYTES {
             return Err(LlmError::InvalidResponse(
                 "réponse de génération des questions supérieure à la limite autorisée".to_owned(),
             ));

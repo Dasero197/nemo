@@ -2297,6 +2297,19 @@
 - Le `README.md` ne prétend plus que `nemo quiz web` ouvre le navigateur : la
   commande affiche une adresse (et un QR code) à ouvrir. Le README du
   laboratoire de dépendances renvoie par un lien au guide du mode Local Build.
+- Les schémas publiés dans `schemas/` redeviennent exacts. Celui du manifeste de
+  ressource accepte la provenance `lab_report` (compte rendu de TP), pourtant
+  proposée par `--source`. Celui du paquet Digest ne limite plus un morceau de
+  texte à 12 000 caractères : un fichier texte long tient dans un seul morceau.
+  Des tests valident désormais de vrais manifestes et de vrais paquets (texte
+  long, PDF, transcription) contre ces schémas.
+- Les prompts et schémas que plus aucun code ne charge sont supprimés (dix
+  prompts de digest et de questions, les schémas du plan de génération, du
+  digest v1 et du fragment v1). `prompts/README.md` liste les versions
+  actives ; un run ancien reste lisible, car il ne conserve que le nom de la
+  version utilisée. Le test de préparation du digest vérifie maintenant
+  les fichiers réellement créés, et non l'absence d'un dossier de plans que
+  plus rien ne crée.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

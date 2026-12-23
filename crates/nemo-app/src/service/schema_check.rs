@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-const KNOWN_KEYWORDS: [&str; 20] = [
+const KNOWN_KEYWORDS: [&str; 24] = [
     "$schema",
     "$id",
     "$defs",
@@ -28,6 +28,10 @@ const KNOWN_KEYWORDS: [&str; 20] = [
     "items",
     "oneOf",
     "minItems",
+    "format",
+    "allOf",
+    "if",
+    "then",
 ];
 const COUNT_KEYWORDS: [&str; 1] = ["maxItems"];
 
@@ -80,6 +84,18 @@ fn check(root: &Value, schema: &Value, value: &Value, path: &str, errors: &mut V
             .count();
         if matching != 1 {
             errors.push(format!("{path} : {matching} branches oneOf valides au lieu d'une"));
+        }
+    }
+    if let Some(branches) = object.get("allOf").and_then(Value::as_array) {
+        for branch in branches {
+            check(root, branch, value, path, errors);
+        }
+    }
+    if let (Some(condition), Some(consequence)) = (object.get("if"), object.get("then")) {
+        let mut condition_errors = Vec::new();
+        check(root, condition, value, path, &mut condition_errors);
+        if condition_errors.is_empty() {
+            check(root, consequence, value, path, errors);
         }
     }
     if let Some(expected) = object.get("type") {
@@ -163,6 +179,16 @@ fn check_scalars(
             && length > max
         {
             errors.push(format!("{path} : texte plus long que {max}"));
+        }
+        match object.get("format").and_then(Value::as_str) {
+            Some("uuid") if uuid::Uuid::parse_str(text).is_err() => {
+                errors.push(format!("{path} : `{text}` n'est pas un UUID"));
+            }
+            Some("date-time") if chrono::DateTime::parse_from_rfc3339(text).is_err() => {
+                errors.push(format!("{path} : `{text}` n'est pas une date RFC 3339"));
+            }
+            Some("uuid" | "date-time") | None => {}
+            Some(other) => errors.push(format!("{path} : format `{other}` non vérifié")),
         }
         if let Some(pattern) = object.get("pattern").and_then(Value::as_str) {
             match regex::Regex::new(pattern) {

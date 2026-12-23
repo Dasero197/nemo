@@ -12,7 +12,7 @@ pub const TOPIC_SUGGESTION_PROMPT_VERSION: &str = "topic-assistant-v2";
 pub const QUESTION_DRAFT_GENERATION_SCHEMA_VERSION: u32 = 1;
 /// Version immuable du prompt de génération des questions.
 pub const QUESTION_DRAFT_GENERATION_PROMPT_VERSION: &str = "question-drafts-v4";
-/// Version immuable du prompt système Digest v3 livré avec ce crate.
+/// Version immuable du prompt système Digest (`digest-v6`) livré avec ce crate.
 pub const DIGEST_PROMPT_VERSION: &str = "digest-v6";
 /// Version du contrat d'enrichissement pédagogique hors sources.
 pub const DIGEST_ENRICHMENT_SCHEMA_VERSION: u32 = 1;
@@ -129,7 +129,7 @@ pub const fn source_compaction_system_prompt() -> &'static str {
     include_str!("../../../../prompts/source-compaction-v1.md")
 }
 
-/// Prompt système versionné embarqué dans le binaire pour Digest v3.
+/// Prompt système versionné embarqué dans le binaire pour Digest (`digest-v6`, charge utile `digest-v3.schema.json`).
 #[must_use]
 pub const fn digest_system_prompt() -> &'static str {
     include_str!("../../../../prompts/digest-v6.md")

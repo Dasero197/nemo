@@ -10,7 +10,7 @@
     "schema_version": { "type": "integer", "const": 1 },
     "id": { "type": "string", "format": "uuid" },
     "course_id": { "type": "string", "format": "uuid" },
-    "source_kind": { "enum": ["professor_lecture", "professor_material", "exercise", "personal_note", "external_reference", "other"] },
+    "source_kind": { "enum": ["professor_lecture", "professor_material", "exercise", "lab_report", "personal_note", "external_reference", "other"] },
     "media_kind": { "enum": ["audio", "pdf", "image", "document", "text", "other"] },
     "original_name": { "type": "string", "minLength": 1 },
     "stored_path": { "type": "string", "minLength": 1, "description": "Chemin relatif au vault ; les segments parent et chemins absolus sont interdits." },

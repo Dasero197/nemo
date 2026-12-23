@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// Le paquet écrit par `digest prepare` respecte le schéma publié `digest-context`.
+pub(super) fn assert_packet_follows_schema(
+    packet: &DigestPreparedPacket,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../schemas/digest-context.schema.json"))?;
+    let violations =
+        crate::service::schema_check::violations(&schema, &serde_json::to_value(packet)?);
+    assert!(violations.is_empty(), "paquet non conforme au schéma : {violations:#?}");
+    Ok(())
+}
+
 /// Les scénarios de ces tests sont dimensionnés sur les budgets du contrat
 /// modèle : les diviseurs du profil sont neutralisés (plafond 1, réserve de
 /// contexte négligeable, fan-in Reduce non borné) pour que seul le contrat

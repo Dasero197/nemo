@@ -65,6 +65,48 @@ fn digest_resume_extends_an_exhausted_job_by_one_attempt_without_rewriting_runs(
     Ok(())
 }
 
+/// Les prompts retirés du dépôt ne sont plus chargés par aucun code : un run ancien ne
+/// garde que le nom de sa version, qui reste lisible tel quel.
+#[test]
+fn a_run_made_with_a_removed_prompt_version_stays_readable()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_domain::{ProcessingJob, ProcessingJobType, ProcessingTarget, RunMetadata};
+
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Ancien run", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let job = ProcessingJob::with_max_attempts(
+        ProcessingTarget::Session(session.id),
+        ProcessingJobType::Digest,
+        1,
+    )?;
+    app.repository.create_processing_job(&job)?;
+    let mut running_job = job.clone();
+    let removed = "digest-map-fragment-v2";
+    let metadata = RunMetadata::new(
+        "llm:test",
+        None,
+        Some("test-model".to_owned()),
+        serde_json::json!({}),
+        Some(removed.to_owned()),
+        "manifests/digest-packet.json",
+        None,
+    )?;
+    let run = running_job.start_attempt(metadata)?;
+    app.repository.start_processing_attempt(&running_job, &run)?;
+    let reread = app
+        .repository
+        .list_processing_runs(job.id)?
+        .into_iter()
+        .find(|candidate| candidate.id == run.id)
+        .ok_or("run relu absent")?;
+    assert_eq!(reread.prompt_version.as_deref(), Some(removed));
+    Ok(())
+}
+
 #[test]
 fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units()
 -> Result<(), Box<dyn std::error::Error>> {

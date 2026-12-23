@@ -29,7 +29,7 @@
           "page_number": {"type": ["integer", "null"], "minimum": 1},
           "start_ms": {"type": ["integer", "null"], "minimum": 0},
           "end_ms": {"type": ["integer", "null"], "minimum": 0},
-          "content": {"type": "string", "minLength": 1, "maxLength": 12000},
+          "content": {"type": "string", "minLength": 1},
           "compaction": {
             "type": "object",
             "required": ["mode", "mode_version", "source_sha256"],

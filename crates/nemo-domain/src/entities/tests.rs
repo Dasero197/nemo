@@ -659,3 +659,23 @@ fn authored_question_rule_violations_each_get_their_own_message() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn every_source_kind_is_listed_once_and_round_trips() {
+    // Le `match` sans branche générique impose de mettre `ALL` à jour avec l'énumération.
+    for kind in super::SourceKind::ALL {
+        match kind {
+            super::SourceKind::ProfessorLecture
+            | super::SourceKind::ProfessorMaterial
+            | super::SourceKind::Exercise
+            | super::SourceKind::LabReport
+            | super::SourceKind::PersonalNote
+            | super::SourceKind::ExternalReference
+            | super::SourceKind::Other => {}
+        }
+        assert_eq!(kind.as_str().parse::<super::SourceKind>().ok(), Some(kind));
+    }
+    let names: std::collections::BTreeSet<_> =
+        super::SourceKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    assert_eq!(names.len(), super::SourceKind::ALL.len());
+}
