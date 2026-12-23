@@ -124,14 +124,17 @@ pub(super) fn for_each_restartable(
             if let Err(error) = &result
                 && nemo_shutdown::token().is_requested()
             {
-                let message = interrupted_work_notice(action, reference, &restart(reference));
-                let _shown = output::emit_notice_to_stderr(
-                    cli.json,
-                    output::PresentationEventClass::Warning,
-                    &message,
-                    "Interrompu",
-                    nemo_core::BadgeTone::Warning,
-                );
+                // Un travail qui garde des morceaux reçus (transcription distante) a déjà dit
+                // comment reprendre : un second avis dirait « aucun résultat partiel ».
+                if let Some(message) = generic_interruption_notice(action, reference, &restart) {
+                    let _shown = output::emit_notice_to_stderr(
+                        cli.json,
+                        output::PresentationEventClass::Warning,
+                        &message,
+                        "Interrompu",
+                        nemo_core::BadgeTone::Warning,
+                    );
+                }
                 return Err(interruption_after_cancellation(error));
             }
             result
@@ -139,6 +142,18 @@ pub(super) fn for_each_restartable(
     );
     hold.release();
     outcome
+}
+
+/// L'avis générique, sauf si le travail a déjà annoncé lui-même comment reprendre.
+fn generic_interruption_notice(
+    action: &str,
+    reference: &str,
+    restart: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    if nemo_shutdown::take_resume_advice_given() {
+        return None;
+    }
+    Some(interrupted_work_notice(action, reference, &restart(reference)))
 }
 
 /// Message après un arrêt confirmé : ce qui n'est pas repris tout seul, et la commande qui
@@ -359,6 +374,17 @@ mod tests {
         });
         let Err(error) = outcome else { panic!("échec attendu") };
         assert!(!error.is::<nemo_shutdown::Interrupted>());
+    }
+
+    #[test]
+    fn a_work_that_gave_its_own_resume_advice_gets_no_contradicting_notice() {
+        let restart = |reference: &str| format!("nemo transcribe {reference}");
+        let _ = nemo_shutdown::take_resume_advice_given();
+        assert!(super::generic_interruption_notice("Transcription", "a", &restart).is_some());
+        nemo_shutdown::note_resume_advice_given();
+        assert!(super::generic_interruption_notice("Transcription", "a", &restart).is_none());
+        // L'oubli est immédiat : la référence suivante reçoit son avis.
+        assert!(super::generic_interruption_notice("Transcription", "b", &restart).is_some());
     }
 
     #[test]

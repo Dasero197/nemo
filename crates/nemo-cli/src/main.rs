@@ -16,6 +16,13 @@ fn main() -> ExitCode {
             if let Some(code) = cli::interruption_exit_code(&error) {
                 return code;
             }
+            // Échap sur une question : la commande est laissée sans réponse, par choix.
+            if cli::is_cancelled(&error) {
+                crate::nemo_eprintln!(
+                    "Annulé : la commande s'arrête à cette question ; ce qui était déjà enregistré reste en place. Relance-la pour continuer."
+                );
+                return ExitCode::SUCCESS;
+            }
             // Sortie lue par un programme qui s'est arrêté (`| head`) : rien à dire.
             if cli::is_broken_pipe(&error) {
                 return ExitCode::from(cli::BROKEN_PIPE_EXIT_CODE);

@@ -222,16 +222,27 @@ fn add_review_selection_details(
 /// ouverte telle quelle, et le message le dit avec la commande de reprise au lieu du seul
 /// « sélection annulée ».
 pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
+    // En mode ligne, Ctrl+C est un signal : l'avis passe par le hook de sortie.
+    let _advice = crate::cli::interactions::advise_on_interrupt(REVIEW_INTERRUPTED);
     match review_iteration_loop(app) {
         Err(error) if crate::cli::interactions::is_cancelled(&error) => {
-            crate::nemo_println!(
-                "Revue interrompue : l'itération reste ouverte, rien n'est perdu. Reprends-la avec `nemo iter` ou suspends-la avec `nemo iter pause`."
-            );
+            crate::nemo_println!("{REVIEW_INTERRUPTED}");
             Ok(())
+        }
+        // Ctrl+C sur un choix à touches, Ctrl+D sur une saisie : même avis, même code.
+        Err(error)
+            if crate::cli::shutdown::interruption_exit_code(&error).is_some()
+                || crate::cli::interactions::is_input_ended(&error) =>
+        {
+            let lead = crate::cli::interactions::line_break_after_prompt(&error);
+            crate::nemo_eprintln!("{lead}{REVIEW_INTERRUPTED}");
+            Err(error)
         }
         other => other,
     }
 }
+
+const REVIEW_INTERRUPTED: &str = "Revue interrompue : l'itération reste ouverte, rien n'est perdu. Reprends-la avec `nemo iter` ou suspends-la avec `nemo iter pause`.";
 
 fn review_iteration_loop(app: &NemoApp) -> Result<()> {
     loop {
@@ -416,45 +427,40 @@ fn review_iteration_loop(app: &NemoApp) -> Result<()> {
                 } else {
                     match selected.as_str() {
                         "respond" => {
-                            let response = prompt_line("Ton avis / ta réponse > ")?;
-                            if response.trim().is_empty() {
-                                anyhow::bail!("la réponse ne peut pas être vide");
-                            }
+                            let response =
+                                prompt_required("Ton avis / ta réponse > ", "la réponse")?;
                             Some(serde_json::json!({"text": response}))
                         }
                         "correct" => {
-                            let content = prompt_line("Contenu corrigé (vide pour conserver) > ")?;
-                            let latex = prompt_line("LaTeX corrigé (vide pour conserver) > ")?;
-                            let explanation =
-                                prompt_line("Explication corrigée (vide pour conserver) > ")?;
                             let mut fields = serde_json::Map::new();
-                            if !content.trim().is_empty() {
-                                fields.insert(
-                                    "content".to_owned(),
-                                    serde_json::Value::String(content),
-                                );
-                            }
-                            if !latex.trim().is_empty() {
-                                fields.insert("latex".to_owned(), serde_json::Value::String(latex));
-                            }
-                            if !explanation.trim().is_empty() {
-                                fields.insert(
-                                    "explanation".to_owned(),
-                                    serde_json::Value::String(explanation),
-                                );
-                            }
-                            if fields.is_empty() {
-                                anyhow::bail!(
-                                    "aucun champ corrigé ; le choix n'a pas été enregistré"
-                                );
+                            // Au moins un champ : sans cela la question revient en entier.
+                            while fields.is_empty() {
+                                for (key, prompt) in [
+                                    ("content", "Contenu corrigé (vide pour conserver) > "),
+                                    ("latex", "LaTeX corrigé (vide pour conserver) > "),
+                                    (
+                                        "explanation",
+                                        "Explication corrigée (vide pour conserver) > ",
+                                    ),
+                                ] {
+                                    let typed = prompt_line(prompt)?;
+                                    if !typed.trim().is_empty() {
+                                        fields.insert(
+                                            key.to_owned(),
+                                            serde_json::Value::String(typed),
+                                        );
+                                    }
+                                }
+                                if fields.is_empty() {
+                                    crate::nemo_eprintln!(
+                                        "Aucun champ corrigé : remplis-en au moins un, ou Échap pour arrêter."
+                                    );
+                                }
                             }
                             Some(serde_json::Value::Object(fields))
                         }
                         "reject" if iteration.kind == "digest_items" => {
-                            let reason = prompt_line("Motif du rejet > ")?;
-                            if reason.trim().is_empty() {
-                                anyhow::bail!("le motif de rejet ne peut pas être vide");
-                            }
+                            let reason = prompt_required("Motif du rejet > ", "le motif de rejet")?;
                             Some(serde_json::json!({"reason": reason}))
                         }
                         "reject" if iteration.kind == "question_versions" => {
@@ -481,6 +487,17 @@ fn review_iteration_loop(app: &NemoApp) -> Result<()> {
             }
         }
     }
+}
+
+/// Question dont la réponse ne peut pas rester vide : la question revient avec la raison.
+fn prompt_required(prompt: &str, subject: &str) -> Result<String> {
+    crate::cli::interactions::prompt_text(prompt, |typed| {
+        if typed.trim().is_empty() {
+            Err(format!("{subject} ne peut pas être vide"))
+        } else {
+            Ok(typed.to_owned())
+        }
+    })
 }
 
 #[cfg(test)]

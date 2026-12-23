@@ -47,6 +47,10 @@ fn quiz_flow(
         );
     }
     let mut script_index = 0_usize;
+    // En mode ligne, Ctrl+C est un signal : l'avis passe par le hook de sortie.
+    let _advice = crate::cli::interactions::advise_on_interrupt(quiz_interrupted_notice(
+        &details.session.id.short_ref(),
+    ));
     for (index, planned) in details.plan.ordered_questions.iter().enumerate() {
         if details.answers.iter().any(|answer| answer.question_id == planned.question_id) {
             continue;
@@ -71,10 +75,18 @@ fn quiz_flow(
         let started = Instant::now();
         let raw_answer = match scripted {
             Some(value) => value.clone(),
-            None if planned.payload.question_type == QuestionType::MultiSelect => prompt_line(
-                "Réponse multiple (clés séparées par des virgules, vide pour passer) > ",
-            )
-            .map_err(|error| interrupted_quiz(error, &details.session.id.short_ref()))?,
+            None if planned.payload.question_type == QuestionType::MultiSelect => {
+                let place =
+                    format!("la question {} / {}", index + 1, details.plan.question_count());
+                crate::cli::interactions::prompt_text(
+                    "Réponse multiple (clés séparées par des virgules, vide pour passer) > ",
+                    |typed| match answer_problem(&planned.payload, typed, &place) {
+                        Some(problem) => Err(problem),
+                        None => Ok(typed.to_owned()),
+                    },
+                )
+                .map_err(|error| interrupted_quiz(error, &details.session.id.short_ref()))?
+            }
             None => {
                 let mut choices = planned
                     .payload
@@ -104,13 +116,21 @@ fn quiz_flow(
         let selected_option_ids = parse_quiz_answer(&raw_answer);
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let session_reference = details.session.id.short_ref();
+        // La session existe déjà : un échec ici la laisse ouverte, et la commande le dit.
         let graded = app
             .answer_quiz_use_case(&AnswerQuizInput {
-                session_reference,
+                session_reference: session_reference.clone(),
                 question_id: planned.question_id.to_string(),
                 version_id: planned.version_id.to_string(),
                 selected_option_ids,
                 elapsed_ms: Some(elapsed_ms),
+            })
+            .map_err(|error| {
+                if scripted.is_some() {
+                    anyhow::Error::from(error)
+                } else {
+                    interrupted_quiz(anyhow::Error::from(error), &session_reference)
+                }
             })?
             .data;
         if !json {
@@ -158,12 +178,17 @@ fn quiz_flow(
 /// Saisie interrompue (Ctrl+C, Ctrl+D, Échap) : la session reste ouverte, ce que l'on dit avant
 /// de rendre l'erreur d'origine intacte (le code de sortie ne change pas).
 fn interrupted_quiz(error: anyhow::Error, reference: &str) -> anyhow::Error {
-    crate::nemo_eprintln!(
+    let lead = crate::cli::interactions::line_break_after_prompt(&error);
+    crate::nemo_eprintln!("{lead}{}", quiz_interrupted_notice(reference));
+    error
+}
+
+fn quiz_interrupted_notice(reference: &str) -> String {
+    format!(
         "Quiz interrompu : la session {reference} reste en cours ; reprends-la avec `{}` ou abandonne-la avec `{}`.",
         crate::cli::hints::quiz_resume(reference),
         crate::cli::hints::quiz_abandon(reference),
-    );
-    error
+    )
 }
 
 /// Session qui vient d'être créée par `nemo quiz` : si les réponses de `--answer` sont
@@ -214,24 +239,31 @@ fn scripted_answers_problem(
         ));
     }
     for ((index, planned), raw) in unanswered.into_iter().zip(scripted_answers) {
-        let keys: Vec<&str> =
-            planned.payload.options.iter().map(|option| option.key.as_str()).collect();
-        let given = parse_quiz_answer(raw);
         let place = format!("la question {} / {}", index + 1, details.plan.question_count());
-        if let Some(unknown) = given.iter().find(|given| !keys.contains(&given.as_str())) {
-            return Some(format!(
-                "réponse `{unknown}` inconnue pour {place} ; clés acceptées : {} (`-` pour passer)",
-                keys.join(", "),
-            ));
-        }
-        if let Some(rule) = nemo_app::selection_rule_problem(&planned.payload, &given) {
-            return Some(format!(
-                "réponse `{raw}` refusée pour {place} : {rule} ; clés acceptées : {} (`-` pour passer)",
-                keys.join(", "),
-            ));
+        if let Some(problem) = answer_problem(&planned.payload, raw, &place) {
+            return Some(problem);
         }
     }
     None
+}
+
+/// Ce qui empêche d'enregistrer `raw` comme réponse à `planned` : clé inconnue ou règle de
+/// sélection du type de question. `None` si la réponse est acceptable.
+fn answer_problem(payload: &nemo_app::QuestionPayload, raw: &str, place: &str) -> Option<String> {
+    let keys: Vec<&str> = payload.options.iter().map(|option| option.key.as_str()).collect();
+    let given = parse_quiz_answer(raw);
+    if let Some(unknown) = given.iter().find(|given| !keys.contains(&given.as_str())) {
+        return Some(format!(
+            "réponse `{unknown}` inconnue pour {place} ; clés acceptées : {} (`-` pour passer)",
+            keys.join(", "),
+        ));
+    }
+    nemo_app::selection_rule_problem(payload, &given).map(|rule| {
+        format!(
+            "réponse `{raw}` refusée pour {place} : {rule} ; clés acceptées : {} (`-` pour passer)",
+            keys.join(", "),
+        )
+    })
 }
 
 pub(crate) fn parse_quiz_answer(value: &str) -> Vec<String> {
@@ -513,5 +545,39 @@ mod tests {
         assert!(escape_pauses_quiz(Ok(())).is_ok());
         assert!(escape_pauses_quiz(Err(nemo_shutdown::Interrupted.into())).is_err());
         assert!(escape_pauses_quiz(Err(anyhow::anyhow!("boom"))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod answer_problem_tests {
+    use super::answer_problem;
+
+    fn payload(question_type: &str) -> Result<nemo_app::QuestionPayload, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "prompt": "Quelles réponses ?",
+            "question_type": question_type,
+            "options": [
+                {"key": "a", "text": "Un"},
+                {"key": "b", "text": "Deux"},
+                {"key": "c", "text": "Trois"}
+            ],
+            "correct_option_ids": ["a", "b"],
+            "explanation": "Parce que.",
+            "topic_ids": [],
+            "evidence": []
+        }))
+    }
+
+    #[test]
+    fn a_typo_on_a_multiple_answer_is_explained_instead_of_ending_the_quiz()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let payload = payload("multi_select")?;
+        let problem = answer_problem(&payload, "z", "la question 1 / 2").ok_or("un refus")?;
+        assert!(problem.contains("réponse `z` inconnue pour la question 1 / 2"), "{problem}");
+        assert!(problem.contains("clés acceptées : a, b, c"), "{problem}");
+        // Échap tapé dans la ligne n'arrive plus ici : la saisie le refuse avant.
+        assert!(answer_problem(&payload, "a, b", "la question 1 / 2").is_none());
+        assert!(answer_problem(&payload, "", "la question 1 / 2").is_none());
+        Ok(())
     }
 }

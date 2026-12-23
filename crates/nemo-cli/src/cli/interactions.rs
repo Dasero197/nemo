@@ -113,9 +113,7 @@ pub(crate) fn prompt_masked(prompt: &str) -> Result<String> {
 /// pour une question ordinaire, et le texte anglais du système n'est pas montré.
 fn masked_read_error(error: io::Error) -> anyhow::Error {
     match error.kind() {
-        io::ErrorKind::UnexpectedEof | io::ErrorKind::Interrupted => {
-            anyhow::anyhow!("saisie interrompue : la question n'a pas reçu de réponse")
-        }
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::Interrupted => InputEnded.into(),
         kind => {
             tracing::debug!(%error, ?kind, "lecture masquée impossible");
             anyhow::anyhow!(
@@ -248,6 +246,10 @@ pub(crate) fn render_prompt(prompt: &str) -> Result<()> {
 }
 
 /// Émet toute invite via le renderer partagé, puis lit une ligne sur le flux d'entrée fourni.
+///
+/// Échap (touche seule, puis Entrée) n'est pas du texte : la question reste sans réponse
+/// ([`SelectionCancelled`]), comme sur les choix à touches. Les séquences des flèches et des
+/// touches de fonction, que le terminal écrit dans la ligne, sont ignorées.
 pub(crate) fn prompt_line_from<R: BufRead, W: Write>(
     input: &mut R,
     output: &mut W,
@@ -259,9 +261,133 @@ pub(crate) fn prompt_line_from<R: BufRead, W: Write>(
     if input.read_line(&mut answer)? == 0 {
         // Message neutre : l'invite sert aussi au quiz, à la relecture et à l'accueil,
         // qui ajoutent chacun la commande qui reprend, quand il y en a une.
-        bail!("saisie interrompue : la question n'a pas reçu de réponse");
+        return Err(InputEnded.into());
     }
-    Ok(answer.trim().to_owned())
+    let typed = without_key_sequences(&answer);
+    if typed.contains('\u{1b}') {
+        return Err(SelectionCancelled.into());
+    }
+    Ok(typed.trim().to_owned())
+}
+
+/// `text` sans les séquences que le terminal écrit pour les flèches et les touches de
+/// fonction (`ESC [ … lettre`, `ESC O lettre`). Un Échap isolé reste.
+fn without_key_sequences(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '\u{1b}' {
+            kept.push(character);
+            continue;
+        }
+        match chars.peek() {
+            Some('[') => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some('O') => {
+                chars.next();
+                chars.next();
+            }
+            _ => kept.push(character),
+        }
+    }
+    kept
+}
+
+/// La saisie s'est terminée sans réponse (Ctrl+D, entrée fermée).
+#[derive(Debug)]
+pub(crate) struct InputEnded;
+
+impl std::fmt::Display for InputEnded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("saisie interrompue : la question n'a pas reçu de réponse")
+    }
+}
+
+impl std::error::Error for InputEnded {}
+
+/// Un saut de ligne à écrire avant un avis quand Ctrl+D a fermé une question sur un terminal :
+/// la ligne de la question est encore ouverte, l'avis irait se coller derrière elle.
+pub(crate) fn line_break_after_prompt(error: &anyhow::Error) -> &'static str {
+    use std::io::IsTerminal;
+    if is_input_ended(error) && std::io::stdin().is_terminal() { "\n" } else { "" }
+}
+
+/// Vrai quand `error`, ou l'une de ses causes, est une fin de saisie ([`InputEnded`]).
+pub(crate) fn is_input_ended(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<InputEnded>())
+}
+
+/// Pose `prompt` jusqu'à ce que `validate` accepte la réponse. Une réponse refusée est
+/// expliquée et la question revient : elle n'abandonne pas le parcours en cours.
+pub(crate) fn prompt_text<T>(
+    prompt: &str,
+    validate: impl FnMut(&str) -> std::result::Result<T, String>,
+) -> Result<T> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    prompt_text_from(&mut input, &mut output, prompt, validate)
+}
+
+pub(crate) fn prompt_text_from<R: BufRead, W: Write, T>(
+    input: &mut R,
+    output: &mut W,
+    prompt: &str,
+    mut validate: impl FnMut(&str) -> std::result::Result<T, String>,
+) -> Result<T> {
+    loop {
+        let answer = prompt_line_from(input, output, prompt)?;
+        match validate(&answer) {
+            Ok(value) => return Ok(value),
+            Err(reason) => super::output::render_paragraph_to(
+                output,
+                &format!("{reason} ; corrige, ou Échap pour arrêter."),
+                true,
+                false,
+            )?,
+        }
+    }
+}
+
+/// Avis à donner si un signal termine Nemo pendant une question en mode ligne. En mode ligne,
+/// Ctrl+C est un signal : le superviseur quitte avec le code 130 avant que la commande puisse
+/// dire que son travail reste ouvert. L'avis passe donc par le hook de sortie.
+static INTERRUPT_ADVICE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Garde de [`advise_on_interrupt`] : rend l'avis précédent à sa chute.
+pub(crate) struct InterruptAdvice {
+    previous: Option<String>,
+}
+
+/// Tant que la garde vit, un signal d'arrêt écrit `advice` avant la sortie du processus.
+pub(crate) fn advise_on_interrupt(advice: impl Into<String>) -> InterruptAdvice {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        nemo_shutdown::on_exit(|| {
+            let advice =
+                INTERRUPT_ADVICE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            if let Some(advice) = advice {
+                // Le terminal a écho « ^C » sans retour à la ligne.
+                crate::nemo_eprintln!("\n{advice}");
+            }
+        });
+    });
+    let mut current = INTERRUPT_ADVICE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    InterruptAdvice { previous: current.replace(advice.into()) }
+}
+
+impl Drop for InterruptAdvice {
+    fn drop(&mut self) {
+        *INTERRUPT_ADVICE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.previous.take();
+    }
 }
 
 /// Échap pendant un choix : la question est laissée sans réponse.
@@ -653,6 +779,74 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn escape_typed_on_a_line_prompt_leaves_the_question_unanswered() {
+        let mut output = Vec::new();
+        let answer = super::prompt_line_from(&mut Cursor::new("a,\u{1b}\n"), &mut output, "> ");
+        assert!(answer.is_err_and(|error| super::is_cancelled(&error)));
+    }
+
+    #[test]
+    fn arrow_and_function_key_sequences_typed_on_a_line_are_not_text() -> Result<()> {
+        let mut output = Vec::new();
+        let answer = super::prompt_line_from(
+            &mut Cursor::new("a\u{1b}[A,b\u{1b}OP\u{1b}[15~\n"),
+            &mut output,
+            "> ",
+        )?;
+        assert_eq!(answer, "a,b");
+        Ok(())
+    }
+
+    #[test]
+    fn the_end_of_input_on_a_line_prompt_is_a_typed_error() {
+        let mut output = Vec::new();
+        let answer = super::prompt_line_from(&mut Cursor::new(""), &mut output, "> ");
+        assert!(answer.is_err_and(|error| super::is_input_ended(&error)));
+    }
+
+    #[test]
+    fn a_refused_text_answer_is_explained_and_asked_again() -> Result<()> {
+        let mut output = Vec::new();
+        let value =
+            super::prompt_text_from(&mut Cursor::new("\nz\nok\n"), &mut output, "> ", |typed| {
+                if typed == "ok" { Ok(typed.to_owned()) } else { Err(format!("`{typed}` refusé")) }
+            })?;
+        assert_eq!(value, "ok");
+        let shown = String::from_utf8(output)?;
+        assert!(shown.contains("`` refusé ; corrige, ou Échap pour arrêter."), "{shown}");
+        assert!(shown.contains("`z` refusé"), "{shown}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_text_answer_never_ends_the_command_but_escape_does() {
+        let mut output = Vec::new();
+        let result: Result<String> =
+            super::prompt_text_from(&mut Cursor::new("z\n\u{1b}\n"), &mut output, "> ", |_| {
+                Err("non".to_owned())
+            });
+        assert!(result.is_err_and(|error| super::is_cancelled(&error)));
+    }
+
+    fn current_advice() -> Option<String> {
+        super::INTERRUPT_ADVICE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    #[test]
+    fn the_interrupt_advice_is_restored_when_a_nested_scope_ends() {
+        let outer = super::advise_on_interrupt("externe");
+        {
+            let _inner = super::advise_on_interrupt("interne");
+            let current = current_advice();
+            assert_eq!(current.as_deref(), Some("interne"));
+        }
+        let current = current_advice();
+        assert_eq!(current.as_deref(), Some("externe"));
+        drop(outer);
+        assert!(current_advice().is_none());
+    }
+
     use super::{
         FunctionKeyChoiceAction, SelectionCancelled, TerminalKey, decode_csi_sequence,
         function_key_choice_action, prompt_function_key_choice_with_reader, read_terminal_key,
@@ -697,6 +891,15 @@ mod tests {
         assert!(answered);
         assert!(free, "la sortie d'erreur est restée verrouillée pendant la question");
         Ok(())
+    }
+
+    #[test]
+    fn no_line_break_is_added_for_errors_that_are_not_an_ended_input() {
+        let other = anyhow::anyhow!("autre erreur");
+        assert_eq!(super::line_break_after_prompt(&other), "");
+        // Sans terminal (tests, tube), aucune ligne de question n'est restée ouverte.
+        let ended: anyhow::Error = super::InputEnded.into();
+        assert_eq!(super::line_break_after_prompt(&ended), "");
     }
 
     #[test]

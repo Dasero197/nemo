@@ -129,6 +129,10 @@ pub(super) fn run_guided_setup(
 
     for (index, section) in sections.iter().enumerate() {
         let badge = format!("Section {}/{}", index + 1, sections.len());
+        // En mode ligne, Ctrl+C est un signal : l'avis passe par le hook de sortie.
+        let _advice = crate::cli::interactions::advise_on_interrupt(cancelled_message(
+            *section, index, false,
+        ));
         match run_setup_section(*section, &badge, &mut session) {
             Ok(()) => {}
             // Échap laisse la question sans réponse : les sections déjà réglées restent
@@ -145,7 +149,13 @@ pub(super) fn run_guided_setup(
                 }
                 return Ok(());
             }
-            Err(error) => return Err(with_section_context(*section, error)),
+            Err(error) => {
+                // Ctrl+C sur un choix à touches : même avis que sur une saisie en mode ligne.
+                if crate::cli::shutdown::interruption_exit_code(&error).is_some() {
+                    crate::nemo_eprintln!("{}", cancelled_message(*section, index, false));
+                }
+                return Err(with_section_context(*section, error));
+            }
         }
     }
     finish_after_escape(finish_guided_setup(&session, system_checks))

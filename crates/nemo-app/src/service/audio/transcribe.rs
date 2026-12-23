@@ -526,6 +526,9 @@ impl NemoApp {
                             pieces_received.get(),
                             true,
                         )));
+                        // Cet avis dit déjà ce que la reprise réutilise : l'avis générique
+                        // de la commande ne doit pas affirmer le contraire.
+                        nemo_shutdown::note_resume_advice_given();
                     }
                     return Err(error);
                 }

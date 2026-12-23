@@ -436,7 +436,8 @@ mod tests {
     fn a_path_with_a_control_character_is_asked_again() -> Result<()> {
         let result = expand_user_path("\u{1b}", None, Path::new("/ici"));
         assert!(matches!(result, Err(Refusal::Invalid(reason)) if reason.contains("Échap")));
-        let mut script = Script::new("\u{1b}\n/ok\n");
+        // Un caractère de contrôle collé dans le chemin est refusé et la question revient.
+        let mut script = Script::new("/a\u{7}b\n/ok\n");
         let accepted = ask_path_with(
             &mut script,
             Question::required("Emplacement : "),
@@ -446,6 +447,19 @@ mod tests {
         )?;
         assert_eq!(accepted, Path::new("/ok"));
         Ok(())
+    }
+
+    #[test]
+    fn escape_on_a_path_question_pauses_the_command_like_on_every_other_question() {
+        let mut script = Script::new("\u{1b}\n/ok\n");
+        let result = ask_path_with(
+            &mut script,
+            Question::required("Emplacement : "),
+            None,
+            Some("/ici".into()),
+            |path| Ok(path.to_path_buf()),
+        );
+        assert!(result.is_err_and(|error| crate::cli::interactions::is_cancelled(&error)));
     }
 
     #[test]

@@ -114,10 +114,9 @@ impl FallbackProvider {
                 ));
             }
             let context = route.profile.max_context_tokens.ok_or_else(|| {
-                LlmError::InvalidRequest(format!(
-                    "le profil `{}` doit déclarer max_context_tokens pour être utilisé en fallback",
-                    route.profile.id
-                ))
+                // Le même refus que pour le calcul des budgets : il vaut aussi pour le profil
+                // principal et nomme la commande qui déclare la limite.
+                LlmError::InvalidRequest(route.profile.missing_limit_error("max_context_tokens"))
             })?;
             minimum_context = minimum_context.min(context);
             let primary_budgets = primary
@@ -925,6 +924,26 @@ mod tests {
         };
         assert_eq!(missing_credential_profiles, ["primary", "secondary"]);
         assert!(!summary.contains("sk-"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_without_context_window_is_refused_with_the_repairing_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut gemini = profile("sans-limites", ProviderKind::Gemini, "model");
+        gemini.max_context_tokens = None;
+        let route =
+            ProviderRoute::available(gemini, Box::new(ScriptedProvider::new("gemini", [])))?;
+        let Err(error) = FallbackProvider::new(vec![route]) else {
+            return Err("un profil sans fenêtre doit être refusé".into());
+        };
+        let message = error.to_string();
+        assert!(!message.contains("fallback"), "{message}");
+        assert!(
+            message.contains("nemo config providers set-model-limits sans-limites"),
+            "{message}"
+        );
+        assert!(message.contains("providers refresh --profile sans-limites"), "{message}");
         Ok(())
     }
 

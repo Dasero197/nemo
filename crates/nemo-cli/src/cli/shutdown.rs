@@ -106,11 +106,28 @@ struct CliShutdownUi {
     json: bool,
 }
 
+/// Libellé à la minuscule initiale (« Génération IA » devient « génération IA »), sauf
+/// pour un sigle (« IA locale »), pour qu'il se lise au milieu d'une phrase.
+fn lower_first(label: &str) -> String {
+    let mut chars = label.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && !second.is_uppercase() => {
+            first.to_lowercase().chain(label.chars().skip(1)).collect()
+        }
+        _ => label.to_owned(),
+    }
+}
+
+/// Ce qui est en cours : activités puis sections protégées, en groupes nominaux à la
+/// minuscule séparés par des points-virgules (aucune élision à gérer).
 fn describe(in_progress: &ExitRequest) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    parts.extend(in_progress.activities.iter().cloned());
-    parts.extend(in_progress.protections.iter().map(|label| format!("{label} (à terminer)")));
-    parts.join(", ")
+    in_progress
+        .activities
+        .iter()
+        .chain(in_progress.protections.iter())
+        .map(|label| lower_first(label))
+        .collect::<Vec<_>>()
+        .join(" ; ")
 }
 
 impl CliShutdownUi {
@@ -167,7 +184,7 @@ fn stop_notice(
         ShutdownNotice::Stopping { in_progress } if !in_progress.is_empty() => Some((
             PresentationEventClass::Warning,
             format!(
-                "Arrêt en cours : attente de {}. Ctrl+C à nouveau pour forcer.",
+                "Arrêt en cours : attente de la fin de : {}. Ctrl+C à nouveau pour forcer.",
                 describe(in_progress)
             ),
             "Arrêt",
@@ -232,6 +249,45 @@ mod broken_pipe_tests {
 }
 
 #[cfg(test)]
+mod describe_tests {
+    use super::{ExitRequest, describe, stop_notice};
+    use nemo_shutdown::ShutdownNotice;
+
+    fn request(activities: &[&str], protections: &[&str]) -> ExitRequest {
+        ExitRequest {
+            activities: activities.iter().map(|label| (*label).to_owned()).collect(),
+            protections: protections.iter().map(|label| (*label).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn labels_are_lower_case_noun_groups_separated_by_semicolons() {
+        let running = request(
+            &["Génération IA du digest", "extraction PDF"],
+            &["Annonce de la commande à relancer"],
+        );
+        assert_eq!(
+            describe(&running),
+            "génération IA du digest ; extraction PDF ; annonce de la commande à relancer"
+        );
+    }
+
+    #[test]
+    fn the_stop_notice_has_no_elision_and_no_internal_suffix() -> Result<(), &'static str> {
+        let running = request(&["installation de deep-filter"], &["Annonce de l'envoi interrompu"]);
+        let (_, message, _, _) =
+            stop_notice(&ShutdownNotice::Stopping { in_progress: running }).ok_or("un avis")?;
+        assert!(
+            message.contains("attente de la fin de : installation de deep-filter ;"),
+            "{message}"
+        );
+        assert!(!message.contains("(à terminer)"), "{message}");
+        assert!(!message.contains("attente de installation"), "{message}");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod exit_hold_tests {
     use super::ExitHold;
 
@@ -276,7 +332,7 @@ mod stop_notice_tests {
         let (event, message, label, _) = stop_notice(&notice).ok_or("un avis d'arrêt forcé")?;
         assert!(matches!(event, PresentationEventClass::Error));
         assert_eq!(label, "Forcé");
-        assert!(message.contains("Génération du digest"), "{message}");
+        assert!(message.contains("génération du digest"), "{message}");
         assert!(message.contains("Relance la commande pour reprendre"), "{message}");
         assert!(message.contains("`nemo doctor`"), "{message}");
         Ok(())

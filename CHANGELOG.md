@@ -53,7 +53,8 @@
   choix ; pour un serveur local, une sortie maximale égale à sa fenêtre, qui peut
   rester inconnue si le serveur ne la publie pas), transcription, débruiteur, OCR et supports PDF, puis une
   première année et un premier cours. `--section` limite le parcours à une partie ;
-  Échap arrête le parcours en nommant la section à reprendre, sans erreur, et
+  Échap arrête le parcours en nommant la section à reprendre, sans erreur (Ctrl+C
+  et Ctrl+D disent aussi comment reprendre), et
   les sections déjà réglées restent enregistrées ; les téléchargements déjà
   choisis restent à lancer : leur commande est affichée, et Échap à la dernière
   question termine sans erreur. Hors terminal, `--section vault`
@@ -2469,6 +2470,18 @@
   la séance et indique `nemo session unarchive <séance>`. `nemo digest prepare`
   d'une séance archivée réutilisait un paquet déjà préparé et réussissait alors
   que `nemo digest plan` refusait : il refuse comme lui.
+- Sur une question à choix multiples d'un quiz, une faute de frappe (`z`) arrêtait
+  tout le quiz avec une erreur, et Ctrl+C partait sans dire que la session reste
+  ouverte ; Échap tapé dans la ligne était lu comme du texte. Nemo explique la
+  réponse refusée et repose la question, Échap met le quiz en pause et Ctrl+C
+  rappelle `nemo quiz resume` et `nemo quiz abandon`. Toutes les questions
+  posées en ligne suivent la même règle : Échap n'est jamais enregistré comme
+  réponse et une réponse vide est reposée au lieu de quitter.
+- Un profil sans fenêtre de contexte déclarée était refusé par « doit déclarer
+  max_context_tokens pour être utilisé en fallback », même quand il était le
+  profil principal et sans nommer de commande. Le message cite maintenant
+  `nemo config providers set-model-limits` et, quand le fournisseur publie ses
+  limites, `nemo config providers refresh --profile <profil> --no-probe`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

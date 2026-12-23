@@ -249,6 +249,23 @@ pub(crate) fn run_exit_hooks() {
     }
 }
 
+static RESUME_ADVICE_GIVEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Note qu'un travail interrompu vient d'annoncer lui-même comment reprendre (par
+/// exemple une transcription distante qui garde ses morceaux reçus). L'avis générique
+/// de la commande ne doit alors pas dire autre chose.
+pub fn note_resume_advice_given() {
+    RESUME_ADVICE_GIVEN.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Indique, puis oublie, qu'un conseil de reprise propre au travail a été donné
+/// depuis le dernier appel.
+#[must_use]
+pub fn take_resume_advice_given() -> bool {
+    RESUME_ADVICE_GIVEN.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Jeton de la demande d'arrêt du contrôleur global.
 #[must_use]
 pub fn token() -> ShutdownToken {

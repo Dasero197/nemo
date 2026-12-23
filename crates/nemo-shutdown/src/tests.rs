@@ -384,3 +384,12 @@ fn an_interruption_is_found_through_its_causes() {
     assert!(!Interrupted::is_cause_of(&ShutdownError::AlreadyInstalled));
     assert_eq!(Interrupted::EXIT_CODE, 130);
 }
+
+#[test]
+fn resume_advice_is_reported_once_then_forgotten() {
+    let _ = take_resume_advice_given();
+    assert!(!take_resume_advice_given());
+    note_resume_advice_given();
+    assert!(take_resume_advice_given());
+    assert!(!take_resume_advice_given());
+}
