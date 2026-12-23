@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(crate) fn resolve_open_target(
     target: &str,
@@ -13,7 +14,7 @@ pub(crate) fn resolve_open_target(
         "un vault Nemo est requis pour ouvrir une ressource par identifiant ; passe --vault ou utilise un chemin",
     )?;
     let app = NemoApp::open(vault_path)
-        .with_context(|| format!("ouverture du vault {}", vault_path.display()))?;
+        .with_context(|| format!("ouverture du vault {}", vault_path.readable()))?;
     let material = app
         .show_material_use_case(&ShowMaterialInput { material_reference: target.to_owned() })
         .map(|result| result.data)
@@ -46,15 +47,15 @@ pub(crate) fn material_original_path(
 
 pub(crate) fn validate_open_target(path: &Path) -> Result<PathBuf> {
     let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("lecture de la cible à ouvrir {}", path.display()))?;
+        .with_context(|| format!("lecture de la cible à ouvrir {}", path.readable()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         bail!(
             "la cible doit être un fichier régulier et non un lien symbolique : {}",
-            path.display()
+            path.readable()
         );
     }
     fs::canonicalize(path)
-        .with_context(|| format!("résolution de la cible à ouvrir {}", path.display()))
+        .with_context(|| format!("résolution de la cible à ouvrir {}", path.readable()))
 }
 
 pub(crate) fn open_in_system_app(path: &Path) -> Result<PathBuf> {
@@ -90,7 +91,7 @@ pub(crate) fn try_open_created_file(path: &Path, json: bool) -> bool {
             let message = format!(
                 "ouverture impossible ({}) ; le fichier est disponible : {}",
                 error_text(&error),
-                path.display()
+                path.readable()
             );
             if let Err(emit_error) = crate::cli::output::emit_notice_to_stderr(
                 json,
@@ -116,9 +117,9 @@ fn run_system_opener(program: &str, path: &Path, label: &str) -> Result<()> {
         let detail = String::from_utf8_lossy(&output.stderr);
         let detail = detail.trim();
         if detail.is_empty() {
-            bail!("{label} a refusé l'ouverture de {}", path.display());
+            bail!("{label} a refusé l'ouverture de {}", path.readable());
         }
-        bail!("{label} a refusé l'ouverture de {} : {detail}", path.display());
+        bail!("{label} a refusé l'ouverture de {} : {detail}", path.readable());
     }
     Ok(())
 }

@@ -1,16 +1,17 @@
+use nemo_fs::ReadablePath;
 use std::path::PathBuf;
 use thiserror::Error;
 
 /// Erreurs de configuration et de manipulation du vault.
 #[derive(Debug, Error)]
 pub enum VaultError {
-    #[error("système de fichiers (`{path}`)")]
+    #[error("système de fichiers (`{}`)", path.readable())]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("un vault Nemo existe déjà dans `{0}`")]
+    #[error("un vault Nemo existe déjà dans `{}`", .0.readable())]
     AlreadyInitialized(PathBuf),
     #[error("configuration du vault invalide : {0}")]
     InvalidConfig(String),
@@ -19,24 +20,24 @@ pub enum VaultError {
          Europe/Paris, America/St_Johns ou UTC"
     )]
     UnknownTimezone(String),
-    #[error("le fichier `{0}` existe déjà ; il n'est jamais remplacé")]
+    #[error("le fichier `{}` existe déjà ; il n'est jamais remplacé", .0.readable())]
     FileExists(PathBuf),
     #[error(
         "chemin non sûr : `{0}` ; Nemo refuse les chemins absolus et ceux qui sortent du vault"
     )]
     UnsafePath(String),
     #[error(
-        "`{0}` est un lien symbolique : Nemo ne suit jamais les liens ; indique le fichier réel \
-         vers lequel il pointe"
+        "`{}` est un lien symbolique : Nemo ne suit jamais les liens ; indique le fichier réel \
+         vers lequel il pointe", .0.readable()
     )]
     SourceSymlink(PathBuf),
     #[error(
-        "`{0}` est un dossier : Nemo importe des fichiers, pas des dossiers ; importe-les un par \
-         un avec `nemo ingest add <fichier> --source <type>`"
+        "`{}` est un dossier : Nemo importe des fichiers, pas des dossiers ; importe-les un par \
+         un avec `nemo ingest add <fichier> --source <type>`", .0.readable()
     )]
     SourceDirectory(PathBuf),
     #[error(
-        "`{0}` n'est pas un fichier ordinaire (périphérique, tube ou socket) ; indique un fichier"
+        "`{}` n'est pas un fichier ordinaire (périphérique, tube ou socket) ; indique un fichier", .0.readable()
     )]
     SourceNotRegular(PathBuf),
     #[error(
@@ -54,11 +55,12 @@ pub enum VaultError {
     #[error("configuration TOML : {0}")]
     Toml(String),
     #[error(
-        "restauration Nemo incomplète détectée dans `{0}` ; termine ou supprime ce dossier avant de l'ouvrir"
+        "restauration Nemo incomplète détectée dans `{}` ; termine ou supprime ce dossier avant de l'ouvrir", .0.readable()
     )]
     RestoreInProgress(PathBuf),
     #[error(
-        "espace disque insuffisant sur `{path}` : {available_bytes} octets disponibles, {required_bytes} estimés nécessaires"
+        "espace disque insuffisant sur `{}` : {available_bytes} octets disponibles, {required_bytes} estimés nécessaires",
+        path.readable()
     )]
     InsufficientSpace { path: PathBuf, required_bytes: u64, available_bytes: u64 },
 }
@@ -80,9 +82,39 @@ impl VaultError {
     /// Refus d'un fichier du vault qui n'est plus un fichier ordinaire.
     pub(crate) fn refused_vault_file(path: &std::path::Path, metadata: &std::fs::Metadata) -> Self {
         if metadata.file_type().is_symlink() {
-            Self::VaultSymlink(path.display().to_string())
+            Self::VaultSymlink(path.readable())
         } else {
-            Self::VaultNotRegular(path.display().to_string())
+            Self::VaultNotRegular(path.readable())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VaultError;
+    use std::path::PathBuf;
+
+    #[test]
+    fn messages_never_show_the_windows_verbatim_prefix() {
+        let verbatim = || PathBuf::from(r"\\?\C:\vault");
+        let errors = [
+            VaultError::Io { path: verbatim(), source: std::io::Error::other("x") },
+            VaultError::AlreadyInitialized(verbatim()),
+            VaultError::FileExists(verbatim()),
+            VaultError::SourceSymlink(verbatim()),
+            VaultError::SourceDirectory(verbatim()),
+            VaultError::SourceNotRegular(verbatim()),
+            VaultError::RestoreInProgress(verbatim()),
+            VaultError::InsufficientSpace {
+                path: verbatim(),
+                required_bytes: 2,
+                available_bytes: 1,
+            },
+        ];
+        for error in errors {
+            let message = error.to_string();
+            assert!(!message.contains(r"\\?\"), "{message}");
+            assert!(message.contains(r"C:\vault"), "{message}");
         }
     }
 }

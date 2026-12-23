@@ -1,4 +1,5 @@
 //! Accès disque du magasin d'opérations : chemins, garde-fous et écritures atomiques.
+use nemo_fs::ReadablePath;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -202,14 +203,14 @@ impl AiOperationStore {
             nemo_fs::create_dir_all_private(parent).map_err(|error| {
                 AiStorageError::Persistence(format!(
                     "création du dossier opération IA {}: {error}",
-                    parent.display()
+                    parent.readable()
                 ))
             })?;
         }
         nemo_fs::write_atomic(path, bytes, nemo_fs::Mode::Private).map_err(|error| {
             AiStorageError::Persistence(format!(
                 "écriture atomique opération IA {}: {error}",
-                path.display()
+                path.readable()
             ))
         })
     }
@@ -235,7 +236,7 @@ impl AiOperationStore {
                     .map_err(|error| {
                     AiStorageError::Persistence(format!(
                         "lecture de l'artefact IA immuable {} : {error}",
-                        path.display()
+                        path.readable()
                     ))
                 })?;
                 if existing != bytes {
@@ -250,7 +251,7 @@ impl AiOperationStore {
             }
             Err(error) => Err(AiStorageError::Persistence(format!(
                 "inspection de l'artefact IA immuable {} : {error}",
-                path.display()
+                path.readable()
             ))),
         }
     }

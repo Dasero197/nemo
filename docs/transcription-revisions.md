@@ -101,6 +101,13 @@ une commande via un shell. Les chemins contenant des espaces doivent être
 protégés par des guillemets. Pour les éditeurs graphiques qui rendent la main
 avant la fin de l'édition, configure leur option d'attente (`--wait` lorsqu'elle
 est disponible) ; dans tous les cas la validation reste une commande séparée.
+Entre guillemets doubles, seul `\"` est un échappement : les autres antislashs
+restent tels quels, si bien qu'un chemin Windows ou réseau
+(`"\\serveur\partage\editeur.exe"`) s'écrit sans les doubler.
+
+Nemo cherche l'éditeur dans le `PATH` avant de le lancer, avec les suffixes de
+`PATHEXT` sous Windows : `code` y trouve `code.cmd`. Un éditeur introuvable
+donne une erreur qui nomme `NEMO_EDITOR`, `VISUAL` et `EDITOR`.
 
 `--editor` accepte le chemin de l'exécutable, tandis que chaque
 `--editor-arg` ajoute un argument. L'option peut être répétée. Exemple Windows

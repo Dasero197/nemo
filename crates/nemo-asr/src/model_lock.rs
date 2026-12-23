@@ -1,6 +1,7 @@
 //! Verrous interprocessus par modèle logique afin d'empêcher une suppression
 //! ou un remplacement pendant qu'un moteur charge/utilise l'artefact.
 
+use nemo_fs::ReadablePath;
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -80,13 +81,13 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, name: &str) -> CoreRes
     nemo_fs::create_dir_all_private(cache_root).map_err(|error| {
         CoreError::Persistence(format!(
             "création du cache des modèles ASR {} : {error}",
-            cache_root.display()
+            cache_root.readable()
         ))
     })?;
     let root_metadata = fs::symlink_metadata(cache_root).map_err(|error| {
         CoreError::Conflict(format!(
             "cache des modèles ASR absent ou inaccessible {} : {error}",
-            cache_root.display()
+            cache_root.readable()
         ))
     })?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
@@ -99,7 +100,7 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, name: &str) -> CoreRes
         Ok(_) => {
             return Err(CoreError::Conflict(format!(
                 "le répertoire de verrous ASR doit être réel et non symbolique : {}",
-                lock_directory.display()
+                lock_directory.readable()
             )));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -108,27 +109,27 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, name: &str) -> CoreRes
             {
                 return Err(CoreError::Persistence(format!(
                     "création du répertoire de verrous ASR {} : {source}",
-                    lock_directory.display()
+                    lock_directory.readable()
                 )));
             }
         }
         Err(source) => {
             return Err(CoreError::Persistence(format!(
                 "inspection du répertoire de verrous ASR {} : {source}",
-                lock_directory.display()
+                lock_directory.readable()
             )));
         }
     }
     let lock_directory_metadata = fs::symlink_metadata(&lock_directory).map_err(|source| {
         CoreError::Persistence(format!(
             "inspection du répertoire de verrous ASR {} : {source}",
-            lock_directory.display()
+            lock_directory.readable()
         ))
     })?;
     if !lock_directory_metadata.is_dir() || lock_directory_metadata.file_type().is_symlink() {
         return Err(CoreError::Conflict(format!(
             "le répertoire de verrous ASR doit être réel et non symbolique : {}",
-            lock_directory.display()
+            lock_directory.readable()
         )));
     }
     #[cfg(unix)]
@@ -138,7 +139,7 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, name: &str) -> CoreRes
             |source| {
                 CoreError::Persistence(format!(
                     "protection du répertoire de verrous ASR {} : {source}",
-                    lock_directory.display()
+                    lock_directory.readable()
                 ))
             },
         )?;
@@ -150,14 +151,14 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, name: &str) -> CoreRes
         Ok(_) => {
             return Err(CoreError::Conflict(format!(
                 "le fichier de verrou ASR doit être régulier et non symbolique : {}",
-                path.display()
+                path.readable()
             )));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(CoreError::Persistence(format!(
                 "inspection du verrou ASR {} : {error}",
-                path.display()
+                path.readable()
             )));
         }
     }
@@ -170,27 +171,27 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, name: &str) -> CoreRes
         options.mode(0o600);
     }
     let file = options.open(&path).map_err(|source| {
-        CoreError::Persistence(format!("ouverture du verrou ASR {} : {source}", path.display()))
+        CoreError::Persistence(format!("ouverture du verrou ASR {} : {source}", path.readable()))
     })?;
     let path_metadata = fs::symlink_metadata(&path).map_err(|source| {
         CoreError::Persistence(format!(
             "inspection du chemin de verrou ASR {} : {source}",
-            path.display()
+            path.readable()
         ))
     })?;
     if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
         return Err(CoreError::Conflict(format!(
             "refus d'utiliser un verrou ASR symbolique ou non régulier : {}",
-            path.display()
+            path.readable()
         )));
     }
     let metadata = file.metadata().map_err(|source| {
-        CoreError::Persistence(format!("inspection du verrou ASR {} : {source}", path.display()))
+        CoreError::Persistence(format!("inspection du verrou ASR {} : {source}", path.readable()))
     })?;
     if !metadata.is_file() {
         return Err(CoreError::Conflict(format!(
             "le verrou ASR n'est pas un fichier régulier : {}",
-            path.display()
+            path.readable()
         )));
     }
     Ok(file)

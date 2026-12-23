@@ -1,5 +1,6 @@
 //! Dispatch des commandes pdf de Nemo.
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -284,13 +285,16 @@ pub(super) fn dispatch(
                             )?;
                             let output_path =
                                 fs::canonicalize(&output_path).with_context(|| {
-                                    format!("résolution du PDF construit {}", output_path.display())
+                                    format!(
+                                        "résolution du PDF construit {}",
+                                        output_path.readable()
+                                    )
                                 })?;
                             let manifest_path =
                                 fs::canonicalize(&manifest_path).with_context(|| {
                                     format!(
                                         "résolution du manifeste PDF {}",
-                                        manifest_path.display()
+                                        manifest_path.readable()
                                     )
                                 })?;
                             let build_record_path = record_pdf_build(
@@ -307,8 +311,8 @@ pub(super) fn dispatch(
                             let mut output = serde_json::json!({
                                 "status": "pdf_created",
                                 "format": "pdf",
-                                "path": output_path.display().to_string(),
-                                "manifest_path": manifest_path.display().to_string(),
+                                "path": output_path.readable(),
+                                "manifest_path": manifest_path.readable(),
                                 "run_reference": document.metadata.digest_run_ref,
                                 "session_id": session.id.to_string(),
                                 "review_revision": document.metadata.review_revision,
@@ -317,7 +321,7 @@ pub(super) fn dispatch(
                                 "selected_categories": document.selected_categories.iter().map(|category| category.as_str()).collect::<Vec<_>>(),
                                 "theme": theme.theme.name,
                                 "open_command": open_command,
-                                "catalog_record": build_record_path.display().to_string(),
+                                "catalog_record": build_record_path.readable(),
                             });
                             if args.open {
                                 output["opened"] = serde_json::Value::Bool(opened);
@@ -373,7 +377,7 @@ pub(super) fn dispatch(
                         let output_path = fs::canonicalize(output_path).with_context(|| {
                             format!(
                                 "résolution de la source Typst construite {}",
-                                output_path.display()
+                                output_path.readable()
                             )
                         })?;
                         let build_record_path = record_pdf_build(
@@ -390,7 +394,7 @@ pub(super) fn dispatch(
                         let mut output = serde_json::json!({
                             "status": "typst_source_created",
                             "format": "typst",
-                            "path": output_path.display().to_string(),
+                            "path": output_path.readable(),
                             "run_reference": document.metadata.digest_run_ref,
                             "session_id": session.id.to_string(),
                             "review_revision": document.metadata.review_revision,
@@ -399,7 +403,7 @@ pub(super) fn dispatch(
                             "selected_categories": document.selected_categories.iter().map(|category| category.as_str()).collect::<Vec<_>>(),
                             "theme": theme.theme.name,
                             "open_command": open_command,
-                            "catalog_record": build_record_path.display().to_string(),
+                            "catalog_record": build_record_path.readable(),
                         });
                         if args.open {
                             output["opened"] = serde_json::Value::Bool(opened);

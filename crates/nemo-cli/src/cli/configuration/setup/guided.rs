@@ -6,6 +6,7 @@
 //! téléchargements choisis forment une commande finale, lancée ou copiée à la fin.
 use super::*;
 use crate::cli::prompter::{Prompter, Terminal};
+use nemo_fs::ReadablePath;
 
 mod ai;
 pub(super) use ai::validation_message;
@@ -70,7 +71,7 @@ impl SetupSession {
         match self.vault_path.as_deref() {
             Some(path) if vault_config_file_exists(path)? => NemoApp::open(path)
                 .map(Some)
-                .with_context(|| format!("ouverture du vault {}", path.display())),
+                .with_context(|| format!("ouverture du vault {}", path.readable())),
             _ => Ok(None),
         }
     }
@@ -330,26 +331,25 @@ pub(crate) fn vault_section(
         allow_non_empty_directory,
     )?;
     let absolute = readable_canonical_path(&vault_path)
-        .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
+        .with_context(|| format!("résolution du chemin du vault {}", vault_path.readable()))?;
     let defaults_path = session.defaults_path();
     let mut defaults = load_defaults(&defaults_path)?;
     defaults.set("vault.path", &absolute.to_string_lossy())?;
     save_defaults(&defaults_path, &defaults)?;
     session.vault_path = Some(absolute.clone());
-    session.note("Vault", absolute.display().to_string());
+    session.note("Vault", absolute.readable());
 
     let commands = if has_config {
         Vec::new()
     } else {
         vec![
-            crate::cli::hints::init(&absolute.display().to_string(), Some(&app.config().timezone))
-                .to_string(),
+            crate::cli::hints::init(&absolute.readable(), Some(&app.config().timezone)).to_string(),
         ]
     };
     emit_section_done(
         SetupSectionArg::Vault,
         &[
-            ("Vault", absolute.display().to_string()),
+            ("Vault", absolute.readable()),
             ("État", if has_config { "existant, conservé" } else { "créé" }.to_owned()),
             ("Fuseau", app.config().timezone.clone()),
         ],

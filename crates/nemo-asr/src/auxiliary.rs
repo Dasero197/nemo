@@ -8,6 +8,7 @@
 //! `<moteur>/<id>/<révision>/`, avec le même reçu que les modèles Whisper. Il
 //! est assez petit pour que sa vérification complète précède chaque usage.
 
+use nemo_fs::ReadablePath;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -173,7 +174,7 @@ pub fn remove_auxiliary(models_root: &Path, artifact: &AuxiliaryArtifact) -> Cor
     if path_exists_no_follow(&directory)? {
         validate_cache_directory(models_root, &directory)?;
         fs::remove_dir_all(&directory).map_err(|error| {
-            CoreError::Persistence(format!("suppression de {} : {error}", directory.display()))
+            CoreError::Persistence(format!("suppression de {} : {error}", directory.readable()))
         })?;
         removed = true;
     }
@@ -263,7 +264,7 @@ pub(crate) fn install_auxiliary_from(
     let _publishing = nemo_shutdown::protect(format!("installation de {}", artifact.id));
     let staging = store.staging(&lock).map_err(deps_error)?;
     let staged = staging.path().join(artifact.file);
-    fs::rename(downloads.join(artifact.file), &staged)
+    nemo_fs::rename_retrying(&downloads.join(artifact.file), &staged)
         .map_err(|error| model_error(format!("préparation de {} : {error}", artifact.file)))?;
     write_receipt(staging.path(), &receipt)?;
     verify_file(&staged, &receipt.files[0])?;

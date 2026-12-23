@@ -34,7 +34,7 @@ impl<'a> Installer<'a> {
         command: &CommandSpec,
         run: &mut Run<'_>,
     ) -> Result<()> {
-        run.observer.on_event(&InstallEvent::Command { id, command: command.display() });
+        run.observer.on_event(&InstallEvent::Command { id, command: command.rendered() });
         self.inspector.runner().run(command, run.cancel)
     }
 }

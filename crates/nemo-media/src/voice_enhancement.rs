@@ -9,6 +9,7 @@
 //! le reçu du magasin. Un modèle est revérifié avant chaque usage : la
 //! vérification d'un fichier de 300 Kio reste instantanée.
 
+use nemo_fs::ReadablePath;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -157,8 +158,8 @@ fn deps_error(error: DepsError) -> CoreError {
 fn ensure_real_directory(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
-        Ok(_) => Err(format!("{} n'est pas un dossier réel", path.display())),
-        Err(error) => Err(format!("{} : {error}", path.display())),
+        Ok(_) => Err(format!("{} n'est pas un dossier réel", path.readable())),
+        Err(error) => Err(format!("{} : {error}", path.readable())),
     }
 }
 
@@ -166,8 +167,8 @@ fn verify_pinned(directory: &Path, pinned: &PinnedModel) -> Result<PathBuf, Stri
     let path = directory.join(pinned.model.file_name());
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Err(format!("{} n'est pas un fichier régulier", path.display())),
-        Err(error) => return Err(format!("{} : {error}", path.display())),
+        Ok(_) => return Err(format!("{} n'est pas un fichier régulier", path.readable())),
+        Err(error) => return Err(format!("{} : {error}", path.readable())),
     }
     let digest = Digest::sha256(pinned.sha256).map_err(|error| error.to_string())?;
     verify_file(&path, &digest, Some(pinned.size)).map_err(|error| error.to_string())?;
@@ -334,7 +335,7 @@ pub fn inspect_deep_filter_resources(
                     directory,
                     detail: format!(
                         "{} vérifié contre l'épingle (sha256:{})",
-                        found.program.display(),
+                        found.program.readable(),
                         found.sha256
                     ),
                     source: format!("{pinned} (épinglé, vérifié)"),
@@ -347,7 +348,7 @@ pub fn inspect_deep_filter_resources(
                     detail: format!(
                         "{} (sha256:{}) n'est pas la copie épinglée de Nemo ; pour l'installer : \
                          `{DEEP_FILTER_INSTALL_MANAGED_COMMAND}`",
-                        found.program.display(),
+                        found.program.readable(),
                         found.sha256
                     ),
                     source: format!(
@@ -439,14 +440,14 @@ fn install_models_from(
     }
 
     fs::create_dir_all(resources_root).map_err(|error| {
-        CoreError::Persistence(format!("création de {} : {error}", resources_root.display()))
+        CoreError::Persistence(format!("création de {} : {error}", resources_root.readable()))
     })?;
     let store = ResourceStore::new(resources_root);
     let key = ResourceKey::new(RNNOISE_STORE_KEY).map_err(deps_error)?;
     let lock = store.lock(&key).map_err(deps_error)?;
     let downloads = store.downloads(&lock).map_err(deps_error)?.join(RNNOISE_MODELS_REVISION);
     fs::create_dir_all(&downloads).map_err(|error| {
-        CoreError::Persistence(format!("création de {} : {error}", downloads.display()))
+        CoreError::Persistence(format!("création de {} : {error}", downloads.readable()))
     })?;
 
     let total: u64 = pins.iter().map(|pinned| pinned.size).sum();
@@ -457,7 +458,7 @@ fn install_models_from(
         let destination = downloads.join(file_name);
         if destination.exists() {
             fs::remove_file(&destination).map_err(|error| {
-                CoreError::Persistence(format!("retrait de {} : {error}", destination.display()))
+                CoreError::Persistence(format!("retrait de {} : {error}", destination.readable()))
             })?;
         }
         let url = format!("{base_url}/{RNNOISE_MODELS_REVISION}/{file_name}");
@@ -488,7 +489,7 @@ fn install_models_from(
     for pinned in pins {
         let file_name = pinned.model.file_name();
         let staged = staging.path().join(file_name);
-        fs::rename(downloads.join(file_name), &staged).map_err(|error| {
+        nemo_fs::rename_retrying(&downloads.join(file_name), &staged).map_err(|error| {
             CoreError::Persistence(format!("préparation de {file_name} : {error}"))
         })?;
         verify_pinned(staging.path(), pinned).map_err(CoreError::Conflict)?;

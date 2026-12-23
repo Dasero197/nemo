@@ -1,5 +1,6 @@
 use super::commands::*;
 use super::*;
+use nemo_fs::ReadablePath;
 
 mod academic;
 mod ai;
@@ -166,12 +167,12 @@ pub(super) fn run() -> Result<ExitCode> {
                 nemo_core::PresentationBadge::success("OUVERT"),
                 vec![format!(
                     "{} est ouvert avec l'application du système.",
-                    opened_path.display()
+                    opened_path.readable()
                 )],
                 &serde_json::json!({
                     "status": "opened",
                     "resource": resource_id,
-                    "path": opened_path.display().to_string(),
+                    "path": opened_path.readable(),
                 }),
             )?;
         }
@@ -227,7 +228,7 @@ pub(super) fn run() -> Result<ExitCode> {
                 let adopt = error.is_vault_already_initialized().then(|| {
                     let absolute = readable_canonical_path(&path)
                         .unwrap_or_else(|_| path.clone())
-                        .display()
+                        .readable()
                         .to_string();
                     format!(
                         " ; pour l'utiliser, exécute `{}` ou `{}`",
@@ -237,18 +238,18 @@ pub(super) fn run() -> Result<ExitCode> {
                 });
                 anyhow::Error::new(error).context(format!(
                     "initialisation de {}{}",
-                    path.display(),
+                    path.readable(),
                     adopt.unwrap_or_default()
                 ))
             })?;
             let absolute_path = readable_canonical_path(&path)
-                .with_context(|| format!("résolution du chemin du vault {}", path.display()))?;
+                .with_context(|| format!("résolution du chemin du vault {}", path.readable()))?;
             let defaults_path = defaults_config_path()?;
             let mut defaults = load_defaults(&defaults_path)?;
             defaults.set("vault.path", &absolute_path.to_string_lossy())?;
             save_defaults(&defaults_path, &defaults)?;
-            let vault = app.vault().root().display().to_string();
-            let database = app.vault().database_path().display().to_string();
+            let vault = app.vault().display_root().readable();
+            let database = app.vault().readable_path(&app.vault().database_path()).readable();
             emit_outcome(
                 cli.json,
                 "Vault initialisé",
@@ -580,7 +581,7 @@ fn open_vault_error(vault_path: &Path, error: nemo_app::AppError) -> anyhow::Err
         return anyhow::Error::new(error);
     }
     {
-        let shown = vault_path.display().to_string();
+        let shown = vault_path.readable();
         let uninitialized = matches!(
             std::fs::symlink_metadata(vault_path.join("nemo-vault.toml")),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound

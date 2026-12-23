@@ -1,5 +1,6 @@
 //! Compilation Typst d'un document approuvé en PDF : staging, polices, diagnostics et validation.
 
+use nemo_fs::ReadablePath;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom},
@@ -73,7 +74,7 @@ pub(super) fn compile_pdf_document_with_binary(
     let work_root = parent.join(WORK_DIRECTORY);
     let _swept = nemo_fs::scratch::sweep(&work_root, nemo_fs::scratch::UNLOCKED_GROUP_MIN_AGE);
     let group = nemo_fs::scratch::ScratchGroup::create(&work_root).with_context(|| {
-        format!("création du dossier de travail de la compilation Typst dans {}", parent.display())
+        format!("création du dossier de travail de la compilation Typst dans {}", parent.readable())
     })?;
     // Un second Ctrl+C arrête le processus sans rien détruire : le dossier part avec lui.
     let forced_exit_path = group.path().to_path_buf();
@@ -118,9 +119,9 @@ fn compile_in_group(
     let stage = group.join("stage");
     let stage = stage.as_path();
     nemo_fs::create_dir_private(stage)
-        .with_context(|| format!("création du répertoire de staging {}", stage.display()))?;
+        .with_context(|| format!("création du répertoire de staging {}", stage.readable()))?;
     nemo_fs::create_dir_private(stage.join("assets"))
-        .with_context(|| format!("création du répertoire de staging {}", stage.display()))?;
+        .with_context(|| format!("création du répertoire de staging {}", stage.readable()))?;
     write_bundled_fonts(&stage.join(BUNDLED_FONTS_DIRECTORY))?;
 
     let assets = if let Some(bundle) = custom_theme {
@@ -171,11 +172,11 @@ fn compile_in_group(
             bail!(
                 "{}; le PDF publié n'a pas pu être retiré après l'échec du manifeste {}: {cleanup_error}",
                 crate::cli::error_text(&error),
-                output.display()
+                output.readable()
             );
         }
         return Err(error)
-            .with_context(|| format!("publication du manifeste PDF {}", manifest_path.display()));
+            .with_context(|| format!("publication du manifeste PDF {}", manifest_path.readable()));
     }
     Ok(manifest_path.to_path_buf())
 }
@@ -210,7 +211,7 @@ fn typst_version_output(binary: &Path) -> std::io::Result<std::process::Output> 
 fn typst_missing_message(binary: &Path, cause: &std::io::Error) -> String {
     format!(
         "Typst est introuvable ou inutilisable ({} : {cause}) ; installe-le avec `nemo deps tools install typst` (`nemo doctor` montre son état)",
-        binary.display()
+        binary.readable()
     )
 }
 
@@ -227,7 +228,7 @@ pub(super) fn typst_version(binary: &Path) -> Result<String> {
         }
         Err(error) => {
             return Err(error).with_context(|| {
-                format!("lecture de la version Typst depuis {}", binary.display())
+                format!("lecture de la version Typst depuis {}", binary.readable())
             });
         }
     };
@@ -363,7 +364,7 @@ fn write_bundled_fonts(directory: &Path) -> Result<()> {
         let path = directory.join(font.path);
         if let Some(parent) = path.parent() {
             nemo_fs::create_dir_all_private(parent).with_context(|| {
-                format!("création du répertoire des polices {}", parent.display())
+                format!("création du répertoire des polices {}", parent.readable())
             })?;
         }
         write_stage_file(path, font.bytes)?;
@@ -461,7 +462,7 @@ fn compile_typst(
 ) -> Result<()> {
     let packages = stage.join("packages");
     nemo_fs::create_dir_private(&packages).with_context(|| {
-        format!("création du répertoire des packages Typst {}", packages.display())
+        format!("création du répertoire des packages Typst {}", packages.readable())
     })?;
     let mut command = Command::new(binary);
     command
@@ -520,7 +521,7 @@ fn compile_typst(
                 }
                 Err(error) => {
                     return Err(error).with_context(|| {
-                        format!("lancement de Typst depuis {}", binary.display())
+                        format!("lancement de Typst depuis {}", binary.readable())
                     });
                 }
             }
@@ -565,7 +566,7 @@ fn compile_typst(
     // Dernier barrage : un package arrivé dans le cache, quelle qu'en soit la voie, rend le
     // document dépendant du réseau ; il est refusé.
     let packages_used = fs::read_dir(&packages)
-        .with_context(|| format!("lecture des packages Typst {}", packages.display()))?
+        .with_context(|| format!("lecture des packages Typst {}", packages.readable()))?
         .next()
         .is_some();
     if packages_used {
@@ -595,12 +596,12 @@ fn read_diagnostics(mut stderr: impl Read) -> std::io::Result<TypstDiagnostics> 
 
 fn validate_pdf(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("lecture des métadonnées du PDF compilé {}", path.display()))?;
+        .with_context(|| format!("lecture des métadonnées du PDF compilé {}", path.readable()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() < 12 {
         bail!("Typst n'a pas produit un fichier PDF régulier non vide");
     }
-    let mut file =
-        File::open(path).with_context(|| format!("ouverture du PDF compilé {}", path.display()))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("ouverture du PDF compilé {}", path.readable()))?;
     let mut header = [0_u8; 5];
     file.read_exact(&mut header).context("lecture de l'en-tête du PDF compilé")?;
     if &header != b"%PDF-" {
@@ -619,7 +620,7 @@ fn validate_pdf(path: &Path) -> Result<()> {
         .write(true)
         .open(path)
         .with_context(|| {
-            format!("ouverture du PDF compilé pour synchronisation {}", path.display())
+            format!("ouverture du PDF compilé pour synchronisation {}", path.readable())
         })?
         .sync_all()
         .context("synchronisation du PDF compilé")?;

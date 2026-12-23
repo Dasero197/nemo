@@ -1,5 +1,6 @@
 //! Déplacement d'un fichier sans jamais écraser la destination.
 
+use crate::ReadablePath;
 use std::{
     fs::{self, OpenOptions},
     io::{self, ErrorKind},
@@ -45,7 +46,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
             ErrorKind::InvalidInput,
             format!(
                 "« {} » n'est pas un fichier régulier : seul un fichier peut être déplacé ainsi",
-                from.display()
+                from.readable()
             ),
         ));
     }
@@ -73,7 +74,7 @@ pub fn rename_dir_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     if !metadata.is_dir() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            format!("« {} » n'est pas un dossier ordinaire", from.display()),
+            format!("« {} » n'est pas un dossier ordinaire", from.readable()),
         ));
     }
     match fs::symlink_metadata(to) {

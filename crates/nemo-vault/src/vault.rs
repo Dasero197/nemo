@@ -1,3 +1,4 @@
+use nemo_fs::ReadablePath;
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -129,6 +130,19 @@ impl Vault {
         &self.root
     }
 
+    /// Chemin à montrer à l'utilisateur : sous Windows, la racine canonique porte le préfixe
+    /// `\\?\`, qu'il ne doit pas voir. Les opérations sur fichiers gardent [`Vault::root`].
+    #[must_use]
+    pub fn readable_path(&self, path: &Path) -> PathBuf {
+        nemo_fs::without_verbatim_prefix(path)
+    }
+
+    /// Racine du vault, lisible (voir [`Vault::readable_path`]).
+    #[must_use]
+    pub fn display_root(&self) -> PathBuf {
+        self.readable_path(&self.root)
+    }
+
     /// Configuration non secrète.
     #[must_use]
     pub const fn config(&self) -> &VaultConfig {
@@ -249,18 +263,18 @@ impl Vault {
     pub fn resolve_relative(&self, relative: impl AsRef<Path>) -> Result<PathBuf, VaultError> {
         let relative = relative.as_ref();
         if relative.is_absolute() {
-            return Err(VaultError::UnsafePath(relative.display().to_string()));
+            return Err(VaultError::UnsafePath(relative.readable()));
         }
         let mut candidate = self.root.clone();
         for component in relative.components() {
             match component {
                 Component::Normal(part) => candidate.push(part),
                 Component::CurDir => continue,
-                _ => return Err(VaultError::UnsafePath(relative.display().to_string())),
+                _ => return Err(VaultError::UnsafePath(relative.readable())),
             }
             match fs::symlink_metadata(&candidate) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
-                    return Err(VaultError::VaultSymlink(relative.display().to_string()));
+                    return Err(VaultError::VaultSymlink(relative.readable()));
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -397,6 +411,16 @@ fn describe_toml_error(raw: &str, error: &toml::de::Error) -> String {
 mod tests {
     use super::{Vault, VaultError};
     use std::path::Path;
+
+    #[test]
+    fn readable_path_hides_the_windows_verbatim_prefix() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("v"), "Europe/Paris")?;
+        assert_eq!(vault.readable_path(Path::new(r"\\?\C:\vault")), Path::new(r"C:\vault"));
+        assert_eq!(vault.readable_path(Path::new(r"\\?\UNC\srv\p")), Path::new(r"\\srv\p"));
+        assert_eq!(vault.display_root(), vault.root());
+        Ok(())
+    }
 
     #[test]
     fn vault_layout_and_init_safety() -> Result<(), Box<dyn std::error::Error>> {

@@ -1,6 +1,7 @@
 //! Enregistrement d'une version déjà en place, sans déplacer ses fichiers.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl ResourceStore {
     /// Enregistre comme version courante un dossier déjà présent à sa place
@@ -29,12 +30,12 @@ impl ResourceStore {
             Ok(_) => {
                 return Err(DepsError::new(
                     ErrorKind::Conflict,
-                    format!("{} n'est pas un dossier réel", directory.display()),
+                    format!("{} n'est pas un dossier réel", directory.readable()),
                 ));
             }
             Err(error) => {
                 return Err(DepsError::io(
-                    format!("inspection de {}", directory.display()),
+                    format!("inspection de {}", directory.readable()),
                     &error,
                 ));
             }

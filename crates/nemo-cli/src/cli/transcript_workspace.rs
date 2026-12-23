@@ -1,5 +1,6 @@
 //! Espace de travail des documents de transcription édités : chemins, documents JSON et lectures bornées.
 
+use nemo_fs::ReadablePath;
 use std::io::Read;
 
 use super::*;
@@ -20,9 +21,9 @@ pub(super) fn read_bounded_transcript_edit_file_with_limit(
     max_bytes: u64,
 ) -> Result<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("inspection du document édité {}", path.display()))?;
+        .with_context(|| format!("inspection du document édité {}", path.readable()))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        bail!("le document édité doit être un fichier régulier : {}", path.display());
+        bail!("le document édité doit être un fichier régulier : {}", path.readable());
     }
     if metadata.len() > max_bytes {
         bail!("le document édité dépasse la limite autorisée de {max_bytes} octets");
@@ -31,10 +32,10 @@ pub(super) fn read_bounded_transcript_edit_file_with_limit(
     let file = OpenOptions::new()
         .read(true)
         .open(path)
-        .with_context(|| format!("lecture du document édité {}", path.display()))?;
+        .with_context(|| format!("lecture du document édité {}", path.readable()))?;
     let opened_metadata = file
         .metadata()
-        .with_context(|| format!("inspection du document ouvert {}", path.display()))?;
+        .with_context(|| format!("inspection du document ouvert {}", path.readable()))?;
     if !opened_metadata.is_file() || opened_metadata.len() > max_bytes {
         bail!("le document édité n'est plus un fichier régulier de taille autorisée");
     }
@@ -44,13 +45,13 @@ pub(super) fn read_bounded_transcript_edit_file_with_limit(
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .with_context(|| format!("lecture du document édité {}", path.display()))?;
+        .with_context(|| format!("lecture du document édité {}", path.readable()))?;
     let actual_size =
         u64::try_from(bytes.len()).context("taille du document édité non représentable")?;
     let metadata_after_read =
         metadata_handle.metadata().context("réinspection du document édité")?;
     let path_metadata_after_read = fs::symlink_metadata(path)
-        .with_context(|| format!("réinspection du chemin édité {}", path.display()))?;
+        .with_context(|| format!("réinspection du chemin édité {}", path.readable()))?;
     if actual_size > max_bytes
         || metadata_after_read.len() != actual_size
         || !path_metadata_after_read.is_file()
@@ -162,7 +163,7 @@ pub(super) fn verify_transcript_edit_document_source(
     {
         bail!(
             "le document de travail {} est obsolète ou provient d'un autre run ; `nemo transcript path` renverrait le même fichier : supprime-le, puis relance `{}`",
-            path.display(),
+            path.readable(),
             crate::cli::hints::transcript_path(&draft.material_id),
         );
     }
@@ -207,7 +208,7 @@ pub(super) fn write_json_atomically_with_limit(
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private)
-        .with_context(|| format!("remplacement atomique du document {}", path.display()))
+        .with_context(|| format!("remplacement atomique du document {}", path.readable()))
 }
 
 #[cfg(test)]

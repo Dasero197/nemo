@@ -26,8 +26,8 @@ pub(crate) fn restore_backup(
     if dry_run {
         return Ok(BackupRestoreReport {
             backup_id: manifest.backup_id,
-            source_path: backup_root.to_path_buf(),
-            destination,
+            source_path: nemo_fs::without_verbatim_prefix(backup_root),
+            destination: nemo_fs::without_verbatim_prefix(&destination),
             dry_run: true,
             files_count: manifest.files.len(),
             total_bytes: manifest.total_bytes,
@@ -97,8 +97,8 @@ pub(crate) fn restore_backup(
 
         Ok(BackupRestoreReport {
             backup_id: manifest.backup_id.clone(),
-            source_path: backup_root.to_path_buf(),
-            destination: destination.clone(),
+            source_path: nemo_fs::without_verbatim_prefix(backup_root),
+            destination: nemo_fs::without_verbatim_prefix(&destination),
             dry_run: false,
             files_count: manifest.files.len(),
             total_bytes: manifest.total_bytes,

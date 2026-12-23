@@ -8,6 +8,7 @@ use super::{
     },
     *,
 };
+use nemo_fs::ReadablePath;
 
 /// Attente maximale du verrou du registre : au-delà, une autre commande le tient
 /// anormalement longtemps et l'utilisateur est prévenu.
@@ -212,7 +213,7 @@ impl AiConfigStore {
             .map_err(|error| {
                 ProviderConfigError::Invalid(format!(
                     "verrou de la configuration IA {} : {error}",
-                    path.display()
+                    path.readable()
                 ))
             })?
             .ok_or(ProviderConfigError::Busy)

@@ -2,6 +2,7 @@
 //! reçu d'installation, verrou par ressource et bascule atomique de version.
 
 use fs2::FileExt;
+use nemo_fs::ReadablePath;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -129,7 +130,7 @@ impl ResourceStore {
     /// Crée la racine et les dossiers de la clé sans traverser de lien.
     fn ensure_resource_directory(&self, key: &ResourceKey) -> Result<PathBuf> {
         nemo_fs::create_dir_all_private(&self.root).map_err(|error| {
-            DepsError::io(format!("création de {}", self.root.display()), &error)
+            DepsError::io(format!("création de {}", self.root.readable()), &error)
         })?;
         let mut current = self.root.clone();
         for segment in key.as_str().split('/') {
@@ -139,7 +140,7 @@ impl ResourceStore {
                 Ok(_) => {
                     return Err(DepsError::new(
                         ErrorKind::Conflict,
-                        format!("{} n'est pas un dossier ordinaire", current.display()),
+                        format!("{} n'est pas un dossier ordinaire", current.readable()),
                     ));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -152,7 +153,7 @@ impl ResourceStore {
                         }
                         Err(error) => {
                             return Err(DepsError::io(
-                                format!("création de {}", current.display()),
+                                format!("création de {}", current.readable()),
                                 &error,
                             ));
                         }
@@ -160,7 +161,7 @@ impl ResourceStore {
                 }
                 Err(error) => {
                     return Err(DepsError::io(
-                        format!("inspection de {}", current.display()),
+                        format!("inspection de {}", current.readable()),
                         &error,
                     ));
                 }
@@ -209,7 +210,7 @@ impl ResourceStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
                 return Err(DepsError::io(
-                    format!("inspection de {}", directory.display()),
+                    format!("inspection de {}", directory.readable()),
                     &error,
                 ));
             }
@@ -244,14 +245,14 @@ impl ResourceStore {
         if directory.parent().is_none_or(|parent| !parent.starts_with(&lock.directory)) {
             return Err(DepsError::new(
                 ErrorKind::Conflict,
-                format!("{} est hors du dossier de la ressource", directory.display()),
+                format!("{} est hors du dossier de la ressource", directory.readable()),
             ));
         }
         let staging = self.staging(lock)?;
         std::fs::remove_dir(staging.path())
             .map_err(|error| DepsError::io("préparation de l'adoption", &error))?;
-        std::fs::rename(directory, staging.path()).map_err(|error| {
-            DepsError::io(format!("adoption de {}", directory.display()), &error)
+        nemo_fs::rename_retrying(directory, staging.path()).map_err(|error| {
+            DepsError::rename(format!("adoption de {}", directory.readable()), &error)
         })?;
         Ok(staging)
     }
@@ -263,15 +264,15 @@ impl ResourceStore {
             Ok(metadata) if metadata.is_dir() => Ok(path),
             Ok(_) => Err(DepsError::new(
                 ErrorKind::Conflict,
-                format!("{} n'est pas un dossier", path.display()),
+                format!("{} n'est pas un dossier", path.readable()),
             )),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 nemo_fs::create_dir_private(&path).map_err(|error| {
-                    DepsError::io(format!("création de {}", path.display()), &error)
+                    DepsError::io(format!("création de {}", path.readable()), &error)
                 })?;
                 Ok(path)
             }
-            Err(error) => Err(DepsError::io(format!("inspection de {}", path.display()), &error)),
+            Err(error) => Err(DepsError::io(format!("inspection de {}", path.readable()), &error)),
         }
     }
 
@@ -295,19 +296,22 @@ impl ResourceStore {
         let displaced = if std::fs::symlink_metadata(&destination).is_ok() {
             let aside =
                 lock.directory.join(format!(".replaced-{version}-{}", receipt.installed_at));
-            std::fs::rename(&destination, &aside).map_err(|error| {
-                DepsError::io(format!("mise de côté de {}", destination.display()), &error)
+            nemo_fs::rename_retrying(&destination, &aside).map_err(|error| {
+                DepsError::rename(format!("mise de côté de {}", destination.readable()), &error)
             })?;
             Some(aside)
         } else {
             None
         };
         let mut staging = staging;
-        if let Err(error) = std::fs::rename(&staging.path, &destination) {
+        if let Err(error) = nemo_fs::rename_retrying(&staging.path, &destination) {
             if let Some(aside) = &displaced {
-                let _ = std::fs::rename(aside, &destination);
+                let _ = nemo_fs::rename_retrying(aside, &destination);
             }
-            return Err(DepsError::io(format!("publication de {}", destination.display()), &error));
+            return Err(DepsError::rename(
+                format!("publication de {}", destination.readable()),
+                &error,
+            ));
         }
         staging.published = true;
         if let Err(error) = write_json_synced(
@@ -320,7 +324,7 @@ impl ResourceStore {
             if let Some(aside) = &displaced
                 && retire_directory(&destination).is_ok()
             {
-                let _ = std::fs::rename(aside, &destination);
+                let _ = nemo_fs::rename_retrying(aside, &destination);
             }
             return Err(error);
         }
@@ -354,7 +358,7 @@ impl ResourceStore {
         if receipt.key != *key || receipt.version != pointer.version {
             return Err(DepsError::new(
                 ErrorKind::Conflict,
-                format!("reçu incohérent pour {key} ({})", version_directory.display()),
+                format!("reçu incohérent pour {key} ({})", version_directory.readable()),
             ));
         }
         let entry_point = receipt.entry_point.as_deref().map(|entry| version_directory.join(entry));
@@ -381,11 +385,11 @@ impl ResourceStore {
         let mut removed = pointer.exists();
         if removed {
             std::fs::remove_file(&pointer).map_err(|error| {
-                DepsError::io(format!("suppression de {}", pointer.display()), &error)
+                DepsError::io(format!("suppression de {}", pointer.readable()), &error)
             })?;
         }
         let entries = std::fs::read_dir(&lock.directory).map_err(|error| {
-            DepsError::io(format!("lecture de {}", lock.directory.display()), &error)
+            DepsError::io(format!("lecture de {}", lock.directory.readable()), &error)
         })?;
         for entry in entries.flatten() {
             let path = entry.path();
@@ -405,7 +409,7 @@ impl ResourceStore {
                 .is_some_and(|receipt| receipt.key == *key);
             if work {
                 std::fs::remove_dir_all(&path).map_err(|error| {
-                    DepsError::io(format!("suppression de {}", path.display()), &error)
+                    DepsError::io(format!("suppression de {}", path.readable()), &error)
                 })?;
             } else if version {
                 retire_directory(&path)?;
@@ -535,8 +539,11 @@ impl ResourceStore {
             && let Some(aside) = self.latest_replaced(lock, &refused.version)
         {
             retire_directory(&refused.directory)?;
-            return std::fs::rename(&aside, &refused.directory).map_err(|error| {
-                DepsError::io(format!("rétablissement de {}", refused.directory.display()), &error)
+            return nemo_fs::rename_retrying(&aside, &refused.directory).map_err(|error| {
+                DepsError::rename(
+                    format!("rétablissement de {}", refused.directory.readable()),
+                    &error,
+                )
             });
         }
         let restorable = previous.filter(|version| {
@@ -551,7 +558,7 @@ impl ResourceStore {
                 write_json_synced(&pointer, &CurrentPointer { version: version.to_owned() })?;
             }
             None if pointer.exists() => std::fs::remove_file(&pointer).map_err(|error| {
-                DepsError::io(format!("suppression de {}", pointer.display()), &error)
+                DepsError::io(format!("suppression de {}", pointer.readable()), &error)
             })?,
             None => {}
         }
@@ -617,7 +624,7 @@ impl ResourceStore {
 fn retire_directory(path: &Path) -> Result<()> {
     let target = set_aside(path)?;
     std::fs::remove_dir_all(&target)
-        .map_err(|error| DepsError::io(format!("suppression de {}", target.display()), &error))
+        .map_err(|error| DepsError::io(format!("suppression de {}", target.readable()), &error))
 }
 
 /// Renomme un dossier de version en dossier de travail `.removing-*`.
@@ -627,8 +634,9 @@ fn set_aside(path: &Path) -> Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     let target = path.with_file_name(format!("{REMOVING_PREFIX}{name}-{stamp}"));
-    std::fs::rename(path, &target)
-        .map_err(|error| DepsError::io(format!("mise de côté de {}", path.display()), &error))?;
+    nemo_fs::rename_retrying(path, &target).map_err(|error| {
+        DepsError::rename(format!("mise de côté de {}", path.readable()), &error)
+    })?;
     Ok(target)
 }
 
@@ -680,27 +688,27 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>> {
         Ok(_) => {
             return Err(DepsError::new(
                 ErrorKind::Conflict,
-                format!("{} n'est pas un fichier ordinaire", path.display()),
+                format!("{} n'est pas un fichier ordinaire", path.readable()),
             ));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(DepsError::io(format!("inspection de {}", path.display()), &error));
+            return Err(DepsError::io(format!("inspection de {}", path.readable()), &error));
         }
     }
     let bytes = std::fs::read(path)
-        .map_err(|error| DepsError::io(format!("lecture de {}", path.display()), &error))?;
+        .map_err(|error| DepsError::io(format!("lecture de {}", path.readable()), &error))?;
     serde_json::from_slice(&bytes).map(Some).map_err(|error| {
-        DepsError::new(ErrorKind::Conflict, format!("{} illisible : {error}", path.display()))
+        DepsError::new(ErrorKind::Conflict, format!("{} illisible : {error}", path.readable()))
     })
 }
 
 fn write_json_synced(path: &Path, value: &impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| {
-        DepsError::new(ErrorKind::Io, format!("sérialisation de {} : {error}", path.display()))
+        DepsError::new(ErrorKind::Io, format!("sérialisation de {} : {error}", path.readable()))
     })?;
     nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private)
-        .map_err(|error| DepsError::io(format!("publication de {}", path.display()), &error))
+        .map_err(|error| DepsError::io(format!("publication de {}", path.readable()), &error))
 }
 
 /// Un dossier créé entre-temps par une autre opération Nemo est accepté ; un lien
@@ -711,7 +719,7 @@ fn accept_existing_directory(path: &Path) -> Result<()> {
     }
     Err(DepsError::new(
         ErrorKind::Conflict,
-        format!("{} n'est pas un dossier ordinaire", path.display()),
+        format!("{} n'est pas un dossier ordinaire", path.readable()),
     ))
 }
 
@@ -721,7 +729,7 @@ fn open_lock_file(path: &Path) -> Result<File> {
         .truncate(false)
         .write(true)
         .open(path)
-        .map_err(|error| DepsError::io(format!("ouverture de {}", path.display()), &error))
+        .map_err(|error| DepsError::io(format!("ouverture de {}", path.readable()), &error))
 }
 
 #[cfg(test)]

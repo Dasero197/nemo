@@ -1,5 +1,6 @@
 //! Commande `config asr local transcribe-set` : profils techniques de transcription.
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bool) -> Result<()> {
     let store = transcribe_set_store()?;
@@ -197,23 +198,23 @@ pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bo
         }
         TranscribeSetCommand::Export { id, output } => {
             store.export_file(&id, &output).with_context(|| {
-                format!("export du Transcribe Set `{id}` vers {}", output.display())
+                format!("export du Transcribe Set `{id}` vers {}", output.readable())
             })?;
             emit_saved(
                 json,
                 "Transcribe Set exporté",
-                vec![format!("Le set `{id}` est exporté dans {}.", output.display())],
+                vec![format!("Le set `{id}` est exporté dans {}.", output.readable())],
                 &serde_json::json!({"status":"exported","id":id,"path":output}),
             )
         }
         TranscribeSetCommand::Import { input } => {
             let set = store
                 .import_file(&input)
-                .with_context(|| format!("import du Transcribe Set depuis {}", input.display()))?;
+                .with_context(|| format!("import du Transcribe Set depuis {}", input.readable()))?;
             emit_saved(
                 json,
                 "Transcribe Set importé",
-                vec![format!("Le set `{}` est importé depuis {}.", set.id, input.display())],
+                vec![format!("Le set `{}` est importé depuis {}.", set.id, input.readable())],
                 &serde_json::json!({"status":"imported","set":set}),
             )
         }

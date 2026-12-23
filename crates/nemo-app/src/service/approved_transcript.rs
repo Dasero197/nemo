@@ -1,6 +1,7 @@
 //! Chargement de la dernière transcription approuvée d'une séance (Digest et compaction).
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl NemoApp {
     pub(super) fn load_approved_transcription(
@@ -73,7 +74,7 @@ impl NemoApp {
                 Err(error) => {
                     return Err(CoreError::Persistence(format!(
                         "inspection du transcript {} : {error}",
-                        transcript_path.display()
+                        transcript_path.readable()
                     ))
                     .into());
                 }
@@ -81,7 +82,7 @@ impl NemoApp {
             if !transcript_metadata.is_file() || transcript_metadata.file_type().is_symlink() {
                 return Err(CoreError::Conflict(format!(
                     "le transcript du run n'est pas un fichier régulier : {}",
-                    transcript_path.display()
+                    transcript_path.readable()
                 ))
                 .into());
             }

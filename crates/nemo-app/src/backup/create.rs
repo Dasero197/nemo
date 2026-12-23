@@ -129,7 +129,7 @@ pub(crate) fn create_backup(
 
         Ok(BackupSummary {
             backup_id: backup_id.clone(),
-            path: backup_root.clone(),
+            path: nemo_fs::without_verbatim_prefix(&backup_root),
             created_at,
             files_count: files.len(),
             excluded_media_count,

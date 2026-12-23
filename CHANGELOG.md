@@ -2196,6 +2196,42 @@
   cours d'envoi (qui est conservé) sans en demander d'autre, et aucun résultat
   partiel n'est enregistré (les morceaux déjà reçus d'une transcription distante
   sont conservés pour la reprise).
+- Dans une console Windows classique (cmd.exe ou PowerShell hors Windows
+  Terminal), Nemo affichait des séquences brutes (`←[1;32m`) et empilait les
+  lignes de progression au lieu de les réécrire : il supposait que la console
+  comprenait les séquences d'écran sans le lui demander. Il active maintenant
+  ce traitement au démarrage et, si la console le refuse, écrit sans couleur ni
+  réécriture de ligne, y compris quand l'autre sortie est redirigée
+  (`nemo … --json > sortie.json`).
+- Sous Windows, l'installation ou la mise à jour d'un outil ou d'un modèle
+  échouait par intermittence sur un message système brut quand un antivirus
+  analysait les fichiers fraîchement extraits ou qu'un programme tenait encore
+  le dossier. Les renommages de dossiers sont maintenant rejoués quelques
+  secondes, et l'erreur finale explique la cause et la relance.
+- `nemo ingest record` ne voyait pas un microphone refusé par le système (macOS
+  et Windows fournissent alors des zéros sans erreur) : des heures de silence
+  étaient enregistrées et importées sans avertissement. Nemo mesure
+  l'amplitude : au bout de quelques secondes de silence exact, il prévient et
+  nomme le réglage à corriger, et le bilan de la capture le répète
+  (`audio.peak_amplitude` vaut `0` en `--json`).
+- Sous Windows, `NEMO_EDITOR='code --wait'` échouait sur un message système
+  brut, car `code` s'installe en `code.cmd`. L'éditeur est maintenant cherché
+  dans le `PATH` avec les suffixes de `PATHEXT`, et un éditeur introuvable
+  donne une erreur qui nomme `NEMO_EDITOR`. Un chemin réseau entre guillemets
+  (`"\\serveur\partage\editeur.exe"`) perdait aussi un antislash : seul `\"`
+  est un échappement entre guillemets doubles.
+- Sous Windows, `nemo init`, `nemo setup`, `nemo doctor` et `nemo doc show`
+  affichaient la racine du vault avec le préfixe technique `\\?\`, et les
+  messages d'erreur, les avertissements et les sorties `--json` des
+  sauvegardes en faisaient autant. Tout chemin montré est maintenant lisible
+  (un seul point d'affichage, protégé par un test de balayage) ; les
+  opérations sur fichiers et les contrôles d'appartenance au vault gardent le
+  chemin canonique.
+- `nemo config defaults show` écrivait encore « Digest : détail detailed » et
+  `digest.temperature = 0.5` (point décimal) dans la liste des réglages, à côté
+  d'une ligne qui disait « température 0,5 ». Le niveau de détail est en
+  français (« détaillé ») et les décimaux de la liste prennent la virgule ; la
+  sortie `--json` garde les valeurs enregistrées.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

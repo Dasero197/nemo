@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Exécute le diagnostic sans rendre l'existence d'un vault préalable obligatoire.
 ///
@@ -67,13 +68,13 @@ fn inspect_vault_path(path: &Path, full: bool) -> nemo_app::DoctorReport {
             full,
             nemo_app::CheckStatus::Error,
             "vault",
-            format!("impossible d'inspecter {} : {error}", path.display()),
+            format!("impossible d'inspecter {} : {error}", path.readable()),
         ),
         Ok(metadata) if !metadata.is_dir() => report_with_vault_check(
             full,
             nemo_app::CheckStatus::Error,
             "vault",
-            format!("le chemin du vault n'est pas un dossier : {}", path.display()),
+            format!("le chemin du vault n'est pas un dossier : {}", path.readable()),
         ),
         Ok(_) => match std::fs::symlink_metadata(path.join("nemo-vault.toml")) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -85,7 +86,7 @@ fn inspect_vault_path(path: &Path, full: bool) -> nemo_app::DoctorReport {
                 "vault",
                 format!(
                     "impossible d'inspecter la configuration du vault {} : {error}",
-                    path.display()
+                    path.readable()
                 ),
             ),
             Ok(_) => match NemoApp::open(path) {
@@ -94,7 +95,7 @@ fn inspect_vault_path(path: &Path, full: bool) -> nemo_app::DoctorReport {
                     full,
                     nemo_app::CheckStatus::Error,
                     "vault",
-                    format!("ouverture de {} impossible : {error}", path.display()),
+                    format!("ouverture de {} impossible : {error}", path.readable()),
                 ),
             },
         },
@@ -115,7 +116,7 @@ fn inspect_uninitialized_vault_directory(path: &Path, full: bool) -> nemo_app::D
                     "vault",
                     format!(
                         "vault incomplet : {} existe mais nemo-vault.toml est absent",
-                        marker_path.display()
+                        marker_path.readable()
                     ),
                 );
             }
@@ -125,7 +126,7 @@ fn inspect_uninitialized_vault_directory(path: &Path, full: bool) -> nemo_app::D
                     full,
                     nemo_app::CheckStatus::Error,
                     "vault",
-                    format!("impossible d'inspecter {} : {error}", marker_path.display()),
+                    format!("impossible d'inspecter {} : {error}", marker_path.readable()),
                 );
             }
         }
@@ -140,7 +141,7 @@ fn inspect_uninitialized_vault_directory(path: &Path, full: bool) -> nemo_app::D
 }
 
 fn uninitialized_vault_detail(path: &Path) -> String {
-    let shown = path.display().to_string();
+    let shown = path.readable();
     format!(
         "aucun vault Nemo initialisé à {shown}. Exécute `{}` ou `{}`.",
         crate::cli::hints::setup_vault(&shown),

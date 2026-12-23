@@ -1,5 +1,6 @@
 //! Dispatch des commandes audio de Nemo.
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -67,7 +68,7 @@ pub(super) fn dispatch(
                         &serde_json::json!({
                             "status": "opened",
                             "kind": if normalized { "normalized" } else { "original" },
-                            "path": opened.display().to_string(),
+                            "path": opened.readable(),
                         }),
                     )?;
                 }

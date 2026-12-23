@@ -10,6 +10,7 @@
 //!   les fichiers et termine l'import.
 
 use nemo_core::{ExchangeBatch, ImportedPackage};
+use nemo_fs::ReadablePath;
 use nemo_package::ExtractedPackage;
 
 use super::plan::{FileActionKind, FileSource};
@@ -128,9 +129,9 @@ impl NemoApp {
         let way_out = |problem: &str| {
             AppError::from(CoreError::Persistence(format!(
                 "journal d'import {problem} ({}) ; lance `nemo doctor` pour vérifier le vault, puis lance `nemo import abandon <plan>` (plan `{}`) ou supprime le dossier `{}` du plan pour reprendre",
-                path.display(),
+                path.readable(),
                 plan_id,
-                path.parent().unwrap_or(&path).display()
+                path.parent().unwrap_or(&path).readable()
             )))
         };
         // Une interruption peut couper le journal au milieu d'un caractère : la
@@ -423,7 +424,7 @@ fn appeared(error: nemo_vault::VaultError, destination: &Path) -> AppError {
     match error {
         nemo_vault::VaultError::FileExists(_) => CoreError::Conflict(format!(
             "{} est apparu pendant l'import ; rien n'a été écrasé",
-            destination.display()
+            destination.readable()
         ))
         .into(),
         other => other.into(),

@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 fn xdg_nemo_dir(env_var: &str) -> Option<PathBuf> {
     std::env::var_os(env_var)
@@ -66,7 +67,7 @@ pub(crate) fn resolve_vault_path(explicit: Option<PathBuf>) -> Result<Option<Pat
         if path.is_absolute() {
             return Ok(Some(path));
         }
-        bail!("vault.path doit être un chemin absolu : {}", path.display());
+        bail!("vault.path doit être un chemin absolu : {}", path.readable());
     }
     Ok(default_vault_path())
 }

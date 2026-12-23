@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Liste les snapshots sans recalculer les empreintes de leurs payloads.
 pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, BackupError> {
@@ -34,7 +35,7 @@ pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, Backup
         if metadata.file_type().is_symlink() {
             backups.push(BackupListEntry {
                 backup_id: name.to_owned(),
-                path,
+                path: nemo_fs::without_verbatim_prefix(&path),
                 created_at: None,
                 files_count: None,
                 total_bytes: None,
@@ -56,12 +57,12 @@ pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, Backup
                 create::PartialState::Abandoned => format!(
                     "sauvegarde interrompue avant la fin : la prochaine `nemo backup` retire ce \
                      dossier ; tu peux aussi le supprimer toi-même : {}",
-                    path.display()
+                    path.readable()
                 ),
             };
             backups.push(BackupListEntry {
                 backup_id: name.to_owned(),
-                path,
+                path: nemo_fs::without_verbatim_prefix(&path),
                 created_at: None,
                 files_count: None,
                 total_bytes: None,
@@ -75,7 +76,7 @@ pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, Backup
         match read_backup_manifest(&path) {
             Ok(manifest) => backups.push(BackupListEntry {
                 backup_id: manifest.backup_id,
-                path,
+                path: nemo_fs::without_verbatim_prefix(&path),
                 created_at: Some(manifest.created_at),
                 files_count: Some(manifest.files.len()),
                 total_bytes: Some(manifest.total_bytes),
@@ -86,7 +87,7 @@ pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, Backup
             Err(error) => backups.push(BackupListEntry {
                 backup_id: name.to_owned(),
                 issue: Some(error.to_string()),
-                path,
+                path: nemo_fs::without_verbatim_prefix(&path),
                 created_at: None,
                 files_count: None,
                 total_bytes: None,

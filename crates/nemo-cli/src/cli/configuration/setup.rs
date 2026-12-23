@@ -1,5 +1,6 @@
 use super::*;
 use crate::cli::prompter::{Prompter, Question, Refusal, Terminal, as_typed, ask, ask_path};
+use nemo_fs::ReadablePath;
 
 mod guided;
 
@@ -225,7 +226,7 @@ pub(crate) fn run_setup_with_config_directory(
             allow_non_empty_directory,
         )?;
         let absolute_vault_path = readable_canonical_path(&vault_path)
-            .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
+            .with_context(|| format!("résolution du chemin du vault {}", vault_path.readable()))?;
         defaults.set("vault.path", &absolute_vault_path.to_string_lossy())?;
         save_defaults(&defaults_path, &defaults)?;
         Some(app)
@@ -287,9 +288,9 @@ pub(crate) fn run_setup_with_config_directory(
             true,
             &serde_json::json!({
                 "status": "configured",
-                "vault": app.as_ref().map(|app| app.vault().root().display().to_string()),
+                "vault": app.as_ref().map(|app| app.vault().display_root().readable()),
                 "timezone": app.as_ref().map(|app| app.config().timezone.clone()),
-                "database": app.as_ref().map(|app| app.vault().database_path().display().to_string()),
+                "database": app.as_ref().map(|app| app.vault().readable_path(&app.vault().database_path()).readable()),
                 "provider": configured_profile,
                 "target_change": target_change,
                 "dropped_target_settings": dropped_target_settings,
@@ -303,9 +304,12 @@ pub(crate) fn run_setup_with_config_directory(
     } else {
         crate::nemo_println!("\nÉtape 3/3 — Vérification");
         if let Some(app) = app.as_ref() {
-            crate::nemo_println!("Vault : {}", app.vault().root().display());
+            crate::nemo_println!("Vault : {}", app.vault().display_root().readable());
             crate::nemo_println!("Fuseau : {}", app.config().timezone);
-            crate::nemo_println!("Base SQLite : {}", app.vault().database_path().display());
+            crate::nemo_println!(
+                "Base SQLite : {}",
+                app.vault().readable_path(&app.vault().database_path()).readable()
+            );
         }
         if let Some(profile) = configured_profile {
             crate::nemo_println!(
@@ -433,7 +437,7 @@ fn check_vault_candidate(path: &Path, timezone_given: bool) -> Result<bool, Refu
     if path.join(".nemo-restore-in-progress").exists() {
         return Err(Refusal::invalid(format!(
             "ce dossier contient un marqueur de restauration incomplète et ne peut pas être configuré : {}",
-            path.display()
+            path.readable()
         )));
     }
     let has_config = vault_config_file_exists(path)
@@ -456,7 +460,7 @@ pub(crate) fn choose_vault(
     default: Option<&Path>,
     timezone_given: bool,
 ) -> Result<VaultChoice> {
-    let fallback = default.map(|path| path.display().to_string());
+    let fallback = default.map(|path| path.readable());
     loop {
         let question = match fallback.as_deref() {
             Some(value) => Question::with_default(label, value),
@@ -495,25 +499,28 @@ pub(crate) fn provider_kind_from_setup_choice(value: &str) -> Option<ProviderKin
 pub(crate) fn vault_config_file_exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            bail!("le chemin du vault est un lien symbolique refusé : {}", path.display());
+            bail!("le chemin du vault est un lien symbolique refusé : {}", path.readable());
         }
         Ok(metadata) if !metadata.is_dir() => {
-            bail!("le chemin du vault n'est pas un dossier : {}", path.display());
+            bail!("le chemin du vault n'est pas un dossier : {}", path.readable());
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {
-            return Err(error).with_context(|| format!("inspection du vault {}", path.display()));
+            return Err(error).with_context(|| format!("inspection du vault {}", path.readable()));
         }
     }
     let config = path.join("nemo-vault.toml");
     match fs::symlink_metadata(&config) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            bail!("la configuration du vault doit être un fichier régulier : {}", config.display());
+            bail!(
+                "la configuration du vault doit être un fichier régulier : {}",
+                config.readable()
+            );
         }
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("inspection de {}", config.display())),
+        Err(error) => Err(error).with_context(|| format!("inspection de {}", config.readable())),
     }
 }
 
@@ -521,7 +528,7 @@ pub(crate) fn directory_has_entries(path: &Path) -> Result<bool> {
     match fs::read_dir(path) {
         Ok(mut entries) => Ok(entries.next().transpose()?.is_some()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("lecture du dossier {}", path.display())),
+        Err(error) => Err(error).with_context(|| format!("lecture du dossier {}", path.readable())),
     }
 }
 
@@ -533,22 +540,22 @@ pub(crate) fn ensure_setup_vault(
     if path.join(".nemo-restore-in-progress").exists() {
         bail!(
             "ce dossier contient un marqueur de restauration incomplète et ne peut pas être configuré : {}",
-            path.display()
+            path.readable()
         );
     }
     if vault_config_file_exists(path)? {
         return NemoApp::open(path)
-            .with_context(|| format!("ouverture du vault existant {}", path.display()));
+            .with_context(|| format!("ouverture du vault existant {}", path.readable()));
     }
     if directory_has_entries(path)? && !allow_non_empty_directory {
         bail!(
             "le dossier {} existe et n'est pas vide, mais ne contient pas de vault Nemo ; confirme son initialisation interactive ou choisis un nouveau chemin",
-            path.display()
+            path.readable()
         );
     }
     validate_setup_timezone(timezone)?;
     NemoApp::initialize(path, Some(timezone))
-        .with_context(|| format!("initialisation du vault {}", path.display()))
+        .with_context(|| format!("initialisation du vault {}", path.readable()))
 }
 
 pub(crate) fn default_credential_env(kind: ProviderKind) -> Option<&'static str> {

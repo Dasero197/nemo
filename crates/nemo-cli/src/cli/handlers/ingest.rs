@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(crate) fn validate_ingest_source(value: &str) -> Result<String> {
     let source = value.trim().to_ascii_lowercase();
@@ -107,7 +108,7 @@ pub(crate) fn run_ingest_add(
                 let retained_path = uploaded.retain();
                 return Err(error).context(format!(
                     "fichier `{original_name}` reçu, mais sa préparation a échoué ; fichier conservé à `{}` pour réessayer",
-                    retained_path.display(),
+                    retained_path.readable(),
                 ));
             }
         };
@@ -128,7 +129,7 @@ pub(crate) fn run_ingest_add(
                 let retained_path = uploaded.retain();
                 Err(error).context(format!(
                     "fichier `{original_name}` reçu, mais l'import dans le vault a échoué ; fichier conservé à `{}` pour réessayer",
-                    retained_path.display(),
+                    retained_path.readable(),
                 ))
             }
         };
@@ -136,7 +137,7 @@ pub(crate) fn run_ingest_add(
 
     let path = args.path.as_deref().context("indique un chemin local ou utilise --upload")?;
     if !path.exists() {
-        bail!("le fichier à importer est introuvable : {}", path.display());
+        bail!("le fichier à importer est introuvable : {}", path.readable());
     }
     let noise_sample_duration_ms = resolve_ingest_noise_sample(
         app,

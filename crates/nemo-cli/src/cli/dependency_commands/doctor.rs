@@ -1,6 +1,7 @@
 //! Contrôles `doctor` des dépendances et du modèle ou moteur ASR par défaut.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Contrôles `doctor` des dépendances, en lecture seule.
 ///
@@ -220,7 +221,7 @@ fn set_diagnosis(
         let (status, detail) = match nemo_asr::inspect_auxiliary(root, &artifact) {
             AuxiliaryState::Verified { path } => (
                 CheckStatus::Ok,
-                format!("{} ({}) vérifié : {}", artifact.id, artifact.description, path.display()),
+                format!("{} ({}) vérifié : {}", artifact.id, artifact.description, path.readable()),
             ),
             AuxiliaryState::Altered { problem } => (
                 CheckStatus::Error,
@@ -294,8 +295,8 @@ fn asr_model_doctor_check(defaults: &DefaultsRegistry) -> Result<nemo_app::Docto
     if let Some(legacy) = nemo_asr::legacy_models_directory() {
         legacy_note.push_str(&format!(
             "; d'anciens modèles restent dans {} : ils sont déplacés vers {} à la prochaine utilisation de l'ASR si ce dossier n'existe pas encore, sinon déplace ou supprime l'ancien dossier toi-même",
-            legacy.display(),
-            cache_root.display()
+            legacy.readable(),
+            cache_root.readable()
         ));
     }
     let (status, detail) = asr_model_diagnosis(
@@ -333,14 +334,14 @@ fn asr_model_diagnosis(
                 .unwrap_or_default();
             (
                 CheckStatus::Ok,
-                format!("{label} vérifié{manifest}, fichiers présents dans {}", path.display()),
+                format!("{label} vérifié{manifest}, fichiers présents dans {}", path.readable()),
             )
         }
         Ok(InstalledModelState::Unverified) => (
             CheckStatus::Warning,
             format!(
                 "{label} présent dans {}, mais jamais vérifié par Nemo (copie manuelle ou ancien cache) ; `{}` le vérifie et l'enregistre",
-                path.display(),
+                path.readable(),
                 asr_model_verify(model, None)
             ),
         ),

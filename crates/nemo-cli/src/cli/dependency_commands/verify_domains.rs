@@ -7,6 +7,7 @@
 //! débruiteurs (empreintes figées dans Nemo). Les lignes d'une même clé sont
 //! fusionnées et le pire état l'emporte.
 
+use nemo_fs::ReadablePath;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -197,7 +198,7 @@ pub(super) fn collect(
             vec![problem.clone()],
             Some(format!(
                 "remplace {} par un vrai dossier (déplace-y le contenu) ou monte le disque à cet emplacement",
-                models_root.display()
+                models_root.readable()
             )),
         );
     }

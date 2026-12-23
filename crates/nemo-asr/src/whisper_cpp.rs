@@ -1,5 +1,6 @@
 //! Adaptateur du moteur `whisper-cli` (whisper.cpp) : options, lancement et lecture du JSON.
 
+use nemo_fs::ReadablePath;
 use std::{
     ffi::OsString,
     fs,
@@ -129,7 +130,7 @@ impl WhisperCliEngine {
                     "transcribe",
                     format!(
                         "whisper-cli n'a pas créé le JSON attendu {} : {error}",
-                        output_json.display()
+                        output_json.readable()
                     ),
                 ));
             }
@@ -153,14 +154,14 @@ impl WhisperCliEngine {
         let file = fs::File::open(output_json).map_err(|error| {
             external_error(
                 "read_output",
-                format!("ouverture de {} : {error}", output_json.display()),
+                format!("ouverture de {} : {error}", output_json.readable()),
             )
         })?;
         let mut bytes = Vec::with_capacity(metadata.len().min(MAX_JSON_BYTES) as usize);
         if let Err(error) = file.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes) {
             return Err(external_error(
                 "read_output",
-                format!("lecture de {} : {error}", output_json.display()),
+                format!("lecture de {} : {error}", output_json.readable()),
             ));
         }
         if bytes.len() as u64 > MAX_JSON_BYTES {

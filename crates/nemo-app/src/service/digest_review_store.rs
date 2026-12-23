@@ -1,6 +1,7 @@
 //! Lecture et persistance des instantanés de revue d'un run Digest.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl NemoApp {
     pub(super) fn load_latest_digest_review_snapshot(
@@ -309,7 +310,7 @@ impl NemoApp {
             .into()),
             Err(error) => Err(CoreError::Persistence(format!(
                 "création d'un artefact digest immuable {} : {error}",
-                relative.display()
+                relative.readable()
             ))
             .into()),
         }

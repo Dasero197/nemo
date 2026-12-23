@@ -1,6 +1,7 @@
 //! Lectures et vérifications de fichiers bornées, sans suivre de lien symbolique.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Ce que Nemo faisait de l'original quand son contrôle a échoué : le message
 /// nomme l'opération, jamais celle d'un autre garde-fou.
@@ -67,7 +68,7 @@ pub(super) fn inspect_original(
         Err(error) => {
             return Err(CoreError::Persistence(format!(
                 "inspection de {} : {error}",
-                path.display()
+                path.readable()
             ))
             .into());
         }
@@ -100,72 +101,75 @@ pub(super) fn read_regular_file_limited(
     maximum_bytes: u64,
 ) -> nemo_core::CoreResult<Vec<u8>> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        CoreError::Persistence(format!("inspection de {} : {error}", path.display()))
+        CoreError::Persistence(format!("inspection de {} : {error}", path.readable()))
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(CoreError::Persistence(format!(
             "un fichier ordinaire est attendu : {} ; {RESTORE_OR_REPLACE}",
-            path.display()
+            path.readable()
         )));
     }
     if metadata.len() > maximum_bytes {
         return Err(CoreError::Persistence(format!(
             "{} dépasse la limite de {} octets",
-            path.display(),
+            path.readable(),
             maximum_bytes
         )));
     }
     let file = fs::File::open(path).map_err(|error| {
-        CoreError::Persistence(format!("ouverture de {} : {error}", path.display()))
+        CoreError::Persistence(format!("ouverture de {} : {error}", path.readable()))
     })?;
     let opened_metadata = file.metadata().map_err(|error| {
-        CoreError::Persistence(format!("inspection du fichier ouvert {} : {error}", path.display()))
+        CoreError::Persistence(format!(
+            "inspection du fichier ouvert {} : {error}",
+            path.readable()
+        ))
     })?;
     if !opened_metadata.is_file() {
         return Err(CoreError::Persistence(format!(
             "un fichier ordinaire est attendu : {} ; {RESTORE_OR_REPLACE}",
-            path.display()
+            path.readable()
         )));
     }
     if opened_metadata.len() > maximum_bytes {
         return Err(CoreError::Persistence(format!(
             "{} dépasse la limite de {} octets",
-            path.display(),
+            path.readable(),
             maximum_bytes
         )));
     }
     let capacity = usize::try_from(opened_metadata.len()).map_err(|_| {
         CoreError::Persistence(format!(
             "la taille de {} n'est pas représentable sur cette plateforme",
-            path.display()
+            path.readable()
         ))
     })?;
     let metadata_handle = file.try_clone().map_err(|error| {
         CoreError::Persistence(format!(
             "duplication du descripteur de {} : {error}",
-            path.display()
+            path.readable()
         ))
     })?;
     let mut bytes = Vec::with_capacity(capacity);
     file.take(maximum_bytes.saturating_add(1)).read_to_end(&mut bytes).map_err(|error| {
-        CoreError::Persistence(format!("lecture de {} : {error}", path.display()))
+        CoreError::Persistence(format!("lecture de {} : {error}", path.readable()))
     })?;
     let actual_size = u64::try_from(bytes.len()).map_err(|error| {
         CoreError::Persistence(format!(
             "taille lue de {} non représentable : {error}",
-            path.display()
+            path.readable()
         ))
     })?;
     let metadata_after_read = metadata_handle.metadata().map_err(|error| {
         CoreError::Persistence(format!(
             "réinspection de {} après lecture : {error}",
-            path.display()
+            path.readable()
         ))
     })?;
     let path_metadata_after_read = fs::symlink_metadata(path).map_err(|error| {
         CoreError::Persistence(format!(
             "réinspection du chemin {} après lecture : {error}",
-            path.display()
+            path.readable()
         ))
     })?;
     if actual_size > maximum_bytes
@@ -176,7 +180,7 @@ pub(super) fn read_regular_file_limited(
     {
         return Err(CoreError::Persistence(format!(
             "{} a changé ou dépassé la limite de {} octets pendant sa lecture",
-            path.display(),
+            path.readable(),
             maximum_bytes
         )));
     }

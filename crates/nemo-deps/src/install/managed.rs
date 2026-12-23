@@ -2,6 +2,7 @@
 
 use super::executor::{millis, retry_event};
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl<'a> Installer<'a> {
     /// Verrouille la ressource, prépare puis publie dans le magasin.
@@ -107,7 +108,7 @@ impl<'a> Installer<'a> {
                 return Ok(destination);
             }
             std::fs::remove_file(&destination).map_err(|error| {
-                DepsError::io(format!("suppression de {}", destination.display()), &error)
+                DepsError::io(format!("suppression de {}", destination.readable()), &error)
             })?;
         }
         let request = DownloadRequest {
@@ -248,30 +249,30 @@ pub(super) struct Publication<'a> {
 
 pub(super) fn create_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)
-        .map_err(|error| DepsError::io(format!("création de {}", path.display()), &error))
+        .map_err(|error| DepsError::io(format!("création de {}", path.readable()), &error))
 }
 
 /// Copie un exécutable ordinaire (jamais un lien) et le rend exécutable.
 pub(super) fn install_executable(source: &Path, destination: &Path) -> Result<()> {
     let metadata = std::fs::symlink_metadata(source).map_err(|_| {
-        DepsError::new(ErrorKind::VerificationFailed, format!("{} est absent", source.display()))
+        DepsError::new(ErrorKind::VerificationFailed, format!("{} est absent", source.readable()))
     })?;
     if !metadata.is_file() {
         return Err(DepsError::new(
             ErrorKind::UnsafeArchive,
-            format!("{} n'est pas un fichier ordinaire", source.display()),
+            format!("{} n'est pas un fichier ordinaire", source.readable()),
         ));
     }
     if let Some(parent) = destination.parent() {
         create_dir(parent)?;
     }
     std::fs::copy(source, destination)
-        .map_err(|error| DepsError::io(format!("copie vers {}", destination.display()), &error))?;
+        .map_err(|error| DepsError::io(format!("copie vers {}", destination.readable()), &error))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(destination, std::fs::Permissions::from_mode(0o755)).map_err(
-            |error| DepsError::io(format!("droits de {}", destination.display()), &error),
+            |error| DepsError::io(format!("droits de {}", destination.readable()), &error),
         )?;
     }
     Ok(())

@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 const MAX_LEXICON_FILE_BYTES: u64 = 16 * 1024;
 const MAX_LEXICON_TERMS: usize = 32;
@@ -7,20 +8,20 @@ use nemo_domain::MAX_LEXICON_TERM_CHARS;
 /// Charge un lexique UTF-8 sans suivre les liens symboliques et avec des bornes strictes.
 pub(crate) fn read_lexicon_file(path: &Path) -> Result<Vec<String>> {
     let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("lecture des métadonnées du lexique {}", path.display()))?;
+        .with_context(|| format!("lecture des métadonnées du lexique {}", path.readable()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         bail!(
             "le lexique doit être un fichier régulier, pas un lien symbolique : {}",
-            path.display()
+            path.readable()
         );
     }
     if metadata.len() > MAX_LEXICON_FILE_BYTES {
         bail!("le lexique dépasse la limite de {MAX_LEXICON_FILE_BYTES} octets");
     }
     let content = fs::read_to_string(path)
-        .with_context(|| format!("lecture UTF-8 du lexique {}", path.display()))?;
+        .with_context(|| format!("lecture UTF-8 du lexique {}", path.readable()))?;
     parse_lexicon_contents(&content)
-        .with_context(|| format!("validation du lexique {}", path.display()))
+        .with_context(|| format!("validation du lexique {}", path.readable()))
 }
 
 pub(crate) fn parse_lexicon_contents(content: &str) -> Result<Vec<String>> {

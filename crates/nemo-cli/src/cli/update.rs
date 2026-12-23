@@ -1,3 +1,4 @@
+use nemo_fs::ReadablePath;
 use std::{
     fs,
     path::PathBuf,
@@ -387,14 +388,14 @@ fn read_cache(path: &std::path::Path) -> Option<UpdateCache> {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
-            tracing::debug!(%error, path = %path.display(), "lecture du cache des mises à jour impossible");
+            tracing::debug!(%error, path = %path.readable(), "lecture du cache des mises à jour impossible");
             return None;
         }
     };
     match serde_json::from_slice(&contents) {
         Ok(cache) => Some(cache),
         Err(error) => {
-            tracing::debug!(%error, path = %path.display(), "cache des mises à jour invalide");
+            tracing::debug!(%error, path = %path.readable(), "cache des mises à jour invalide");
             None
         }
     }

@@ -1,6 +1,7 @@
 //! Extraction documentaire locale avec provenance par page et par bloc.
 #![forbid(unsafe_code)]
 
+use nemo_fs::ReadablePath;
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
@@ -368,7 +369,7 @@ impl PdfExtractor {
         let empty_pages = count_pages(ExtractionMethod::Empty);
 
         Ok(ExtractionOutput {
-            source_path: input.display().to_string(),
+            source_path: input.readable().to_string(),
             pages,
             native_pages: native_page_count,
             ocr_pages: ocr_page_count,

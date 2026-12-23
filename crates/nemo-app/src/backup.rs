@@ -1,6 +1,7 @@
 //! Sauvegarde cohérente et vérifiable d'un vault Nemo.
 #![forbid(unsafe_code)]
 
+use nemo_fs::ReadablePath;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -130,7 +131,7 @@ pub struct BackupRestoreReport {
 pub enum BackupError {
     // Le champ ne s'appelle pas `source` : la cause est déjà dans le message, la
     // chaîne d'erreurs ne la répéterait pas.
-    #[error("erreur de fichier `{path}` : {cause}")]
+    #[error("erreur de fichier `{}` : {cause}", path.readable())]
     Io { path: PathBuf, cause: std::io::Error },
     #[error(transparent)]
     Store(#[from] nemo_store::StoreError),
@@ -139,20 +140,20 @@ pub enum BackupError {
     #[error("sauvegarde refusée : des traitements sont encore actifs ({0})")]
     ActiveJobs(String),
     #[error(
-        "fichier incomplet détecté : `{0}` ; termine ou récupère ce traitement avant la sauvegarde"
+        "fichier incomplet détecté : `{}` ; termine ou récupère ce traitement avant la sauvegarde", .0.readable()
     )]
     IncompleteFile(PathBuf),
-    #[error("entrée non prise en charge ou chemin dangereux dans le vault : `{0}`")]
+    #[error("entrée non prise en charge ou chemin dangereux dans le vault : `{}`", .0.readable())]
     UnsafeEntry(PathBuf),
-    #[error("le fichier source a changé pendant sa copie : `{0}`")]
+    #[error("le fichier source a changé pendant sa copie : `{}`", .0.readable())]
     SourceChanged(PathBuf),
     #[error(
-        "sauvegarde incomplète (manifest.json absent), sans doute interrompue : supprime le dossier {0}"
+        "sauvegarde incomplète (manifest.json absent), sans doute interrompue : supprime le dossier {}", .0.readable()
     )]
     MissingManifest(PathBuf),
     #[error("manifest de sauvegarde invalide : {0}")]
     InvalidManifest(String),
-    #[error("empreinte ou taille incorrecte pour `{0}`")]
+    #[error("empreinte ou taille incorrecte pour `{}`", .0.readable())]
     IntegrityMismatch(PathBuf),
     #[error(
         "référence de sauvegarde invalide : `{0}` (utilise au moins 8 caractères hexadécimaux)"
@@ -162,14 +163,16 @@ pub enum BackupError {
     BackupNotFound(String),
     #[error("référence de sauvegarde ambiguë `{reference}` : {matches}")]
     AmbiguousReference { reference: String, matches: String },
-    #[error("la destination existe déjà ; la restauration ne remplace jamais un dossier : `{0}`")]
+    #[error("la destination existe déjà ; la restauration ne remplace jamais un dossier : `{}`", .0.readable())]
     DestinationExists(PathBuf),
-    #[error("le répertoire parent de destination doit déjà exister : `{0}`")]
+    #[error("le répertoire parent de destination doit déjà exister : `{}`", .0.readable())]
     InvalidDestinationParent(PathBuf),
-    #[error("la destination ne peut pas se trouver dans la sauvegarde source : `{0}`")]
+    #[error("la destination ne peut pas se trouver dans la sauvegarde source : `{}`", .0.readable())]
     DestinationInsideBackup(PathBuf),
     #[error(
-        "la destination `{destination}` se trouve dans le vault `{vault}` : les sauvegardes de ce vault la recopieraient en entier ; choisis un dossier hors de tout vault avec `nemo restore <sauvegarde> --to <dossier>`"
+        "la destination `{}` se trouve dans le vault `{}` : les sauvegardes de ce vault la recopieraient en entier ; choisis un dossier hors de tout vault avec `nemo restore <sauvegarde> --to <dossier>`",
+        destination.readable(),
+        vault.readable()
     )]
     DestinationInsideVault { destination: PathBuf, vault: PathBuf },
     #[error(
@@ -182,7 +185,7 @@ pub enum BackupError {
     InvalidDatabase(String),
     #[error("SQLite FTS5 n'est pas disponible dans cette version de Nemo")]
     Fts5Unavailable,
-    #[error("la restauration a rencontré une entrée réservée : `{0}`")]
+    #[error("la restauration a rencontré une entrée réservée : `{}`", .0.readable())]
     ReservedRestoreEntry(PathBuf),
     #[error(transparent)]
     Vault(#[from] nemo_vault::VaultError),

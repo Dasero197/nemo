@@ -3,6 +3,7 @@
 //! Le worker ne télécharge ni modèle ni dépendance. Il reçoit un chemin de
 //! modèle CTranslate2 géré par Nemo et écrit le JSON Whisper au chemin demandé.
 
+use nemo_fs::ReadablePath;
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -141,7 +142,7 @@ impl FasterWhisperEngine {
                 "read_output",
                 format!(
                     "le worker n'a pas créé le JSON attendu {} : {error}",
-                    output_json.display()
+                    output_json.readable()
                 ),
             )
         })?;
@@ -435,12 +436,12 @@ fn new_request_id() -> String {
 
 fn validate_regular_file(path: &Path, label: &str) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        external_error("validate_input", format!("accès au {label} {} : {error}", path.display()))
+        external_error("validate_input", format!("accès au {label} {} : {error}", path.readable()))
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
         return Err(external_error(
             "validate_input",
-            format!("le {label} doit être un fichier régulier non vide : {}", path.display()),
+            format!("le {label} doit être un fichier régulier non vide : {}", path.readable()),
         ));
     }
     Ok(())
@@ -448,7 +449,7 @@ fn validate_regular_file(path: &Path, label: &str) -> CoreResult<()> {
 
 fn validate_model_directory(path: &Path) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        external_error("validate_model", format!("accès au modèle {} : {error}", path.display()))
+        external_error("validate_model", format!("accès au modèle {} : {error}", path.readable()))
     })?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(external_error(

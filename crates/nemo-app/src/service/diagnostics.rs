@@ -1,6 +1,7 @@
 //! Diagnostics de l'environnement et du vault.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl NemoApp {
     /// Restes d'un arrêt brutal (copies d'originaux interrompues, dossiers de travail
@@ -144,7 +145,7 @@ impl NemoApp {
             DoctorCheck {
                 name: "vault".to_owned(),
                 status: CheckStatus::Ok,
-                detail: self.vault.root().display().to_string(),
+                detail: self.vault.display_root().readable(),
             },
         ];
         match self.vault.writable_probe() {
@@ -302,7 +303,7 @@ fn vault_privacy_check(root: &Path) -> DoctorCheck {
     let examples = exposure
         .samples
         .iter()
-        .map(|entry| format!("{} ({:03o})", entry.path.display(), entry.mode))
+        .map(|entry| format!("{} ({:03o})", entry.path.readable(), entry.mode))
         .collect::<Vec<_>>()
         .join(", ");
     DoctorCheck {
@@ -318,5 +319,5 @@ fn vault_privacy_check(root: &Path) -> DoctorCheck {
 
 /// Protège un chemin pour le shell : apostrophes simples, doublées au besoin.
 fn shell_quote(path: &Path) -> String {
-    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+    format!("'{}'", path.readable().replace('\'', "'\\''"))
 }

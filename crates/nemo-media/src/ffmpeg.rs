@@ -1,5 +1,6 @@
 //! Implémentation FFmpeg/FFprobe du port AudioEngine.
 
+use nemo_fs::ReadablePath;
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -385,7 +386,7 @@ impl FfmpegAudioEngine {
                         external_error(
                             "ffmpeg",
                             "rnnoise",
-                            format!("chemin absolu de {} : {error}", path.display()),
+                            format!("chemin absolu de {} : {error}", path.readable()),
                         )
                     })
                 };
@@ -455,7 +456,7 @@ impl FfmpegAudioEngine {
                 "prepare",
                 format!(
                     "création du dossier de travail {} : {error}",
-                    deep_filter_directory.display()
+                    deep_filter_directory.readable()
                 ),
             )
         })?;
@@ -496,7 +497,7 @@ impl FfmpegAudioEngine {
             external_error(
                 "deep-filter",
                 "denoise",
-                format!("création de {} : {error}", denoised_directory.display()),
+                format!("création de {} : {error}", denoised_directory.readable()),
             )
         })?;
         let mut command = Command::new(&program.program);
@@ -718,7 +719,7 @@ impl AudioEngine for FfmpegAudioEngine {
                 return Err(external_error(
                     "ffmpeg",
                     "normalize",
-                    format!("la destination existe déjà : {}", output.display()),
+                    format!("la destination existe déjà : {}", output.readable()),
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -726,7 +727,7 @@ impl AudioEngine for FfmpegAudioEngine {
                 return Err(external_error(
                     "ffmpeg",
                     "normalize",
-                    format!("vérification de la destination {} : {error}", output.display()),
+                    format!("vérification de la destination {} : {error}", output.readable()),
                 ));
             }
         }
@@ -757,7 +758,7 @@ impl AudioEngine for FfmpegAudioEngine {
             external_error(
                 "ffmpeg",
                 "prepare_output",
-                format!("création du dossier de travail dans {} : {error}", work_root.display()),
+                format!("création du dossier de travail dans {} : {error}", work_root.readable()),
             )
         })?;
         let temporary_output = group.path().join("output.partial.wav");
@@ -824,7 +825,7 @@ impl AudioEngine for FfmpegAudioEngine {
                 external_error(
                     "ffmpeg",
                     "publish_output",
-                    format!("publication de {} : {error}", output.display()),
+                    format!("publication de {} : {error}", output.readable()),
                 )
             })?;
             if let Ok(directory) = File::open(parent) {
@@ -861,20 +862,20 @@ impl AudioEngine for FfmpegAudioEngine {
 
 fn validate_regular_file(path: &Path, operation: &'static str) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        external_error("ffprobe", operation, format!("accès à {} : {error}", path.display()))
+        external_error("ffprobe", operation, format!("accès à {} : {error}", path.readable()))
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(external_error(
             "ffprobe",
             operation,
-            format!("la source n'est pas un fichier régulier : {}", path.display()),
+            format!("la source n'est pas un fichier régulier : {}", path.readable()),
         ));
     }
     if metadata.len() == 0 {
         return Err(external_error(
             "ffprobe",
             operation,
-            format!("le fichier audio est vide : {}", path.display()),
+            format!("le fichier audio est vide : {}", path.readable()),
         ));
     }
     Ok(())
@@ -887,15 +888,15 @@ fn ensure_deep_filter_output(denoised: &Path, directory: &Path, stderr: &[u8]) -
     let problem = match fs::symlink_metadata(denoised) {
         Ok(metadata) if metadata.is_file() && metadata.len() > 0 => return Ok(()),
         Ok(metadata) if metadata.is_file() => {
-            format!("deep-filter a produit un fichier vide : {}", denoised.display())
+            format!("deep-filter a produit un fichier vide : {}", denoised.readable())
         }
         Ok(_) => {
-            format!("deep-filter n'a pas produit de fichier régulier : {}", denoised.display())
+            format!("deep-filter n'a pas produit de fichier régulier : {}", denoised.readable())
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            format!("deep-filter n'a produit aucun fichier dans {}", directory.display())
+            format!("deep-filter n'a produit aucun fichier dans {}", directory.readable())
         }
-        Err(error) => format!("accès à {} : {error}", denoised.display()),
+        Err(error) => format!("accès à {} : {error}", denoised.readable()),
     };
     let detail = stderr_tail(stderr);
     let message = if detail.is_empty() {
@@ -929,14 +930,14 @@ fn output_parent(output: &Path) -> CoreResult<&Path> {
         external_error(
             "ffmpeg",
             "normalize",
-            format!("répertoire de destination {} : {error}", parent.display()),
+            format!("répertoire de destination {} : {error}", parent.readable()),
         )
     })?;
     if !metadata.is_dir() {
         return Err(external_error(
             "ffmpeg",
             "normalize",
-            format!("la destination n'est pas un répertoire : {}", parent.display()),
+            format!("la destination n'est pas un répertoire : {}", parent.readable()),
         ));
     }
     Ok(parent)
@@ -1000,7 +1001,7 @@ fn parse_probe_output(bytes: &[u8], input: &Path) -> CoreResult<AudioInspection>
         external_error(
             "ffprobe",
             "inspect",
-            format!("lecture des métadonnées de {} : {error}", input.display()),
+            format!("lecture des métadonnées de {} : {error}", input.readable()),
         )
     })?;
 
@@ -1162,7 +1163,7 @@ fn ensure_scratch_space(work_root: &Path, required_bytes: u64) -> CoreResult<()>
         external_error(
             "deep-filter",
             "scratch_space",
-            format!("lecture de l'espace libre près de {} : {error}", work_root.display()),
+            format!("lecture de l'espace libre près de {} : {error}", work_root.readable()),
         )
     })?;
     check_scratch_space(work_root, required_bytes, available)
@@ -1185,7 +1186,7 @@ fn check_scratch_space(
              le sont ; libère de l'espace sur ce volume ou choisis un autre débruiteur : \
              `--voice-enhancement rnnoise` pour cette commande, ou \
              `nemo config audio voice-enhancement set rnnoise` pour tous les audios",
-            work_root.display(),
+            work_root.readable(),
             gigabytes(required_bytes),
             gigabytes(available_bytes),
         ),

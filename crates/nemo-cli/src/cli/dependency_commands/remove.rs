@@ -1,6 +1,7 @@
 //! Commande `nemo deps tools remove`.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Supprime les ressources données, ou toutes celles installées par Nemo si la
 /// liste est vide (`--all`). Les paquets du système ne sont jamais touchés.
@@ -45,7 +46,7 @@ pub(super) fn remove_dependencies(
             let mut model = PresentationModel::with_title("Suppression des dépendances");
             model.add_paragraph(format!(
                 "Seront retirés de {} : {names}. Les paquets du système et les modèles ASR ne sont jamais touchés.",
-                store.root().display()
+                store.root().readable()
             ));
             emit_presentation(false, &model)?;
         }
@@ -59,7 +60,7 @@ pub(super) fn remove_dependencies(
             removed.push(serde_json::json!({
                 "resource": id.as_str(),
                 "version": removal.version,
-                "directory": removal.directory.display().to_string(),
+                "directory": removal.directory.readable(),
             }));
         }
     }
@@ -70,7 +71,7 @@ pub(super) fn remove_dependencies(
     model.add_paragraph(format!(
         "{} ressource(s) retirée(s) de {}.",
         removed.len(),
-        store.root().display()
+        store.root().readable()
     ));
     if all {
         model.add_paragraph("Réinstalle-les avec `nemo deps tools install --needed` ou `--all`.");

@@ -13,6 +13,7 @@
 //! version suffit, comme FFmpeg ; il est alors présenté comme non épinglé et
 //! cette origine est consignée avec son empreinte.
 
+use nemo_fs::ReadablePath;
 use std::path::{Path, PathBuf};
 
 use nemo_core::{CoreError, CoreResult, DeepFilterSettings, VoiceEnhancementTool};
@@ -236,7 +237,7 @@ pub(crate) fn inspect_deep_filter_with(
         None => hash_file(&program, DigestAlgorithm::Sha256).map_err(|error| {
             CoreError::Conflict(format!(
                 "calcul de l'empreinte de {} impossible : {error}",
-                program.display()
+                program.readable()
             ))
         })?,
     };

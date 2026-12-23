@@ -139,6 +139,8 @@ mod debug_scan_tests;
 #[cfg(test)]
 mod error_chain_scan_tests;
 #[cfg(test)]
+mod path_display_scan_tests;
+#[cfg(test)]
 mod plural_scan_tests;
 #[cfg(test)]
 #[path = "../tests.rs"]

@@ -1,6 +1,7 @@
 //! Initialisation du vault, composition des adaptateurs et sauvegardes.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Répertoires utilisateur (configuration, cache) d'une instance. Une instance
 /// construite pour les tests (ceux du crate, ou ceux d'un autre crate par la
@@ -29,7 +30,7 @@ fn asr_models_root(cache_directory: &Path, sandboxed: bool) -> Result<PathBuf, A
     }
     match nemo_asr::migrate_legacy_models() {
         Ok(nemo_asr::LegacyModels::Moved { from, to }) => {
-            tracing::info!(from = %from.display(), to = %to.display(), "modèles ASR déplacés");
+            tracing::info!(from = %from.readable(), to = %to.readable(), "modèles ASR déplacés");
         }
         Ok(_) => {}
         Err(error) => tracing::warn!(%error, "déplacement des anciens modèles ASR impossible"),

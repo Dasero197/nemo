@@ -11,6 +11,7 @@
 //! lui-même se créent ainsi. Un fichier qu'un programme externe écrit (Typst) vit
 //! dans un [`super::ScratchGroup`], dont le verrou est un fichier dédié.
 
+use crate::ReadablePath;
 use std::{
     fs::{self, File},
     io,
@@ -75,7 +76,7 @@ impl PartialFile {
         let path = directory.join(format!("{PREFIX}{kind}-{}{SUFFIX}", Uuid::now_v7().simple()));
         let file = crate::private_create_new().read(true).open(&path)?;
         if let Err(error) = lock::try_lock_file(&file) {
-            tracing::debug!(%error, path = %path.display(), "verrou du fichier partiel indisponible");
+            tracing::debug!(%error, path = %path.readable(), "verrou du fichier partiel indisponible");
         }
         Ok(Self { file, path, published: false })
     }

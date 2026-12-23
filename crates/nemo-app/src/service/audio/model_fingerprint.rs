@@ -1,6 +1,7 @@
 //! Empreinte stable d'un artefact de modèle ASR (fichier ou arbre CTranslate2).
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ModelArtifactFingerprint {
@@ -21,7 +22,7 @@ pub(super) fn fingerprint_model_artifact(
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         CoreError::Persistence(format!(
             "inspection de l'artefact modèle {} : {error}",
-            path.display()
+            path.readable()
         ))
     })?;
     if metadata.file_type().is_symlink() {
@@ -92,7 +93,7 @@ fn fingerprint_model_directory(
     let read_dir = fs::read_dir(directory).map_err(|error| {
         CoreError::Persistence(format!(
             "lecture du répertoire modèle {} : {error}",
-            directory.display()
+            directory.readable()
         ))
     })?;
     let mut entries = Vec::new();
@@ -100,7 +101,7 @@ fn fingerprint_model_directory(
         let entry = entry.map_err(|error| {
             CoreError::Persistence(format!(
                 "lecture d'une entrée modèle {} : {error}",
-                directory.display()
+                directory.readable()
             ))
         })?;
         *entry_count = (*entry_count).checked_add(1).ok_or_else(|| {
@@ -129,7 +130,7 @@ fn fingerprint_model_directory(
         let metadata = fs::symlink_metadata(&entry_path).map_err(|error| {
             CoreError::Persistence(format!(
                 "inspection de l'entrée modèle {} : {error}",
-                entry_path.display()
+                entry_path.readable()
             ))
         })?;
         if metadata.file_type().is_symlink() {
@@ -182,7 +183,7 @@ fn fingerprint_model_directory(
         let mut file = File::open(&entry_path).map_err(|error| {
             CoreError::Persistence(format!(
                 "ouverture du fichier modèle {} : {error}",
-                entry_path.display()
+                entry_path.readable()
             ))
         })?;
         let opened_metadata = file.metadata().map_err(|error| {

@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(crate) fn run_provider_config(
     command: ProviderConfigCommand,
@@ -178,7 +179,7 @@ pub(crate) fn run_provider_config(
                 "credential_cleanup": cleanup,
                 "target_change": target_change,
                 "dropped_target_settings": (!dropped.is_empty()).then_some(&dropped),
-                "config": store.path().display().to_string(),
+                "config": store.path().readable(),
                 "registry": registry,
             });
             let mut sentences = vec![format!("Profil `{profile_id}` enregistré.")];

@@ -2,6 +2,7 @@
 //! suppression (`nemo deps asr-models`), et choix du modèle par défaut
 //! (`nemo config asr local set-model`).
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(super) fn artifact_path(
     descriptor: nemo_asr::ModelArtifactDescriptor,
@@ -433,7 +434,7 @@ pub(super) fn model_artifact_exists(cache_root: &Path, target: &Path) -> Result<
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {
             return Err(error).with_context(|| {
-                format!("inspection du dossier des modèles ASR {}", cache_root.display())
+                format!("inspection du dossier des modèles ASR {}", cache_root.readable())
             });
         }
     }
@@ -448,13 +449,13 @@ pub(super) fn model_artifact_exists(cache_root: &Path, target: &Path) -> Result<
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 bail!(
                     "refus de suivre un lien symbolique dans le dossier des modèles ASR : {}",
-                    current.display()
+                    current.readable()
                 );
             }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => {
-                return Err(error).with_context(|| format!("inspection de {}", current.display()));
+                return Err(error).with_context(|| format!("inspection de {}", current.readable()));
             }
         }
     }
@@ -494,7 +495,7 @@ pub(super) fn confirm_model_removal_with(
     if !interactive {
         bail!(
             "suppression du modèle confirmée uniquement avec un terminal interactif ou --yes ; vérifie le chemin puis relance avec --yes : {}",
-            path.display()
+            path.readable()
         );
     }
     let default_warning = if is_default {
@@ -504,7 +505,7 @@ pub(super) fn confirm_model_removal_with(
     };
     let question = format!(
         "Supprimer définitivement l'artefact ASR {} ?{}{}",
-        path.display(),
+        path.readable(),
         default_warning,
         super::auxiliary::companions_sentence(companions)
     );
@@ -516,13 +517,14 @@ pub(super) fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> 
         return Ok(false);
     }
     let metadata = fs::symlink_metadata(target)
-        .with_context(|| format!("inspection de l'artefact {}", target.display()))?;
+        .with_context(|| format!("inspection de l'artefact {}", target.readable()))?;
     if metadata.file_type().is_symlink() {
-        bail!("refus de supprimer un lien symbolique comme artefact ASR : {}", target.display());
+        bail!("refus de supprimer un lien symbolique comme artefact ASR : {}", target.readable());
     }
     if metadata.is_dir() {
-        fs::remove_dir_all(target)
-            .with_context(|| format!("suppression du répertoire de modèle {}", target.display()))?;
+        fs::remove_dir_all(target).with_context(|| {
+            format!("suppression du répertoire de modèle {}", target.readable())
+        })?;
     } else if metadata.is_file() {
         // Le reçu appartient au répertoire de révision GGML. Le valider avant
         // de toucher au poids évite une suppression partielle si le reçu est suspect.
@@ -535,28 +537,32 @@ pub(super) fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> 
                     true
                 }
                 Ok(_) => {
-                    bail!("reçu ASR non régulier ou symbolique refusé : {}", receipt_path.display())
+                    bail!(
+                        "reçu ASR non régulier ou symbolique refusé : {}",
+                        receipt_path.readable()
+                    )
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                 Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("inspection du reçu {}", receipt_path.display()));
+                    return Err(error).with_context(|| {
+                        format!("inspection du reçu {}", receipt_path.readable())
+                    });
                 }
             }
         } else {
             false
         };
         fs::remove_file(target)
-            .with_context(|| format!("suppression du fichier de modèle {}", target.display()))?;
+            .with_context(|| format!("suppression du fichier de modèle {}", target.readable()))?;
         if receipt_exists && let Some(receipt_path) = receipt {
             fs::remove_file(&receipt_path).with_context(|| {
-                format!("suppression du reçu de modèle {}", receipt_path.display())
+                format!("suppression du reçu de modèle {}", receipt_path.readable())
             })?;
         }
     } else {
         bail!(
             "l'artefact ASR n'est ni un fichier ni un répertoire régulier : {}",
-            target.display()
+            target.readable()
         );
     }
 
@@ -573,7 +579,7 @@ pub(super) fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> 
                 // mutable dans un garde de pattern, interdit par Rust.
                 if entries.take(1).next().is_none() {
                     fs::remove_dir(directory).with_context(|| {
-                        format!("nettoyage du répertoire ASR vide {}", directory.display())
+                        format!("nettoyage du répertoire ASR vide {}", directory.readable())
                     })?;
                 } else {
                     break;
@@ -582,7 +588,7 @@ pub(super) fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> 
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(error)
-                    .with_context(|| format!("inspection de {}", directory.display()));
+                    .with_context(|| format!("inspection de {}", directory.readable()));
             }
         }
         parent = directory.parent();

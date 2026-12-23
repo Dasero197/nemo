@@ -10,6 +10,7 @@
 //! [`Prompter`] sépare la question du terminal : [`Terminal`] lit le clavier,
 //! les tests rejouent un script.
 
+use nemo_fs::ReadablePath;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -263,7 +264,7 @@ fn ask_path_with<T>(
         Ok(value)
     })?;
     if let Some(path) = expanded {
-        ui.notice(&format!("Emplacement : {}", path.display()))?;
+        ui.notice(&format!("Emplacement : {}", path.readable()))?;
     }
     Ok(value)
 }

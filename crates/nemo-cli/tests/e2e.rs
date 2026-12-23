@@ -3111,6 +3111,34 @@ fn decimal_settings_and_options_accept_the_decimal_comma() -> Result<()> {
     Ok(())
 }
 
+/// `config defaults show` écrit les décimaux avec la virgule dans la liste des réglages et le
+/// niveau de détail en français, comme le reste de la ligne qui les résume.
+#[test]
+fn config_defaults_show_writes_decimals_and_detail_levels_in_french() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    // Sans aucun réglage, la valeur livrée (suivie de « (profil) ») garde aussi la virgule.
+    let fresh = run_nemo_raw(&config_home, &["config", "defaults", "show"])?;
+    assert!(fresh.status.success(), "{}", String::from_utf8_lossy(&fresh.stderr));
+    let fresh = String::from_utf8_lossy(&fresh.stdout);
+    assert!(fresh.contains("température 0,2 (profil)"), "{fresh}");
+    assert!(!fresh.contains("0.2"), "{fresh}");
+    let set =
+        run_nemo_raw(&config_home, &["config", "defaults", "set", "digest.temperature", "0.6"])?;
+    assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
+    let output = run_nemo_raw(&config_home, &["config", "defaults", "show"])?;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("digest.temperature = 0,6"), "{stdout}");
+    assert!(stdout.contains("Digest : détail détaillé"), "{stdout}");
+    assert!(!stdout.contains("0.6") && !stdout.contains("detailed"), "{stdout}");
+
+    let json = run_nemo_raw(&config_home, &["--json", "config", "defaults", "show"])?;
+    let json = String::from_utf8_lossy(&json.stdout);
+    assert!(json.contains("\"0.6\"") && !json.contains("0,6"), "{json}");
+    Ok(())
+}
+
 /// Référence courte d'un UUID : ses 4 premiers et ses 12 derniers caractères hexadécimaux.
 fn short_reference(id: &str) -> String {
     let simple = id.replace('-', "");

@@ -7,6 +7,7 @@
 //! documents déjà présents sous une autre identité (réancrage) sont réécrits. Le
 //! comportement complet est décrit dans `docs/import-export.md`.
 
+use nemo_fs::ReadablePath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use nemo_core::{ExchangeRepository, ExchangeRow, ExchangeTable};
@@ -431,15 +432,15 @@ pub fn check_export_output(output: &Path, overwrite: bool) -> Result<(), AppErro
 fn missing_output_directory(output: &Path, directory: &Path) -> AppError {
     AppError::Refused(format!(
         "impossible d'écrire `{}` : le dossier `{}` n'existe pas ; crée-le ou choisis un autre --output",
-        output.display(),
-        directory.display()
+        output.readable(),
+        directory.readable()
     ))
 }
 
 pub(super) fn output_exists(target: &Path) -> AppError {
     AppError::Refused(format!(
         "le fichier `{}` existe déjà ; ajoute --force pour le remplacer ou choisis un autre nom avec --output",
-        target.display()
+        target.readable()
     ))
 }
 
@@ -458,7 +459,7 @@ fn package_write_error(error: nemo_package::PackageError, output: &Path) -> AppE
             let parent = output.parent().map_or_else(PathBuf::new, Path::to_path_buf);
             AppError::Refused(format!(
                 "impossible d'écrire dans `{}` : accès refusé ; choisis un autre dossier avec --output",
-                parent.display()
+                parent.readable()
             ))
         }
         other => package_error(other),
@@ -469,7 +470,7 @@ fn package_error(error: nemo_package::PackageError) -> AppError {
     match error {
         nemo_package::PackageError::Source { path, error } => AppError::Refused(format!(
             "impossible de lire `{}` pour l'exporter ({error}) ; restaure ce document du vault (sauvegarde) ou retire-le, puis relance l'export",
-            path.display()
+            path.readable()
         )),
         nemo_package::PackageError::PassphraseRequired => CoreError::InvalidArgument(
             "ce package est chiffré : indique sa phrase secrète (--passphrase-stdin, ou saisie interactive)".to_owned(),
@@ -541,18 +542,14 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<PackageInspection, AppError> {
         if !path.is_file() {
-            return Err(CoreError::NotFound {
-                entity: "package",
-                reference: path.display().to_string(),
-            }
-            .into());
+            return Err(
+                CoreError::NotFound { entity: "package", reference: path.readable() }.into()
+            );
         }
         // Comme `plan_import` : un lien symbolique est résolu ici, le lecteur refuse
         // toujours un lien qui apparaîtrait après coup.
-        let resolved = fs::canonicalize(path).map_err(|_| CoreError::NotFound {
-            entity: "package",
-            reference: path.display().to_string(),
-        })?;
+        let resolved = fs::canonicalize(path)
+            .map_err(|_| CoreError::NotFound { entity: "package", reference: path.readable() })?;
         let path = resolved.as_path();
         let (archive_sha256, _) = nemo_package::sha256_file(path)
             .map_err(|error| package_error(nemo_package::PackageError::Io(error)))?;
@@ -604,7 +601,7 @@ impl NemoApp {
         let contents = select::outline(&records);
         let records = record_counts(&records);
         Ok(PackageInspection {
-            path: path.display().to_string(),
+            path: path.readable(),
             package_id: manifest.package_id.clone(),
             format_version: format!(
                 "{}.{}",

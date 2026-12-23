@@ -13,7 +13,8 @@
 //! - [`scratch`] range le travail d'une exécution dans un dossier verrouillé et
 //!   retire ceux dont le propriétaire est mort ; [`scratch::partial`] fait de même
 //!   pour un fichier volumineux écrit à côté de sa destination (`.nemo-*.partial`).
-//! - [`without_verbatim_prefix`] retire le préfixe `\\?\` que `canonicalize` produit sous Windows.
+//! - [`without_verbatim_prefix`] retire le préfixe `\\?\` que `canonicalize` produit sous Windows ;
+//!   [`ReadablePath::readable`] en fait le point d'entrée de tout affichage de chemin.
 //! - [`sqlite`] traduit une erreur SQLite en une phrase française qui nomme la cause
 //!   et la commande qui la résout.
 //! - [`available_space`] mesure l'espace libre du volume qui contient un chemin.
@@ -33,7 +34,7 @@ mod space;
 pub mod sqlite;
 mod verbatim;
 
-pub use atomic::{Mode, replace_file, write_atomic};
+pub use atomic::{Mode, is_transient_rename_error, rename_retrying, replace_file, write_atomic};
 pub use private::{
     ExposedEntry, Exposure, create_dir_all_private, create_dir_private, ensure_private_file,
     find_exposed, private_append, private_create_new,
@@ -41,7 +42,7 @@ pub use private::{
 pub use read::{read_bounded, read_bounded_required, read_bounded_to_string};
 pub use rename::{rename_dir_no_replace, rename_no_replace};
 pub use space::{available_space, available_space_near};
-pub use verbatim::without_verbatim_prefix;
+pub use verbatim::{ReadablePath, without_verbatim_prefix};
 
 #[cfg(test)]
 mod tests;

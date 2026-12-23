@@ -20,6 +20,7 @@ use nemo_asr::{
     AsrModelLock, LegacySetUpgradeReport, TranscribeSetStore, artifact_for, logical_models,
 };
 use nemo_core::{AsrEngineId, AsrModelId, AsrPreferences};
+use nemo_fs::ReadablePath;
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
@@ -243,8 +244,8 @@ fn asr_cache_root() -> Result<PathBuf> {
     match nemo_asr::migrate_legacy_models() {
         Ok(nemo_asr::LegacyModels::Moved { from, to }) => crate::nemo_eprintln!(
             "Modèles ASR déplacés de {} vers {}.",
-            from.display(),
-            to.display()
+            from.readable(),
+            to.readable()
         ),
         Ok(_) => {}
         Err(error) => crate::nemo_eprintln!("Avertissement : {error}"),

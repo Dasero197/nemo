@@ -4,6 +4,7 @@
 //! résolution `nemo-deps` : variable d'override, version gérée dans le magasin
 //! de ressources, binaire voisin de Nemo, `~/.local/bin`, puis `PATH`.
 
+use nemo_fs::ReadablePath;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -71,7 +72,7 @@ pub fn models_root_refusal_message(root: &Path) -> String {
         "le dossier des modèles ASR doit être un répertoire réel, non symbolique : {}. \
          Remplace le lien par un vrai dossier (déplace-y le contenu) ou monte le disque \
          directement à cet emplacement",
-        root.display()
+        root.readable()
     )
 }
 
@@ -132,14 +133,14 @@ fn move_legacy_models(legacy: &Path, root: &Path) -> CoreResult<bool> {
     }
     if let Some(parent) = root.parent() {
         nemo_fs::create_dir_all_private(parent).map_err(|error| {
-            CoreError::Persistence(format!("création de {} : {error}", parent.display()))
+            CoreError::Persistence(format!("création de {} : {error}", parent.readable()))
         })?;
     }
-    std::fs::rename(legacy, root).map_err(|error| {
+    nemo_fs::rename_retrying(legacy, root).map_err(|error| {
         CoreError::Persistence(format!(
             "déplacement des modèles ASR de {} vers {} impossible : {error} ; déplace ce dossier manuellement",
-            legacy.display(),
-            root.display()
+            legacy.readable(),
+            root.readable()
         ))
     })?;
     Ok(true)

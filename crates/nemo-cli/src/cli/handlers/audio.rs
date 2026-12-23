@@ -1,5 +1,6 @@
 use super::*;
 use crate::cli::TranscriptFormat;
+use nemo_fs::ReadablePath;
 
 pub(crate) fn emit_recovery_report(
     json: bool,
@@ -321,11 +322,11 @@ pub(crate) fn export_open_error(
     chosen_by_user: bool,
 ) -> anyhow::Error {
     use std::io::ErrorKind;
-    let shown = path.display();
+    let shown = path.readable();
     let parent = || {
         path.parent()
             .filter(|parent| !parent.as_os_str().is_empty())
-            .map_or_else(|| ".".to_owned(), |parent| parent.display().to_string())
+            .map_or_else(|| ".".to_owned(), |parent| parent.readable())
     };
     match error.kind() {
         ErrorKind::AlreadyExists if chosen_by_user => anyhow::anyhow!(
@@ -402,7 +403,7 @@ fn write_new_file(path: &Path, contents: &[u8], chosen_by_user: bool) -> Result<
     if let Err(error) = file.write_all(contents).and_then(|()| file.sync_all()) {
         drop(file);
         let _remove_incomplete_file = fs::remove_file(path);
-        return Err(error).with_context(|| format!("écriture du fichier {}", path.display()));
+        return Err(error).with_context(|| format!("écriture du fichier {}", path.readable()));
     }
     Ok(())
 }

@@ -1,5 +1,6 @@
 //! Écritures de fichiers du vault : atomiques, sans écrasement, copies et liens physiques.
 
+use nemo_fs::ReadablePath;
 use nemo_fs::scratch::partial::PartialFile;
 
 use super::*;
@@ -14,9 +15,8 @@ impl Vault {
     ) -> Result<PathBuf, VaultError> {
         let destination = self.resolve_relative(relative)?;
         self.ensure_available_space(contents.len() as u64)?;
-        let parent = destination
-            .parent()
-            .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
+        let parent =
+            destination.parent().ok_or_else(|| VaultError::UnsafePath(destination.readable()))?;
         nemo_fs::create_dir_all_private(parent).map_err(|source| io_error(parent, source))?;
         nemo_fs::write_atomic(&destination, contents, nemo_fs::Mode::Private)
             .map_err(|source| io_error(&destination, source))?;
@@ -34,9 +34,8 @@ impl Vault {
     ) -> Result<PathBuf, VaultError> {
         let destination = self.resolve_relative(relative)?;
         self.ensure_available_space(contents.len() as u64)?;
-        let parent = destination
-            .parent()
-            .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
+        let parent =
+            destination.parent().ok_or_else(|| VaultError::UnsafePath(destination.readable()))?;
         nemo_fs::create_dir_all_private(parent).map_err(|source| io_error(parent, source))?;
         if fs::symlink_metadata(&destination).is_ok() {
             return Err(VaultError::FileExists(destination));
@@ -81,9 +80,8 @@ impl Vault {
             return Err(VaultError::refused_vault_file(&existing, &metadata));
         }
         let destination = self.resolve_relative(destination_relative)?;
-        let parent = destination
-            .parent()
-            .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
+        let parent =
+            destination.parent().ok_or_else(|| VaultError::UnsafePath(destination.readable()))?;
         nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, error))?;
         match fs::hard_link(&existing, &destination) {
             Ok(()) => {
@@ -120,9 +118,8 @@ impl Vault {
         }
         let destination = self.resolve_relative(destination_relative)?;
         self.ensure_available_space(metadata.len())?;
-        let parent = destination
-            .parent()
-            .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
+        let parent =
+            destination.parent().ok_or_else(|| VaultError::UnsafePath(destination.readable()))?;
         nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, error))?;
         // Partiel reconnaissable et verrouillé tant que cette copie vit : après un arrêt
         // brutal, `sweep_crash_leftovers` le retire.

@@ -1,5 +1,6 @@
 //! Export : fermeture des dépendances d'une portée et écriture du package.
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Colonnes de rattachement entre lignes portables : (table, colonne, tables cibles).
 /// Une référence n'est inscrite dans le package que si sa cible y figure.
@@ -633,7 +634,7 @@ impl NemoApp {
             )
             .map_err(|error| super::package_write_error(error, &output))?;
         Ok(ExportPackageReport {
-            path: summary.path.display().to_string(),
+            path: summary.path.readable(),
             package_id: summary.manifest.package_id.clone(),
             scope: input.scope,
             label,

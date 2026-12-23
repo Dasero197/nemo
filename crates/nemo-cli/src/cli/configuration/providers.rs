@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Store de la configuration IA d'un répertoire de configuration Nemo.
 ///
@@ -272,7 +273,7 @@ fn backup_lines(backup: Option<&nemo_ai::RegistryBackup>) -> Vec<String> {
     let Some(backup) = backup else {
         return Vec::new();
     };
-    let mut lines = vec![format!("Copie du registre avant retrait : {}", backup.path.display())];
+    let mut lines = vec![format!("Copie du registre avant retrait : {}", backup.path.readable())];
     if let Some(error) = &backup.prune_error {
         lines.push(format!(
             "Les copies les plus anciennes du registre n'ont pas pu être supprimées : {error}"

@@ -10,6 +10,7 @@
 //! écrite au format JSON de whisper.cpp, comme les moteurs locaux : la
 //! quarantaine et la récupération restent identiques.
 
+use nemo_fs::ReadablePath;
 use std::{
     fs,
     io::Write,
@@ -194,7 +195,7 @@ impl RemoteAsrEngine {
                 |error| {
                     remote_error(
                         "write_output",
-                        format!("création de {} : {error}", output_json.display()),
+                        format!("création de {} : {error}", output_json.readable()),
                     )
                 },
             )?;

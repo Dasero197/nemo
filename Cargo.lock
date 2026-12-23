@@ -2490,6 +2490,7 @@ dependencies = [
 name = "nemo-cli"
 version = "0.5.2"
 dependencies = [
+ "anstyle-query",
  "anyhow",
  "chrono",
  "chrono-tz",
@@ -2582,6 +2583,7 @@ name = "nemo-docs"
 version = "0.5.2"
 dependencies = [
  "nemo-config",
+ "nemo-fs",
  "nemo-shutdown",
  "serde",
  "tempfile",

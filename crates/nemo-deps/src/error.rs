@@ -104,6 +104,19 @@ impl DepsError {
         Self::new(kind, format!("{context} : {error}"))
     }
 
+    /// Erreur d'un renommage de dossier : un refus passager (accès refusé, partage, verrou),
+    /// que `nemo_fs::rename_retrying` a déjà rejoué, est expliqué et mène à la relance.
+    pub fn rename(context: impl fmt::Display, error: &std::io::Error) -> Self {
+        let mut failure = Self::io(&context, error);
+        if nemo_fs::is_transient_rename_error(error) {
+            failure.message.push_str(
+                " ; un antivirus ou un programme encore lancé retient sans doute ce dossier : \
+                 attends un instant ou ferme-le, puis relance la même commande",
+            );
+        }
+        failure
+    }
+
     #[must_use]
     pub fn cancelled() -> Self {
         Self::new(ErrorKind::Cancelled, "opération annulée")
@@ -213,6 +226,20 @@ pub fn sleep_cancellable(delay: Duration, cancel: &dyn Cancellation) -> Result<(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn a_transient_rename_refusal_explains_the_antivirus_on_windows_only() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let message = DepsError::rename("publication de x", &denied).message;
+        assert!(message.starts_with("publication de x : "), "{message}");
+        assert_eq!(
+            message.contains("antivirus") && message.contains("relance la même commande"),
+            cfg!(windows),
+            "{message}"
+        );
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(!DepsError::rename("publication de x", &missing).message.contains("antivirus"));
+    }
 
     #[test]
     fn security_and_cancellation_errors_never_fall_back() {

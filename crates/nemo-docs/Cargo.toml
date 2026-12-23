@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 nemo-config.workspace = true
+nemo-fs.workspace = true
 nemo-shutdown.workspace = true
 serde.workspace = true
 thiserror.workspace = true

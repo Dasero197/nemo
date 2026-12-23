@@ -6,6 +6,7 @@ use super::{
     fs_guard::{config_parent, ensure_directory_chain, read_optional_regular_file},
     *,
 };
+use nemo_fs::ReadablePath;
 
 /// Dossier des copies, à côté du registre.
 const BACKUP_DIRECTORY: &str = "backups";
@@ -46,7 +47,7 @@ pub(super) fn back_up(
     nemo_fs::write_atomic(&path, raw.as_bytes(), nemo_fs::Mode::Private).map_err(|error| {
         ProviderConfigError::Invalid(format!(
             "copie du registre avant retrait {} : {error}",
-            path.display()
+            path.readable()
         ))
     })?;
     let prune_error = prune(&directory, &stem, kept.max(1)).err().map(|error| error.to_string());
@@ -70,14 +71,14 @@ fn free_name(directory: &Path, stem: &str) -> Result<PathBuf, ProviderConfigErro
             Err(error) => {
                 return Err(ProviderConfigError::Invalid(format!(
                     "inspection de {} : {error}",
-                    path.display()
+                    path.readable()
                 )));
             }
         }
     }
     Err(ProviderConfigError::Invalid(format!(
         "aucun nom libre pour la copie du registre dans {}",
-        directory.display()
+        directory.readable()
     )))
 }
 
@@ -109,7 +110,7 @@ fn prune(directory: &Path, stem: &str, kept: usize) -> std::io::Result<()> {
 fn restrict_directory(directory: &Path) -> Result<(), ProviderConfigError> {
     use std::os::unix::fs::PermissionsExt as _;
     fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).map_err(|error| {
-        ProviderConfigError::Invalid(format!("droits de {} : {error}", directory.display()))
+        ProviderConfigError::Invalid(format!("droits de {} : {error}", directory.readable()))
     })
 }
 

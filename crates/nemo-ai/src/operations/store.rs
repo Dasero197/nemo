@@ -1,4 +1,5 @@
 //! Cycle de vie des opérations IA : création, tentatives, validation, inspection et correction.
+use nemo_fs::ReadablePath;
 use std::{fs, path::Path};
 
 use chrono::Utc;
@@ -365,7 +366,7 @@ impl AiOperationStore {
                         .map_err(|error| {
                             AiStorageError::Persistence(format!(
                                 "lecture de l'artefact intermédiaire IA {} : {error}",
-                                path.display()
+                                path.readable()
                             ))
                         })?;
                 if existing != serialized {
@@ -380,7 +381,7 @@ impl AiOperationStore {
             Err(error) => {
                 return Err(AiStorageError::Persistence(format!(
                     "inspection de l'artefact intermédiaire IA {} : {error}",
-                    path.display()
+                    path.readable()
                 )));
             }
         }
@@ -506,7 +507,7 @@ impl AiOperationStore {
         let metadata = fs::symlink_metadata(&path).map_err(|error| {
             AiStorageError::Persistence(format!(
                 "lecture de l'artefact intermédiaire IA {} : {error}",
-                path.display()
+                path.readable()
             ))
         })?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -524,13 +525,13 @@ impl AiOperationStore {
             .map_err(|error| {
                 AiStorageError::Persistence(format!(
                     "lecture de l'artefact intermédiaire IA {} : {error}",
-                    path.display()
+                    path.readable()
                 ))
             })?;
         let value = serde_json::from_slice(&bytes).map_err(|error| {
             AiStorageError::Persistence(format!(
                 "désérialisation de l'artefact intermédiaire IA {} : {error}",
-                path.display()
+                path.readable()
             ))
         })?;
         Ok(AiOperationIntermediateArtifact {

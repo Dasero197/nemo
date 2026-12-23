@@ -1,6 +1,7 @@
 //! Import des ressources dans le vault.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl NemoApp {
     /// Indique si un fichier local est reconnu comme une source audio importable.
@@ -171,10 +172,9 @@ impl NemoApp {
                 )
                 .into());
             }
-            let name = source_path.file_name().map_or_else(
-                || source_path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
+            let name = source_path
+                .file_name()
+                .map_or_else(|| source_path.readable(), |name| name.to_string_lossy().into_owned());
             ensure_paginated(&name, media_kind, pages)?;
             // Bornes vérifiées avant toute copie : rien n'est importé si elles sont fausses.
             if pages.ranges().is_some() {

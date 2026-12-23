@@ -4,6 +4,7 @@
 //! texte de `rusqlite` ne parvient jamais tel quel à l'utilisateur. Le texte
 //! d'origine reste dans le journal, jamais dans le message.
 
+use crate::ReadablePath;
 use std::path::Path;
 
 use rusqlite::{Error, ErrorCode, ffi};
@@ -138,7 +139,7 @@ pub fn kind_of(error: &Error) -> Kind {
 pub fn explain(error: &Error, file: Option<&Path>, role: Role) -> Explained {
     let kind = kind_of(error);
     tracing::debug!(%error, ?kind, "erreur SQLite d'origine");
-    let named = file.map_or_else(String::new, |path| format!(" `{}`", path.display()));
+    let named = file.map_or_else(String::new, |path| format!(" `{}`", path.readable()));
     let message = match kind {
         Kind::Busy => "la base est occupée : une autre commande Nemo y écrit ; \
              réessaie dans quelques secondes"

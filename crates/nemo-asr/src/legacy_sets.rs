@@ -10,6 +10,7 @@
 //! elle se fonde sur le contenu des fichiers, et la sauvegarde
 //! `.pre-standard-update.bak` en garde la trace.
 
+use nemo_fs::ReadablePath;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -71,7 +72,7 @@ impl UpgradedLegacySet {
             "Transcribe Set `{}` aligné sur le `standard` actuel ({CURRENT_STANDARD_CHANGES}) ; {} threads conservés. Ancienne version : {}.",
             self.id,
             self.threads,
-            self.backup.display()
+            self.backup.readable()
         )
     }
 }
@@ -96,7 +97,7 @@ impl SkippedLegacySet {
         format!(
             "{subject} : {}. Corrige ou supprime {} ; le reste de Nemo n'est pas affecté.",
             self.reason,
-            self.path.display()
+            self.path.readable()
         )
     }
 }

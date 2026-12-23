@@ -2,6 +2,7 @@
 use super::workload;
 use super::*;
 use crate::cli::handlers::{WorkloadNoticeContext, WorkloadOperation, WorkloadResume};
+use nemo_fs::ReadablePath;
 use std::io::Read;
 
 fn resolve_digest_user_instructions(
@@ -240,7 +241,7 @@ const fn digest_run_outcome_title(disposition: nemo_app::DigestRunDisposition) -
 
 fn read_digest_instruction_file(path: &std::path::Path) -> Result<String> {
     let metadata_before = fs::symlink_metadata(path)
-        .with_context(|| format!("inspection du fichier d'instructions {}", path.display()))?;
+        .with_context(|| format!("inspection du fichier d'instructions {}", path.readable()))?;
     if metadata_before.file_type().is_symlink() || !metadata_before.is_file() {
         bail!("le fichier d'instructions doit être un fichier régulier sans lien symbolique");
     }
@@ -250,9 +251,9 @@ fn read_digest_instruction_file(path: &std::path::Path) -> Result<String> {
     }
 
     let file = fs::File::open(path)
-        .with_context(|| format!("lecture du fichier d'instructions {}", path.display()))?;
+        .with_context(|| format!("lecture du fichier d'instructions {}", path.readable()))?;
     let opened_metadata = file.metadata().with_context(|| {
-        format!("inspection du fichier d'instructions ouvert {}", path.display())
+        format!("inspection du fichier d'instructions ouvert {}", path.readable())
     })?;
     if !opened_metadata.is_file()
         || !same_file_identity(&metadata_before, &opened_metadata)
@@ -264,12 +265,12 @@ fn read_digest_instruction_file(path: &std::path::Path) -> Result<String> {
     let mut bytes = Vec::new();
     file.take(maximum_bytes as u64 + 1)
         .read_to_end(&mut bytes)
-        .with_context(|| format!("lecture du fichier d'instructions {}", path.display()))?;
+        .with_context(|| format!("lecture du fichier d'instructions {}", path.readable()))?;
     if bytes.len() > maximum_bytes {
         bail!("le fichier d'instructions dépasse la limite de {maximum_bytes} octets");
     }
     let metadata_after = fs::symlink_metadata(path)
-        .with_context(|| format!("réinspection du fichier d'instructions {}", path.display()))?;
+        .with_context(|| format!("réinspection du fichier d'instructions {}", path.readable()))?;
     if metadata_after.file_type().is_symlink()
         || !metadata_after.is_file()
         || !same_file_identity(&opened_metadata, &metadata_after)

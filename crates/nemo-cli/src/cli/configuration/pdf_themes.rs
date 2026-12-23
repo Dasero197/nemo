@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(crate) fn pdf_themes_directory() -> Result<PathBuf> {
     Ok(pdf_export::themes_directory(&user_config_directory()?))
@@ -34,7 +35,7 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
                 for path in &listing.ignored {
                     crate::nemo_eprintln!(
                         "Avertissement : {} n'est pas un thème utilisable (nom hors lettres, chiffres, `-` et `_`, ou lien symbolique) ; renomme-le ou supprime-le.",
-                        path.display()
+                        path.readable()
                     );
                 }
             }
@@ -52,7 +53,7 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
                     }),
                 )?;
             } else {
-                crate::nemo_println!("Thème créé : {}", path.display());
+                crate::nemo_println!("Thème créé : {}", path.readable());
             }
         }
         PdfThemeCommand::Validate { name } => {
@@ -89,10 +90,10 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
                 &output,
             )?;
             let output = fs::canonicalize(&output).with_context(|| {
-                format!("résolution du PDF de démonstration {}", output.display())
+                format!("résolution du PDF de démonstration {}", output.readable())
             })?;
             let manifest = fs::canonicalize(&manifest)
-                .with_context(|| format!("résolution du manifeste PDF {}", manifest.display()))?;
+                .with_context(|| format!("résolution du manifeste PDF {}", manifest.readable()))?;
             if open {
                 open_in_system_app(&output)?;
             }
@@ -109,21 +110,18 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
             });
             let mut model = presentation_from_data("Aperçu du template Typst", &payload)?;
             let mut details = KeyValueGroup::with_title("Fichiers générés");
-            details
-                .add("PDF", output.display().to_string())
-                .add("Manifeste", manifest.display().to_string())
-                .add(
-                    "Dataset",
-                    format!(
-                        "{} · {}",
-                        crate::cli::handlers::count_noun(
-                            document.selected_categories.len() as u64,
-                            "catégorie",
-                            "catégories"
-                        ),
-                        crate::cli::handlers::count_noun(item_count as u64, "élément", "éléments"),
+            details.add("PDF", output.readable()).add("Manifeste", manifest.readable()).add(
+                "Dataset",
+                format!(
+                    "{} · {}",
+                    crate::cli::handlers::count_noun(
+                        document.selected_categories.len() as u64,
+                        "catégorie",
+                        "catégories"
                     ),
-                );
+                    crate::cli::handlers::count_noun(item_count as u64, "élément", "éléments"),
+                ),
+            );
             model.add_key_values(details);
             emit_presentation(json_output, &model)?;
         }
@@ -133,20 +131,20 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
 
 pub(crate) fn read_pdf_theme_file(path: &Path) -> Result<PdfTheme> {
     let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("lecture des métadonnées du thème PDF {}", path.display()))?;
+        .with_context(|| format!("lecture des métadonnées du thème PDF {}", path.readable()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         bail!(
             "le thème PDF doit être un fichier régulier, pas un lien symbolique : {}",
-            path.display()
+            path.readable()
         );
     }
     if metadata.len() > MAX_THEME_TOML_BYTES as u64 {
         bail!("le thème PDF dépasse la limite de {MAX_THEME_TOML_BYTES} octets");
     }
     let source = fs::read_to_string(path)
-        .with_context(|| format!("lecture UTF-8 du thème PDF {}", path.display()))?;
+        .with_context(|| format!("lecture UTF-8 du thème PDF {}", path.readable()))?;
     PdfTheme::from_toml(&source)
-        .with_context(|| format!("analyse et validation du thème PDF {}", path.display()))
+        .with_context(|| format!("analyse et validation du thème PDF {}", path.readable()))
 }
 
 #[cfg(test)]

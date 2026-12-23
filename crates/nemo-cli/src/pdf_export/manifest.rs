@@ -1,5 +1,6 @@
 //! Manifeste JSON d'un export PDF : structures sérialisées, empreintes et construction.
 
+use nemo_fs::ReadablePath;
 use std::{
     ffi::OsStr,
     fs::{self, File},
@@ -103,7 +104,7 @@ pub(super) fn build_export_manifest(
         .map(|(resource_id, resource_title)| PdfManifestSource { resource_id, resource_title })
         .collect();
     let pdf_metadata = fs::metadata(pdf_path)
-        .with_context(|| format!("lecture des métadonnées PDF {}", pdf_path.display()))?;
+        .with_context(|| format!("lecture des métadonnées PDF {}", pdf_path.readable()))?;
     let pdf_file_name = output_path
         .file_name()
         .and_then(OsStr::to_str)
@@ -166,13 +167,13 @@ pub(super) fn detail_level_name(level: DetailLevel) -> &'static str {
 
 pub(super) fn fingerprint_file(path: &Path) -> Result<String> {
     let mut file = File::open(path)
-        .with_context(|| format!("ouverture du fichier à empreinter {}", path.display()))?;
+        .with_context(|| format!("ouverture du fichier à empreinter {}", path.readable()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         let count = file
             .read(&mut buffer)
-            .with_context(|| format!("lecture du fichier à empreinter {}", path.display()))?;
+            .with_context(|| format!("lecture du fichier à empreinter {}", path.readable()))?;
         if count == 0 {
             break;
         }

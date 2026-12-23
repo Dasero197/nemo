@@ -1,5 +1,6 @@
 //! Écriture atomique d'un petit fichier.
 
+use crate::ReadablePath;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
@@ -81,6 +82,39 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     rename_replacing(from, to)
 }
 
+/// Renomme `from` en `to` (fichier ou dossier) en rejouant, sous Windows, les refus passagers
+/// de quelques secondes au plus : un antivirus qui analyse un exécutable fraîchement extrait,
+/// un programme encore lancé dans le dossier. Ailleurs, c'est `fs::rename`. Contrairement à
+/// [`replace_file`], le renommage n'est pas fait pour écraser : un dossier destination non
+/// vide reste refusé.
+///
+/// # Errors
+/// Renvoie l'erreur d'E/S du renommage, après les nouvelles tentatives si elle est passagère.
+pub fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        retry_replace(|| fs::rename(from, to), DIRECTORY_ATTEMPTS, DIRECTORY_PAUSE)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
+/// Un refus passager, tel que [`rename_retrying`] le rejoue : accès refusé, violation de
+/// partage ou de verrou. Sert aux appelants qui veulent l'expliquer à l'utilisateur ;
+/// toujours faux hors Windows, où `PermissionDenied` est un vrai refus de droits et où
+/// rien n'est rejoué.
+#[must_use]
+pub fn is_transient_rename_error(error: &io::Error) -> bool {
+    cfg!(windows) && is_transient_replace_error(error)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const DIRECTORY_ATTEMPTS: u32 = 100;
+#[cfg_attr(not(windows), allow(dead_code))]
+const DIRECTORY_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// Sous Windows, un antivirus, l'indexeur ou un second écrivain qui remplace le
 /// même fichier le tiennent ouvert un instant : le remplacement est alors refusé
 /// (accès refusé, violation de partage ou de verrou). Quelques nouvelles
@@ -138,7 +172,10 @@ fn refuse_irregular_destination(path: &Path) -> io::Result<()> {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("refus de remplacer {} : ce n'est pas un fichier régulier", path.display()),
+                format!(
+                    "refus de remplacer {} : ce n'est pas un fichier régulier",
+                    path.readable()
+                ),
             ))
         }
         Ok(_) => Ok(()),
@@ -155,7 +192,7 @@ fn temporary_path(path: &Path) -> io::Result<PathBuf> {
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("chemin sans nom de fichier : {}", path.display()),
+            format!("chemin sans nom de fichier : {}", path.readable()),
         )
     })?;
     let name = name.to_string_lossy();
@@ -180,6 +217,24 @@ fn sync_directory(directory: &Path) {
 #[cfg(test)]
 mod replace_retry_tests {
     use super::*;
+
+    #[test]
+    fn rename_retrying_moves_a_directory_and_refuses_a_missing_source() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let from = directory.path().join("a");
+        fs::create_dir(&from)?;
+        fs::write(from.join("f"), b"x")?;
+        let to = directory.path().join("b");
+        rename_retrying(&from, &to)?;
+        assert!(to.join("f").is_file() && !from.exists());
+        let error = rename_retrying(&from, &to)
+            .err()
+            .ok_or_else(|| io::Error::other("source absente attendue"))?;
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!is_transient_rename_error(&error));
+        assert_eq!(is_transient_rename_error(&io::Error::from_raw_os_error(32)), cfg!(windows));
+        Ok(())
+    }
 
     #[test]
     fn sharing_and_lock_violations_are_retried_like_access_denied() {

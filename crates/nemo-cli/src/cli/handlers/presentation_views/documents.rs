@@ -1,6 +1,7 @@
 //! Vues de l'extraction PDF et des sorties de génération.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(crate) fn emit_pdf_extraction(
     json: bool,
@@ -12,7 +13,7 @@ pub(crate) fn emit_pdf_extraction(
     let mut model = if let Some(path) = exported_path {
         let data = serde_json::json!({
             "status": "exported",
-            "path": path.display().to_string(),
+            "path": path.readable(),
             "pages": extraction.pages.len(),
             "job_reference": result.job.id.short_ref(),
             "run_reference": result.run.id.short_ref(),
@@ -25,7 +26,7 @@ pub(crate) fn emit_pdf_extraction(
 
     let mut kv = KeyValueGroup::new();
     if let Some(path) = exported_path {
-        kv.add("Export", path.display().to_string());
+        kv.add("Export", path.readable());
     }
     kv.add(
         "Pages",
@@ -78,16 +79,14 @@ pub(crate) fn emit_build_output(
     let mut model =
         presentation_from_data(title, data)?.with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Fichier", output_path.display().to_string());
+    kv.add("Fichier", output_path.readable());
     if let Some(manifest) = manifest_path {
-        kv.add("Manifeste", manifest.display().to_string());
+        kv.add("Manifeste", manifest.readable());
     }
-    kv.add("Ouvrir", open_command.to_owned())
-        .add("Catalogue", build_record_path.display().to_string())
-        .add(
-            "Détails",
-            format!("Run {run_ref} · révision de revue {review_revision} · thème {theme_name}"),
-        );
+    kv.add("Ouvrir", open_command.to_owned()).add("Catalogue", build_record_path.readable()).add(
+        "Détails",
+        format!("Run {run_ref} · révision de revue {review_revision} · thème {theme_name}"),
+    );
     if opened {
         kv.add("Application système", "ouvert");
     }

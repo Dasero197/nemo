@@ -1,3 +1,4 @@
+use nemo_fs::ReadablePath;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -76,7 +77,7 @@ fn vault_log_directory(vault_path: &Path) -> Result<Option<PathBuf>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(error).with_context(|| {
-                format!("résolution du vault pour les logs : {}", vault_path.display())
+                format!("résolution du vault pour les logs : {}", vault_path.readable())
             });
         }
     };
@@ -84,7 +85,7 @@ fn vault_log_directory(vault_path: &Path) -> Result<Option<PathBuf>> {
     let metadata = match fs::symlink_metadata(&metadata_directory) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| metadata_directory.display().to_string()),
+        Err(error) => return Err(error).with_context(|| metadata_directory.readable()),
     };
     if metadata.file_type().is_symlink() {
         bail!("le répertoire .nemo ne peut pas être un lien symbolique pour la journalisation");
@@ -102,29 +103,32 @@ fn vault_log_directory(vault_path: &Path) -> Result<Option<PathBuf>> {
 fn ensure_directory(path: &Path) -> Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            bail!("le répertoire de logs ne peut pas être un lien symbolique : {}", path.display());
+            bail!(
+                "le répertoire de logs ne peut pas être un lien symbolique : {}",
+                path.readable()
+            );
         }
         Ok(metadata) if !metadata.is_dir() => {
-            bail!("le chemin des logs n'est pas un dossier : {}", path.display());
+            bail!("le chemin des logs n'est pas un dossier : {}", path.readable());
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             nemo_fs::create_dir_all_private(path)
-                .with_context(|| format!("création du répertoire de logs {}", path.display()))?;
+                .with_context(|| format!("création du répertoire de logs {}", path.readable()))?;
             let metadata = fs::symlink_metadata(path)
-                .with_context(|| format!("inspection du répertoire de logs {}", path.display()))?;
+                .with_context(|| format!("inspection du répertoire de logs {}", path.readable()))?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                bail!("le répertoire de logs a changé pendant sa création : {}", path.display());
+                bail!("le répertoire de logs a changé pendant sa création : {}", path.readable());
             }
         }
         Err(error) => {
             return Err(error)
-                .with_context(|| format!("inspection du répertoire de logs {}", path.display()));
+                .with_context(|| format!("inspection du répertoire de logs {}", path.readable()));
         }
     }
 
     fs::canonicalize(path)
-        .with_context(|| format!("résolution du répertoire de logs {}", path.display()))
+        .with_context(|| format!("résolution du répertoire de logs {}", path.readable()))
 }
 
 fn daily_log_path(directory: &Path, date: NaiveDate, max_bytes: u64) -> io::Result<PathBuf> {
@@ -138,7 +142,7 @@ fn daily_log_path(directory: &Path, date: NaiveDate, max_bytes: u64) -> io::Resu
                 if metadata.file_type().is_symlink() || !metadata.is_file() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        format!("fichier journal non régulier : {}", path.display()),
+                        format!("fichier journal non régulier : {}", path.readable()),
                     ));
                 }
                 if metadata.len() < max_bytes {
@@ -186,7 +190,7 @@ fn daily_log_writer(
 fn prune_expired_logs(directory: &Path) -> Result<()> {
     let now = SystemTime::now();
     for entry in fs::read_dir(directory)
-        .with_context(|| format!("lecture du répertoire de logs {}", directory.display()))?
+        .with_context(|| format!("lecture du répertoire de logs {}", directory.readable()))?
     {
         let entry = entry?;
         let name = entry.file_name();
@@ -202,7 +206,7 @@ fn prune_expired_logs(directory: &Path) -> Result<()> {
         let Ok(modified) = metadata.modified() else { continue };
         if now.duration_since(modified).unwrap_or_default() > LOG_RETENTION {
             fs::remove_file(&path)
-                .with_context(|| format!("suppression d'un ancien journal {}", path.display()))?;
+                .with_context(|| format!("suppression d'un ancien journal {}", path.readable()))?;
         }
     }
     Ok(())

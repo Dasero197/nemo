@@ -7,6 +7,7 @@
 use aho_corasick::{AhoCorasick, MatchKind};
 use nemo_core::{EntityOrigin, exchange_row_key};
 use nemo_domain::{AcademicYear, TopicId, YearId};
+use nemo_fs::ReadablePath;
 use nemo_package::{ExtractedPackage, PackageRecord, RecordFile};
 
 use super::export::{FOREIGN_KEYS, origin_id};
@@ -817,10 +818,8 @@ impl NemoApp {
     ) -> Result<ImportPlanReport, AppError> {
         let _activity = nemo_shutdown::activity("préparation de l'import");
         let shutdown = nemo_shutdown::token();
-        let path = fs::canonicalize(path).map_err(|_| CoreError::NotFound {
-            entity: "package",
-            reference: path.display().to_string(),
-        })?;
+        let path = fs::canonicalize(path)
+            .map_err(|_| CoreError::NotFound { entity: "package", reference: path.readable() })?;
         let (archive_sha256, _) = nemo_package::sha256_file(&path)
             .map_err(|error| package_error(nemo_package::PackageError::Io(error)))?;
         let check_code = nemo_package::check_code(&archive_sha256);

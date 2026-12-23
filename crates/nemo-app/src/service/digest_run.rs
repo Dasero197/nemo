@@ -11,6 +11,7 @@ use super::digest_input::{DigestInputSpec, PreparedDigestInput};
 use super::digest_strategy::{DIGEST_OPERATION_TYPE, DIGEST_SEMANTIC_VERSION, DigestStrategy};
 use super::*;
 use nemo_ai::{AiExecutionMode, AiRoute, AiRunPolicy};
+use nemo_fs::ReadablePath;
 
 /// Demande de génération Digest, initiale ou reprise.
 pub(super) struct DigestRunRequest<'a> {
@@ -689,7 +690,7 @@ impl NemoApp {
         created.map_err(|error| {
             CoreError::Persistence(format!(
                 "création du dossier immuable du digest {} : {error}",
-                run_directory.display()
+                run_directory.readable()
             ))
             .into()
         })

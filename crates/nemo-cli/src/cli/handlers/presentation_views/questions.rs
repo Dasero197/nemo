@@ -1,6 +1,7 @@
 //! Vues des questions : génération, liste, révision, export Anki et accumulation.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(crate) fn emit_questions_generated_outcome(
     json: bool,
@@ -149,7 +150,7 @@ pub(crate) fn emit_anki_exported(json: bool, cards_count: usize, output_path: &P
     let mut model = presentation_from_data("Export Anki créé", &data)?
         .with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Cartes", cards_count.to_string()).add("Fichier", output_path.display().to_string());
+    kv.add("Cartes", cards_count.to_string()).add("Fichier", output_path.readable());
     model.add_key_values(kv);
     model.add_paragraph(
         "Importe le fichier dans Anki avec le séparateur tabulation et les champs recto, verso, tags.",

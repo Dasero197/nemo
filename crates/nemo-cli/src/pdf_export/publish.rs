@@ -1,5 +1,6 @@
 //! Chemins de sortie, écriture de fichiers et publication atomique sans écrasement.
 
+use nemo_fs::ReadablePath;
 use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},
@@ -21,11 +22,11 @@ pub(super) fn ensure_output_absent(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => bail!(
             "le fichier existe déjà et ne sera pas écrasé : {} ; choisis un autre nom avec `--output`, ou supprime ce fichier (et son manifeste `.manifest.json`) pour le remplacer",
-            path.display()
+            path.readable()
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => {
-            Err(error).with_context(|| format!("vérification du fichier {}", path.display()))
+            Err(error).with_context(|| format!("vérification du fichier {}", path.readable()))
         }
     }
 }
@@ -47,9 +48,9 @@ pub(super) fn resolve_pdf_output(path: &Path) -> Result<(PathBuf, PathBuf)> {
         path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let parent = parent
         .canonicalize()
-        .with_context(|| format!("répertoire de sortie introuvable : {}", parent.display()))?;
+        .with_context(|| format!("répertoire de sortie introuvable : {}", parent.readable()))?;
     if !parent.is_dir() {
-        bail!("le répertoire de sortie PDF n'est pas un dossier : {}", parent.display());
+        bail!("le répertoire de sortie PDF n'est pas un dossier : {}", parent.readable());
     }
     Ok((parent.join(file_name), parent))
 }
@@ -58,11 +59,11 @@ pub(super) fn resolve_pdf_output(path: &Path) -> Result<(PathBuf, PathBuf)> {
 /// (lien physique, ou copie exclusive sans liens), puis synchronise le dossier.
 pub(super) fn publish_without_overwrite(temporary: &Path, output: &Path) -> Result<()> {
     nemo_fs::rename_no_replace(temporary, output)
-        .with_context(|| format!("publication atomique du PDF {}", output.display()))?;
+        .with_context(|| format!("publication atomique du PDF {}", output.readable()))?;
     #[cfg(unix)]
     File::open(output.parent().unwrap_or(Path::new(".")))
         .and_then(|directory| directory.sync_all())
-        .with_context(|| format!("synchronisation du répertoire {}", output.display()))?;
+        .with_context(|| format!("synchronisation du répertoire {}", output.readable()))?;
     Ok(())
 }
 
@@ -76,10 +77,10 @@ pub(super) fn write_stage_file(path: PathBuf, contents: &[u8]) -> Result<()> {
     }
     let mut file = options
         .open(&path)
-        .with_context(|| format!("création du fichier de staging {}", path.display()))?;
+        .with_context(|| format!("création du fichier de staging {}", path.readable()))?;
     file.write_all(contents)
         .and_then(|()| file.sync_all())
-        .with_context(|| format!("écriture du fichier de staging {}", path.display()))?;
+        .with_context(|| format!("écriture du fichier de staging {}", path.readable()))?;
     Ok(())
 }
 
@@ -92,9 +93,9 @@ pub(super) fn write_new_file(path: &Path, contents: &[u8]) -> Result<()> {
         options.mode(0o600);
     }
     let mut file =
-        options.open(path).with_context(|| format!("création du fichier {}", path.display()))?;
+        options.open(path).with_context(|| format!("création du fichier {}", path.readable()))?;
     file.write_all(contents)
         .and_then(|()| file.sync_all())
-        .with_context(|| format!("écriture du fichier {}", path.display()))?;
+        .with_context(|| format!("écriture du fichier {}", path.readable()))?;
     Ok(())
 }

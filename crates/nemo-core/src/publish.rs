@@ -1,5 +1,6 @@
 //! Publication d'un fichier terminé sous son nom final, sans jamais écraser.
 
+use nemo_fs::ReadablePath;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -28,7 +29,7 @@ pub fn publish_file_new(source: &Path, destination: &Path) -> io::Result<()> {
             if fs::symlink_metadata(destination).is_ok() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    format!("{} existe déjà", destination.display()),
+                    format!("{} existe déjà", destination.readable()),
                 ));
             }
             finish_after_rename(fs::rename(source, destination), source, destination, &link_error)
@@ -88,7 +89,7 @@ fn copy_then_publish(source: &Path, destination: &Path) -> io::Result<()> {
                 if fs::symlink_metadata(destination).is_ok() {
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
-                        format!("{} existe déjà", destination.display()),
+                        format!("{} existe déjà", destination.readable()),
                     ));
                 }
                 fs::rename(&partial, destination)

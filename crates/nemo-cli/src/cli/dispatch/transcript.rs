@@ -13,6 +13,7 @@ use crate::cli::{
     },
 };
 use nemo_app::{PendingTranscriptionRemovals, TranscriptionRevisionOutcome};
+use nemo_fs::ReadablePath;
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -56,7 +57,7 @@ pub(super) fn dispatch(
                     let opened = args.open && try_open_created_file(path, cli.json);
                     let result = serde_json::json!({
                         "status": "exported",
-                        "path": path.display().to_string(),
+                        "path": path.readable(),
                         "format": file_format.as_str(),
                         "segments": draft.segments.len(),
                         "run_reference": draft.run_reference,
@@ -67,7 +68,7 @@ pub(super) fn dispatch(
                             .with_badge(PresentationBadge::success("Export terminé"));
                         let mut details = KeyValueGroup::new();
                         details
-                            .add("Fichier", path.display().to_string())
+                            .add("Fichier", path.readable())
                             .add("Format", file_format.as_str())
                             .add("Segments", draft.segments.len().to_string());
                         model.add_key_values(details);
@@ -105,6 +106,7 @@ pub(super) fn dispatch(
 
             let editor = resolve_transcript_editor(args.editor, args.editor_args)?;
             let opened = if let Some((program, arguments)) = editor {
+                let program = crate::cli::editor::locate_editor_program(&program)?;
                 // `OsString` peut contenir des octets non UTF-8 sur Unix ; convertir
                 // uniquement pour le message d'erreur, sans altérer l'argument passé au processus.
                 let program_display = program.to_string_lossy();
@@ -256,8 +258,8 @@ pub(super) fn dispatch(
                 "segments_to_correct": to_correct,
                 "pending_decision_segments": outcome.pending_decision_count,
                 "automatic_repairs": &outcome.automatic_repairs,
-                "main_document": main_path.display().to_string(),
-                "quarantine_document": quarantine_path.display().to_string(),
+                "main_document": main_path.readable(),
+                "quarantine_document": quarantine_path.readable(),
                 "validated": false,
             });
             if !cli.json {
@@ -270,8 +272,8 @@ pub(super) fn dispatch(
                     .add("À corriger", to_correct.to_string())
                     .add("En attente de ta décision", outcome.pending_decision_count.to_string())
                     .add("Corrections automatiques", outcome.automatic_repairs.len().to_string())
-                    .add("Document principal", main_path.display().to_string())
-                    .add("Quarantaine", quarantine_path.display().to_string());
+                    .add("Document principal", main_path.readable())
+                    .add("Quarantaine", quarantine_path.readable());
                 model.add_key_values(details);
                 model.add_paragraph("Les segments valides ont été réintégrés. La transcription n'est pas encore approuvée : vérifie le document puis lance `nemo transcript validate`.");
                 if outcome.pending_decision_count > 0 {
@@ -335,7 +337,7 @@ fn complete_pending_transcript_reconciliation(
     write_json_atomically(&quarantine_path, quarantine_document)?;
     write_json_atomically(&canonical_quarantine_path, quarantine_document)?;
     fs::remove_file(&journal_path).with_context(|| {
-        format!("suppression du journal de réconciliation terminé {}", journal_path.display())
+        format!("suppression du journal de réconciliation terminé {}", journal_path.readable())
     })?;
     Ok(())
 }
@@ -359,7 +361,7 @@ fn ensure_transcript_quarantine_edit_document(
     let canonical_path = canonical_transcript_quarantine_path(app, draft)?;
     let canonical_bytes =
         read_bounded_transcript_edit_file(&canonical_path).with_context(|| {
-            format!("aucun fichier de quarantaine exploitable : {}", canonical_path.display())
+            format!("aucun fichier de quarantaine exploitable : {}", canonical_path.readable())
         })?;
     let canonical: serde_json::Value = serde_json::from_slice(&canonical_bytes)
         .context("le fichier de quarantaine source doit être un JSON valide")?;
@@ -380,7 +382,7 @@ fn ensure_transcript_quarantine_edit_document(
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 bail!(
                     "le document de quarantaine éditable n'est pas un fichier régulier : {}",
-                    path.display()
+                    path.readable()
                 );
             }
             Ok(path)
@@ -390,7 +392,7 @@ fn ensure_transcript_quarantine_edit_document(
             Ok(path)
         }
         Err(error) => Err(error).with_context(|| {
-            format!("inspection du document de quarantaine éditable {}", path.display())
+            format!("inspection du document de quarantaine éditable {}", path.readable())
         }),
     }
 }
@@ -572,7 +574,7 @@ fn ensure_transcript_edit_document(
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 bail!(
                     "le document de travail existe mais n'est pas un fichier régulier : {}",
-                    path.display()
+                    path.readable()
                 );
             }
             Ok(path)
@@ -585,7 +587,7 @@ fn ensure_transcript_edit_document(
             Ok(path)
         }
         Err(error) => Err(error)
-            .with_context(|| format!("inspection du document de travail {}", path.display())),
+            .with_context(|| format!("inspection du document de travail {}", path.readable())),
     }
 }
 
@@ -598,7 +600,7 @@ fn emit_transcript_document_path(
     let result = serde_json::json!({
         "status": "editing",
         "document_kind": document_kind,
-        "path": path.display().to_string(),
+        "path": path.readable(),
         "opened": opened,
         "validated": false,
     });
@@ -608,7 +610,7 @@ fn emit_transcript_document_path(
         let mut model = PresentationModel::with_title("Document de transcription prêt à éditer")
             .with_badge(PresentationBadge::warning("Validation en attente"));
         let mut details = KeyValueGroup::new();
-        details.add("Type", document_kind).add("Chemin complet", path.display().to_string());
+        details.add("Type", document_kind).add("Chemin complet", path.readable());
         model.add_key_values(details);
         model.add_paragraph(if opened {
             "L'éditeur est terminé ou a été lancé. Le document reste un brouillon ; aucun enregistrement ni fermeture ne vaut validation."
@@ -704,7 +706,7 @@ fn validation_json(
     serde_json::json!({
         "status": "validated",
         "revision": revision,
-        "document": path.display().to_string(),
+        "document": path.readable(),
         "pending_removals": pending,
     })
 }
@@ -720,7 +722,7 @@ fn validation_model(
     details
         .add("Révision", revision.revision_id.clone())
         .add("Segments", revision.segment_count.to_string())
-        .add("Document", path.display().to_string());
+        .add("Document", path.readable());
     if pending.total > 0 {
         details.add(
             "Laissés hors de la révision",

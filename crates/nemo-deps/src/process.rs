@@ -77,7 +77,7 @@ impl CommandSpec {
 
     /// Ligne lisible de la commande (sans interprétation shell).
     #[must_use]
-    pub fn display(&self) -> String {
+    pub fn rendered(&self) -> String {
         let mut parts = Vec::with_capacity(self.args.len().saturating_add(2));
         if self.elevate {
             parts.push("sudo".to_owned());
@@ -195,18 +195,18 @@ impl CommandRunner for SystemRunner {
                     ErrorKind::PermissionDenied,
                     format!(
                         "droits administrateur refusés ; `{}` n'a pas été lancé",
-                        command.display()
+                        command.rendered()
                     ),
                 ));
             }
         }
-        let status = self.wait_for(Self::command(command, sudo), &command.display(), cancel)?;
+        let status = self.wait_for(Self::command(command, sudo), &command.rendered(), cancel)?;
         if status.success() {
             Ok(())
         } else {
             Err(DepsError::new(
                 ErrorKind::ProcessFailed,
-                format!("`{}` a échoué ({status})", command.display()),
+                format!("`{}` a échoué ({status})", command.rendered()),
             ))
         }
     }
@@ -424,7 +424,7 @@ impl CommandRunner for ScriptedRunner {
         if cancel.is_cancelled() {
             return Err(DepsError::cancelled());
         }
-        let display = command.display();
+        let display = command.rendered();
         self.log.borrow_mut().push(display.clone());
         let result = self.run_results.borrow_mut().pop_front().unwrap_or(Ok(()));
         if result.is_ok() {
@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn display_shows_elevation_without_shell_quoting() {
         let command = CommandSpec::new("dnf").args(["install", "-y", "ffmpeg-free"]).elevated();
-        assert_eq!(command.display(), "sudo dnf install -y ffmpeg-free");
+        assert_eq!(command.rendered(), "sudo dnf install -y ffmpeg-free");
     }
 
     #[test]

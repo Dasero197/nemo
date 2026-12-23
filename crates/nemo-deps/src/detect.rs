@@ -1,5 +1,6 @@
 //! Inspection en lecture seule : localiser une ressource et contrôler sa santé.
 
+use nemo_fs::ReadablePath;
 use serde::Serialize;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -339,7 +340,9 @@ impl<'a> Inspector<'a> {
             .runner
             .probe(&CommandSpec::new(program.as_os_str()).args(args.iter().copied()))
             .filter(|output| output.success)
-            .ok_or_else(|| format!("{} ne répond pas à `{}`", program.display(), args.join(" ")))?;
+            .ok_or_else(|| {
+                format!("{} ne répond pas à `{}`", program.readable(), args.join(" "))
+            })?;
         if let Some(minimum) = spec.minimum_version {
             check_minimum_version(&String::from_utf8_lossy(&output.stdout), minimum)?;
         }

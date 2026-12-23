@@ -1,5 +1,6 @@
 //! Commande `nemo config defaults` : validation des valeurs saisies et exécution des sous-commandes.
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Vérifie une clé et sa valeur avant `config defaults set`. Les valeurs
 /// acceptées viennent de `nemo_config::KEY_SPECS` ; une clé réglée par une autre
@@ -55,6 +56,14 @@ fn effective_generation_setting(
         .cloned()
         .or(profile_value)
         .unwrap_or_else(|| format!("{shipped} (profil)"))
+}
+
+/// Comme `decimal_comma_text`, pour une valeur suivie d'une précision (`0.2 (profil)`).
+fn decimal_comma_with_suffix(value: &str) -> String {
+    match value.split_once(' ') {
+        Some((number, suffix)) => format!("{} {suffix}", decimal_comma_text(number)),
+        None => decimal_comma_text(value),
+    }
 }
 
 /// Pourquoi une clé obsolète ne se règle plus, et ce qui la remplace.
@@ -294,7 +303,7 @@ fn run_list_edit(
         "items": edit.list,
         "changed": edit.changed,
         "unchanged": edit.unchanged,
-        "config": defaults_path.display().to_string(),
+        "config": defaults_path.readable(),
     });
     if edit.changed.is_empty() {
         return emit_outcome(
@@ -306,7 +315,7 @@ fn run_list_edit(
         );
     }
     save_defaults(defaults_path, defaults)?;
-    sentences.push(format!("Il est écrit dans {}.", defaults_path.display()));
+    sentences.push(format!("Il est écrit dans {}.", defaults_path.readable()));
     emit_saved(json, "Réglage enregistré", sentences, &data)
 }
 
@@ -396,7 +405,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
         if let Some(backup) = &backup {
             sentences.push(format!(
                 "Une copie de l'ancien fichier est gardée dans {}.",
-                backup.display()
+                backup.readable()
             ));
         }
         if key.is_some() {
@@ -413,7 +422,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                 "status": "reset",
                 "key": key,
                 "remaining": defaults.values,
-                "backup": backup.map(|path| path.display().to_string()),
+                "backup": backup.map(|path| path.readable()),
             }),
         );
     }
@@ -449,7 +458,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                 .and_then(serde_json::Value::as_str)
                 .and_then(|id| registry.get(id));
             let result = serde_json::json!({
-                "config_file": defaults_path.display().to_string(),
+                "config_file": defaults_path.readable(),
                 "configured": defaults.values.clone(),
                 "effective": {
                     "vault.path": defaults.values.get("vault.path").cloned().unwrap_or_else(|| "non configuré".to_owned()),
@@ -492,7 +501,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                         if value.is_empty() {
                             crate::nemo_println!("  {key} = (vide)");
                         } else {
-                            crate::nemo_println!("  {key} = {value}");
+                            crate::nemo_println!("  {key} = {}", decimal_comma_text(value));
                         }
                     }
                 }
@@ -515,17 +524,19 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     result["effective"]["digest.model"].as_str().unwrap_or("—"),
                     result["effective"]["digest.temperature"]
                         .as_str()
-                        .map_or_else(|| "—".to_owned(), decimal_comma_text),
+                        .map_or_else(|| "—".to_owned(), decimal_comma_with_suffix),
                     result["effective"]["digest.timeout_seconds"].as_str().unwrap_or("—")
                 );
                 crate::nemo_println!(
                     "Digest : détail {}",
-                    result["effective"]["digest.detail_level"].as_str().unwrap_or(
-                        nemo_config::defaults()
-                            .user_defaults
-                            .get("digest.detail_level")
-                            .map(String::as_str)
-                            .unwrap_or("")
+                    detail_level_label(
+                        result["effective"]["digest.detail_level"].as_str().unwrap_or(
+                            nemo_config::defaults()
+                                .user_defaults
+                                .get("digest.detail_level")
+                                .map(String::as_str)
+                                .unwrap_or("")
+                        )
                     )
                 );
                 crate::nemo_println!(
@@ -617,9 +628,9 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     } else {
                         format!("Réglage `{key}` : {}.", decimal_comma_text(&value))
                     },
-                    format!("Il est écrit dans {}.", defaults_path.display()),
+                    format!("Il est écrit dans {}.", defaults_path.readable()),
                 ],
-                &serde_json::json!({"status":"saved", "key":key, "value":value, "config":defaults_path.display().to_string()}),
+                &serde_json::json!({"status":"saved", "key":key, "value":value, "config":defaults_path.readable()}),
             )?;
         }
         DefaultsCommand::Add { key, items } => {
@@ -670,6 +681,13 @@ mod generation_setting_tests {
             0.1,
         );
         assert_eq!(value, "0.7");
+    }
+
+    #[test]
+    fn decimal_comma_applies_before_the_profile_suffix() {
+        assert_eq!(decimal_comma_with_suffix("0.2 (profil)"), "0,2 (profil)");
+        assert_eq!(decimal_comma_with_suffix("120 (profil)"), "120 (profil)");
+        assert_eq!(decimal_comma_with_suffix("0.7"), "0,7");
     }
 
     #[test]

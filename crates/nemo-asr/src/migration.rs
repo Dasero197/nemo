@@ -6,6 +6,7 @@
 //! Elle ne met pas à niveau les sets existants : c'est le rôle de
 //! [`crate::TranscribeSetStore::open`], réservé aux commandes ASR.
 
+use nemo_fs::ReadablePath;
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
@@ -121,7 +122,7 @@ pub(crate) fn lock_configuration(
     if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
         return Err(AsrMigrationError::Invalid(format!(
             "le répertoire de configuration doit être un dossier réel, non symbolique : {}",
-            config_directory.display()
+            config_directory.readable()
         )));
     }
     let path = config_directory.join(".asr-config-migration.lock");
@@ -153,7 +154,7 @@ fn migrate_locked(
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(AsrMigrationError::Invalid(format!(
             "defaults.toml doit être un fichier régulier non symbolique : {}",
-            defaults_path.display()
+            defaults_path.readable()
         )));
     }
     if metadata.len() > MAX_DEFAULTS_BYTES {
@@ -419,7 +420,7 @@ fn prepare_migrated_thread_set(
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(AsrMigrationError::Invalid(format!(
                 "le chemin cible du set migré n'est pas un fichier régulier : {}",
-                target.display()
+                target.readable()
             )));
         }
         Ok(_) => {
@@ -489,7 +490,7 @@ fn reject_symlink_or_non_file_if_present(path: &Path) -> Result<(), AsrMigration
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             Err(AsrMigrationError::Invalid(format!(
                 "le fichier de verrou doit être régulier et non symbolique : {}",
-                path.display()
+                path.readable()
             )))
         }
         Ok(_) => Ok(()),
@@ -502,14 +503,14 @@ fn reject_symlink_or_non_file_if_present(path: &Path) -> Result<(), AsrMigration
 /// précédente (Windows), qui passait par un fichier `.swap`.
 pub(crate) fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigrationError> {
     let file_name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
-        AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.display()))
+        AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.readable()))
     })?;
     let swap = path.with_file_name(format!(".{file_name}.asr-migrate.swap"));
     let current_exists = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(AsrMigrationError::Invalid(format!(
                 "{file_name} doit être un fichier régulier non symbolique : {}",
-                path.display()
+                path.readable()
             )));
         }
         Ok(_) => true,
@@ -520,7 +521,7 @@ pub(crate) fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigratio
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(AsrMigrationError::Invalid(format!(
                 "fichier de récupération de migration invalide : {}",
-                swap.display()
+                swap.readable()
             )));
         }
         Ok(_) if !current_exists => {
@@ -548,14 +549,14 @@ pub(crate) fn write_backup(
     suffix: &str,
 ) -> Result<PathBuf, AsrMigrationError> {
     let file_name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
-        AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.display()))
+        AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.readable()))
     })?;
     let mut backup = path.with_file_name(format!("{file_name}.{suffix}.bak"));
     if let Ok(existing) = fs::symlink_metadata(&backup) {
         if existing.file_type().is_symlink() || !existing.is_file() {
             return Err(AsrMigrationError::Invalid(format!(
                 "la sauvegarde de migration existe mais n'est pas un fichier régulier : {}",
-                backup.display()
+                backup.readable()
             )));
         }
         if fs::read(&backup).map_err(|source| io_error(&backup, source))? != original {

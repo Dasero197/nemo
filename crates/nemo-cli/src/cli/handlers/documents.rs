@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 fn list_materials(
     app: &NemoApp,
@@ -325,11 +326,10 @@ pub(crate) fn emit_doc_list(
             metadata.add("Archivée le", format_instant_text(archived_at));
             metadata.add(
                 "Ancien chemin",
-                app.vault().root().join(&entry.stored_path).display().to_string(),
+                app.vault().display_root().join(&entry.stored_path).readable(),
             );
         } else {
-            metadata
-                .add("Fichier", app.vault().root().join(&entry.stored_path).display().to_string());
+            metadata.add("Fichier", app.vault().display_root().join(&entry.stored_path).readable());
             if let Some(open_command) = &entry.open_command {
                 metadata.add("Ouvrir", open_command.clone());
             }

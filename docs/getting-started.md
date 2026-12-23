@@ -200,6 +200,15 @@ nemo doc list            # documents de la séance courante
 nemo doc list --all      # tout le vault
 ```
 
+Si le système refuse le microphone à l'application, il fournit des zéros sans
+erreur. Nemo le détecte : au bout de quelques secondes d'un silence exact, il
+affiche un avertissement qui nomme le réglage à corriger, et le bilan de la
+capture le répète. Sous macOS, autorise ton terminal dans Réglages Système,
+Confidentialité et sécurité, Microphone. Sous Windows, autorise les
+applications de bureau dans Paramètres, Confidentialité et sécurité,
+Microphone. Puis relance `nemo ingest record`. En `--json`, `audio.peak_amplitude`
+vaut `0` pour une capture muette.
+
 Nemo copie le fichier dans le vault (l'original n'est jamais modifié) et
 détecte les doublons par empreinte. Un document appartient à un cours et peut
 être lié à plusieurs séances (`nemo doc link <doc> --session <séance>`), chaque

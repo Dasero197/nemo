@@ -63,22 +63,94 @@ pub(crate) fn detected_dumb() -> bool {
     is_dumb(current_term().as_deref())
 }
 
+/// Retire les séquences d'écran des flux console qui n'ont pas accepté le traitement des
+/// séquences virtuelles : mieux vaut un texte sans couleur ni réécriture de ligne que des
+/// `←[1;32m` à l'écran. Décision pure, pour rester testable sur toutes les plateformes.
+///
+/// `accepted` est la réponse à la demande, qui active la sortie standard d'abord, puis la
+/// sortie d'erreur, et s'arrête au premier flux qui n'est pas une console :
+/// - acceptée : rien à retirer ;
+/// - refusée, sortie standard console, sortie d'erreur redirigée : la sortie standard a été
+///   activée avant l'échec, elle garde ses couleurs ;
+/// - refusée, sortie standard redirigée, sortie d'erreur console : la demande ne l'a pas
+///   atteinte, seule la sortie d'erreur (couleurs et réécriture de ligne) est retirée ;
+/// - refusée, deux consoles : tout est retiré, par prudence.
+pub(crate) fn without_screen_sequences(
+    capabilities: TerminalCapabilities,
+    accepted: bool,
+    stdout_console: bool,
+    stderr_console: bool,
+) -> TerminalCapabilities {
+    if accepted {
+        return capabilities;
+    }
+    match (stdout_console, stderr_console) {
+        (true, false) | (false, false) => capabilities,
+        (false, true) => {
+            TerminalCapabilities { stderr_color: false, cursor_control: false, ..capabilities }
+        }
+        (true, true) => TerminalCapabilities {
+            stdout_color: false,
+            stderr_color: false,
+            cursor_control: false,
+            ..capabilities
+        },
+    }
+}
+
+/// Sous Windows, une console sans `TERM` ne traite les séquences d'écran qu'une fois
+/// `ENABLE_VIRTUAL_TERMINAL_PROCESSING` demandé ; Windows Terminal l'a déjà fait (il
+/// positionne `WT_SESSION`). Fait une seule fois par processus ; `true` ailleurs.
+///
+/// La demande porte sur les deux flux d'un coup et échoue dès que l'un est redirigé
+/// (`nemo x > sortie.txt`) : elle est donc toujours faite dès qu'un flux est une console,
+/// et [`without_screen_sequences`] décide flux par flux de ce que le refus retire.
+fn screen_sequences_supported() -> bool {
+    #[cfg(windows)]
+    {
+        use std::sync::OnceLock;
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(|| {
+            if env::var_os("TERM").is_some() {
+                return true;
+            }
+            anstyle_query::windows::enable_ansi_colors().unwrap_or(true)
+                || env::var_os("WT_SESSION").is_some()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 /// Lit `TERM`, `NO_COLOR` et les terminaux du processus.
 pub(crate) fn detect() -> TerminalCapabilities {
     let term = current_term();
     let no_color = env::var("NO_COLOR").ok();
-    terminal_capabilities(
+    let capabilities = terminal_capabilities(
         term.as_deref(),
         no_color.as_deref(),
         io::stdin().is_terminal(),
         io::stdout().is_terminal(),
         io::stderr().is_terminal(),
+    );
+    let stdout_console = io::stdout().is_terminal();
+    let stderr_console = io::stderr().is_terminal();
+    if !stdout_console && !stderr_console {
+        return capabilities;
+    }
+    without_screen_sequences(
+        capabilities,
+        screen_sequences_supported(),
+        stdout_console,
+        stderr_console,
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_dumb, no_color_requested, terminal_capabilities};
+    use super::{is_dumb, no_color_requested, terminal_capabilities, without_screen_sequences};
 
     #[test]
     fn dumb_terminals_are_detected_whatever_the_case() {
@@ -120,5 +192,42 @@ mod tests {
         let got = terminal_capabilities(Some("xterm"), Some("1"), true, true, true);
         assert!(got.raw_keys && got.cursor_control);
         assert!(!got.stdout_color && !got.stderr_color);
+    }
+
+    #[test]
+    fn two_consoles_refusing_virtual_terminal_processing_lose_colors_and_cursor_control() {
+        let got = without_screen_sequences(
+            terminal_capabilities(Some("windows"), None, true, true, true),
+            false,
+            true,
+            true,
+        );
+        assert!(!got.stdout_color && !got.stderr_color && !got.cursor_control);
+        assert!(got.raw_keys, "la lecture touche par touche ne dépend pas des séquences");
+    }
+
+    #[test]
+    fn a_redirected_stdout_only_strips_the_stderr_console() {
+        let got = without_screen_sequences(
+            terminal_capabilities(Some("windows"), None, true, false, true),
+            false,
+            false,
+            true,
+        );
+        assert!(!got.stderr_color && !got.cursor_control);
+    }
+
+    #[test]
+    fn a_redirected_stderr_keeps_the_stdout_console_the_request_activated() {
+        let caps = terminal_capabilities(Some("windows"), None, true, true, false);
+        let got = without_screen_sequences(caps, false, true, false);
+        assert_eq!(got, caps);
+        assert!(got.stdout_color);
+    }
+
+    #[test]
+    fn an_accepted_request_changes_nothing() {
+        let caps = terminal_capabilities(Some("windows"), None, true, true, true);
+        assert_eq!(without_screen_sequences(caps, true, true, true), caps);
     }
 }

@@ -24,22 +24,15 @@ import sys
 PATTERN = re.compile(r"\bfs::rename\(|\.persist(?:_noclobber)?\(")
 
 MOVE_DIR = "déplace un dossier entier (staging puis bascule), hors du périmètre de write_atomic"
-MOVE_DOWNLOAD = "déplace un fichier déjà téléchargé et vérifié dans son dossier de staging"
 NO_CLOBBER = "publication sans écrasement : la destination ne doit jamais être remplacée"
 FIXTURE = "fixture de test : publie un exécutable après chmod pour éviter ETXTBSY"
 
 ALLOWED = {
     # Publication sans écrasement.
     "crates/nemo-core/src/publish.rs": (2, NO_CLOBBER + " (repli quand le lien physique échoue, puis copie entre deux volumes)"),
-    "crates/nemo-deps/src/transfer/download.rs": (1, "téléchargement écrit en flux puis vérifié avant publication ; le contenu ne tient pas en mémoire"),
-    # Dossiers et fichiers déjà vérifiés.
-    "crates/nemo-deps/src/store.rs": (7, MOVE_DIR),
+    # Dossiers et fichiers déjà vérifiés (les autres passent par `nemo_fs::rename_retrying`).
     "crates/nemo-ai/src/operations/store.rs": (1, MOVE_DIR),
-    "crates/nemo-asr/src/resources.rs": (1, "migration du dossier des ressources ASR vers son emplacement actuel"),
     "crates/nemo-asr/src/migration.rs": (1, "restaure le fichier qu'une version précédente a laissé de côté pendant une migration interrompue (Windows)"),
-    "crates/nemo-asr/src/model_download.rs": (1, MOVE_DOWNLOAD),
-    "crates/nemo-asr/src/auxiliary.rs": (1, MOVE_DOWNLOAD),
-    "crates/nemo-media/src/voice_enhancement.rs": (1, MOVE_DOWNLOAD),
     # Fixtures de test.
     "crates/nemo-asr/src/faster_whisper.rs": (1, FIXTURE),
     "crates/nemo-media/src/ffmpeg.rs": (1, FIXTURE),

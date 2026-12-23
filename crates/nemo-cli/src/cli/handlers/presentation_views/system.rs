@@ -1,6 +1,7 @@
 //! Vues de la restauration, du diagnostic, du contexte et des sauvegardes.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Signale les documents actifs dont l'original manquait déjà dans le vault d'origine.
 fn add_missing_originals_notice(model: &mut PresentationModel, missing: &[String]) {
@@ -27,7 +28,7 @@ pub(crate) fn emit_restore_report(
         .with_badge(PresentationBadge::success(if report.dry_run { "DRY-RUN" } else { "OK" }));
     let mut kv = KeyValueGroup::new();
     kv.add("Sauvegarde", short_or_full(&report.backup_id))
-        .add("Destination", report.destination.display().to_string())
+        .add("Destination", report.destination.readable())
         .add(
             "Fichiers",
             format!("{} · {}", report.files_count, format_size_bytes(report.total_bytes)),
@@ -334,7 +335,7 @@ pub(crate) fn emit_backup_created(
     let mut model = presentation_from_data("Sauvegarde créée", &data)?
         .with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Fichier", summary.path.display().to_string())
+    kv.add("Fichier", summary.path.readable())
         .add("Identifiant", short_or_full(&summary.backup_id))
         .add(
             "Fichiers",

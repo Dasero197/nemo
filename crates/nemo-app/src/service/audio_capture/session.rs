@@ -332,6 +332,15 @@ impl NemoApp {
         Ok(session.frames_written())
     }
 
+    /// Vrai quand tout ce qui a été capturé jusqu'ici n'est que du silence numérique exact :
+    /// le système fournit des zéros quand l'accès au microphone est refusé à l'application.
+    #[must_use]
+    pub fn audio_capture_is_silent(&self, capture: &ActiveAudioCapture) -> bool {
+        capture.session.as_ref().is_some_and(|session| {
+            session.frames_written() > 0 && session.peak_amplitude() == Some(0)
+        })
+    }
+
     /// Arrête normalement, valide, importe et lie la capture à sa séance.
     /// En cas d'échec d'import, le fichier `.ready.wav` et le manifeste sont conservés.
     pub fn stop_audio_capture(

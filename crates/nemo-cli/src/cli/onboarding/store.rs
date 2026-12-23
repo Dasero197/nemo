@@ -8,6 +8,7 @@
 //! nom daté, et l'accueil repart de zéro. Un état écrit par une version plus
 //! récente de Nemo n'est pas « illisible » : il reste en place, intact.
 use super::*;
+use nemo_fs::ReadablePath;
 
 use chrono::DateTime;
 use nemo_onboarding::{
@@ -76,10 +77,10 @@ impl OnboardingStore {
     pub(super) fn try_lock(&self) -> Result<Option<nemo_fs::lock::LockGuard>> {
         let directory = self.path.parent().unwrap_or_else(|| Path::new("."));
         nemo_fs::create_dir_all_private(directory)
-            .with_context(|| format!("création de {}", directory.display()))?;
+            .with_context(|| format!("création de {}", directory.readable()))?;
         let lock = directory.join(ONBOARDING_LOCK_FILE);
         nemo_fs::lock::try_exclusive(&lock)
-            .with_context(|| format!("verrou de l'accueil {}", lock.display()))
+            .with_context(|| format!("verrou de l'accueil {}", lock.readable()))
     }
 
     /// Classe le fichier d'état sans jamais le modifier.
@@ -121,7 +122,7 @@ impl OnboardingStore {
             Ok(Some(kept)) => Resolved::SetAside {
                 notice: format!(
                     "l'état de l'accueil {why} ; il est gardé dans {} et l'accueil repart de zéro.",
-                    kept.display()
+                    kept.readable()
                 ),
             },
             // Un autre terminal l'a déjà déplacé : l'état est bien parti.
@@ -130,7 +131,7 @@ impl OnboardingStore {
                 notice: format!(
                     "l'état de l'accueil {why} et n'a pas pu être mis de côté ({}) ; déplace ou supprime {} à la main, puis relance `nemo onboarding`.",
                     one_line(&crate::cli::support::error_text(&error)),
-                    self.path.display()
+                    self.path.readable()
                 ),
             },
         }
@@ -156,7 +157,7 @@ impl OnboardingStore {
                 Err(error) => return Err(error.into()),
             }
         }
-        bail!("tous les noms datés de {} sont déjà pris", self.path.display())
+        bail!("tous les noms datés de {} sont déjà pris", self.path.readable())
     }
 
     /// Remplace l'état enregistré d'un bloc.
@@ -164,11 +165,11 @@ impl OnboardingStore {
         let text = state.to_toml()?;
         if let Some(parent) = self.path.parent() {
             nemo_fs::create_dir_all_private(parent).with_context(|| {
-                format!("création du dossier de configuration {}", parent.display())
+                format!("création du dossier de configuration {}", parent.readable())
             })?;
         }
         nemo_fs::write_atomic(&self.path, text.as_bytes(), nemo_fs::Mode::Private)
-            .with_context(|| format!("écriture de l'état de l'accueil {}", self.path.display()))?;
+            .with_context(|| format!("écriture de l'état de l'accueil {}", self.path.readable()))?;
         Ok(())
     }
 }

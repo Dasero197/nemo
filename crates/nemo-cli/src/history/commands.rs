@@ -1,6 +1,7 @@
 //! Sous-commandes `nemo history` : état, journal, différences, jalons, synchronisation
 //! et restauration d'artefacts versionnés.
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(super) fn status(vault_root: &Path, json_output: bool) -> Result<ExitCode> {
     let output = git(vault_root, ["status", "--short", "--branch"], "lecture de l'état Git")?;
@@ -497,7 +498,7 @@ pub(super) fn restore(
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let parent = fs::canonicalize(parent)
-        .with_context(|| format!("répertoire destination introuvable : {}", parent.display()))?;
+        .with_context(|| format!("répertoire destination introuvable : {}", parent.readable()))?;
     if parent.starts_with(vault_root) {
         bail!("la restauration Git doit copier l'artefact hors du vault");
     }
@@ -507,24 +508,24 @@ pub(super) fn restore(
         Ok(_) => {
             bail!(
                 "la destination existe déjà et ne sera pas écrasée : {} ; choisis un autre nom avec `--to`, ou supprime ce fichier pour le remplacer",
-                destination.display()
+                destination.readable()
             )
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
-            return Err(error).with_context(|| format!("inspection de {}", destination.display()));
+            return Err(error).with_context(|| format!("inspection de {}", destination.readable()));
         }
     }
     // Un arrêt brutal laisse un fichier partiel reconnaissable, retiré par le
     // prochain export ou restauration dans ce dossier.
     let _swept = nemo_fs::scratch::partial::sweep(&parent);
     let mut temporary = nemo_fs::scratch::partial::PartialFile::create(&parent, "restore")
-        .with_context(|| format!("création du fichier temporaire dans {}", parent.display()))?;
+        .with_context(|| format!("création du fichier temporaire dans {}", parent.readable()))?;
     temporary.file_mut().write_all(&content).context("écriture de l'artefact restauré")?;
     temporary.sync().context("synchronisation de l'artefact restauré")?;
     temporary
         .publish_new(&destination)
-        .with_context(|| format!("publication sans écrasement vers {}", destination.display()))?;
+        .with_context(|| format!("publication sans écrasement vers {}", destination.readable()))?;
 
     if json_output {
         emit_history_json(
@@ -538,7 +539,7 @@ pub(super) fn restore(
             }),
         )?;
     } else {
-        crate::nemo_println!("Artefact restauré sans écrasement : {}", destination.display());
+        crate::nemo_println!("Artefact restauré sans écrasement : {}", destination.readable());
     }
     Ok(ExitCode::SUCCESS)
 }

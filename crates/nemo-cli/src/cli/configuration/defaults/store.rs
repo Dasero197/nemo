@@ -1,5 +1,6 @@
 //! Lecture, validation et écriture atomique de `defaults.toml`.
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Lit et valide `defaults.toml` avec le chargeur de `nemo-config`. En cas
 /// d'échec, le message nomme le fichier et la commande qui le répare.
@@ -29,7 +30,7 @@ fn prepare_defaults(path: &Path) -> Result<()> {
     nemo_config::check_user_defaults_syntax(path)?;
     if let Some(config_directory) = path.parent() {
         nemo_asr::migrate_legacy_configuration(config_directory, path)
-            .with_context(|| format!("migration ASR du fichier {}", path.display()))?;
+            .with_context(|| format!("migration ASR du fichier {}", path.readable()))?;
     }
     Ok(())
 }
@@ -40,12 +41,12 @@ pub(super) fn backup_defaults(path: &Path) -> Result<Option<PathBuf>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("lecture de {}", path.display())),
+        Err(error) => return Err(error).with_context(|| format!("lecture de {}", path.readable())),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         bail!(
             "les defaults doivent être un fichier régulier, pas un lien symbolique : {}",
-            path.display()
+            path.readable()
         );
     }
     let name = path
@@ -71,29 +72,30 @@ pub(super) fn backup_defaults(path: &Path) -> Result<Option<PathBuf>> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
                 return Err(error)
-                    .with_context(|| format!("création de la copie {}", candidate.display()));
+                    .with_context(|| format!("création de la copie {}", candidate.readable()));
             }
         };
         let mut source =
-            fs::File::open(path).with_context(|| format!("lecture de {}", path.display()))?;
-        io::copy(&mut source, &mut backup)
-            .and_then(|_| backup.sync_all())
-            .with_context(|| format!("copie de {} vers {}", path.display(), candidate.display()))?;
+            fs::File::open(path).with_context(|| format!("lecture de {}", path.readable()))?;
+        io::copy(&mut source, &mut backup).and_then(|_| backup.sync_all()).with_context(|| {
+            format!("copie de {} vers {}", path.readable(), candidate.readable())
+        })?;
         return Ok(Some(candidate));
     }
-    bail!("trop de copies de {} existent déjà pour ce même instant", path.display())
+    bail!("trop de copies de {} existent déjà pour ce même instant", path.readable())
 }
 
 pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<()> {
     defaults.validate().context("validation des defaults")?;
     let parent = path.parent().context("répertoire parent des defaults absent")?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("création du répertoire de configuration {}", parent.display()))?;
+    fs::create_dir_all(parent).with_context(|| {
+        format!("création du répertoire de configuration {}", parent.readable())
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).with_context(|| {
-            format!("protection du répertoire de configuration {}", parent.display())
+            format!("protection du répertoire de configuration {}", parent.readable())
         })?;
     }
     if let Ok(metadata) = fs::symlink_metadata(path)
@@ -101,7 +103,7 @@ pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<
     {
         bail!(
             "refus d'écraser des defaults non réguliers ou un lien symbolique : {}",
-            path.display()
+            path.readable()
         );
     }
     let serialized = toml::to_string_pretty(defaults).context("sérialisation des defaults")?;
@@ -109,7 +111,7 @@ pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<
         bail!("le fichier defaults dépasse {MAX_PROVIDER_CONFIG_BYTES} octets");
     }
     nemo_fs::write_atomic(path, serialized.as_bytes(), nemo_fs::Mode::Private)
-        .with_context(|| format!("publication des defaults {}", path.display()))
+        .with_context(|| format!("publication des defaults {}", path.readable()))
 }
 
 /// Reprend une seule fois, dans `audio.profile`, le profil audio que l'utilisateur
@@ -152,7 +154,7 @@ pub(crate) fn migrate_retired_audio_profile_from(
     }
     let mark_done = || {
         nemo_fs::write_atomic(&marker, b"", nemo_fs::Mode::Private)
-            .with_context(|| format!("écriture de {}", marker.display()))
+            .with_context(|| format!("écriture de {}", marker.readable()))
     };
     let defaults_path = config_directory.join("defaults.toml");
     let mut defaults = read_defaults_unvalidated(&defaults_path)?;

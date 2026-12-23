@@ -1,6 +1,7 @@
 //! Collecte des extraits bruts d'une séance (PDF, texte, transcriptions approuvées) pour le paquet Digest.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Sources d'une séance avant compaction.
 pub(super) struct CollectedDigestSources {
@@ -231,7 +232,7 @@ impl NemoApp {
                     let text = String::from_utf8(bytes).map_err(|error| {
                         CoreError::Persistence(format!(
                             "la ressource texte {} n'est pas en UTF-8 : {error}",
-                            source_path.display()
+                            source_path.readable()
                         ))
                     })?;
                     if !parts_is_empty_text(&text) {

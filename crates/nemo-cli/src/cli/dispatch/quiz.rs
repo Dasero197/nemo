@@ -1,5 +1,6 @@
 //! Dispatch des commandes quiz de Nemo.
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Quiz : `quiz web` remet l'application au serveur, d'où le passage par valeur.
 pub(super) fn dispatch(
@@ -464,7 +465,7 @@ fn finish_web_quiz(
     json: bool,
 ) -> Result<()> {
     let app = NemoApp::open(vault_root)
-        .with_context(|| format!("réouverture du vault {}", vault_root.display()))?;
+        .with_context(|| format!("réouverture du vault {}", vault_root.readable()))?;
     if !server_ready {
         let abandoned = app.abandon_quiz_use_case(&nemo_app::AbandonQuizInput {
             session_reference: session_reference.to_owned(),

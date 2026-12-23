@@ -4,6 +4,7 @@
 //! Rien d'autre n'est exporté (ni transcription, ni extraction, ni digest) : le
 //! résultat sert à récupérer ses fichiers, pas à transférer un cours entre vaults.
 
+use nemo_fs::ReadablePath;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -106,7 +107,7 @@ impl NemoApp {
             }
         };
         Ok(ExportDocumentsReport {
-            path: path.display().to_string(),
+            path: path.readable(),
             format: input.format,
             scope: input.scope,
             label,
@@ -358,7 +359,7 @@ fn zip_destination(output: &Path, label: &str) -> Result<PathBuf, AppError> {
         if output.is_dir() {
             return Err(CoreError::Conflict(format!(
                 "{} est un dossier : donne un autre nom d'archive, ou un dossier sans extension .zip",
-                output.display()
+                output.readable()
             ))
             .into());
         }
@@ -375,7 +376,7 @@ fn zip_destination(output: &Path, label: &str) -> Result<PathBuf, AppError> {
     {
         return Err(CoreError::NotFound {
             entity: "dossier de destination",
-            reference: parent.display().to_string(),
+            reference: parent.readable(),
         }
         .into());
     }
@@ -390,12 +391,12 @@ fn write_zip(
     progress: &mut ProgressCallback<'_>,
 ) -> Result<(), AppError> {
     if archive.is_dir() {
-        return Err(CoreError::Conflict(format!("{} est un dossier", archive.display())).into());
+        return Err(CoreError::Conflict(format!("{} est un dossier", archive.readable())).into());
     }
     if archive.exists() && !overwrite {
         return Err(CoreError::Conflict(format!(
             "{} existe déjà ; ajoute --force pour le remplacer",
-            archive.display()
+            archive.readable()
         ))
         .into());
     }
@@ -463,7 +464,7 @@ fn write_folder(
             .iter()
             .map(|file| root.join(&file.relative))
             .filter(|path| path.exists())
-            .map(|path| path.display().to_string())
+            .map(|path| path.readable())
             .collect::<Vec<_>>();
         if let Some(first) = existing.first() {
             return Err(CoreError::Conflict(format!(
@@ -539,9 +540,9 @@ fn verify_export_original(material: &Material, source: &Path) -> Result<(), AppE
         ))
     };
     let metadata = fs::symlink_metadata(source)
-        .map_err(|error| unusable(format!("{} : {error}", source.display())))?;
+        .map_err(|error| unusable(format!("{} : {error}", source.readable())))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(unusable(format!("{} n'est plus un fichier régulier", source.display())));
+        return Err(unusable(format!("{} n'est plus un fichier régulier", source.readable())));
     }
     verify_original_content(
         &material.original_name,
@@ -562,7 +563,7 @@ pub(super) fn verify_original_content(
     let fingerprint = Vault::fingerprint_file(source).map_err(|error| {
         AppError::Refused(format!(
             "l'original de « {name} » est absent ou illisible dans le vault ({} : {error}) ; restaure-le depuis une sauvegarde ou retire ce document, puis relance l'export (`nemo doctor` vérifie le vault)",
-            source.display()
+            source.readable()
         ))
     })?;
     if fingerprint.sha256 != sha256 || size_bytes.is_some_and(|size| fingerprint.size_bytes != size)
@@ -581,7 +582,7 @@ fn ensure_complete_copy(source: &Path, copied: u64, expected: u64) -> Result<(),
     }
     Err(CoreError::Conflict(format!(
         "{} a changé pendant l'export ({copied} octets lus, {expected} attendus) ; relance l'export",
-        source.display()
+        source.readable()
     ))
     .into())
 }
@@ -593,7 +594,7 @@ fn report_file(progress: &mut ProgressCallback<'_>, index: usize, total: usize, 
 }
 
 fn io_error(path: &Path, error: &io::Error) -> AppError {
-    CoreError::Persistence(format!("{} : {error}", path.display())).into()
+    CoreError::Persistence(format!("{} : {error}", path.readable())).into()
 }
 
 /// Vrai si l'erreur dit qu'un autre programme tient le fichier ouvert. Les codes 32 et 33 ne
@@ -612,7 +613,7 @@ fn publish_error(path: &Path, error: &io::Error) -> AppError {
     if is_held_open(cfg!(windows), error) {
         return CoreError::Persistence(format!(
             "{} : {error} ; le fichier est sans doute ouvert dans un autre programme (explorateur, visionneuse, antivirus) : ferme-le, puis relance la commande",
-            path.display()
+            path.readable()
         ))
         .into();
     }

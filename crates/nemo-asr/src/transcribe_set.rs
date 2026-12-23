@@ -3,6 +3,7 @@
 //! Les sets intégrés sont embarqués et immuables. Les sets utilisateurs sont
 //! stockés séparément dans le répertoire de configuration passé au store.
 
+use nemo_fs::ReadablePath;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
@@ -543,7 +544,7 @@ impl TranscribeSetStore {
             return Err(TranscribeSetError::Invalid(format!(
                 "l'ID `{}` ne correspond pas à la référence `{id}` du fichier {}",
                 set.id,
-                path.display()
+                path.readable()
             )));
         }
         Ok(set)
@@ -560,7 +561,7 @@ impl TranscribeSetStore {
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err(TranscribeSetError::Invalid(format!(
                 "le répertoire de sets doit être un dossier réel, non symbolique : {}",
-                self.root.display()
+                self.root.readable()
             )));
         }
         let entries = fs::read_dir(&self.root).map_err(|source| io_error(&self.root, source))?;
@@ -574,7 +575,7 @@ impl TranscribeSetStore {
             let file_stem = path.file_stem().and_then(|value| value.to_str()).ok_or_else(|| {
                 TranscribeSetError::Invalid(format!(
                     "nom de fichier Transcribe Set non UTF-8 : {}",
-                    path.display()
+                    path.readable()
                 ))
             })?;
             validate_existing_profile_id(file_stem).map_err(TranscribeSetError::Identifier)?;
@@ -589,7 +590,7 @@ impl TranscribeSetStore {
                 return Err(TranscribeSetError::Invalid(format!(
                     "l'ID `{}` ne correspond pas au nom de fichier {}",
                     set.id,
-                    path.display()
+                    path.readable()
                 )));
             }
             custom.push(summary_from_set(&set, false));
@@ -673,7 +674,7 @@ impl TranscribeSetStore {
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             return Err(TranscribeSetError::Invalid(format!(
                 "refus de supprimer un chemin non régulier : {}",
-                path.display()
+                path.readable()
             )));
         }
         fs::remove_file(&path).map_err(|source| io_error(&path, source))
@@ -707,7 +708,7 @@ impl TranscribeSetStore {
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err(TranscribeSetError::Invalid(format!(
                 "le répertoire de sets doit être un dossier réel, non symbolique : {}",
-                self.root.display()
+                self.root.readable()
             )));
         }
         Ok(())
@@ -730,13 +731,13 @@ fn read_set_file(path: &Path) -> Result<TranscribeSet, TranscribeSetError> {
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(TranscribeSetError::Invalid(format!(
             "le Transcribe Set doit être un fichier régulier, non symbolique : {}",
-            path.display()
+            path.readable()
         )));
     }
     if metadata.len() > MAX_TRANSCRIBE_SET_BYTES {
         return Err(TranscribeSetError::Invalid(format!(
             "le Transcribe Set dépasse {MAX_TRANSCRIBE_SET_BYTES} octets : {}",
-            path.display()
+            path.readable()
         )));
     }
     let file = fs::File::open(path).map_err(|source| io_error(path, source))?;
@@ -747,13 +748,13 @@ fn read_set_file(path: &Path) -> Result<TranscribeSet, TranscribeSetError> {
     if bytes.len() as u64 > MAX_TRANSCRIBE_SET_BYTES {
         return Err(TranscribeSetError::Invalid(format!(
             "le Transcribe Set dépasse {MAX_TRANSCRIBE_SET_BYTES} octets : {}",
-            path.display()
+            path.readable()
         )));
     }
     let source = std::str::from_utf8(&bytes).map_err(|error| {
         TranscribeSetError::Invalid(format!(
             "le Transcribe Set {} n'est pas UTF-8 : {error}",
-            path.display()
+            path.readable()
         ))
     })?;
     let set: TranscribeSet = toml::from_str(source)
@@ -775,7 +776,7 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), TranscribeSetError> {
     if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
         return Err(TranscribeSetError::Invalid(format!(
             "le dossier parent doit être un répertoire réel, non symbolique : {}",
-            parent.display()
+            parent.readable()
         )));
     }
     match fs::symlink_metadata(path) {

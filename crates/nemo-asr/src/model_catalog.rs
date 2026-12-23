@@ -6,6 +6,7 @@
 //! décrit les fichiers attendus ; leurs tailles et empreintes sont résolues depuis
 //! l'arbre de cette révision, puis vérifiées avant publication atomique.
 
+use nemo_fs::ReadablePath;
 use std::{fs, path::Path};
 
 use serde::Serialize;
@@ -108,13 +109,13 @@ impl ModelArtifactDescriptor {
                 let metadata = fs::symlink_metadata(path).map_err(|error| {
                     model_error(format!(
                         "répertoire CTranslate2 absent ou inaccessible {} : {error}",
-                        path.display()
+                        path.readable()
                     ))
                 })?;
                 if !metadata.is_dir() || metadata.file_type().is_symlink() {
                     return Err(model_error(format!(
                         "le modèle CTranslate2 doit être un répertoire réel, non symbolique : {}",
-                        path.display()
+                        path.readable()
                     )));
                 }
                 for required in self.required_files {
@@ -348,12 +349,12 @@ pub fn auxiliary_for(engine: AsrEngineId, purpose: AuxiliaryPurpose) -> Option<A
 
 fn validate_regular_nonempty_file(path: &Path, label: &str) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        model_error(format!("fichier {label} absent ou inaccessible {} : {error}", path.display()))
+        model_error(format!("fichier {label} absent ou inaccessible {} : {error}", path.readable()))
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
         return Err(model_error(format!(
             "le fichier {label} doit être régulier, non symbolique et non vide : {}",
-            path.display()
+            path.readable()
         )));
     }
     Ok(())

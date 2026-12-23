@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(crate) const MAX_QUESTION_INPUT_BYTES: u64 = 1024 * 1024;
 
@@ -178,7 +179,7 @@ pub(crate) fn read_question_payload(path: &Path) -> Result<QuestionPayload> {
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         bail!(
             "le fichier question doit être un fichier régulier, pas un lien symbolique : {}",
-            path.display()
+            path.readable()
         );
     }
     if metadata.len() > MAX_QUESTION_INPUT_BYTES {
@@ -193,7 +194,7 @@ pub(crate) fn read_question_payload(path: &Path) -> Result<QuestionPayload> {
     let input: QuestionInputFile = serde_json::from_slice(&bytes).map_err(|error| {
         anyhow::anyhow!(
             "le fichier question {} ne respecte pas le contrat JSON : {}. `{}` affiche des modèles valides",
-            path.display(),
+            path.readable(),
             french_json_error(&error, &bytes),
             crate::cli::hints::questions_new_example()
         )
@@ -208,7 +209,7 @@ fn question_file_error(path: &Path, action: &str, error: &std::io::Error) -> any
         std::io::ErrorKind::PermissionDenied => "accès refusé".to_owned(),
         _ => "le fichier est illisible".to_owned(),
     };
-    anyhow::anyhow!("{action} du fichier question {} impossible : {cause}", path.display())
+    anyhow::anyhow!("{action} du fichier question {} impossible : {cause}", path.readable())
 }
 
 /// Traduit les erreurs usuelles de désérialisation JSON ; le texte brut reste le repli.

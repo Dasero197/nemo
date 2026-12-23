@@ -1,6 +1,7 @@
 //! Écriture atomique des artefacts Digest (index racine réécrits, artefacts immuables).
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl NemoApp {
     /// Remplace atomiquement un artefact digest mutable tout en conservant
@@ -18,19 +19,19 @@ impl NemoApp {
         let parent = destination.parent().ok_or_else(|| {
             CoreError::Persistence(format!(
                 "répertoire parent absent pour l'artefact digest {}",
-                relative.display()
+                relative.readable()
             ))
         })?;
         nemo_fs::create_dir_all_private(parent).map_err(|error| {
             CoreError::Persistence(format!(
                 "création du répertoire de l'artefact digest {} : {error}",
-                parent.display()
+                parent.readable()
             ))
         })?;
         nemo_fs::write_atomic(&destination, contents, nemo_fs::Mode::Private).map_err(|error| {
             CoreError::Persistence(format!(
                 "remplacement atomique de l'artefact digest {} : {error}",
-                relative.display()
+                relative.readable()
             ))
         })?;
         Ok(())
@@ -47,7 +48,7 @@ impl NemoApp {
         self.vault.write_new(relative, contents).map_err(|error| {
             CoreError::Persistence(format!(
                 "création d'un artefact digest immuable {} : {error}",
-                relative.display()
+                relative.readable()
             ))
         })?;
         Ok(())

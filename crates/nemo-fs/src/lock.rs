@@ -5,6 +5,7 @@
 //! Le système libère le verrou à la fermeture du fichier, donc aussi quand le
 //! processus meurt : aucun verrou périmé à nettoyer.
 
+use crate::ReadablePath;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io,
@@ -84,7 +85,7 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{} doit être un fichier de verrou régulier", path.display()),
+                format!("{} doit être un fichier de verrou régulier", path.readable()),
             ));
         }
         Ok(_) => {}

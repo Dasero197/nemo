@@ -245,6 +245,7 @@ impl AudioCaptureSession for FakeAudioCaptureSession {
             frames_written: 16,
             duration_ms: 1,
             size_bytes: wav.len() as u64,
+            peak_amplitude: Some(1_000),
         })
     }
 }

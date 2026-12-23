@@ -1,5 +1,6 @@
 //! Lecture bornée d'un fichier régulier.
 
+use crate::ReadablePath;
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -39,7 +40,7 @@ pub fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Option<Vec<u8>>> 
 /// Comme [`read_bounded`], mais un fichier absent est une erreur `NotFound`.
 pub fn read_bounded_required(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     read_bounded(path, max_bytes)?.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, format!("{} est introuvable", path.display()))
+        io::Error::new(io::ErrorKind::NotFound, format!("{} est introuvable", path.readable()))
     })
 }
 
@@ -50,7 +51,7 @@ pub fn read_bounded_to_string(path: &Path, max_bytes: u64) -> io::Result<Option<
             String::from_utf8(bytes).map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("{} n'est pas un texte UTF-8", path.display()),
+                    format!("{} n'est pas un texte UTF-8", path.readable()),
                 )
             })
         })
@@ -60,13 +61,13 @@ pub fn read_bounded_to_string(path: &Path, max_bytes: u64) -> io::Result<Option<
 fn irregular(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!("{} doit être un fichier régulier non symbolique", path.display()),
+        format!("{} doit être un fichier régulier non symbolique", path.readable()),
     )
 }
 
 fn too_large(path: &Path, max_bytes: u64) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        format!("{} dépasse la limite de {max_bytes} octets", path.display()),
+        format!("{} dépasse la limite de {max_bytes} octets", path.readable()),
     )
 }

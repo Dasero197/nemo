@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Complète une erreur de sélection d'export (`--include`, `--exclude`, profil)
 /// par la commande qui donne les noms valides ou qui approuve des éléments :
@@ -129,7 +130,7 @@ pub(crate) fn record_pdf_build(
     manifest_path: Option<&Path>,
 ) -> Result<PathBuf> {
     let output_path = fs::canonicalize(output_path)
-        .with_context(|| format!("résolution du fichier construit {}", output_path.display()))?;
+        .with_context(|| format!("résolution du fichier construit {}", output_path.readable()))?;
     let manifest_path = manifest_path
         .map(fs::canonicalize)
         .transpose()
@@ -152,8 +153,8 @@ pub(crate) fn record_pdf_build(
             .clone()
             .unwrap_or_else(|| session.title.clone()),
         format: format.to_owned(),
-        output_path: output_path.display().to_string(),
-        manifest_path: manifest_path.map(|path| path.display().to_string()),
+        output_path: output_path.readable(),
+        manifest_path: manifest_path.map(|path| path.readable()),
         digest_run_reference: document.metadata.digest_run_ref.clone(),
         review_revision: document.metadata.review_revision,
         profile: document.profile.as_str().to_owned(),
@@ -176,7 +177,7 @@ pub(crate) fn record_pdf_build(
         serde_json::to_vec_pretty(&record).context("sérialisation du catalogue de builds")?;
     app.vault()
         .write_atomic(&record_path, &bytes)
-        .with_context(|| format!("enregistrement du build dans {}", record_path.display()))?;
+        .with_context(|| format!("enregistrement du build dans {}", record_path.readable()))?;
     Ok(record_path)
 }
 
@@ -200,22 +201,22 @@ pub(crate) fn list_pdf_builds(app: &NemoApp, course_id: &str) -> Result<PdfBuild
         }
         Err(error) => {
             return Err(error)
-                .with_context(|| format!("lecture du catalogue {}", directory.display()));
+                .with_context(|| format!("lecture du catalogue {}", directory.readable()));
         }
     };
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        bail!("le catalogue de builds doit être un dossier régulier : {}", directory.display());
+        bail!("le catalogue de builds doit être un dossier régulier : {}", directory.readable());
     }
 
     let mut records = Vec::new();
     let mut skipped = Vec::new();
     for entry in fs::read_dir(&directory)
-        .with_context(|| format!("lecture du catalogue {}", directory.display()))?
+        .with_context(|| format!("lecture du catalogue {}", directory.readable()))?
     {
         let entry = entry.context("lecture d'une entrée du catalogue de builds")?;
         let entry_path = entry.path();
         let metadata = fs::symlink_metadata(&entry_path)
-            .with_context(|| format!("lecture des métadonnées de {}", entry_path.display()))?;
+            .with_context(|| format!("lecture des métadonnées de {}", entry_path.readable()))?;
         if metadata.file_type().is_symlink() {
             skipped.push(entry_path);
             continue;
@@ -258,7 +259,7 @@ pub(crate) fn warn_skipped_builds(skipped: &[PathBuf]) {
     for path in skipped {
         crate::nemo_eprintln!(
             "Avertissement : enregistrement de build ignoré, illisible ou invalide : {} ; supprime-le s'il est abîmé.",
-            path.display()
+            path.readable()
         );
     }
 }
@@ -272,7 +273,7 @@ pub(crate) fn build_file_exists(path: &str) -> Result<bool> {
 }
 
 pub(crate) fn open_command(path: &Path) -> String {
-    crate::cli::hints::open(&path.display().to_string()).to_string()
+    crate::cli::hints::open(&path.readable()).to_string()
 }
 
 pub(crate) fn emit_pdf_builds(

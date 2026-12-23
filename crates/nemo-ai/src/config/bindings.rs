@@ -6,6 +6,7 @@
 //! cible que celle que vise aujourd'hui son propriétaire n'est jamais lue, donc
 //! jamais envoyée ; une entrée sans liaison (clé antérieure à ce registre) reste
 //! acceptée et se lie à la première modification du registre.
+use nemo_fs::ReadablePath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -116,7 +117,7 @@ impl CredentialBindings {
         let bindings: Self = toml::from_str(&raw).map_err(|error| {
             ProviderConfigError::Invalid(format!(
                 "registre des liaisons de clés {} illisible ({})",
-                path.display(),
+                path.readable(),
                 nemo_config::describe_toml_error(&raw, &error)
             ))
         })?;
@@ -124,7 +125,7 @@ impl CredentialBindings {
             return Err(ProviderConfigError::Invalid(format!(
                 "version {} du registre des liaisons de clés {} non prise en charge",
                 bindings.schema_version,
-                path.display()
+                path.readable()
             )));
         }
         Ok(bindings)
@@ -139,7 +140,7 @@ impl CredentialBindings {
             |error| {
                 ProviderConfigError::Invalid(format!(
                     "publication des liaisons de clés {} : {error}",
-                    path.display()
+                    path.readable()
                 ))
             },
         )

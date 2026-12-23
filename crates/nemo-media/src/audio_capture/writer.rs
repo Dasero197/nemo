@@ -1,6 +1,7 @@
 //! Thread writer : vidage de la file vers le WAV, points de reprise et publication finale.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Plus grande taille de données qu'un en-tête WAV (champ 32 bits) peut
 /// déclarer, en gardant une marge pour l'en-tête lui-même.
@@ -49,11 +50,14 @@ pub(super) fn writer_loop(
                 );
             }
             let sample_count = kept;
+            let mut chunk_peak = 0_u16;
             for sample in available.iter().take(kept) {
                 writer
                     .write_sample(*sample)
                     .map_err(|error| capture_error("write_wav", error.to_string()))?;
+                chunk_peak = chunk_peak.max(sample.unsigned_abs());
             }
+            signals.peak_amplitude.fetch_max(chunk_peak, Ordering::AcqRel);
             written_samples = written_samples.saturating_add(sample_count as u64);
             signals.frames_written.store(written_samples / u64::from(channels), Ordering::Release);
         } else if consumer.is_abandoned() {
@@ -93,7 +97,7 @@ pub(super) fn writer_loop(
     if let Some(message) = failure {
         return Err(capture_error(
             "capture_incomplete",
-            format!("{message} ; WAV partiel conservé dans {}", partial_path.display()),
+            format!("{message} ; WAV partiel conservé dans {}", partial_path.readable()),
         ));
     }
 
@@ -121,6 +125,7 @@ pub(super) fn writer_loop(
         frames_written,
         duration_ms,
         size_bytes: metadata.len(),
+        peak_amplitude: Some(signals.peak_amplitude.load(Ordering::Acquire)),
     })
 }
 

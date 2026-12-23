@@ -286,14 +286,41 @@ pub(super) fn without_test_module(source: &str) -> &str {
         let mut start = 0;
         while let Some(found) = source[start..].find(marker) {
             let position = start + found;
-            let rest = source[position + marker.len()..].trim_start();
-            if rest.starts_with("mod ") && rest.contains('{') && !rest.starts_with("mod tests;") {
+            if opens_inline_module(&source[position + marker.len()..]) {
                 cut = cut.min(position);
             }
             start = position + marker.len();
         }
     }
     &source[..cut]
+}
+
+/// Le texte qui suit un attribut de test ouvre-t-il un module écrit en ligne
+/// (`mod tests {`, `pub(crate) mod tests {`, éventuellement précédé d'autres attributs) ?
+/// Une simple déclaration (`mod tests;`, `mod key_tests;`) renvoie à un autre fichier : elle
+/// ne coupe rien, sinon tout le code de production qui la suit échapperait aux balayages.
+pub(super) fn opens_inline_module(after_attribute: &str) -> bool {
+    let mut rest = after_attribute.trim_start();
+    while rest.starts_with("#[") {
+        let Some(end) = rest.find(']') else {
+            return false;
+        };
+        rest = rest[end + 1..].trim_start();
+    }
+    for visibility in ["pub(crate)", "pub(super)", "pub"] {
+        if let Some(stripped) = rest.strip_prefix(visibility) {
+            rest = stripped.trim_start();
+            break;
+        }
+    }
+    let Some(after_mod) = rest.strip_prefix("mod ") else {
+        return false;
+    };
+    after_mod
+        .trim_start()
+        .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+        .trim_start()
+        .starts_with('{')
 }
 
 /// Extraits `nemo …` entre accents graves.

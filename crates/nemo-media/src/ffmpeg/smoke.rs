@@ -2,6 +2,7 @@
 //! l'exécutable, exactement comme un vrai débruitage.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Dossier, dans le magasin de ressources, où vit le groupe de travail du test.
 /// Le point initial le fait ignorer par le magasin.
@@ -40,7 +41,7 @@ impl FfmpegAudioEngine {
             external_error(
                 "deep-filter",
                 "smoke_test",
-                format!("création du dossier de travail dans {} : {error}", root.display()),
+                format!("création du dossier de travail dans {} : {error}", root.readable()),
             )
         })?;
         let result = self.smoke_test_in(program, group.path());
@@ -80,7 +81,7 @@ impl FfmpegAudioEngine {
             external_error(
                 "deep-filter",
                 "smoke_test",
-                format!("création de {} : {error}", denoised_directory.display()),
+                format!("création de {} : {error}", denoised_directory.readable()),
             )
         })?;
         let mut command = Command::new(program);

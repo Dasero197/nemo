@@ -1,3 +1,4 @@
+use nemo_fs::ReadablePath;
 use std::path::PathBuf;
 
 use nemo_fs::sqlite::{Kind, Role, explain};
@@ -24,7 +25,7 @@ pub enum StoreError {
     },
     // Le champ ne s'appelle pas `source` : la cause est déjà dans le message, la
     // chaîne d'erreurs ne la répéterait pas.
-    #[error("chemin de base de données `{path}` : {cause}")]
+    #[error("chemin de base de données `{}` : {cause}", path.readable())]
     Io { path: PathBuf, cause: std::io::Error },
     #[error("migration SQLite : {0}")]
     Migration(String),
@@ -60,7 +61,7 @@ fn missing_database_message(path: &std::path::Path, empty: bool) -> String {
          pour ne pas faire croire que le vault est vide ; `nemo backup list` montre les \
          sauvegardes et `nemo restore <sauvegarde> --to <dossier>` restaure la dernière dans \
          un nouveau dossier",
-        path.display()
+        path.readable()
     )
 }
 

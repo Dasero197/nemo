@@ -1,6 +1,7 @@
 //! Chargement et validation du paquet Digest préparé d'une séance.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Sous-dossier (ignoré par l'inventaire des paquets) des index de préparation.
 pub(super) const PREPARED_PACKET_INDEX_DIRECTORY: &str = "index";
@@ -64,7 +65,7 @@ impl NemoApp {
             if entries_seen > MAX_PREPARED_PACKET_FILES {
                 return Err(CoreError::Conflict(format!(
                     "plus de {MAX_PREPARED_PACKET_FILES} entrées dans les paquets digest ; supprime les anciens paquets de {}",
-                    directory_relative.display()
+                    directory_relative.readable()
                 ))
                 .into());
             }
@@ -93,7 +94,7 @@ impl NemoApp {
                 return Err(CoreError::Conflict(format!(
                     "l'analyse des paquets digest dépasse la limite de {} Mio ; supprime les anciens paquets de {}",
                     MAX_PREPARED_PACKET_SCAN_BYTES / (1024 * 1024),
-                    directory_relative.display()
+                    directory_relative.readable()
                 ))
                 .into());
             }
@@ -114,7 +115,7 @@ impl NemoApp {
             // version) est ignoré : il ne doit pas bloquer `digest run`. Le
             // paquet retenu est relu et revalidé plus bas.
             let ignore = |reason: &str| {
-                tracing::warn!(file = %relative.display(), reason, "fichier ignoré parmi les paquets digest");
+                tracing::warn!(file = %relative.readable(), reason, "fichier ignoré parmi les paquets digest");
             };
             let Ok(packet) = serde_json::from_slice::<DigestPreparedPacket>(&bytes) else {
                 ignore("JSON de paquet invalide");

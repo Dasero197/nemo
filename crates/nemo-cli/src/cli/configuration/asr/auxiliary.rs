@@ -3,6 +3,7 @@
 //! vérification et retrait, et retrait avec le dernier modèle du moteur.
 use super::*;
 use nemo_asr::{AuxiliaryArtifact, AuxiliaryState, inspect_auxiliary};
+use nemo_fs::ReadablePath;
 
 /// Artefact nommé par `nemo deps asr-models` : un modèle logique, ou un artefact
 /// auxiliaire du catalogue.
@@ -291,7 +292,7 @@ pub(super) fn remove(
             bail!(
                 "suppression de {} confirmée uniquement avec un terminal interactif ou --yes ; relance avec --yes : {}",
                 artifact.id,
-                directory.display()
+                directory.readable()
             );
         }
         let consequence =
@@ -299,7 +300,7 @@ pub(super) fn remove(
         if !prompt_yes_no(&format!(
             "Supprimer définitivement {} ({}) ?{consequence}",
             artifact.id,
-            directory.display()
+            directory.readable()
         ))? {
             return emit_presentation(
                 json,

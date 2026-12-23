@@ -1,6 +1,7 @@
 //! Extraction sécurisée intégrée (ZIP, TAR, TAR.GZ, TAR.XZ) : aucun outil
 //! externe, aucun chemin hors de la racine, aucun écrasement, tailles bornées.
 
+use nemo_fs::ReadablePath;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -85,7 +86,7 @@ pub fn extract(
 
 fn open(path: &Path) -> Result<File> {
     File::open(path)
-        .map_err(|error| DepsError::io(format!("ouverture de {}", path.display()), &error))
+        .map_err(|error| DepsError::io(format!("ouverture de {}", path.readable()), &error))
 }
 
 fn too_large(limits: ExtractLimits) -> DepsError {
@@ -118,19 +119,19 @@ impl<W: Write> Write for LimitedWriter<W> {
 
 fn ensure_empty_directory(path: &Path) -> Result<()> {
     let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| DepsError::io(format!("inspection de {}", path.display()), &error))?;
+        .map_err(|error| DepsError::io(format!("inspection de {}", path.readable()), &error))?;
     if !metadata.is_dir() {
         return Err(DepsError::new(
             ErrorKind::Conflict,
-            format!("{} n'est pas un dossier", path.display()),
+            format!("{} n'est pas un dossier", path.readable()),
         ));
     }
     let mut entries = std::fs::read_dir(path)
-        .map_err(|error| DepsError::io(format!("lecture de {}", path.display()), &error))?;
+        .map_err(|error| DepsError::io(format!("lecture de {}", path.readable()), &error))?;
     if entries.next().is_some() {
         return Err(DepsError::new(
             ErrorKind::Conflict,
-            format!("{} n'est pas vide", path.display()),
+            format!("{} n'est pas vide", path.readable()),
         ));
     }
     Ok(())
@@ -205,11 +206,11 @@ fn ensure_directory(path: &Path) -> Result<()> {
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Ok(_) => Err(DepsError::new(
             ErrorKind::UnsafeArchive,
-            format!("{} traverse un lien ou un fichier de l'archive", path.display()),
+            format!("{} traverse un lien ou un fichier de l'archive", path.readable()),
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => nemo_fs::create_dir_private(path)
-            .map_err(|error| DepsError::io(format!("création de {}", path.display()), &error)),
-        Err(error) => Err(DepsError::io(format!("inspection de {}", path.display()), &error)),
+            .map_err(|error| DepsError::io(format!("création de {}", path.readable()), &error)),
+        Err(error) => Err(DepsError::io(format!("inspection de {}", path.readable()), &error)),
     }
 }
 
@@ -254,10 +255,10 @@ fn write_file(
         if error.kind() == io::ErrorKind::AlreadyExists {
             DepsError::new(
                 ErrorKind::InvalidArchive,
-                format!("entrée en double dans l'archive : {}", relative.display()),
+                format!("entrée en double dans l'archive : {}", relative.readable()),
             )
         } else {
-            DepsError::io(format!("création de {}", path.display()), &error)
+            DepsError::io(format!("création de {}", path.readable()), &error)
         }
     })?;
     let remaining = budget.limits.max_total_bytes.saturating_sub(budget.bytes);
@@ -266,14 +267,16 @@ fn write_file(
         io::copy(&mut reader.take(remaining.saturating_add(1)), &mut writer).map_err(|error| {
             DepsError::new(
                 ErrorKind::InvalidArchive,
-                format!("lecture de {} : {error}", relative.display()),
+                format!("lecture de {} : {error}", relative.readable()),
             )
         })?;
     budget.bytes = budget.bytes.saturating_add(copied);
     if budget.bytes > budget.limits.max_total_bytes {
         return Err(too_large(budget.limits));
     }
-    writer.flush().map_err(|error| DepsError::io(format!("écriture de {}", path.display()), &error))
+    writer
+        .flush()
+        .map_err(|error| DepsError::io(format!("écriture de {}", path.readable()), &error))
 }
 
 fn extract_tar(reader: impl Read, root: &Path, limits: ExtractLimits) -> Result<()> {
@@ -337,7 +340,7 @@ fn extract_tar(reader: impl Read, root: &Path, limits: ExtractLimits) -> Result<
         } else {
             return Err(DepsError::new(
                 ErrorKind::UnsafeArchive,
-                format!("type d'entrée interdit dans l'archive : {}", relative.display()),
+                format!("type d'entrée interdit dans l'archive : {}", relative.readable()),
             ));
         }
     }
@@ -347,7 +350,7 @@ fn extract_tar(reader: impl Read, root: &Path, limits: ExtractLimits) -> Result<
 /// Le chemin réel (liens résolus) reste dans la racine.
 fn ensure_confined(root: &Path, path: &Path) -> Result<()> {
     let escaped = || {
-        DepsError::new(ErrorKind::UnsafeArchive, format!("{} sort de l'archive", path.display()))
+        DepsError::new(ErrorKind::UnsafeArchive, format!("{} sort de l'archive", path.readable()))
     };
     let canonical_root = std::fs::canonicalize(root)
         .map_err(|error| DepsError::io("résolution de la racine", &error))?;
@@ -359,14 +362,14 @@ fn ensure_confined(root: &Path, path: &Path) -> Result<()> {
 /// validation lexicale ne suffit pas quand un lien en traverse un autre.
 fn verify_symlinks(root: &Path, directory: &Path) -> Result<()> {
     let entries = std::fs::read_dir(directory)
-        .map_err(|error| DepsError::io(format!("lecture de {}", directory.display()), &error))?;
+        .map_err(|error| DepsError::io(format!("lecture de {}", directory.readable()), &error))?;
     for entry in entries {
         let entry =
             entry.map_err(|error| DepsError::io("lecture de l'arborescence extraite", &error))?;
         let path = entry.path();
         let file_type = entry
             .file_type()
-            .map_err(|error| DepsError::io(format!("inspection de {}", path.display()), &error))?;
+            .map_err(|error| DepsError::io(format!("inspection de {}", path.readable()), &error))?;
         if file_type.is_symlink() {
             ensure_confined(root, &path)?;
         } else if file_type.is_dir() {
@@ -392,7 +395,11 @@ fn create_confined_symlink(root: &Path, relative: &Path, target: &Path) -> Resul
     let refused = || {
         DepsError::new(
             ErrorKind::UnsafeArchive,
-            format!("lien {} -> {} hors de l'archive refusé", relative.display(), target.display()),
+            format!(
+                "lien {} -> {} hors de l'archive refusé",
+                relative.readable(),
+                target.readable()
+            ),
         )
     };
     let target_name = target.to_str().ok_or_else(refused)?;
@@ -427,10 +434,10 @@ fn symlink(target: &Path, link: &Path) -> Result<()> {
         if error.kind() == io::ErrorKind::AlreadyExists {
             DepsError::new(
                 ErrorKind::InvalidArchive,
-                format!("entrée en double dans l'archive : {}", link.display()),
+                format!("entrée en double dans l'archive : {}", link.readable()),
             )
         } else {
-            DepsError::io(format!("création du lien {}", link.display()), &error)
+            DepsError::io(format!("création du lien {}", link.readable()), &error)
         }
     })
 }
@@ -439,7 +446,7 @@ fn symlink(target: &Path, link: &Path) -> Result<()> {
 fn symlink(_target: &Path, link: &Path) -> Result<()> {
     Err(DepsError::new(
         ErrorKind::UnsafeArchive,
-        format!("liens symboliques non pris en charge sur cette plateforme : {}", link.display()),
+        format!("liens symboliques non pris en charge sur cette plateforme : {}", link.readable()),
     ))
 }
 

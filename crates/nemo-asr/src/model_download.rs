@@ -5,6 +5,7 @@
 //! sont contrôlés en SHA-256, les petits blobs Git en SHA-1 Git. Aucun alias
 //! `main`, tag mutable ou fichier non répertorié n'est téléchargé.
 
+use nemo_fs::ReadablePath;
 use std::{
     cell::RefCell,
     fs,
@@ -384,8 +385,11 @@ fn publish_model(model: &PublishedModel<'_>) -> CoreResult<()> {
     let descriptor = model.descriptor;
     let staging = model.store.staging(model.lock).map_err(deps_error)?;
     for file in &model.receipt.files {
-        fs::rename(model.downloads.join(&file.name), staging.path().join(&file.name))
-            .map_err(|error| model_error(format!("préparation de {} : {error}", file.name)))?;
+        nemo_fs::rename_retrying(
+            &model.downloads.join(&file.name),
+            &staging.path().join(&file.name),
+        )
+        .map_err(|error| model_error(format!("préparation de {} : {error}", file.name)))?;
     }
     write_receipt(staging.path(), model.receipt)?;
     let (staged_artifact, entry_point) = match descriptor.format {
@@ -398,7 +402,7 @@ fn publish_model(model: &PublishedModel<'_>) -> CoreResult<()> {
     if path_exists_no_follow(model.target_directory)? {
         return Err(model_error(format!(
             "la destination a été créée pendant le téléchargement : {}",
-            model.target_directory.display()
+            model.target_directory.readable()
         )));
     }
     let target =

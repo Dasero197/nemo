@@ -1,4 +1,5 @@
 //! Appels à Git : vérification du dépôt du vault, capture de sortie et lancement interactif.
+use nemo_fs::ReadablePath;
 use std::ffi::{OsStr, OsString};
 
 use super::*;
@@ -26,7 +27,7 @@ pub(super) fn ensure_repository(vault_root: &Path) -> Result<()> {
     if top != vault {
         bail!(
             "le vault doit être la racine de son propre dépôt Git (racine détectée : {}) ; initialise-le avec `nemo history -- init`",
-            top.display()
+            top.readable()
         );
     }
     Ok(())
@@ -119,7 +120,7 @@ pub(crate) fn run_git_history_with_binary(
     // Au premier plan : Git, son éditeur et son pager gardent le terminal et son
     // Ctrl+C ; Nemo attend leur fin et rend leur code.
     let outcome = nemo_shutdown::process::foreground_child("Git", &mut command)
-        .with_context(|| format!("impossible de lancer Git depuis {}", vault_root.display()))?;
+        .with_context(|| format!("impossible de lancer Git depuis {}", vault_root.readable()))?;
     let code = match outcome {
         nemo_shutdown::process::ChildOutcome::Success => 0,
         nemo_shutdown::process::ChildOutcome::Failed(code) => code,

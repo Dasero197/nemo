@@ -1,5 +1,6 @@
 //! Manifeste d'un snapshot de modèle : métadonnées Hugging Face, empreintes et reçu.
 
+use nemo_fs::ReadablePath;
 use std::{fs, path::Path};
 
 use nemo_core::{CoreResult, ModelArtifactFormat};
@@ -192,16 +193,16 @@ pub(crate) fn expected_digest(expected: &ManifestFile) -> CoreResult<ResourceDig
 
 pub(crate) fn verify_file(path: &Path, expected: &ManifestFile) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        model_error(format!("fichier {} absent ou inaccessible : {error}", path.display()))
+        model_error(format!("fichier {} absent ou inaccessible : {error}", path.readable()))
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != expected.size {
         return Err(model_error(format!(
             "taille ou type de fichier invalide : {}",
-            path.display()
+            path.readable()
         )));
     }
     nemo_deps::integrity::verify_file(path, &expected_digest(expected)?, Some(expected.size))
-        .map_err(|_| model_error(format!("empreinte invalide pour {}", path.display())))
+        .map_err(|_| model_error(format!("empreinte invalide pour {}", path.readable())))
 }
 
 pub(crate) fn write_receipt(directory: &Path, receipt: &ManifestReceipt) -> CoreResult<()> {

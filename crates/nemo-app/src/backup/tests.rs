@@ -898,3 +898,26 @@ fn backup_and_restore_keep_private_files_private() -> Result<(), Box<dyn std::er
     }
     Ok(())
 }
+
+#[test]
+fn backup_error_messages_never_show_the_windows_verbatim_prefix() {
+    let verbatim = || std::path::PathBuf::from(r"\\?\C:\vault");
+    let errors = [
+        BackupError::Io { path: verbatim(), cause: std::io::Error::other("x") },
+        BackupError::IncompleteFile(verbatim()),
+        BackupError::UnsafeEntry(verbatim()),
+        BackupError::SourceChanged(verbatim()),
+        BackupError::MissingManifest(verbatim()),
+        BackupError::IntegrityMismatch(verbatim()),
+        BackupError::DestinationExists(verbatim()),
+        BackupError::InvalidDestinationParent(verbatim()),
+        BackupError::DestinationInsideBackup(verbatim()),
+        BackupError::DestinationInsideVault { destination: verbatim(), vault: verbatim() },
+        BackupError::ReservedRestoreEntry(verbatim()),
+    ];
+    for error in errors {
+        let message = error.to_string();
+        assert!(!message.contains(r"\\?\"), "{message}");
+        assert!(message.contains(r"C:\vault"), "{message}");
+    }
+}

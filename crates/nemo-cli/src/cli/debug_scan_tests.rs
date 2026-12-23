@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use super::command_scan_tests::{
-    files_under, string_literals, without_test_module, workspace_root,
+    files_under, opens_inline_module, string_literals, without_test_module, workspace_root,
 };
 
 /// Chaînes où le format Debug est voulu : le premier champ est une partie du chemin du
@@ -26,22 +26,10 @@ const EXEMPTIONS: &[(&str, &str, &str)] = &[
     ("model_manifest.rs", "{:?}", "texte canonique dont dépend une empreinte, jamais affiché"),
 ];
 
-/// Code de production d'un fichier : coupé avant son module de tests, même déclaré
-/// `pub(crate) mod tests`.
-fn production_code(source: &str) -> &str {
-    let source = without_test_module(source);
-    let mut cut = source.len();
-    let mut start = 0;
-    while let Some(found) = source[start..].find("#[cfg(test)]") {
-        let position = start + found;
-        let rest = source[position + "#[cfg(test)]".len()..].trim_start();
-        let declaration = rest.split_once('{').map_or("", |(head, _)| head);
-        if declaration.contains("mod ") && !declaration.contains("fn ") {
-            cut = cut.min(position);
-        }
-        start = position + 1;
-    }
-    &source[..cut]
+/// Code de production d'un fichier : coupé avant son module de tests écrit en ligne, même
+/// déclaré `pub(crate) mod tests {` ; une déclaration `mod tests;` ne coupe rien.
+pub(super) fn production_code(source: &str) -> &str {
+    without_test_module(source)
 }
 
 /// Marqueurs Debug (`:?`, `:#?`, `:>8?`, `:x?`...) dans les champs de `text`.
@@ -129,4 +117,22 @@ fn the_scan_catches_debug_placeholders_and_accepts_the_rest() {
         debug_placeholders("{x:>8?} {x:10?} {:02x?} {:#?}"),
         ["{x:>8?}", "{x:10?}", "{:02x?}", "{:#?}"]
     );
+}
+
+#[test]
+fn a_test_module_declaration_does_not_hide_the_code_that_follows() {
+    let declared = "mod a;\n#[cfg(test)]\nmod tests;\n\nfn production() { \"{x:?}\" }\n";
+    assert_eq!(production_code(declared), declared);
+    let named = "#[cfg(test)]\npub(crate) mod key_tests;\nfn production() {}\n";
+    assert_eq!(production_code(named), named);
+
+    let inline = "fn production() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+    assert_eq!(production_code(inline), "fn production() {}\n");
+    let visible =
+        "fn production() {}\n#[cfg(test)]\n#[allow(clippy::panic)]\npub(crate) mod tests {}\n";
+    assert_eq!(production_code(visible), "fn production() {}\n");
+
+    assert!(!opens_inline_module(" fn helper() {}"));
+    assert!(!opens_inline_module("\nmod tests;\nfn later() {}"));
+    assert!(opens_inline_module("\npub(super) mod scan {"));
 }
