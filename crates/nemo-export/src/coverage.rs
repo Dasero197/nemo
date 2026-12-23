@@ -56,27 +56,10 @@ impl FontCoverage {
 }
 
 /// Un caractère qui ne demande aucun glyphe : séparateur, contrôle, ou format invisible
-/// (liaison de séquence ZWJ, sélecteur de variante, marque de direction…).
+/// (liaison de séquence ZWJ, sélecteur de variante, marque de direction…), selon la table
+/// unique de Nemo.
 fn needs_no_glyph(character: char) -> bool {
-    character.is_whitespace()
-        || character.is_control()
-        || matches!(
-            u32::from(character),
-            0x00AD
-                | 0x034F
-                | 0x061C
-                | 0x115F..=0x1160
-                | 0x17B4..=0x17B5
-                | 0x180B..=0x180F
-                | 0x200B..=0x200F
-                | 0x202A..=0x202E
-                | 0x2060..=0x206F
-                | 0x3164
-                | 0xFE00..=0xFE0F
-                | 0xFEFF
-                | 0xFFA0
-                | 0xE0000..=0xE0FFF
-        )
+    character.is_whitespace() || character.is_control() || nemo_domain::is_without_glyph(character)
 }
 
 /// Où se trouve un texte non couvert.
@@ -281,4 +264,32 @@ fn read_format12(table: &[u8], base: usize, covered: &mut BTreeSet<u32>) -> Opti
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod invisible_tests {
+    use super::needs_no_glyph;
+
+    #[test]
+    fn every_character_of_the_shared_invisible_table_needs_no_glyph() {
+        for character in [
+            '\u{00ad}',
+            '\u{034f}',
+            '\u{115f}',
+            '\u{17b4}',
+            '\u{180e}',
+            '\u{206a}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{fff9}',
+            '\u{e0041}',
+            '\u{200e}',
+            '\u{202e}',
+        ] {
+            assert!(needs_no_glyph(character), "U+{:04X}", u32::from(character));
+        }
+        assert!(needs_no_glyph('\u{200d}') && needs_no_glyph('\u{fe0f}'));
+        assert!(!needs_no_glyph('é'));
+    }
 }

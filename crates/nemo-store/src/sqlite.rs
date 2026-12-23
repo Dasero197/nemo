@@ -29,7 +29,8 @@ use nemo_quiz::{
     QuizSession, QuizSessionDetails, QuizSessionState, TopicPerformance, grade_answer, grade_quiz,
 };
 use rusqlite::{
-    Connection, Error as SqlError, OptionalExtension, Row, TransactionBehavior, params, types::Type,
+    Connection, Error as SqlError, OptionalExtension, Row, Transaction, TransactionBehavior,
+    params, types::Type,
 };
 
 use self::topics::validate_topic_course_active;
@@ -82,6 +83,7 @@ impl SqliteStore {
             migrations::migrate(connection)
         };
         prepare(&connection).map_err(|error| error.at(&path))?;
+        search::refresh_stale_fold_index(&connection);
         Ok(Self { connection: Mutex::new(connection), path })
     }
 

@@ -2319,6 +2319,33 @@
   interrompu » avec les commandes de reprise, puis la commande se termine
   normalement, sans la ligne « erreur : sélection annulée » ni code d'échec ;
   Ctrl+C garde son code 130.
+- Une seule règle de comparaison des noms pour toute l'application : casse,
+  accents, ligatures (`ﬁ`, `ﬂ`, `œ`), lettres pleine chasse (`Ｆ`), `ſ`, exposants
+  et caractères invisibles sont ignorés. Un cours, une notion, un alias, une
+  séance ou une année qui se replie comme un nom existant (`Straße` et
+  `Strasse`, `Définition` et `Deﬁnition`, `İstanbul` et `istanbul`) est refusé
+  de la même façon partout, au lieu de passer pour un cours et d'être refusé
+  pour une notion. Les vaults qui contiennent déjà de tels homonymes restent
+  ouverts et utilisables ; la référence courte désigne chacun.
+- Les noms, énoncés et chemins d'échange refusent désormais tous les
+  caractères invisibles qui font passer deux noms différents pour identiques
+  (trait d'union conditionnel, remplisseurs hangul, braille vide, marques de
+  tag...), pas seulement l'espace de largeur nulle. Une seule table sert à la
+  saisie, aux noms de fichiers des échanges, à la compaction, aux listes de
+  modèles, au contrôle des polices du PDF et à l'envoi depuis un appareil. Les
+  liants et les sélecteurs de variante (émojis, idéogrammes, mongol) restent
+  permis.
+- La recherche plein texte trouve `définition` dans un PDF qui écrit
+  `deﬁnition` avec la ligature, et les mots coupés par un trait d'union
+  conditionnel, une espace de largeur nulle ou une marque de direction
+  (`théorème` coupé en deux) ne sont plus scindés en deux. L'index d'un vault
+  existant est recalculé à l'ouverture, sans relire les documents.
+- Le dossier d'une année garde les lettres accentuées sans accent (`Année`
+  donne `annee`, non plus `ann-e`). Un dossier déjà créé sous l'ancien nom est
+  réutilisé : une année n'est jamais coupée en deux.
+- Le dossier d'un cours et sa référence `--course` viennent de la même règle de
+  repli que la comparaison des noms : `Tiếng Việt` donne `tieng-viet`, `ﬂux`
+  donne `flux`, au lieu de `ti-ng-vi-t` et `ux`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

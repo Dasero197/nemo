@@ -115,7 +115,7 @@ pub fn normalize_text(text: &str, layout: TextLayout, hesitations: &[String]) ->
     let cleaned = text
         .chars()
         .filter_map(|character| match character {
-            '\u{200B}' | '\u{2060}' | '\u{FEFF}' | '\u{AD}' => None,
+            character if nemo_search::is_invisible_format(character) => None,
             '\n' => Some('\n'),
             '\t' if layout == TextLayout::Plain => Some('\t'),
             character if character.is_whitespace() => Some(' '),
@@ -466,6 +466,19 @@ mod tests {
 
     fn normalize_chunk_content(content: &str, layout: TextLayout) -> String {
         super::normalize_chunk_content(content, layout, &shipped_hesitation_words())
+    }
+
+    #[test]
+    fn every_invisible_format_character_is_removed_but_joiners_are_kept() {
+        for character in ['\u{ad}', '\u{200e}', '\u{202e}', '\u{2066}', '\u{206a}', '\u{3164}'] {
+            assert_eq!(
+                normalize_text(&format!("dé{character}finition"), TextLayout::Plain),
+                "définition",
+                "U+{:04X}",
+                u32::from(character)
+            );
+        }
+        assert_eq!(normalize_text("a\u{200d}b\u{200c}c", TextLayout::Plain), "a\u{200d}b\u{200c}c");
     }
 
     #[test]

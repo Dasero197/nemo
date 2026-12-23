@@ -566,25 +566,7 @@ pub(super) fn decode_upload_filename(value: &str) -> Result<String, UploadApiErr
 /// Espace ou caractère de format sans rendu (espace insécable, largeur nulle,
 /// marques de direction, BOM...) : un nom qui n'est fait que de cela ne désigne rien.
 fn is_invisible(character: char) -> bool {
-    character.is_whitespace()
-        || matches!(
-            character,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180B}'..='\u{180F}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FE00}'..='\u{FE0F}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF0}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E0FFF}'
-        )
+    character.is_whitespace() || nemo_domain::is_without_glyph(character)
 }
 
 fn hex_value(value: u8) -> Option<u8> {
@@ -593,5 +575,33 @@ fn hex_value(value: u8) -> Option<u8> {
         b'a'..=b'f' => Some(value - b'a' + 10),
         b'A'..=b'F' => Some(value - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod invisible_tests {
+    use super::is_invisible;
+
+    #[test]
+    fn upload_names_use_the_shared_invisible_table() {
+        for character in [
+            '\u{00ad}',
+            '\u{034f}',
+            '\u{115f}',
+            '\u{17b4}',
+            '\u{180e}',
+            '\u{206a}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{fff9}',
+            '\u{e0041}',
+            '\u{200e}',
+            '\u{202e}',
+        ] {
+            assert!(is_invisible(character), "U+{:04X}", u32::from(character));
+        }
+        assert!(is_invisible('\u{200d}') && is_invisible(' '));
+        assert!(!is_invisible('a'));
     }
 }

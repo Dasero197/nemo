@@ -51,6 +51,7 @@ pub(super) fn well_formed(path: &str) -> bool {
                 && !segment.ends_with(' ')
                 && !segment.chars().any(|character| {
                     character.is_control()
+                        || nemo_search::is_invisible_format(character)
                         || matches!(character, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
                 })
                 && !is_windows_reserved(segment)
@@ -141,4 +142,35 @@ pub(super) fn is_native_executable(path: &Path) -> Result<bool, AppError> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod invisible_tests {
+    use super::well_formed;
+
+    #[test]
+    fn a_path_with_an_invisible_character_is_not_well_formed() {
+        assert!(well_formed("notes/cours.pdf"));
+        for character in [
+            '\u{00ad}',
+            '\u{034f}',
+            '\u{115f}',
+            '\u{17b4}',
+            '\u{180e}',
+            '\u{206a}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{fff9}',
+            '\u{e0041}',
+            '\u{200e}',
+            '\u{202e}',
+        ] {
+            assert!(
+                !well_formed(&format!("notes/cours{character}.pdf")),
+                "U+{:04X}",
+                u32::from(character)
+            );
+        }
+    }
 }

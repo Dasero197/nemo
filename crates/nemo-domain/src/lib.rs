@@ -33,5 +33,5 @@ pub use processing::{
 pub use review::{ReviewIteration, ReviewIterationItem, ReviewIterationState, ReviewOption};
 pub use text::{
     MAX_LEXICON_TERM_CHARS, clean_lexicon_term, has_disallowed_text_char, is_invisible_format,
-    is_usable_lexicon_term,
+    is_joiner_or_selector, is_usable_lexicon_term, is_without_glyph,
 };

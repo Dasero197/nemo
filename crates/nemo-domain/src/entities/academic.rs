@@ -39,15 +39,16 @@ impl AcademicYear {
         })
     }
 
-    /// Segment de chemin portable d'un libellé : minuscules, lettres et chiffres ASCII,
-    /// tout le reste devient un séparateur unique. `None` quand il ne reste rien
-    /// (libellé non latin ou fait de symboles). Deux libellés de même segment
-    /// partageraient le même dossier.
+    /// Segment de chemin portable d'un libellé : le libellé replié par la règle commune
+    /// de Nemo (`nemo_search::normalize` : casse, accents, ligatures, formes de
+    /// compatibilité), réduit aux lettres et chiffres ASCII ; tout le reste devient un
+    /// séparateur unique. `None` quand il ne reste rien (libellé non latin ou fait de
+    /// symboles). Deux libellés de même segment partageraient le même dossier.
     #[must_use]
     pub fn folder_key(label: &str) -> Option<String> {
         let mut output = String::new();
         let mut separator = false;
-        for character in label.chars().flat_map(char::to_lowercase) {
+        for character in nemo_search::normalize(label).chars() {
             if character.is_ascii_alphanumeric() {
                 if separator && !output.is_empty() {
                     output.push('-');
@@ -61,11 +62,12 @@ impl AcademicYear {
         (!output.is_empty()).then_some(output)
     }
 
-    /// Vrai quand deux libellés ne peuvent pas coexister : égaux à la casse près, ou de
-    /// même [`Self::folder_key`] (`2025/2026` et `2025-2026`).
+    /// Vrai quand deux libellés ne peuvent pas coexister : même nom pour la règle commune
+    /// ([`nemo_search::same_term`], celle de la résolution `year show`), ou de même
+    /// [`Self::folder_key`] (`2025/2026` et `2025-2026`).
     #[must_use]
     pub fn labels_collide(left: &str, right: &str) -> bool {
-        if left.to_lowercase() == right.to_lowercase() {
+        if nemo_search::same_term(left, right) {
             return true;
         }
         let key = Self::folder_key(left);
@@ -458,5 +460,34 @@ mod transcription_profile_tests {
         .validate()?;
         assert_eq!(profile.lexicon_terms, ["Réseau de neurones"]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod year_label_tests {
+    use super::AcademicYear;
+
+    #[test]
+    fn folder_keys_fold_accents_and_compatibility_forms() {
+        assert_eq!(AcademicYear::folder_key("Année").as_deref(), Some("annee"));
+        assert_eq!(AcademicYear::folder_key("Étudiant 1").as_deref(), Some("etudiant-1"));
+        assert_eq!(AcademicYear::folder_key("Tiếng Việt").as_deref(), Some("tieng-viet"));
+        assert_eq!(AcademicYear::folder_key("ﬂux").as_deref(), Some("flux"));
+        assert_eq!(AcademicYear::folder_key("Ｆlux").as_deref(), Some("flux"));
+        assert_eq!(AcademicYear::folder_key("Straße").as_deref(), Some("strasse"));
+        assert_eq!(AcademicYear::folder_key("2025/2026").as_deref(), Some("2025-2026"));
+        assert_eq!(AcademicYear::folder_key("日本"), None);
+    }
+
+    #[test]
+    fn labels_collide_only_when_they_name_the_same_year() {
+        assert!(AcademicYear::labels_collide("Année", "Annee"));
+        assert!(AcademicYear::labels_collide("Année", "ANNÉE"));
+        assert!(AcademicYear::labels_collide("2025/2026", "2025-2026"));
+        assert!(AcademicYear::labels_collide("Étudiant 1", "Etudiant\u{200b} 1"));
+        // Des libellés sans rapport ne se confondent plus à cause d'une lettre accentuée.
+        assert!(!AcademicYear::labels_collide("Étudiant 1", "Tudiant 1"));
+        assert!(!AcademicYear::labels_collide("Été", "Ôté"));
+        assert!(!AcademicYear::labels_collide("日本語", "中文"));
     }
 }

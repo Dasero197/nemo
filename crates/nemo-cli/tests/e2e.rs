@@ -7673,3 +7673,44 @@ fn ai_list_refuses_a_limit_outside_its_range_and_names_the_option() -> Result<()
     run_nemo(&vault, &config_home, string_args(&["ai", "list", "--limit", "100"]))?;
     Ok(())
 }
+
+#[test]
+fn names_fold_one_way_and_search_finds_ligatures_and_words_cut_by_invisible_characters()
+-> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "Année"]))?;
+    // Un nom qui se replie comme un autre (accents, ligature, pleine chasse, invisible) est refusé.
+    run_nemo(&vault, &config_home, string_args(&["course", "new", "Straße"]))?;
+    for name in ["Strasse", "STRASSE", "ſtrasse", "Stra\u{ad}ße"] {
+        assert!(
+            run_nemo(&vault, &config_home, string_args(&["course", "new", name])).is_err(),
+            "{name:?} aurait dû être refusé"
+        );
+    }
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "ﬂux"]))?;
+    assert_eq!(required_string(&course, "slug")?, "flux", "{course}");
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Tiếng Việt"]))?;
+    assert_eq!(required_string(&course, "slug")?, "tieng-viet", "{course}");
+    // Un caractère invisible ne se glisse pas dans un nom.
+    assert!(
+        run_nemo(&vault, &config_home, string_args(&["course", "new", "Cours\u{3164}X"])).is_err()
+    );
+    assert!(run_nemo(&vault, &config_home, string_args(&["year", "new", "Annee"])).is_err());
+
+    let note = workspace.path().join("notes.txt");
+    fs::write(&note, "Deﬁnition du ﬂux. dé\u{ad}ﬁnition. théo\u{200b}rème.")?;
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(note.as_os_str().to_owned());
+    ingest.extend(string_args(&["--source", "personal_note", "--course", "flux"]));
+    run_nemo(&vault, &config_home, ingest)?;
+    run_nemo(&vault, &config_home, string_args(&["index", "rebuild"]))?;
+    for query in ["definition", "flux", "theoreme", "théorème"] {
+        let found =
+            run_nemo(&vault, &config_home, string_args(&["search", query, "--type", "content"]))?;
+        assert!(found.to_string().contains("notes.txt"), "{query} : {found}");
+    }
+    Ok(())
+}

@@ -2,18 +2,33 @@
 
 use unicode_normalization::UnicodeNormalization;
 
-/// Met le texte en minuscules et retire les accents des lettres latines.
+use nemo_redact::is_without_glyph;
+
+/// Version de la règle de repli. Elle change chaque fois que [`normalize`] donne un autre
+/// résultat pour un même texte : un index plein texte construit avec une version
+/// précédente est alors recalculé à l'ouverture du vault.
+pub const FOLD_VERSION: u32 = 1;
+
+/// Replie le texte à la forme qui sert à comparer des noms et à chercher : formes de
+/// compatibilité Unicode remplacées (ligatures `ﬁ`, lettres pleine chasse, `ſ`,
+/// exposants), accents retirés, minuscules, caractères invisibles retirés.
 ///
-/// Les ligatures `œ`, `æ` et `ß` sont développées. Les accents sont retirés qu'ils
-/// soient précomposés (« é ») ou décomposés (« e » suivi d'une marque combinante, forme
-/// des noms de fichiers macOS). Les autres caractères sont conservés en minuscules.
+/// Les lettres que l'Unicode ne décompose pas sont développées par une table (`œ`, `æ`,
+/// `ß`, `ø`, `ł`, `đ`, `þ`...). Les accents sont retirés qu'ils soient précomposés
+/// (« é ») ou décomposés (« e » suivi d'une marque combinante, forme des noms de fichiers
+/// macOS). Les autres caractères sont conservés en minuscules.
 #[must_use]
 pub fn normalize(text: &str) -> String {
     let mut normalized = String::with_capacity(text.len());
     let stripped: String = if text.is_ascii() {
         text.to_owned()
     } else {
-        text.nfd().filter(|character| !is_combining_accent(*character)).nfc().collect()
+        text.chars()
+            .filter(|character| !is_without_glyph(*character))
+            .nfkd()
+            .filter(|character| !is_combining_accent(*character) && !is_without_glyph(*character))
+            .nfc()
+            .collect()
     };
     for character in stripped.chars().flat_map(char::to_lowercase) {
         match fold(character) {
@@ -29,7 +44,9 @@ pub fn normalize(text: &str) -> String {
 
 /// Renvoie, séparés par des espaces, les mots de `text` que la normalisation de Nemo
 /// replie en autre chose que leur forme en minuscules sans marque combinante : ceux qui
-/// portent une ligature ou une lettre barrée (`œ`, `æ`, `ß`, `ø`, `ł`...).
+/// portent une ligature, une lettre barrée (`œ`, `æ`, `ß`, `ø`, `ł`...), une forme de
+/// compatibilité (`ﬁ`, `Ｆ`, `ſ`) ou un caractère invisible (trait d'union conditionnel,
+/// espace de largeur nulle...).
 ///
 /// Un index plein texte qui replie déjà la casse et les accents (comme le tokenizer
 /// `unicode61` de SQLite) ne trouve pas « coeur » dans « cœur » ; il suffit de lui
@@ -114,26 +131,32 @@ enum Folded {
     Two(char, char),
 }
 
+/// Lettres que l'Unicode ne décompose pas en une lettre de base et une marque.
 fn fold(character: char) -> Folded {
     let folded = match character {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
-        'ď' | 'đ' | 'ð' => 'd',
-        'ł' => 'l',
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
-        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
-        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
-        'ŕ' | 'ř' => 'r',
-        'ś' | 'ŝ' | 'ş' | 'š' => 's',
-        'ţ' | 'ť' => 't',
-        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
+        'ƀ' | 'ɓ' => 'b',
+        'ƈ' | 'ȼ' => 'c',
+        'đ' | 'ð' | 'ɖ' | 'ɗ' => 'd',
+        'ɇ' => 'e',
+        'ƒ' => 'f',
+        'ǥ' | 'ɠ' => 'g',
+        'ħ' => 'h',
+        'ı' | 'ɨ' => 'i',
+        'ɉ' => 'j',
+        'ƙ' => 'k',
+        'ł' | 'ƚ' => 'l',
+        'ŋ' | 'ɲ' => 'n',
+        'ø' => 'o',
+        'ƥ' => 'p',
+        'ɍ' => 'r',
+        'ŧ' | 'ƭ' => 't',
+        'ʋ' => 'v',
+        'ƴ' => 'y',
+        'ƶ' => 'z',
         'œ' => return Folded::Two('o', 'e'),
         'æ' => return Folded::Two('a', 'e'),
         'ß' => return Folded::Two('s', 's'),
+        'þ' => return Folded::Two('t', 'h'),
         other => other,
     };
     Folded::One(folded)

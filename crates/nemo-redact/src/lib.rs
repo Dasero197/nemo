@@ -2,8 +2,15 @@
 //!
 //! Crate primitive sans dépendance : `nemo-core` (journaux, événements applicatifs) et
 //! `nemo-ai` (événements et erreurs fournisseur) partagent ainsi une seule règle de
-//! masquage, corrigée en un seul endroit.
+//! masquage, corrigée en un seul endroit. Elle porte aussi la table unique des caractères
+//! invisibles : un texte affiché ou comparé ne doit pas cacher de caractère sans rendu, et
+//! `nemo-ai`, qui n'a le droit de s'appuyer que sur des primitives précises, la partage ainsi
+//! avec `nemo-search`.
 #![forbid(unsafe_code)]
+
+mod invisible;
+
+pub use invisible::{is_invisible_format, is_joiner_or_selector, is_without_glyph};
 
 use std::fmt;
 

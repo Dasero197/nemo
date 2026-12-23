@@ -176,31 +176,89 @@ pub(super) fn year_directory_name(
     }
 }
 
+/// Segment de dossier qu'une version précédente de Nemo donnait à un libellé : lettres
+/// ASCII seulement, toute lettre accentuée devenait un séparateur (`Année` donnait
+/// `ann-e`). Il ne sert qu'à retrouver le dossier d'une année créée avant le repli des
+/// accents : aucun nouveau dossier n'est nommé ainsi.
+fn legacy_folder_key(label: &str) -> Option<String> {
+    let mut output = String::new();
+    let mut separator = false;
+    for character in label.chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_alphanumeric() {
+            if separator && !output.is_empty() {
+                output.push('-');
+            }
+            separator = false;
+            output.push(character);
+        } else {
+            separator = true;
+        }
+    }
+    (!output.is_empty()).then_some(output)
+}
+
 impl NemoApp {
     /// Dossier d'une année dans ce vault (voir [`year_directory_name`]). Quand une année
     /// plus ancienne (héritée) a déjà le même dossier, celle-ci reçoit sa référence
-    /// courte : deux années ne partagent jamais un dossier.
+    /// courte : deux années ne partagent jamais un dossier. Un dossier créé sous l'ancien
+    /// nom, sans repli des accents (`ann-e` pour `Année`), est réutilisé : une année n'est
+    /// jamais coupée en deux.
     pub(super) fn year_directory(&self, label: &str, year_reference: &str) -> String {
-        let name = year_directory_name(label, year_reference, |plain| {
+        let years = self.repository.list_years().unwrap_or_default();
+        let own = years.iter().find(|year| year.id.short_ref() == year_reference);
+        let own_id = own.map(|year| year.id);
+        let name = self.base_year_directory(label, year_reference, own_id, &years);
+        if AcademicYear::folder_key(label).as_deref() != Some(name.as_str()) {
+            return name;
+        }
+        let Some(own) = own else { return name };
+        let older_twin = years.iter().any(|other| {
+            other.id != own.id
+                && self.base_year_directory(
+                    &other.label,
+                    &other.id.short_ref(),
+                    Some(other.id),
+                    &years,
+                ) == name
+                && (other.created_at, other.id.to_string()) < (own.created_at, own.id.to_string())
+        });
+        if older_twin { format!("{name}-{year_reference}") } else { name }
+    }
+
+    /// Dossier d'une année avant le départage par référence courte : le dossier hérité
+    /// quand il existe et n'appartient à aucune autre année, sinon le nom du libellé.
+    fn base_year_directory(
+        &self,
+        label: &str,
+        reference: &str,
+        own_id: Option<nemo_domain::YearId>,
+        years: &[AcademicYear],
+    ) -> String {
+        let current = year_directory_name(label, reference, |plain| {
             self.vault
                 .resolve_relative(format!("academic-years/{plain}"))
                 .is_ok_and(|path| path.is_dir())
         });
-        let key_of =
-            |value: &str| AcademicYear::folder_key(value).unwrap_or_else(|| "item".to_owned());
-        if key_of(label) != name {
-            return name;
+        let Some(legacy) = legacy_folder_key(label) else { return current };
+        if AcademicYear::folder_key(label).as_deref() == Some(legacy.as_str()) {
+            return current;
         }
-        let years = self.repository.list_years().unwrap_or_default();
-        let Some(own) = years.iter().find(|year| year.id.short_ref() == year_reference) else {
-            return name;
-        };
-        let older_twin = years.iter().any(|other| {
-            other.id != own.id
-                && key_of(&other.label) == name
-                && (other.created_at, other.id.to_string()) < (own.created_at, own.id.to_string())
+        let exists = self
+            .vault
+            .resolve_relative(format!("academic-years/{legacy}"))
+            .is_ok_and(|path| path.is_dir());
+        // Seule une année plus ancienne peut revendiquer le dossier hérité : une année
+        // récente dont le nom actuel coïncide ne doit pas le prendre à l'année héritée.
+        let own = own_id.and_then(|id| years.iter().find(|year| year.id == id));
+        let claimed = years.iter().any(|other| {
+            Some(other.id) != own_id
+                && own.is_none_or(|own| {
+                    (other.created_at, other.id.to_string()) < (own.created_at, own.id.to_string())
+                })
+                && (legacy_folder_key(&other.label).as_deref() == Some(legacy.as_str())
+                    || AcademicYear::folder_key(&other.label).as_deref() == Some(legacy.as_str()))
         });
-        if older_twin { format!("{name}-{year_reference}") } else { name }
+        if exists && !claimed { legacy } else { current }
     }
 }
 
@@ -242,12 +300,10 @@ impl NemoApp {
     /// Refuse un nom de cours déjà porté (casse ignorée) par un autre cours de l'année :
     /// seuls des noms différents qui se simplifient pareil reçoivent la référence courte.
     pub(super) fn ensure_course_name_free(&self, course: &Course) -> Result<(), AppError> {
-        let wanted = course.name.trim().to_lowercase();
         let siblings = self.repository.list_courses(Some(course.academic_year_id))?;
-        if let Some(other) = siblings
-            .iter()
-            .find(|other| other.id != course.id && other.name.trim().to_lowercase() == wanted)
-        {
+        if let Some(other) = siblings.iter().find(|other| {
+            other.id != course.id && nemo_search::same_term(&other.name, &course.name)
+        }) {
             return Err(CoreError::Conflict(format!(
                 "le cours `{}` existe déjà dans cette année ; choisis un autre nom (`nemo course \
                  list` montre les cours, `nemo course rename <cours> <nom>` renomme l'existant)",
@@ -278,61 +334,11 @@ pub(super) fn unreserved_segment(segment: &str) -> String {
 }
 
 /// Slug ASCII d'un nom (`None` quand aucune lettre latine ni aucun chiffre ne
-/// reste : noms japonais, grecs, symboles...).
+/// reste : noms japonais, grecs, symboles...). Il part du repli commun de Nemo
+/// ([`nemo_search::normalize`]), le même que celui de la comparaison des noms : une
+/// lettre accentuée, une ligature ou une lettre pleine chasse donnent leur lettre de base.
 pub(super) fn slug_base(value: &str) -> Option<String> {
-    let mut slug = String::new();
-    let mut separator_pending = false;
-
-    for character in value.trim().chars().flat_map(char::to_lowercase) {
-        let replacement = match character {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => Some("a"),
-            'æ' => Some("ae"),
-            'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' => Some("c"),
-            'ď' | 'đ' | 'ð' => Some("d"),
-            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => Some("e"),
-            'ĝ' | 'ğ' | 'ġ' | 'ģ' => Some("g"),
-            'ĥ' | 'ħ' => Some("h"),
-            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => Some("i"),
-            'ĵ' => Some("j"),
-            'ķ' => Some("k"),
-            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => Some("l"),
-            'ñ' | 'ń' | 'ņ' | 'ň' | 'ŋ' => Some("n"),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => Some("o"),
-            'œ' => Some("oe"),
-            'ŕ' | 'ŗ' | 'ř' => Some("r"),
-            'ś' | 'ş' | 'š' | 'ŝ' | 'ș' => Some("s"),
-            'ß' => Some("ss"),
-            'ţ' | 'ť' | 'ŧ' | 'þ' => Some("t"),
-            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => Some("u"),
-            'ŵ' => Some("w"),
-            'ý' | 'ÿ' | 'ŷ' => Some("y"),
-            'ź' | 'ż' | 'ž' => Some("z"),
-            'a'..='z' | '0'..='9' => {
-                if separator_pending && !slug.is_empty() {
-                    slug.push('-');
-                }
-                separator_pending = false;
-                slug.push(character);
-                continue;
-            }
-            // Les marques combinantes suivent la lettre accentuée et ne
-            // doivent ni disparaître en séparateur ni couper le slug.
-            '\u{0300}'..='\u{036f}' => continue,
-            _ => None,
-        };
-
-        if let Some(replacement) = replacement {
-            if separator_pending && !slug.is_empty() {
-                slug.push('-');
-            }
-            separator_pending = false;
-            slug.push_str(replacement);
-        } else if !slug.is_empty() {
-            separator_pending = true;
-        }
-    }
-
-    if slug.is_empty() { None } else { Some(slug) }
+    AcademicYear::folder_key(value.trim())
 }
 
 pub(super) fn slugify(value: &str) -> String {

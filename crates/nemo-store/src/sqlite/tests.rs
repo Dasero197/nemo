@@ -3001,3 +3001,53 @@ fn a_new_database_and_its_wal_files_are_private() -> Result<(), Box<dyn std::err
     drop(store);
     Ok(())
 }
+
+#[test]
+fn full_text_search_finds_compatibility_forms_and_words_cut_by_invisible_characters()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
+    store.index_document(
+        "material",
+        "pdf",
+        "Notes",
+        "Deﬁnition du ﬂux. dé\u{ad}finition. théo\u{200b}rème. a\u{200e}b",
+    )?;
+    for query in ["definition", "flux", "ﬂux", "théorème", "theoreme", "ab"] {
+        assert_eq!(store.search_documents(query, 10)?.len(), 1, "requête : {query}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_index_built_with_an_older_fold_rule_is_recomputed_when_the_vault_opens()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    {
+        let store = SqliteStore::open_or_create(&path)?;
+        store.index_document("material", "old", "Notes", "Le ﬂux de la ﬁnale")?;
+        let connection = store.lock_store().map_err(|error| error.to_string())?;
+        // Index d'une version qui ne repliait pas les ligatures, sans suivi de version.
+        connection.execute("UPDATE search_documents SET content='Le ﬂux de la ﬁnale'", [])?;
+        connection.execute("DELETE FROM search_fts", [])?;
+        connection.execute(
+            "INSERT INTO search_fts(rowid,target_type,target_id,content)
+             SELECT rowid,target_type,target_id,content FROM search_documents",
+            [],
+        )?;
+        connection.pragma_update(None, "user_version", 0_u32)?;
+        drop(connection);
+        assert!(store.search_documents("flux", 10)?.is_empty());
+    }
+    let reopened = SqliteStore::open_existing(&path)?;
+    assert_eq!(reopened.search_documents("flux", 10)?.len(), 1);
+    assert_eq!(reopened.search_documents("finale", 10)?.len(), 1);
+    let version: u32 = reopened.lock_store().map_err(|error| error.to_string())?.query_row(
+        "PRAGMA user_version",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(version, nemo_search::FOLD_VERSION);
+    Ok(())
+}

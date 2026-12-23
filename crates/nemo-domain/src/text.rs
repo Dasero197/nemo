@@ -2,26 +2,7 @@
 
 use crate::DomainError;
 
-/// Indique si le caractère est invisible et change l'ordre, la jonction ou la largeur du
-/// texte affiché : marques d'orientation, formes de mise en page bidirectionnelle,
-/// espaces de largeur nulle, séparateurs invisibles et marque d'ordre des octets.
-///
-/// Les liants `U+200C` et `U+200D` ne sont pas concernés : l'écriture de plusieurs
-/// langues et certains émojis en ont besoin.
-#[must_use]
-pub const fn is_invisible_format(character: char) -> bool {
-    matches!(
-        character,
-        '\u{061c}'
-            | '\u{200b}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{feff}'
-    )
-}
+pub use nemo_search::{is_invisible_format, is_joiner_or_selector, is_without_glyph};
 
 /// Indique si un texte saisi contient un caractère à refuser : un caractère de contrôle
 /// (les sauts de ligne et tabulations restent permis quand `multiline` est vrai) ou un
@@ -116,6 +97,12 @@ fn checked_text(
     if trimmed.chars().count() > max_chars {
         return Err(DomainError::invalid_field(field, format!("dépasse {max_chars} caractères")));
     }
+    if trimmed.chars().all(|character| is_without_glyph(character) || character.is_whitespace()) {
+        return Err(DomainError::invalid_field(
+            field,
+            "ne contient aucun caractère visible (que des caractères invisibles)",
+        ));
+    }
     if has_disallowed_text_char(trimmed, multiline) {
         let detail = if multiline {
             "contient un caractère de contrôle ou un caractère invisible"
@@ -140,6 +127,28 @@ mod tests {
         assert!(has_disallowed_text_char("\u{feff}a", false));
         assert!(has_disallowed_text_char("a\u{200b}b", true));
         assert!(!has_disallowed_text_char("e\u{200d}f ह\u{094d}न्दी", false));
+    }
+
+    #[test]
+    fn every_invisible_character_that_hides_a_difference_is_refused() {
+        for code in [
+            0x00ad_u32, 0x034f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180e, 0x206a, 0x2800, 0x3164,
+            0xffa0, 0xfff9, 0xe0041,
+        ] {
+            let name = format!("Cours{}X", char::from_u32(code).unwrap_or('?'));
+            assert!(has_disallowed_text_char(&name, false), "U+{code:04X}");
+            assert!(non_empty("f", name, 50).is_err(), "U+{code:04X}");
+        }
+        // Les liants et sélecteurs de variante des émojis et des écritures restent permis.
+        assert!(!has_disallowed_text_char("❤\u{fe0f} a\u{200c}b", false));
+        // Variantes d'idéogrammes et sélecteurs mongols : texte japonais ou mongol valide.
+        assert!(!has_disallowed_text_char("葛\u{e0100}城 ᠠ\u{180b}", false));
+        assert!(non_empty("f", "葛\u{e0100}城".to_owned(), 50).is_ok());
+        // Un nom fait seulement de liants ou de sélecteurs n'affiche rien : refusé.
+        for blank in ["\u{200d}", "\u{fe0f}", "\u{200c} \u{200d}"] {
+            assert!(non_empty("f", blank.to_owned(), 50).is_err(), "{blank:?}");
+        }
+        assert!(non_empty("f", "❤\u{fe0f}".to_owned(), 50).is_ok());
     }
 
     #[test]

@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Masquage des secrets (clés d'API, jetons, identifiants) avant journalisation ou affichage, sans dépendance."
+description = "Masquage des secrets (clés d'API, jetons, identifiants) et table unique des caractères invisibles, sans dépendance."
 
 [dependencies]
 

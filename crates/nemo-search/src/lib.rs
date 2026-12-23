@@ -21,7 +21,8 @@ mod normalize;
 mod page;
 
 pub use matching::{Candidate, Field, FieldWeight, Proximity, Ranked, SearchQuery, rank};
-pub use normalize::{fold_supplement, normalize, same_term, tokens};
+pub use nemo_redact::{is_invisible_format, is_joiner_or_selector, is_without_glyph};
+pub use normalize::{FOLD_VERSION, fold_supplement, normalize, same_term, tokens};
 pub use page::{Page, interleave, paginate};
 
 /// Erreur de recherche, sans contenu sensible.

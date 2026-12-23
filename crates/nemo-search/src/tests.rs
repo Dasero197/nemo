@@ -184,3 +184,62 @@ fn combining_marks_of_every_script_stay_inside_their_word() {
     assert_eq!(tokens("snake_case, a\u{b7}b"), ["snake", "case", "a", "b"]);
     assert_eq!(tokens("Éléphant"), ["elephant"]);
 }
+
+#[test]
+fn compatibility_forms_fold_to_the_same_name() {
+    for variant in ["ﬂux", "Ｆlux", "FLUX", "flux", "ﬂu\u{200d}x"] {
+        assert!(same_term(variant, "flux"), "{variant}");
+    }
+    assert_eq!(normalize("Deﬁnition ﬃ ſtrasse Ĳsland ǆ ²"), "definition ffi strasse ijsland dz 2");
+    assert!(same_term("Définition", "Deﬁnition"));
+    assert!(same_term("Définition", "Ｄefinition"));
+    assert!(same_term("Défi\u{200d}nition", "Definition"));
+    assert!(same_term("İstanbul", "istanbul"));
+    assert!(same_term("Straße", "ſtrasse"));
+    assert!(same_term("Tiếng Việt", "tieng viet"));
+    assert!(!same_term("Algèbre", "Analyse"));
+    // La normalisation est idempotente : un nom replié se replie en lui-même.
+    for text in ["ﬂux", "Œuvre", "Ṣanskrit", "Ｄéfinition", "ŧħþ"] {
+        assert_eq!(normalize(&normalize(text)), normalize(text), "{text}");
+    }
+}
+
+#[test]
+fn invisible_characters_never_split_a_word() {
+    assert_eq!(tokens("dé\u{ad}finition"), ["definition"]);
+    assert_eq!(tokens("théo\u{200b}rème"), ["theoreme"]);
+    assert_eq!(tokens("a\u{200e}b \u{202e}ﬂeur"), ["ab", "fleur"]);
+    assert_eq!(fold_supplement("dé\u{ad}finition ﬁnale"), "definition finale");
+}
+
+#[test]
+fn the_invisible_character_table_covers_every_known_format_character() {
+    for code in [
+        0x00ad_u32, 0x034f, 0x061c, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180e, 0x200b, 0x200e, 0x200f,
+        0x202a, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0x206a, 0x206f, 0x2800, 0x3164, 0xfeff,
+        0xffa0, 0xfff9, 0xfffb, 0xe0000, 0xe0041, 0xe007f, 0xe01f0, 0xe0fff,
+    ] {
+        let character = char::from_u32(code).unwrap_or('?');
+        assert!(is_invisible_format(character), "U+{code:04X}");
+        assert!(is_without_glyph(character), "U+{code:04X}");
+    }
+    // Toute la propriété Unicode Variation_Selector : émojis, idéogrammes, mongol.
+    for character in [
+        '\u{200c}',
+        '\u{200d}',
+        '\u{fe0f}',
+        '\u{fe00}',
+        '\u{e0100}',
+        '\u{e01ef}',
+        '\u{180b}',
+        '\u{180d}',
+        '\u{180f}',
+    ] {
+        assert!(!is_invisible_format(character));
+        assert!(is_joiner_or_selector(character));
+        assert!(is_without_glyph(character));
+    }
+    for character in ['a', 'é', ' ', 'あ', '\u{301}', '\u{2010}'] {
+        assert!(!is_without_glyph(character), "{character}");
+    }
+}

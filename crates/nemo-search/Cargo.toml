@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Recherche locale tolérante, classement contextuel et pagination, sans dépendance métier."
 
 [dependencies]
+nemo-redact.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 unicode-ident.workspace = true

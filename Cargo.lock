@@ -2696,6 +2696,7 @@ version = "0.5.2"
 name = "nemo-search"
 version = "0.5.2"
 dependencies = [
+ "nemo-redact",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

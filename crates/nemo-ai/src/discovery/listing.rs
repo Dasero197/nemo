@@ -594,12 +594,10 @@ fn printable(text: &str, max_chars: usize) -> String {
     output.trim().chars().take(max_chars).collect::<String>().trim_end().to_owned()
 }
 
-/// Caractères invisibles qui changent l'ordre ou la jonction du texte affiché.
+/// Caractères invisibles qui changent l'ordre ou la jonction du texte affiché : la table
+/// unique de Nemo, plus les liants, qu'un nom de modèle n'a pas à porter.
 fn reorders_text(character: char) -> bool {
-    matches!(
-        character,
-        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
-    )
+    nemo_redact::is_without_glyph(character)
 }
 
 fn positive_u32(value: Option<&Value>) -> Option<u32> {
@@ -655,4 +653,31 @@ fn lifecycle(value: Option<&Value>) -> Option<String> {
         && text.len() <= 32
         && text.bytes().all(|byte| byte.is_ascii_alphabetic() || byte == b'_'))
     .then_some(text)
+}
+
+#[cfg(test)]
+mod invisible_tests {
+    use super::reorders_text;
+
+    #[test]
+    fn model_names_use_the_shared_invisible_table() {
+        for character in [
+            '\u{00ad}',
+            '\u{034f}',
+            '\u{115f}',
+            '\u{17b4}',
+            '\u{180e}',
+            '\u{206a}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{fff9}',
+            '\u{e0041}',
+            '\u{200e}',
+            '\u{202e}',
+        ] {
+            assert!(reorders_text(character), "U+{:04X}", u32::from(character));
+        }
+        assert!(!reorders_text('a'));
+    }
 }

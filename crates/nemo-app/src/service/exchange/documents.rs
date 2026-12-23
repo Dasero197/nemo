@@ -283,7 +283,9 @@ pub(super) fn portable_segment(value: &str) -> String {
         .chars()
         .map(|character| match character {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            character if character.is_control() || is_invisible_format(character) => '_',
+            character if character.is_control() || nemo_search::is_invisible_format(character) => {
+                '_'
+            }
             character => character,
         })
         .collect::<String>();
@@ -332,23 +334,6 @@ fn is_reserved_windows_stem(stem: &str) -> bool {
 fn portable_trim(value: &str) -> String {
     let trimmed = value.trim().trim_end_matches(['.', ' ']).trim_start_matches(['.', ' ']);
     if trimmed.is_empty() { "sans nom".to_owned() } else { trimmed.to_owned() }
-}
-
-/// Caractères invisibles de mise en forme (catégorie Unicode Cf usuelle) : ils
-/// permettent de maquiller une extension (`U+202E`) sans rien afficher.
-fn is_invisible_format(character: char) -> bool {
-    matches!(
-        character,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-    )
 }
 
 /// Archive cible : le chemin `.zip` donné, ou `<dossier>/<élément>.zip`.

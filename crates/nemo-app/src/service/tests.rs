@@ -3377,6 +3377,29 @@ fn french_course_names_produce_readable_ascii_slugs() {
 }
 
 #[test]
+fn slugs_fold_every_latin_letter_from_the_shared_rule() {
+    for (name, slug) in [
+        ("Tiếng Việt", "tieng-viet"),
+        ("Ṣanskrit", "sanskrit"),
+        ("Ǎnalyse", "analyse"),
+        ("Ĳsland", "ijsland"),
+        ("Ɓantu", "bantu"),
+        ("ﬂux", "flux"),
+        ("Deﬁnition", "definition"),
+        ("Ｄéfinition", "definition"),
+        ("Ｆlux", "flux"),
+        ("Ångström", "angstrom"),
+        ("Źdźbło", "zdzblo"),
+        ("Straße", "strasse"),
+        ("Cours\u{ad}X", "coursx"),
+        ("İstanbul", "istanbul"),
+    ] {
+        assert_eq!(super::slugify(name), slug, "{name}");
+    }
+    assert!(super::resource_helpers::slug_base("日本語").is_none());
+}
+
+#[test]
 fn folder_names_never_collide_with_windows_reserved_names() {
     assert_eq!(super::resource_helpers::year_directory_name("Aux", "01a2", |_| false), "aux-01a2");
     assert_eq!(
@@ -3396,7 +3419,7 @@ fn folder_names_never_collide_with_windows_reserved_names() {
     );
     assert_eq!(super::resource_helpers::year_directory_name("日本", "01a2", |_| true), "item");
     assert_eq!(super::safe_path_segment("2026-2027"), "2026-2027");
-    assert_eq!(super::safe_path_segment("Café"), "caf");
+    assert_eq!(super::safe_path_segment("Café"), "cafe");
     let path = super::material_storage_path("lpt1-01a2", "aux", "01a2", "m1", "txt");
     assert!(path.starts_with("academic-years/lpt1-01a2"), "{path:?}");
 }
@@ -5045,9 +5068,22 @@ fn a_course_name_already_taken_in_the_year_is_refused() -> Result<(), Box<dyn st
             "{error}"
         );
     }
-    // Une autre année, ou un autre nom qui se simplifie pareil, reste permis.
+    // Une autre année reste permise ; un nom qui se replie pareil (accents, ligatures,
+    // formes de compatibilité, caractères invisibles) est refusé comme celui d'une notion.
     app.create_course("Algèbre", Some("2031"))?;
-    app.create_course("Algebre", Some("2030"))?;
+    for name in ["Algebre", "ALGEBRE", "Algè\u{200d}bre", "Ａlgèbre"] {
+        assert!(app.create_course(name, Some("2030")).is_err(), "{name}");
+    }
+    app.create_course("Straße", Some("2030"))?;
+    for name in ["Strasse", "STRASSE", "ſtrasse"] {
+        assert!(app.create_course(name, Some("2030")).is_err(), "{name}");
+    }
+    app.create_course("Œuvre", Some("2030"))?;
+    assert!(app.create_course("oeuvre", Some("2030")).is_err());
+    app.create_course("Définition", Some("2030"))?;
+    for name in ["Definition", "Deﬁnition", "Ｄéfinition"] {
+        assert!(app.create_course(name, Some("2030")).is_err(), "{name}");
+    }
     let other = app.create_course("Analyse", Some("2030"))?;
     assert!(app.rename_course(&other.id.short_ref(), "algèbre").is_err());
     // Renommer un cours vers son propre nom (autre casse) reste permis.
@@ -5075,20 +5111,20 @@ fn year_labels_giving_the_same_folder_are_refused_and_legacy_twins_get_distinct_
     );
 
     // Deux années héritées au même dossier : la plus ancienne le garde, l'autre reçoit sa référence.
-    let older = app.create_year("Hérité", None, None, None)?;
+    let older = app.create_year("2024/2025", None, None, None)?;
     let connection = rusqlite::Connection::open(vault_path.join(".nemo/state.sqlite3"))?;
     let newer_id = nemo_domain::YearId::new();
     connection.execute(
-        "INSERT INTO academic_years(id,label,timezone,is_active,created_at) VALUES (?1,'H rité','UTC',0,?2)",
+        "INSERT INTO academic_years(id,label,timezone,is_active,created_at) VALUES (?1,'2024-2025','UTC',0,?2)",
         rusqlite::params![
             newer_id.to_string(),
             (older.created_at + chrono::Duration::seconds(5)).to_rfc3339()
         ],
     )?;
-    assert_eq!(app.year_directory(&older.label, &older.id.short_ref()), "h-rit");
+    assert_eq!(app.year_directory(&older.label, &older.id.short_ref()), "2024-2025");
     assert_eq!(
-        app.year_directory("H rité", &newer_id.short_ref()),
-        format!("h-rit-{}", newer_id.short_ref())
+        app.year_directory("2024-2025", &newer_id.short_ref()),
+        format!("2024-2025-{}", newer_id.short_ref())
     );
     Ok(())
 }
@@ -5203,8 +5239,13 @@ fn name_references_ignore_case_accents_and_prefer_the_exact_name()
     assert_eq!(app.show_course("ALGÈBRE")?.id, algebra.id);
     assert_eq!(app.show_course("algebre")?.id, algebra.id);
 
-    // Un nom exact l'emporte sur le slug d'un autre cours.
-    let plain = app.create_course("Algebre", None)?;
+    // Un nom exact l'emporte sur le slug d'un autre cours. Un vault d'une version qui
+    // laissait créer deux cours homonymes à l'accent près s'ouvre et se résout toujours :
+    // le second est ici renommé directement dans la base.
+    assert!(app.create_course("Algebre", None).is_err());
+    let plain = app.create_course("Algebre bis", None)?;
+    rusqlite::Connection::open(dir.path().join("vault/.nemo/state.sqlite3"))?
+        .execute("UPDATE courses SET name='Algebre' WHERE id=?1", [plain.id.to_string()])?;
     assert_eq!(app.show_course("Algebre")?.id, plain.id);
     assert_eq!(app.show_course("algèbre")?.id, algebra.id);
 
@@ -5439,5 +5480,44 @@ fn search_marks_archived_sessions() -> Result<(), Box<dyn std::error::Error>> {
         limit: 20,
     })?;
     assert_eq!(results.items.first().and_then(|item| item.status.as_deref()), Some("archived"));
+    Ok(())
+}
+
+#[test]
+fn year_folders_fold_accents_and_reuse_a_folder_made_before_the_fold()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("Année", None, None, None)?;
+    assert_eq!(app.year_directory(&year.label, &year.id.short_ref()), "annee");
+    // Deux libellés sans rapport ne se confondent plus faute de lettre ASCII.
+    app.create_year("Étudiant 1", None, None, None)?;
+    app.create_year("Tudiant 1", None, None, None)?;
+    app.create_year("Été", None, None, None)?;
+    app.create_year("Ôté", None, None, None)?;
+    // Le même nom pour la résolution est refusé comme doublon.
+    for label in ["Annee", "ANNÉE", "Ａnnée"] {
+        assert!(app.create_year(label, None, None, None).is_err(), "{label}");
+    }
+    // Un vault d'une version sans repli des accents : le dossier `ann-e` existe déjà.
+    let root = app.vault().root().to_path_buf();
+    std::fs::create_dir_all(root.join("academic-years/ann-e"))?;
+    assert_eq!(app.year_directory(&year.label, &year.id.short_ref()), "ann-e");
+    Ok(())
+}
+
+#[test]
+fn a_newer_year_never_takes_the_legacy_folder_of_an_older_year()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let old = app.create_year("Année", None, None, None)?;
+    let root = app.vault().root().to_path_buf();
+    std::fs::create_dir_all(root.join("academic-years/ann-e"))?;
+    let newer = app.create_year("Ann-e", None, None, None)?;
+    assert_eq!(app.year_directory(&old.label, &old.id.short_ref()), "ann-e");
+    let other = app.year_directory(&newer.label, &newer.id.short_ref());
+    assert_ne!(other, "ann-e");
+    assert_ne!(other, "annee");
     Ok(())
 }

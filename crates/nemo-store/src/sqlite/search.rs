@@ -176,43 +176,78 @@ impl SearchRepository for SqliteStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
         purge_stale_run_documents(&transaction)?;
-        // Les documents indexés avant le repli des ligatures n'ont pas leurs mots
-        // repliés : on les recalcule ici pour tous les types de cibles.
-        let stored = {
-            let mut statement = transaction
-                .prepare("SELECT rowid, content FROM search_documents")
-                .map_err(map_sql_error)?;
-            collect_rows(
-                statement
-                    .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
-                    .map_err(map_sql_error)?,
-            )?
-        };
-        for (rowid, content) in stored {
-            let refreshed = indexed_content(original_content(&content));
-            if refreshed != content {
-                transaction
-                    .execute(
-                        "UPDATE search_documents SET content=?1 WHERE rowid=?2",
-                        params![refreshed, rowid],
-                    )
-                    .map_err(map_sql_error)?;
-            }
-        }
-        transaction.execute("DELETE FROM search_fts", []).map_err(map_sql_error)?;
-        transaction
-            .execute(
-                "INSERT INTO search_fts(rowid,target_type,target_id,content)
-             SELECT rowid,target_type,target_id,content FROM search_documents",
-                [],
-            )
-            .map_err(map_sql_error)?;
-        let count = transaction
-            .query_row("SELECT COUNT(*) FROM search_documents", [], |row| row.get::<_, i64>(0))
-            .map_err(map_sql_error)?;
+        let count = refold_index(&transaction)?;
+        set_fold_version(&transaction, nemo_search::FOLD_VERSION)?;
         transaction.commit().map_err(map_sql_error)?;
-        usize::try_from(count).map_err(|error| CoreError::Persistence(error.to_string()))
+        Ok(count)
     }
+}
+
+/// Recalcule les mots repliés de tous les documents indexés puis reconstruit la projection
+/// FTS5. Renvoie le nombre de documents.
+fn refold_index(transaction: &Transaction<'_>) -> CoreResult<usize> {
+    let stored = {
+        let mut statement = transaction
+            .prepare("SELECT rowid, content FROM search_documents")
+            .map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+                .map_err(map_sql_error)?,
+        )?
+    };
+    for (rowid, content) in stored {
+        let refreshed = indexed_content(original_content(&content));
+        if refreshed != content {
+            transaction
+                .execute(
+                    "UPDATE search_documents SET content=?1 WHERE rowid=?2",
+                    params![refreshed, rowid],
+                )
+                .map_err(map_sql_error)?;
+        }
+    }
+    transaction.execute("DELETE FROM search_fts", []).map_err(map_sql_error)?;
+    transaction
+        .execute(
+            "INSERT INTO search_fts(rowid,target_type,target_id,content)
+             SELECT rowid,target_type,target_id,content FROM search_documents",
+            [],
+        )
+        .map_err(map_sql_error)?;
+    let count = transaction
+        .query_row("SELECT COUNT(*) FROM search_documents", [], |row| row.get::<_, i64>(0))
+        .map_err(map_sql_error)?;
+    usize::try_from(count).map_err(|error| CoreError::Persistence(error.to_string()))
+}
+
+/// Version de la règle de repli avec laquelle l'index a été construit (`user_version` de
+/// SQLite ; 0 pour un vault antérieur à ce suivi).
+fn set_fold_version(connection: &Connection, version: u32) -> CoreResult<()> {
+    connection.pragma_update(None, "user_version", version).map_err(map_sql_error)
+}
+
+/// À l'ouverture : un index construit avec une autre version de la règle de repli (voir
+/// [`nemo_search::FOLD_VERSION`]) est recalculé depuis les textes déjà stockés, sans relire
+/// les originaux. Un échec n'empêche jamais d'ouvrir le vault : `nemo index rebuild`
+/// reste la réparation, et la version n'est alors pas enregistrée (le prochain démarrage
+/// réessaie).
+pub(super) fn refresh_stale_fold_index(connection: &Connection) {
+    let refresh = || -> CoreResult<()> {
+        let version: u32 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(map_sql_error)?;
+        if version == nemo_search::FOLD_VERSION {
+            return Ok(());
+        }
+        let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
+        refold_index(&transaction)?;
+        set_fold_version(&transaction, nemo_search::FOLD_VERSION)?;
+        transaction.commit().map_err(map_sql_error)
+    };
+    // Échec ignoré : la version reste ancienne et le prochain démarrage réessaie.
+    let _ = refresh();
 }
 
 /// Retire de l'index les textes de traitements qui ne doivent plus être trouvés : run
