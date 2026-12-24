@@ -2653,7 +2653,7 @@ Arguments :
 Options :
       --enhance <ENHANCE>
           Chaîne déterministe appliquée avant la conversion mono 16 kHz ; à défaut, profil de `nemo config audio`
-          
+
           [valeurs possibles : minimal, speech, lecture-room]
 
       --open
@@ -2685,7 +2685,7 @@ Arguments :
 Options :
       --engine <ENGINE>
           Moteur ASR pour cette commande seulement, sans changer la configuration : local (moteur local préféré), remote, faster-whisper ou whisper.cpp
-          
+
           [valeurs possibles : local, remote, faster-whisper, whisper.cpp]
 
       --model <MODEL_ID>
@@ -2705,7 +2705,7 @@ Options :
 
       --enhance <ENHANCE>
           Profil audio préparé avant l'ASR ; à défaut, profil de `nemo config audio`
-          
+
           [valeurs possibles : minimal, speech, lecture-room]
 
       --noise-sample-seconds <SECONDS>
