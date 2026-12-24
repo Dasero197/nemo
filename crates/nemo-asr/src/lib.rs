@@ -41,7 +41,8 @@ pub use model_catalog::{
     auxiliary_for, logical_models,
 };
 pub use model_download::{
-    ModelDownloadReport, download_model, download_model_with_progress, remove_model, verify_model,
+    ModelDownloadReport, download_model, download_model_with_progress, model_is_managed,
+    remove_model, verify_model,
 };
 pub use model_lock::AsrModelLock;
 pub use model_state::{InstalledModelState, inspect_installed_model};

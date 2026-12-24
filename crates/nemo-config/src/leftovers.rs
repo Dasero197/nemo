@@ -109,6 +109,86 @@ pub fn swept_user_leftovers() -> SweepReport {
     SWEPT.get().copied().unwrap_or_default()
 }
 
+/// Profondeur du balayage des dossiers de travail du magasin de ressources
+/// (`.staging-*`, `.removing-*`, `.replaced-*`, `.downloads`).
+const STORE_WORKDIR_DEPTH: usize = 4;
+
+/// Inventaire (lecture seule) des dossiers de travail présents dans le magasin
+/// de ressources (`.staging-*`, `.removing-*`, `.replaced-*`, `.downloads`).
+/// Ils ne sont pas supprimés automatiquement : `.replaced-*` sert au retour
+/// arrière et `.downloads` reprend un téléchargement interrompu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StoreWorkdirInventory {
+    pub count: usize,
+    pub bytes: u64,
+}
+
+fn is_store_workdir(name: &str) -> bool {
+    name.starts_with(".staging-")
+        || name.starts_with(".removing-")
+        || name.starts_with(".replaced-")
+        || name == ".downloads"
+}
+
+fn directory_bytes(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0_u64;
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            total = total.saturating_add(directory_bytes(&entry_path));
+        } else if metadata.is_file() {
+            total = total.saturating_add(metadata.len());
+        }
+    }
+    total
+}
+
+fn collect_store_workdirs(root: &Path, depth: usize, report: &mut StoreWorkdirInventory) {
+    if depth > STORE_WORKDIR_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_store_workdir(&name) {
+            report.count = report.count.saturating_add(1);
+            report.bytes = report.bytes.saturating_add(directory_bytes(&path));
+        } else if !name.starts_with('.') {
+            collect_store_workdirs(&path, depth.saturating_add(1), report);
+        }
+    }
+}
+
+/// Inspecte les dossiers de travail du magasin de ressources de l'utilisateur
+/// sans rien supprimer.
+#[must_use]
+pub fn user_store_workdirs_inventory() -> StoreWorkdirInventory {
+    let Some(root) = user_resources_directory().ok() else {
+        return StoreWorkdirInventory::default();
+    };
+    let mut report = StoreWorkdirInventory::default();
+    collect_store_workdirs(&root, 0, &mut report);
+    report
+}
+
 /// Comme [`sweep_user_leftovers`], sans rien retirer : `removed` compte les orphelins.
 #[must_use]
 pub fn user_leftover_inventory() -> SweepReport {
@@ -193,6 +273,31 @@ mod tests {
         assert!(!current.exists() && !legacy.exists() && !receipt.exists());
         assert!(too_deep.exists(), "les outils installés ne sont pas parcourus");
         assert_eq!(walk(directories(), true).removed, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn store_workdirs_are_reported_without_being_deleted_by_the_sweep() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let resources = root.path().join("resources");
+        for relative in [
+            "typst/.staging-1",
+            "typst/.removing-1.0-2",
+            "typst/.replaced-1.0-3",
+            "asr/whisper/.downloads",
+        ] {
+            let dir = resources.join(relative);
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("data.bin"), b"12345")?;
+        }
+        let mut inventory = StoreWorkdirInventory::default();
+        collect_store_workdirs(&resources, 0, &mut inventory);
+        assert_eq!((inventory.count, inventory.bytes), (4, 20));
+
+        let report = walk([None, None, Some(resources.clone()), None], true);
+        assert_eq!(report.removed, 0);
+        assert!(resources.join("typst/.replaced-1.0-3").is_dir());
+        assert!(resources.join("asr/whisper/.downloads").is_dir());
         Ok(())
     }
 }

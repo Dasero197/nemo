@@ -30,7 +30,10 @@ pub use keys::{
     TRANSCRIPT_HESITATIONS_KEY, VOICE_ENHANCEMENT_METHODS, ValueRule, key_spec, list_items,
     normalize_decimal, parse_decimal, parse_word_list,
 };
-pub use leftovers::{sweep_user_leftovers, swept_user_leftovers, user_leftover_inventory};
+pub use leftovers::{
+    StoreWorkdirInventory, sweep_user_leftovers, swept_user_leftovers, user_leftover_inventory,
+    user_store_workdirs_inventory,
+};
 pub use legacy::RetiredAudioProfile;
 pub use load::{defaults, initialize, load_from_path, load_user_default_overrides};
 pub use model::{

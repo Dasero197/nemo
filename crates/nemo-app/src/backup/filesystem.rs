@@ -104,14 +104,14 @@ pub(super) fn verify_payload_tree(
 }
 
 /// Entrées de la racine du vault laissées hors du payload. `.nemo` est
-/// parcouru, mais seuls les brouillons de transcription (corrections de
-/// l'utilisateur, absentes ailleurs tant qu'elles ne sont pas validées) y sont
-/// retenus : la base y est ajoutée par l'API Backup de SQLite, et les sauvegardes
-/// et fichiers de travail n'ont pas à être copiés.
+/// parcouru, mais seuls les sous-dossiers de données utilisateur et résultats
+/// payants ([`BACKUP_INCLUDED_INTERNAL_DIRS`]) sont retenus : la base y est
+/// ajoutée par l'API Backup de SQLite, et les sauvegardes, journaux et
+/// fichiers de travail n'ont pas à être copiés.
 fn is_excluded_from_backup(relative: &Path, name: &str, depth: usize) -> bool {
     match depth {
         1 => matches!(name, ".git" | ".cache" | "models"),
-        2 => relative.starts_with(".nemo") && name != TRANSCRIPT_WORKSPACES_DIRECTORY,
+        2 => relative.starts_with(".nemo") && !BACKUP_INCLUDED_INTERNAL_DIRS.contains(&name),
         _ => false,
     }
 }

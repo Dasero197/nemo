@@ -46,7 +46,11 @@ use manifest::{read_backup_manifest, write_manifest};
 const MANIFEST_FILE: &str = "manifest.json";
 const MANIFEST_FORMAT_VERSION: u32 = 1;
 const DATABASE_RELATIVE_PATH: &str = ".nemo/state.sqlite3";
-const TRANSCRIPT_WORKSPACES_DIRECTORY: &str = "transcript-workspaces";
+/// Sous-dossiers de `.nemo/` contenant des données utilisateur ou des résultats
+/// payants qui doivent suivre chaque sauvegarde. Les autres (`backups`, `work`,
+/// `logs`, `asr-remote`, caches) restent exclus.
+const BACKUP_INCLUDED_INTERNAL_DIRS: &[&str] =
+    &["transcript-workspaces", "digests", "compactions", "assistance", "captures", "imports"];
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 const SPACE_ESTIMATE_MARGIN_PERCENT: u64 = 5;
 const SPACE_ESTIMATE_PER_FILE_OVERHEAD_BYTES: u64 = 4 * 1024;

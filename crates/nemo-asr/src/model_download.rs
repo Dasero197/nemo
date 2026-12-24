@@ -441,6 +441,13 @@ pub(crate) fn hugging_face_source(
     }
 }
 
+/// Vrai si le magasin détient une révision de ce modèle (courante ou périmée)
+/// ou un pointeur de version, même quand la révision épinglée actuelle est absente.
+#[must_use]
+pub fn model_is_managed(descriptor: ModelArtifactDescriptor, models_root: &Path) -> bool {
+    model_store(descriptor, models_root).is_ok_and(|(store, key)| store.is_managed(&key))
+}
+
 /// Retire un modèle publié dans le magasin (révision, reçu et téléchargements
 /// interrompus). Renvoie `false` s'il n'y était pas enregistré.
 pub fn remove_model(descriptor: ModelArtifactDescriptor, models_root: &Path) -> CoreResult<bool> {

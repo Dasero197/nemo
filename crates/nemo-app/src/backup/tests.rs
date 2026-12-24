@@ -99,33 +99,61 @@ fn backup_skips_scratch_directories_and_files() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn backup_keeps_transcript_workspaces_but_not_other_internal_files()
+fn backup_keeps_user_internal_directories_but_not_cache_or_backups()
 -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, vault, store) = fixture()?;
-    let workspace = vault.root().join(".nemo/transcript-workspaces/run-1");
-    fs::create_dir_all(&workspace)?;
-    fs::write(workspace.join("draft-abc.json"), b"correction")?;
+    let kept = [
+        (".nemo/transcript-workspaces/run-1/draft-abc.json", b"correction".as_slice()),
+        (".nemo/digests/runs/s1/run-1/digest.json", b"digest".as_slice()),
+        (".nemo/compactions/nettoyage/sha.json", b"compaction".as_slice()),
+        (".nemo/assistance/topic-suggestions/run-1.json", b"topics".as_slice()),
+        (".nemo/captures/cap-1/capture.ready.wav", b"audio".as_slice()),
+        (".nemo/imports/imp-1.json", b"import".as_slice()),
+    ];
+    for (relative, content) in kept {
+        let path = vault.root().join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, content)?;
+    }
     fs::create_dir_all(vault.root().join(".nemo/cache-interne"))?;
     fs::write(vault.root().join(".nemo/cache-interne/x"), b"x")?;
     let estimated =
         super::estimate_backup_payload(vault.root(), Path::new(""), BackupOptions::default())?;
     let before_without = {
-        fs::remove_dir_all(vault.root().join(".nemo/transcript-workspaces"))?;
+        for dir in super::BACKUP_INCLUDED_INTERNAL_DIRS {
+            fs::remove_dir_all(vault.root().join(".nemo").join(dir))?;
+        }
         super::estimate_backup_payload(vault.root(), Path::new(""), BackupOptions::default())?
     };
-    assert_eq!(estimated.1, before_without.1 + 1, "l'estimation compte le brouillon");
-    fs::create_dir_all(&workspace)?;
-    fs::write(workspace.join("draft-abc.json"), b"correction")?;
+    assert_eq!(
+        estimated.1,
+        before_without.1 + kept.len(),
+        "l'estimation compte les sous-dossiers internes retenus"
+    );
+    for (relative, content) in kept {
+        let path = vault.root().join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, content)?;
+    }
 
     let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
     let payload = summary.path.join("payload");
-    assert_eq!(
-        fs::read(payload.join(".nemo/transcript-workspaces/run-1/draft-abc.json"))?,
-        b"correction"
-    );
+    for (relative, content) in kept {
+        assert_eq!(fs::read(payload.join(relative))?, content, "{relative} manquant");
+    }
     assert!(!payload.join(".nemo/cache-interne").exists());
     assert!(!payload.join(".nemo/backups").exists());
     verify_backup(&summary.path)?;
+
+    let without_media = create_backup(&vault, &store, BackupOptions { exclude_media: true }, &[])?;
+    let no_media_payload = without_media.path.join("payload");
+    assert!(!no_media_payload.join(".nemo/captures/cap-1/capture.ready.wav").exists());
+    assert!(no_media_payload.join(".nemo/digests/runs/s1/run-1/digest.json").exists());
+    verify_backup(&without_media.path)?;
     Ok(())
 }
 

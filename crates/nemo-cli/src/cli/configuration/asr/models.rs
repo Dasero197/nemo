@@ -322,7 +322,8 @@ pub(crate) fn run_asr_model_command(
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
             let path = artifact_path(descriptor, &cache_root);
-            let exists = model_artifact_exists(&cache_root, &path)?;
+            let exists = model_artifact_exists(&cache_root, &path)?
+                || nemo_asr::model_is_managed(descriptor, &cache_root);
             if !exists {
                 return emit_presentation(
                     json,
@@ -331,8 +332,8 @@ pub(crate) fn run_asr_model_command(
                     })),
                 );
             }
-            let is_default =
-                engine == preferences.default_engine && model == preferences.default_model;
+            let is_default = engine == preferences.preferred_local_engine()
+                && model == preferences.default_model;
             // Le dernier modèle d'un moteur emmène les artefacts qu'il partageait.
             let companions = super::auxiliary::companions_of_last_model(engine, model, &cache_root);
             if !confirm_model_removal(&path, is_default, &companions, json, no_interactive, yes)? {

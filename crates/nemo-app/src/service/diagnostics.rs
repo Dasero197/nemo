@@ -22,14 +22,34 @@ impl NemoApp {
             bytes: vault_swept.bytes.saturating_add(user_swept.bytes),
             kept: vault_swept.kept + user_swept.kept,
         };
+        let store_workdirs = nemo_config::user_store_workdirs_inventory();
+        let store_note = if store_workdirs.count > 0 {
+            format!(
+                " ; {} dossier(s) de travail dans le magasin de ressources ({}) : vérifie avec `nemo deps verify` ou relance l'installation/suppression concernée",
+                store_workdirs.count,
+                nemo_core::format_size_bytes(store_workdirs.bytes),
+            )
+        } else {
+            String::new()
+        };
         if remaining.removed > 0 {
             return DoctorCheck {
                 name: "crash_leftovers".to_owned(),
                 status: CheckStatus::Warning,
                 detail: format!(
-                    "{} reste(s) d'un arrêt brutal ({}) n'ont pas pu être retirés ; la prochaine commande réessaiera (relance `nemo doctor`) ; sinon supprime à la main les fichiers `.nemo-*.partial` du vault et des dossiers de Nemo, et les dossiers de `.nemo/work`",
+                    "{} reste(s) d'un arrêt brutal ({}) n'ont pas pu être retirés ; la prochaine commande réessaiera (relance `nemo doctor`) ; sinon supprime à la main les fichiers `.nemo-*.partial` du vault et des dossiers de Nemo, et les dossiers de `.nemo/work`{store_note}",
                     remaining.removed,
                     nemo_core::format_size_bytes(remaining.bytes)
+                ),
+            };
+        }
+        if store_workdirs.count > 0 {
+            return DoctorCheck {
+                name: "crash_leftovers".to_owned(),
+                status: CheckStatus::Warning,
+                detail: format!(
+                    "aucun reste `.nemo-*.partial` ni dossier de `.nemo/work`{}",
+                    store_note
                 ),
             };
         }

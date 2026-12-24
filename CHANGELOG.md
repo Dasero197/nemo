@@ -587,6 +587,17 @@
 
 ### Corrigé
 
+- `nemo backup` excluait tout le dossier `.nemo/` hors base SQLite et
+  brouillons de transcription : une restauration perdait les digests,
+  compactions, suggestions de topics, brouillons de questions, captures audio
+  pas encore importées et traces d'imports. Ces sous-dossiers sont désormais
+  inclus dans chaque sauvegarde (`--exclude-media` continue d'écarter l'audio
+  des captures) ; les sauvegardes, journaux, caches et fichiers de travail
+  restent exclus.
+- `nemo doctor` signale désormais les dossiers de travail présents dans le
+  magasin de ressources (`.staging-*`, `.removing-*`, `.replaced-*`,
+  `.downloads`), sans jamais supprimer ceux nécessaires à un retour arrière ou
+  à la reprise d'un téléchargement.
 - Ollama : Nemo envoie la fenêtre de contexte déclarée du profil
   (`max_context_tokens`) dans `options.num_ctx`. Sans elle, Ollama appliquait le
   contexte par défaut de son serveur, souvent bien plus petit, et tronquait
