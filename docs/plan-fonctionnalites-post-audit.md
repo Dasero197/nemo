@@ -11,7 +11,7 @@ Sauf précision ci-dessous, le propriétaire accepte les recommandations par dé
 
 | Décision | Choix retenu |
 | --- | --- |
-| Q1 | Quatre niveaux de nettoyage, numérotés 0 à 3; `nemo clean` sans option vise L0. |
+| Q1 | Quatre niveaux de nettoyage, numérotés 0 à 3; la future commande `clean` de Nemo sans option vise L0. |
 | Q2 | Un WAV dont les transcriptions sont toutes terminées et validées peut partir à L1. Un WAV nécessaire à la reprise d’un traitement incomplet reste protégé; L2 ne peut le supprimer qu’après reproduction et égalité du SHA. |
 | Q3 | Garder le dernier run valide et chaque run référencé; autres runs seulement au niveau 3. |
 | Q4 | Sorties IA payées uniquement en L3, avec `--include-paid`, coût affiché et confirmation par opération. |
@@ -79,12 +79,12 @@ contiennent un retrait.
   complets restent en 1.0. Un original complet déjà présent gagne à l’import; un original de
   même SHA peut rétablir l’état complet.
 
-### 3. Trace de reproductibilité, `nemo clean` et `nemo deps prune`
+### 3. Trace de reproductibilité, nettoyage et purge des dépendances
 
 - Ajouter un registre durable des entrées/sorties : SHA, taille, type d’artefact, source, options,
   pipeline, empreinte/version des outils et modèle. La trace doit survivre à la suppression du
   dossier du run.
-- `nemo clean` est toujours à blanc par défaut; `--yes` applique le niveau choisi. L0 traite les
+- La future commande `clean` de Nemo est toujours à blanc par défaut; `--yes` applique le niveau choisi. L0 traite les
   restes démontrés sans valeur. L1 traite les artefacts inutilisés, exactement reconstruisibles
   ou rendus sans dépendance de reprise par une transcription validée. L2 ne traite un artefact
   conditionnellement reproductible qu’après vérification des versions et reproduction identique
@@ -105,7 +105,8 @@ contiennent un retrait.
   idempotente.
 - Le rapport `doctor` et le plan de nettoyage partagent le classificateur; ils ne doivent pas
   donner des listes de candidats contradictoires.
-- Modèles, outils et workers se purgent par `nemo deps … prune`. `nemo clean --deps` délègue à
+- Modèles, outils et workers se purgent par `nemo deps` avec l’action `prune`. L’option `--deps`
+  de la future commande `clean` délègue à
   cette commande et agrège les aperçus; les actions restent du ressort de `nemo deps`.
 - Garder les modèles par défaut, ceux définis dans les ensembles de transcription, ceux cités
   par l’historique utile et ceux utilisés dans les N derniers runs. Afficher la version avant de

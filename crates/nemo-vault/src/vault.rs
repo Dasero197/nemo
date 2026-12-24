@@ -40,6 +40,33 @@ pub struct Vault {
 }
 
 impl Vault {
+    /// Repère une racine de vault à partir de ses fichiers de signature, sans
+    /// lire ni ouvrir la configuration ou la base SQLite.
+    #[must_use]
+    pub fn has_vault_signature(path: impl AsRef<Path>) -> bool {
+        let root = path.as_ref();
+        let Ok(root_metadata) = fs::symlink_metadata(root) else {
+            return false;
+        };
+        if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
+            return false;
+        }
+
+        let config = root.join(CONFIG_FILE);
+        if is_regular_file_without_following_link(&config) {
+            return true;
+        }
+
+        let state_directory = root.join(".nemo");
+        let Ok(state_metadata) = fs::symlink_metadata(&state_directory) else {
+            return false;
+        };
+        if !state_metadata.is_dir() || state_metadata.file_type().is_symlink() {
+            return false;
+        }
+        is_regular_file_without_following_link(&state_directory.join("state.sqlite3"))
+    }
+
     /// Crée le layout sans écraser une configuration existante.
     pub fn initialize(path: impl AsRef<Path>, timezone: &str) -> Result<Self, VaultError> {
         let requested = path.as_ref();
@@ -377,6 +404,11 @@ impl Vault {
     }
 }
 
+fn is_regular_file_without_following_link(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+}
+
 fn write_if_absent(path: &Path, contents: &[u8]) -> Result<(), VaultError> {
     if path.exists() {
         return Ok(());
@@ -410,7 +442,48 @@ fn describe_toml_error(raw: &str, error: &toml::de::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Vault, VaultError};
-    use std::path::Path;
+    use std::{fs, path::Path};
+
+    #[test]
+    fn vault_signature_uses_metadata_without_opening_the_database()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let config_only = directory.path().join("config-only");
+        fs::create_dir(&config_only)?;
+        fs::write(config_only.join("nemo-vault.toml"), b"invalid config is still a signature")?;
+        assert!(Vault::has_vault_signature(&config_only));
+
+        let state_only = directory.path().join("state-only");
+        fs::create_dir_all(state_only.join(".nemo"))?;
+        fs::write(state_only.join(".nemo/state.sqlite3"), b"not opened")?;
+        assert!(Vault::has_vault_signature(&state_only));
+
+        let unrelated = directory.path().join("unrelated");
+        fs::create_dir(&unrelated)?;
+        assert!(!Vault::has_vault_signature(&unrelated));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_signature_does_not_follow_symlinked_markers() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir()?;
+        let actual = directory.path().join("actual");
+        fs::create_dir(&actual)?;
+        fs::write(actual.join("nemo-vault.toml"), b"signature")?;
+        let link = directory.path().join("link");
+        symlink(&actual, &link)?;
+        assert!(!Vault::has_vault_signature(link));
+
+        let state_link_root = directory.path().join("state-link");
+        fs::create_dir(&state_link_root)?;
+        symlink(actual.join("nemo-vault.toml"), state_link_root.join("nemo-vault.toml"))?;
+        assert!(!Vault::has_vault_signature(state_link_root));
+        Ok(())
+    }
 
     #[test]
     fn readable_path_hides_the_windows_verbatim_prefix() -> Result<(), Box<dyn std::error::Error>> {

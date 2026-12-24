@@ -3,6 +3,11 @@
 ## [Unreleased]
 ### Ajouté
 
+- `nemo storage` (options `--root`, `--refresh`, `--redact-paths`) dresse un
+  rapport local versionné des tailles apparentes et allouées, des espaces libres,
+  des caches connus et des vaults découverts. Il classe les fichiers de chaque
+  vault, indique pourquoi Nemo les conserve, garde les mesures dix minutes et
+  permet de masquer les chemins.
 - Accueil des nouveaux utilisateurs (`nemo onboarding`) : un guide court, la
   configuration pas à pas de chaque fonction, puis une seule commande à copier
   pour tous les téléchargements, terminée par `nemo doctor` (variantes bash/zsh/fish,

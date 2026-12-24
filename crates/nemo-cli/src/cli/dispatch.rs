@@ -69,6 +69,24 @@ pub(super) fn run() -> Result<ExitCode> {
     };
     super::output::initialize(super::output::RendererOptions { quiet: cli.quiet });
     nemo_config::initialize().context("chargement des valeurs par défaut de Nemo")?;
+    if let Command::Storage(args) = &cli.command {
+        let mut roots = args.roots.clone();
+        if let Some(vault) = &cli.vault {
+            roots.push(vault.clone());
+        }
+        let executable_directory = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+            .unwrap_or_default();
+        let input = nemo_app::StorageInput {
+            executable_directory,
+            search_roots: roots.clone(),
+            redact_paths: args.redact_paths,
+        };
+        let report = load_or_refresh_storage_report(&input, &roots, args.refresh);
+        emit_storage_report(cli.json, &report)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     // Une ancienne forme nomme sa remplaçante sans rien lire ni migrer.
     if let Some(error) = super::moved::of(&cli.command) {
         return Err(error);
@@ -287,6 +305,7 @@ pub(super) fn run() -> Result<ExitCode> {
         Command::Doctor(args) => {
             doctor::run(args, cli.json, vault_path.as_deref(), vault_resolution_error.as_ref())?;
         }
+        Command::Storage(_) => unreachable!(),
         Command::Deps(args) => {
             return super::dependency_commands::run(
                 args.command,
@@ -531,7 +550,11 @@ fn run_retired_settings_migrations() {
 /// `match` est exhaustif : une nouvelle commande doit choisir.
 fn runs_without_preferences(command: &Command) -> bool {
     match command {
-        Command::Doctor(_) | Command::Upgrade | Command::Guide(_) | Command::Discover(_) => true,
+        Command::Doctor(_)
+        | Command::Storage(_)
+        | Command::Upgrade
+        | Command::Guide(_)
+        | Command::Discover(_) => true,
         Command::Config { command: ConfigCommand::Defaults { command } } => {
             matches!(command, DefaultsCommand::List | DefaultsCommand::Reset { .. })
         }
@@ -575,6 +598,241 @@ fn runs_without_preferences(command: &Command) -> bool {
     }
 }
 
+fn emit_storage_report(json: bool, report: &nemo_app::StorageReport) -> Result<()> {
+    let mut model = PresentationModel::with_title("Occupation de Nemo");
+    model = model.with_data(serde_json::to_value(report)?);
+    model.add_paragraph(format!(
+        "Taille apparente : {} ; taille allouée : {} ; {}. {}.",
+        nemo_app::human_bytes(report.total.apparent_bytes),
+        report
+            .total
+            .allocated_bytes
+            .map_or_else(|| "indisponible".to_owned(), nemo_app::human_bytes),
+        super::handlers::count_noun(report.total.files, "fichier", "fichiers"),
+        if report.cached { "Mesures reprises du cache récent" } else { "Mesures recalculées" },
+    ));
+    let mut table = PresentationTable::new([
+        "Catégorie",
+        "État",
+        "Taille apparente",
+        "Alloué",
+        "Espace libre",
+        "Chemin",
+    ]);
+    for location in &report.locations {
+        let usage = location.usage.unwrap_or_default();
+        table.add_row([
+            storage_kind_label(&location.kind).to_owned(),
+            storage_status_label(&location.status).to_owned(),
+            if location.usage.is_some() {
+                nemo_app::human_bytes(usage.apparent_bytes)
+            } else {
+                "—".to_owned()
+            },
+            usage.allocated_bytes.map_or_else(|| "—".to_owned(), nemo_app::human_bytes),
+            location.free_bytes.map_or_else(|| "—".to_owned(), nemo_app::human_bytes),
+            location.path.clone(),
+        ]);
+    }
+    for vault in &report.vaults {
+        table.add_row([
+            "vault Nemo".to_owned(),
+            "présent".to_owned(),
+            nemo_app::human_bytes(vault.usage.apparent_bytes),
+            vault.usage.allocated_bytes.map_or_else(|| "—".to_owned(), nemo_app::human_bytes),
+            vault.free_bytes.map_or_else(|| "—".to_owned(), nemo_app::human_bytes),
+            vault.path.clone(),
+        ]);
+    }
+    model.add_table(table);
+    for vault in &report.vaults {
+        model.add_heading(format!("Vault {}", vault.path));
+        let mut categories = PresentationTable::new([
+            "Catégorie",
+            "Taille apparente",
+            "Alloué",
+            "Pourquoi conservé",
+            "Pour libérer l’espace",
+        ]);
+        for category in &vault.categories {
+            categories.add_row([
+                storage_kind_label(&category.kind).to_owned(),
+                nemo_app::human_bytes(category.usage.apparent_bytes),
+                category
+                    .usage
+                    .allocated_bytes
+                    .map_or_else(|| "—".to_owned(), nemo_app::human_bytes),
+                category.retained_because.clone(),
+                category.release_command.clone().unwrap_or_else(|| "à examiner".to_owned()),
+            ]);
+        }
+        model.add_table(categories);
+    }
+    if report.search_inaccessible_entries > 0 || report.search_skipped_symlinks > 0 {
+        model.add_paragraph(format!(
+            "Recherche : {}, {} ignorés.",
+            super::handlers::count_noun(
+                report.search_inaccessible_entries,
+                "entrée inaccessible",
+                "entrées inaccessibles",
+            ),
+            super::handlers::count_noun(
+                report.search_skipped_symlinks,
+                "lien symbolique ignoré",
+                "liens symboliques ignorés",
+            ),
+        ));
+    }
+    for warning in &report.warnings {
+        model.add_paragraph(format!("Avertissement : {warning}"));
+    }
+    super::output::emit_model(json, &model)
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct StorageReportCache {
+    version: u32,
+    created_at: chrono::DateTime<chrono::Utc>,
+    roots: Vec<String>,
+    report: nemo_app::StorageReport,
+}
+
+fn load_or_refresh_storage_report(
+    input: &nemo_app::StorageInput,
+    explicit_roots: &[std::path::PathBuf],
+    refresh: bool,
+) -> nemo_app::StorageReport {
+    let cache_path =
+        nemo_config::user_cache_directory().ok().map(|path| path.join("storage-report-v1.json"));
+    load_storage_report(input, explicit_roots, cache_path.as_deref(), refresh)
+}
+
+fn load_storage_report(
+    input: &nemo_app::StorageInput,
+    explicit_roots: &[std::path::PathBuf],
+    cache_path: Option<&std::path::Path>,
+    refresh: bool,
+) -> nemo_app::StorageReport {
+    const CACHE_VERSION: u32 = 1;
+    const CACHE_MAX_AGE: chrono::Duration = chrono::Duration::minutes(10);
+
+    let mut roots = vec![input.executable_directory.clone()];
+    let home = nemo_config::user_home_directory().ok();
+    if let Some(home) = &home {
+        roots.extend([home.join(".cache/huggingface"), home.join(".ollama/models")]);
+    }
+    for directory in [
+        nemo_config::user_config_directory(),
+        nemo_config::user_data_directory(),
+        nemo_config::user_cache_directory(),
+        nemo_config::user_resources_directory(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        roots.push(directory);
+    }
+    if let Some(home) = home {
+        roots.push(home);
+    }
+    roots.extend(explicit_roots.iter().cloned());
+    let mut roots: Vec<_> = roots
+        .into_iter()
+        .map(|path| {
+            if std::fs::symlink_metadata(&path)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            {
+                path
+            } else {
+                std::fs::canonicalize(&path).unwrap_or(path)
+            }
+        })
+        .collect();
+    roots.sort();
+    roots.dedup();
+    let root_key: Vec<_> = roots.iter().map(|path| path.readable().to_string()).collect();
+
+    if !refresh
+        && let Some(path) = cache_path
+        && std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(mut cache) = serde_json::from_slice::<StorageReportCache>(&bytes)
+        && cache.version == CACHE_VERSION
+        && cache.roots == root_key
+        && cache.created_at <= chrono::Utc::now()
+        && chrono::Utc::now() - cache.created_at <= CACHE_MAX_AGE
+    {
+        cache.report.cached = true;
+        if input.redact_paths {
+            redact_storage_report(&mut cache.report);
+        }
+        return cache.report;
+    }
+
+    let mut unredacted_input = input.clone();
+    unredacted_input.redact_paths = false;
+    let mut report = nemo_app::inspect_storage(&unredacted_input);
+    if let Some(path) = cache_path
+        && let Some(parent) = path.parent()
+        && nemo_fs::create_dir_all_private(parent).is_ok()
+        && let Ok(bytes) = serde_json::to_vec(&StorageReportCache {
+            version: CACHE_VERSION,
+            created_at: chrono::Utc::now(),
+            roots: root_key,
+            report: report.clone(),
+        })
+    {
+        let _ = nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private);
+    }
+    if input.redact_paths {
+        redact_storage_report(&mut report);
+    }
+    report
+}
+
+fn redact_storage_report(report: &mut nemo_app::StorageReport) {
+    for location in &mut report.locations {
+        location.path = "<chemin masqué>".to_owned();
+    }
+    for vault in &mut report.vaults {
+        vault.path = "<chemin masqué>".to_owned();
+    }
+    if !report.warnings.is_empty() {
+        report.warnings = vec!["une ou plusieurs localisations Nemo sont indisponibles".to_owned()];
+    }
+}
+
+fn storage_kind_label(kind: &str) -> &str {
+    match kind {
+        "database" => "base et runs IA",
+        "originals" => "originaux",
+        "extracted" => "extraits",
+        "derived" => "dérivés",
+        "work" => "travail en cours",
+        "backups" => "sauvegardes",
+        "logs" => "journaux",
+        "other" => "autres fichiers",
+        "configuration" => "configuration Nemo",
+        "data" => "données Nemo",
+        "cache" => "cache Nemo",
+        "resources" => "ressources gérées",
+        "huggingface-cache" => "cache Hugging Face",
+        "ollama-models" => "modèles Ollama",
+        other => other,
+    }
+}
+
+fn storage_status_label(status: &str) -> &str {
+    match status {
+        "present" => "présent",
+        "missing" => "absent",
+        "symlink" => "lien symbolique ignoré",
+        "inaccessible" => "inaccessible",
+        other => other,
+    }
+}
+
 /// Ouvre le vault d'une commande. La commande `nemo init` n'est proposée que si le
 /// vault n'existe pas encore ; sinon le message dit la vraie cause (base illisible,
 /// absente, trop récente, droits), avec la commande qui la résout.
@@ -612,5 +870,89 @@ fn open_vault_error(vault_path: &Path, error: nemo_app::AppError) -> anyhow::Err
             format!("ouverture du vault {shown}")
         };
         anyhow::Error::new(error).context(context)
+    }
+}
+
+#[cfg(test)]
+mod storage_report_cache_tests {
+    use super::load_storage_report;
+    use nemo_app::StorageInput;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn reuses_recent_measurements_until_refresh_and_redacts_cached_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let search_root = directory.path().join("search");
+        let vault = search_root.join("vault");
+        fs::create_dir_all(vault.join(".nemo"))?;
+        fs::write(vault.join("nemo-vault.toml"), b"signature")?;
+        let cache_path = directory.path().join("cache/storage-report.json");
+        let input = StorageInput {
+            executable_directory: directory.path().join("bin"),
+            search_roots: vec![search_root.clone()],
+            redact_paths: false,
+        };
+
+        let first = load_storage_report(&input, &input.search_roots, Some(&cache_path), true);
+        assert!(!first.cached);
+        assert_eq!(first.vaults.len(), 1);
+        fs::write(vault.join("new.txt"), b"new")?;
+
+        let cached = load_storage_report(&input, &input.search_roots, Some(&cache_path), false);
+        assert!(cached.cached);
+        assert_eq!(cached.vaults[0].usage.files, 1);
+
+        let mut redacted_input = input.clone();
+        redacted_input.redact_paths = true;
+        let redacted =
+            load_storage_report(&redacted_input, &input.search_roots, Some(&cache_path), false);
+        assert!(redacted.cached);
+        assert_eq!(redacted.vaults[0].path, "<chemin masqué>");
+
+        let refreshed = load_storage_report(&input, &input.search_roots, Some(&cache_path), true);
+        assert!(!refreshed.cached);
+        assert_eq!(refreshed.vaults[0].usage.files, 2);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_reuse_a_symlink_root_cache_for_its_target() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir()?;
+        let actual = directory.path().join("actual");
+        let vault = actual.join("vault");
+        fs::create_dir_all(vault.join(".nemo"))?;
+        fs::write(vault.join("nemo-vault.toml"), b"signature")?;
+        let link = directory.path().join("link");
+        symlink(&actual, &link)?;
+        let cache_path = directory.path().join("cache/storage-report.json");
+        let symlink_input = StorageInput {
+            executable_directory: directory.path().join("bin"),
+            search_roots: vec![link.clone()],
+            redact_paths: false,
+        };
+        let symlink_report = load_storage_report(
+            &symlink_input,
+            &symlink_input.search_roots,
+            Some(&cache_path),
+            true,
+        );
+        assert!(symlink_report.vaults.is_empty());
+
+        let target_input = StorageInput { search_roots: vec![actual], ..symlink_input };
+        let target_report = load_storage_report(
+            &target_input,
+            &target_input.search_roots,
+            Some(&cache_path),
+            false,
+        );
+        assert!(!target_report.cached);
+        assert_eq!(target_report.vaults.len(), 1);
+        Ok(())
     }
 }

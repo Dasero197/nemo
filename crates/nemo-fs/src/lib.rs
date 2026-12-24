@@ -33,6 +33,7 @@ mod rename;
 pub mod scratch;
 mod space;
 pub mod sqlite;
+pub mod usage;
 mod verbatim;
 
 pub use atomic::{Mode, is_transient_rename_error, rename_retrying, replace_file, write_atomic};

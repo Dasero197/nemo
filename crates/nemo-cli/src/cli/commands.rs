@@ -42,6 +42,8 @@ pub(crate) enum Command {
     Init(InitArgs),
     /// Diagnostique l'environnement et, s'il existe, le vault.
     Doctor(DoctorArgs),
+    /// Affiche l’occupation locale de Nemo sans modifier les données inspectées.
+    Storage(StorageArgs),
     /// Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux.
     Deps(DepsArgs),
     /// Configure Nemo : ASR, audio, PDF, fournisseurs IA, defaults et vault.
@@ -187,6 +189,19 @@ pub(crate) enum Command {
     // ─── Découverte de la CLI ───
     /// Découvre récursivement toutes les commandes, options et contraintes.
     Discover(DiscoverArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct StorageArgs {
+    /// Ajoute une racine à la recherche des vaults Nemo (répétable).
+    #[arg(long = "root", value_name = "DOSSIER")]
+    pub(crate) roots: Vec<PathBuf>,
+    /// Masque tous les chemins dans le rapport.
+    #[arg(long)]
+    pub(crate) redact_paths: bool,
+    /// Recalcule les mesures au lieu de réutiliser le rapport récent en cache.
+    #[arg(long)]
+    pub(crate) refresh: bool,
 }
 
 // Domain-specific argument and command definitions.

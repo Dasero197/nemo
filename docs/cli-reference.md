@@ -144,7 +144,7 @@ Les seuils qui décident quand un traitement IA est jugé volumineux se règlent
 
 | Groupe | Commandes | Rôle |
 |---|---|---|
-| Démarrage et configuration | `onboarding`, `guide`, `setup`, `init`, `doctor`, `deps`, `config`, `upgrade` | Découvrir Nemo (`onboarding` enchaîne `guide`, `setup` et les téléchargements), créer le vault et vérifier l'environnement. `config` configure (ASR, audio, PDF, fournisseurs IA, defaults) ; `deps` télécharge (outils, modèles ASR, débruiteurs vocaux) ; `upgrade` met à jour le binaire Nemo. |
+| Démarrage et configuration | `onboarding`, `guide`, `setup`, `init`, `doctor`, `storage`, `deps`, `config`, `upgrade` | Découvrir Nemo (`onboarding` enchaîne `guide`, `setup` et les téléchargements), créer le vault, vérifier l'environnement et consulter l'occupation locale. `config` configure (ASR, audio, PDF, fournisseurs IA, defaults) ; `deps` télécharge (outils, modèles ASR, débruiteurs vocaux) ; `upgrade` met à jour le binaire Nemo. |
 | Organisation académique | `year`, `course`, `session`, `context`, `today` | Structurer années, cours et séances ; choisir le contexte courant. |
 | Sources | `ingest`, `doc`, `audio`, `transcribe`, `transcript`, `extract` | Importer ou enregistrer, préparer l'audio, transcrire et valider, extraire le texte des PDF. |
 | Étude assistée par IA et revue | `compact`, `digest`, `review`, `runs`, `topics`, `questions`, `iter`, `quiz`, `stats`, `ai` | Compacter les sources, générer le digest, le relire, organiser les notions, produire des questions, réviser, suivre les opérations IA. |
@@ -362,6 +362,7 @@ Commandes :
   setup       Configure Nemo pas à pas : vault, IA, transcription, audio, documents et premier cours
   init        Initialise un nouveau vault
   doctor      Diagnostique l'environnement et, s'il existe, le vault
+  storage     Affiche l’occupation locale de Nemo sans modifier les données inspectées
   deps        Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux
   config      Configure Nemo : ASR, audio, PDF, fournisseurs IA, defaults et vault
   upgrade     Vérifie et installe explicitement la dernière version de Nemo
@@ -524,6 +525,28 @@ pour chaque capacité (`ai_defaults`), clé de chaque connexion
 sortie maximale et ses quotas (`ai_profile_<id>`). Ces contrôles ne sont jamais
 bloquants ; `nemo config providers test <profil>` vérifie un modèle en ligne, coût
 annoncé avant l'envoi.
+
+## `nemo storage`
+
+```text
+Affiche l’occupation locale de Nemo sans modifier les données inspectées
+
+Utilisation : nemo storage
+
+Options :
+      --root <DOSSIER>  Ajoute une racine à la recherche des vaults Nemo (répétable)
+      --redact-paths    Masque tous les chemins dans le rapport
+      --refresh         Recalcule les mesures au lieu de réutiliser le rapport récent en cache
+```
+
+`nemo storage` inspecte les dossiers Nemo utilisateur, les caches externes connus et les vaults
+signés trouvés dans le dossier personnel, près du binaire ou sous une racine passée avec
+`--root`. Il ne lit pas le contenu des fichiers inspectés. Il garde un rapport privé pendant
+dix minutes; `--refresh` recalcule les mesures. `--redact-paths` remplace les chemins du rapport;
+`--json` produit le rapport versionné pour les scripts. Pour chaque vault, les fichiers sont
+classés par emplacement (base, originaux, extraits, dérivés, travail, sauvegardes, journaux ou
+autres); le rapport précise pourquoi Nemo les conserve et, lorsqu’une commande sûre existe, la
+commande qui peut libérer l’espace.
 
 ## `nemo deps`
 

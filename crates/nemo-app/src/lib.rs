@@ -11,6 +11,7 @@ mod operations;
 mod reference_match;
 mod resource_lifecycle;
 mod service;
+mod storage;
 mod use_cases;
 pub mod voice_enhancement;
 pub use resource_lifecycle::{ResourceSimilarity, compare_resource_text};
@@ -75,6 +76,10 @@ pub use service::{
     TranscriptionQuarantineReconciliationOutcome, TranscriptionRecoveryReport,
     TranscriptionRevisionOutcome, TranscriptionSegmentEdit, UnusableCompaction,
     check_export_output, default_timezone, documents_by_folder, human_bytes,
+};
+pub use storage::{
+    StorageCategory, StorageInput, StorageLocation, StorageReport, StorageUsage, StorageVault,
+    inspect_storage,
 };
 pub use use_cases::{
     // Quiz — mutations

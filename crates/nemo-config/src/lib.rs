@@ -47,8 +47,8 @@ pub use model::{
     RetryDefaults, TranscriptionDefaults, WebQuizDefaults,
 };
 pub use paths::{
-    user_cache_directory, user_config_directory, user_data_directory, user_resources_directory,
-    user_work_directory,
+    user_cache_directory, user_config_directory, user_data_directory, user_home_directory,
+    user_resources_directory, user_work_directory,
 };
 pub use toml_error::{TomlIssue, describe_toml_error};
 pub use user_defaults::{DefaultsRegistry, MAX_QUESTION_GENERATION_COUNT, UserDefaultsError};

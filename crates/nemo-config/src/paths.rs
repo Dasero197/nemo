@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use directories::ProjectDirs;
+use directories::{BaseDirs, ProjectDirs};
 
 use crate::DefaultsError;
 
@@ -20,6 +20,15 @@ fn xdg_root(
         return Err(DefaultsError::Invalid(format!("{name} doit être un chemin absolu")));
     }
     Ok(Some(root.join("nemo")))
+}
+
+/// Renvoie le dossier personnel de l’utilisateur actif, sans créer de répertoire.
+pub fn user_home_directory() -> Result<PathBuf, DefaultsError> {
+    BaseDirs::new().map(|directories| directories.home_dir().to_path_buf()).ok_or_else(|| {
+        DefaultsError::Invalid(
+            "impossible de déterminer le dossier personnel de l’utilisateur".to_owned(),
+        )
+    })
 }
 
 /// Initialise et valide les defaults avant de démarrer les commandes de l'application.
