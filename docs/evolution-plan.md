@@ -192,14 +192,9 @@ découpage de la séance (plages de pages ou plusieurs séances). Voir
 
 - `nemo quiz --count N` démarre avec moins de N questions, sans prévenir, quand le cours
   n'en a pas assez d'actives. Annoncer le nombre disponible et les brouillons à relire.
-- Échap pendant un quiz interactif termine sur `erreur: sélection annulée`, sans la
-  commande de reprise. Mettre en pause proprement et afficher `nemo quiz resume <ref>`.
 - `nemo quiz web` refuse `--count`, `--course`, `--topic`, `--repeat-after-days` et
   `--mode` placés après `web` (seul `--resource` est global). Les rendre
   globaux.
-- `nemo questions list` s'arrête à 50 questions, les plus récentes d'abord, sans indiquer
-  le total : les questions actives disparaissent derrière les brouillons. Afficher
-  « N sur M » et le filtre à utiliser.
 - Après la relecture d'un digest, rien n'indique que les questions restent à générer
   (`nemo questions generate`) puis à relire (`nemo iter start questions`).
 - `nemo questions accumulate --session` change le contexte courant : à trancher pour une

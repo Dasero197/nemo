@@ -147,10 +147,10 @@ Les seuils qui décident quand un traitement IA est jugé volumineux se règlent
 | Démarrage et configuration | `onboarding`, `guide`, `setup`, `init`, `doctor`, `deps`, `config`, `upgrade` | Découvrir Nemo (`onboarding` enchaîne `guide`, `setup` et les téléchargements), créer le vault et vérifier l'environnement. `config` configure (ASR, audio, PDF, fournisseurs IA, defaults) ; `deps` télécharge (outils, modèles ASR, débruiteurs vocaux) ; `upgrade` met à jour le binaire Nemo. |
 | Organisation académique | `year`, `course`, `session`, `context`, `today` | Structurer années, cours et séances ; choisir le contexte courant. |
 | Sources | `ingest`, `doc`, `audio`, `transcribe`, `transcript`, `extract` | Importer ou enregistrer, préparer l'audio, transcrire et valider, extraire le texte des PDF. |
-| Étude assistée par IA et revue | `digest`, `review`, `runs`, `topics`, `questions`, `iter`, `quiz`, `stats`, `ai` | Générer le digest, le relire, organiser les notions, produire des questions, réviser, suivre les opérations IA. |
+| Étude assistée par IA et revue | `compact`, `digest`, `review`, `runs`, `topics`, `questions`, `iter`, `quiz`, `stats`, `ai` | Compacter les sources, générer le digest, le relire, organiser les notions, produire des questions, réviser, suivre les opérations IA. |
 | Recherche | `search`, `index`, `open` | Retrouver une année, un cours, une séance, un document ou un passage de texte ; ouvrir une ressource. |
 | Documents PDF | `build` | Compiler les fiches PDF ; les thèmes Typst se gèrent avec `nemo config pdf theme`. |
-| Traitements, sauvegardes, historique | `jobs`, `backup`, `restore`, `history` | Piloter les jobs, sauvegarder et restaurer le vault, versionner avec Git. |
+| Traitements, sauvegardes, historique | `jobs`, `backup`, `restore`, `export`, `import`, `history` | Piloter les jobs, sauvegarder, restaurer et échanger le vault, versionner avec Git. |
 | Découverte | `discover` | Décrire toute la CLI (aussi en JSON). |
 
 Parcours type d'une séance : `nemo context set …` → `nemo ingest add <fichier>` ou `nemo ingest record` → `nemo transcribe <audio>` → `nemo transcript validate <audio>` → `nemo digest prepare` (après `nemo compact run --mode nettoyage|condensation`, facultatif) → `nemo digest plan` → `nemo digest run` → `nemo review …` ou `nemo iter start digest` → `nemo topics suggest` → `nemo questions generate` → `nemo quiz` → `nemo build`.

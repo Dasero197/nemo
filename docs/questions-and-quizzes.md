@@ -97,7 +97,7 @@ nemo questions compare --course <course-ref>
 nemo questions accumulate --session <session-ref> [--run <generation-ou-digest-run>]...
 ```
 
-`nemo questions list` et `nemo questions compare` n'affichent jamais en silence une liste tronquée : quand la banque dépasse `--limit` (500 au plus), un avertissement donne le nombre affiché, le total et le `--limit` à utiliser.
+`nemo questions list` et `nemo questions compare` n'affichent jamais en silence une liste tronquée : quand la banque dépasse `--limit` (500 au plus pour `list`, 2000 pour `compare`), un avertissement donne le nombre affiché, le total et le `--limit` à utiliser.
 
 Les commandes de lecture et d'écriture utilisent le cours explicite ou le cours courant. Elles ne changent pas le contexte de navigation. `--json` fournit des objets structurés pour les scripts. L'archivage exige une confirmation interactive ou `--yes` ; il conserve les versions et leurs dates d'approbation, mais retire la question du pool utilisable.
 

@@ -479,7 +479,8 @@
   `nemo config defaults show` l'affiche. La liste entre dans la version de
   normalisation tracée avec chaque extrait : la changer rend les paquets Digest
   préparés avec l'ancienne liste périmés, alors que la liste livrée garde la
-  version `normalisation@3` et les paquets existants.
+  version `normalisation@3` et les paquets existants (voir aussi
+  « Compatibilité et migration » pour le retour arrière sur `defaults.toml`).
 
 ### Compatibilité et migration
 
@@ -519,15 +520,31 @@
   (`discovered`), ni fenêtre Ollama confirmée au-delà de 32 768
   (`large_context_confirmed`). Dès qu'il en contient une, il passe en v5 et un
   Nemo antérieur le refuse.
-- `defaults.toml` reçoit de nouvelles clés (`audio.*`, `onboarding.postpone_hours`)
-  qu'une Nemo 0.5.2 refuse comme « clé de default inconnue », ce qui bloque
-  presque toutes ses commandes. Les clés écrites sont celles des réglages
-  modifiés (`audio.profile` par `set-profile` et par la migration de
-  `cli.audio_enhancement`). Avant de revenir en arrière, retire celles que
-  `nemo config defaults show` montre : `nemo config defaults reset <clé>` pour
-  `audio.profile`, `audio.voice_enhancement`, `audio.rnnoise.*`,
-  `audio.deep_filter.*` et `onboarding.postpone_hours`. Un
-  `nemo config defaults reset` complet garde une copie datée de l'ancien fichier.
+- `defaults.toml` reçoit de nouvelles clés (`audio.*`, `onboarding.postpone_hours`,
+  `transcript.hesitations`, `workload.*`) qu'une Nemo 0.5.2 refuse comme « clé
+  de default inconnue », ce qui bloque presque toutes ses commandes. Les clés
+  écrites sont celles des réglages modifiés (`audio.profile` par `set-profile`
+  et par la migration de `cli.audio_enhancement`). Avant de revenir en arrière,
+  retire celles que `nemo config defaults show` montre :
+  `nemo config defaults reset <clé>` pour `audio.profile`,
+  `audio.voice_enhancement`, `audio.rnnoise.*`, `audio.deep_filter.*`,
+  `onboarding.postpone_hours`, `transcript.hesitations`, `workload.warn_calls`,
+  `workload.confirm_calls`, `workload.warn_amplification` et
+  `workload.confirm_amplification`. Un `nemo config defaults reset` complet
+  garde une copie datée de l'ancien fichier.
+- Les revues de digest effectuées avec cette version écrivent des
+  enregistrements `digest_review_delta` dans `reviews/revision-NNNNNN.json`
+  (instantané complet toutes les 50 actions ; nouveau schéma
+  `schemas/digest-review-delta.schema.json`). Les anciennes revues restent
+  lisibles, mais une Nemo 0.5.2 refuse ces enregistrements delta : `digest.json`
+  n'est pas touché, mais termine ou abandonne les revues en cours avant tout
+  retour en arrière.
+- La normalisation des sources passe de `normalisation@2` (0.5.2) à
+  `normalisation@3` (fins de ligne CR seules, liants U+200C/U+200D, mots répétés
+  et traits d'union conservés). Après la mise à jour, `nemo digest prepare`
+  re-normalise les sources : un digest terminé à partir d'un paquet préparé par
+  la 0.5.2 n'est plus réutilisé aux mêmes entrées après nouvelle préparation, et
+  les compactions `normalisation@2` sont refaites.
 - La quarantaine d'une transcription passe en version 2 : `decision` vaut
   `reintegrate`, `discard` ou `null`, qui signifie désormais « en attente de
   décision ». `nemo transcript reconcile` laisse une entrée en attente en
@@ -563,7 +580,8 @@
   170 000 jetons, celles de 32 000 jetons et moins dès 30 000 jetons : pas
   seulement des sources de plusieurs millions de jetons. Pour garder l'ancien
   comportement : `nemo config defaults set workload.confirm_calls 0` et
-  `workload.confirm_amplification 0`. Dès 40 appels ou 8 × (à partir de
+  `workload.confirm_amplification 0` (voir la note `defaults.toml` plus haut
+  avant un retour arrière vers la 0.5.2). Dès 40 appels ou 8 × (à partir de
   8 appels), un avertissement s'ajoute sur la sortie d'erreur ;
   la sortie standard ne change pas.
 
@@ -627,8 +645,9 @@
   edit` ou `nemo history -- …` (Git et son pager) arrêtait Nemo aussitôt, qui
   laissait le programme lancé seul dans le terminal. Ctrl+C appartient désormais
   à ce programme : Nemo attend sa fin et quitte avec le code 130.
-- La démo des thèmes PDF (`nemo config pdf theme demo`) montrait une commande
-  `nemo digest run` que la CLI refuse.
+- La démo des thèmes PDF (`nemo pdf theme demo`, aujourd'hui
+  `nemo config pdf theme demo`) montrait une commande `nemo digest run` que la
+  CLI refuse.
 - Les commandes affichées à copier citaient mal, ou pas du tout, leurs valeurs.
   C'était le cas du récapitulatif de `nemo setup` et des aides de `doctor`, de
   `search`, du PDF et des commandes déplacées. Un nom de modèle à caractères spéciaux, un chemin avec
@@ -1136,9 +1155,10 @@
   `app.timezone` et de l'empreinte `ai.tokenizer.sha256`.
 - Une clé de ressource pouvait porter un nom réservé par Windows (`con`,
   `aux`, `com1`) ou finir par un point ; elle est maintenant refusée.
-- `nemo deps tools upgrade` conseillait `nemo deps tools install --all` quand
-  la compilation de whisper-cli manquait de CMake ou d'un compilateur : le
-  message nomme les prérequis et renvoie vers `nemo deps list`.
+- `nemo deps upgrade` (aujourd'hui `nemo deps tools upgrade`) conseillait
+  `nemo deps tools install --all` quand la compilation de whisper-cli manquait
+  de CMake ou d'un compilateur : le message nomme les prérequis et renvoie vers
+  `nemo deps list`.
 - Les outils lancés par Nemo (FFmpeg, Whisper, outils PDF, gestionnaires de
   paquets) héritaient de tout l'environnement, clés d'API des fournisseurs
   comprises. Les variables dont le nom finit par `_API_KEY`, `_APIKEY`,
@@ -1168,8 +1188,8 @@
   même document donne le même fichier, octet pour octet.
 - `nemo build` sans Typst installé répondait « lecture de la version Typst
   depuis typst : No such file or directory ». Le message dit maintenant que
-  Typst est introuvable et indique `nemo deps tools install typst`, avec
-  `nemo doctor` pour voir l'état.
+  Typst est introuvable et indique `nemo deps tools install typst` (en 0.5.2 :
+  `nemo deps install typst`), avec `nemo doctor` pour voir l'état.
 - `nemo build` lançait un Typst trop ancien trouvé dans le `PATH` et finissait
   sur une erreur brute de compilation. La version minimale (0.14.0) est
   maintenant contrôlée avant toute compilation, et le message indique
@@ -1183,12 +1203,13 @@
 - Les PDF étaient déclarés en anglais et sans titre. Ils portent maintenant la
   langue française et le titre du document dans leurs propriétés, ce qui aide
   les lecteurs d'écran et l'affichage du titre.
-- Le PDF de démonstration (`nemo config pdf theme demo`) et la validation d'un
-  thème (`nemo config pdf theme validate`) ne couvraient que 19 des 33
-  catégories ; un thème personnalisé n'était jamais vérifié sur les 14
-  autres (principe, théorème ou loi, algorithme, piège courant...). Le jeu de
-  démonstration contient maintenant un élément par catégorie, et la
-  documentation des profils liste les 33 identifiants.
+- Le PDF de démonstration (`nemo pdf theme demo`, aujourd'hui
+  `nemo config pdf theme demo`) et la validation d'un thème
+  (`nemo pdf theme validate`, aujourd'hui `nemo config pdf theme validate`) ne
+  couvraient que 19 des 33 catégories ; un thème personnalisé n'était jamais
+  vérifié sur les 14 autres (principe, théorème ou loi, algorithme, piège
+  courant...). Le jeu de démonstration contient maintenant un élément par
+  catégorie, et la documentation des profils liste les 33 identifiants.
 - `nemo build` : une catégorie inconnue ou absente, ou une sélection vide,
   donnait un message sans issue. Il nomme maintenant `nemo build
   list-elements` pour voir les catégories disponibles, et `nemo review <run>
@@ -1212,12 +1233,14 @@
   était perdu. Ces mots se coupent maintenant en fin de ligne, sauf dans les
   blocs de code (commande clé, expression LaTeX) dont le texte reste exact et
   se copie sans caractère invisible.
-- `nemo config pdf theme list` échouait entièrement, sans nommer le dossier
-  fautif, dès que le répertoire des thèmes contenait un dossier parasite
-  (`.git`, nom avec espace) ou un lien symbolique. Les thèmes valides sont
-  listés ; les dossiers cachés sont ignorés et les autres entrées écartées sont
-  signalées avec leur chemin (et dans la clé `ignored` en JSON).
-- `nemo config pdf theme validate` et `theme demo` avec un nom de thème
+- `nemo pdf theme list` (aujourd'hui `nemo config pdf theme list`) échouait
+  entièrement, sans nommer le dossier fautif, dès que le répertoire des thèmes
+  contenait un dossier parasite (`.git`, nom avec espace) ou un lien
+  symbolique. Les thèmes valides sont listés ; les dossiers cachés sont ignorés
+  et les autres entrées écartées sont signalées avec leur chemin (et dans la
+  clé `ignored` en JSON).
+- `nemo pdf theme validate` et `theme demo` (aujourd'hui
+  `nemo config pdf theme validate` et `theme demo`) avec un nom de thème
   inexistant affichaient une erreur système brute (« lecture des métadonnées…
   No such file or directory »). Nemo dit maintenant que le thème est introuvable
   et propose `nemo config pdf theme list` et `nemo config pdf theme init <nom>`.
@@ -1810,10 +1833,9 @@
   `nemo digest prepare <séance>` qui le crée.
 - Quand la capacité de sortie déclarée d'un modèle est très basse (2 048
   jetons, par exemple) alors que sa fenêtre est grande, `nemo digest plan` et
-  `nemo digest run` accusaient la fenêtre (« Déclare la vraie fenêtre… ») ou
-  parlaient d'une « stratégie IA invalide », sans jamais nommer la vraie cause.
-  Le message nomme maintenant la capacité de sortie, donne une valeur vérifiée
-  par un regroupement d'essai et la commande
+  `nemo digest run` échouaient sur une « stratégie IA invalide » générique sans
+  jamais nommer la vraie cause. Le message nomme maintenant la capacité de
+  sortie, donne une valeur vérifiée par un regroupement d'essai et la commande
   `nemo config providers set-model-limits <profil> --max-output-capacity-tokens N`.
   Un plan impossible est refusé avant la création de la tâche : `nemo digest run`
   ne laisse plus un run « reprenable » dont la reprise échouerait à l'identique.
@@ -2134,12 +2156,13 @@
   maintenant `--daily-reset-timezone`, `--daily-reset-time` et
   `--clear-daily-reset`.
 - `nemo doc remove` et les autres commandes qui demandent une confirmation
-  (`nemo questions archive`, `nemo iter confirm`, `nemo deps tools install`,
-  `upgrade` et `remove`, `nemo setup`, `nemo search --use`) ne vérifiaient que
-  l'entrée standard : avec la sortie redirigée vers un fichier, la question
-  partait dans le fichier et la commande attendait une réponse sans fin. Elles
-  posent la question seulement avec un terminal en entrée et en sortie ; sinon
-  elles exigent `--yes` avec le message habituel.
+  (`nemo questions archive`, `nemo iter confirm`, `nemo deps install`,
+  `upgrade` et `remove` — devenues `nemo deps tools install|upgrade|remove`,
+  `nemo setup`, `nemo search --use`) ne vérifiaient que l'entrée standard : avec
+  la sortie redirigée vers un fichier, la question partait dans le fichier et la
+  commande attendait une réponse sans fin. Elles posent la question seulement
+  avec un terminal en entrée et en sortie ; sinon elles exigent `--yes` avec le
+  message habituel.
 - Échap sur une question oui/non (`nemo import apply`, `nemo doc remove`,
   `nemo iter`, `nemo quiz`…) finissait par « erreur: sélection annulée » et le
   code 2, sans dire que rien n'était modifié ni quelle commande reprendre.
@@ -2147,7 +2170,7 @@
   avec la commande de reprise quand il y en a une ; `nemo iter` dit que
   l'itération reste ouverte et se reprend avec `nemo iter`. Sur les questions
   dont « non » laisserait la commande se poursuivre (bruit de `nemo ingest` et
-  de l'enregistrement, audio, `nemo config providers refresh`), Échap annule
+  de l'enregistrement, audio, rafraîchissement des profils IA), Échap annule
   la commande ; `nemo setup` et l'accueil gardent leur pause sur Échap.
 - Les tableaux ignoraient la largeur du terminal : `nemo doc list` ou
   `nemo course list` faisaient plus de 100 colonnes et se repliaient en
@@ -2170,9 +2193,7 @@
   `ai/providers.toml`. `nemo config providers set-pricing <profil> --currency EUR
   --input-per-million 0,15 --output-per-million 0,6` le déclare (virgule ou point
   décimal, `--pricing-version` pour nommer le barème, `--clear` pour le retirer).
-  Un tarif invalide nomme maintenant le profil, la cause et cette commande, et le
-  message d'un changement de cible ne laisse plus croire que `providers refresh`
-  relit la tarification.
+  Un tarif invalide nomme maintenant le profil, la cause et cette commande.
 - `nemo ai usage --by day` compte les jours à minuit UTC, sans que l'aide ou le
   tableau le dise : la colonne s'appelle maintenant « Jour (UTC) », l'aide le précise,
   et `--by operation` s'intitule « Type d'opération » (la clé JSON ne change pas).
@@ -2185,17 +2206,19 @@
   (une tolérance de 0,25 s absorbe les arrondis).
 - Un dossier des modèles ASR remplacé par un lien symbolique (modèles déplacés
   sur un autre disque) faisait répondre à `nemo deps verify` « Aucune ressource
-  n'est installée », pendant que `nemo deps asr-models list` et `show` le
-  disaient installé, et que `remove` et `download` refusaient sans rien
-  proposer. Nemo refuse maintenant le dossier partout de la même façon, en
-  disant quoi faire (remplacer le lien par un vrai dossier, ou monter le disque
-  à cet emplacement), et `nemo deps verify` le signale comme altéré.
+  n'est installée », pendant que `nemo config asr local model list` et `show`
+  (aujourd'hui `nemo deps asr-models list` et `show`) le disaient installé, et
+  que `remove` et `download` refusaient sans rien proposer. Nemo refuse
+  maintenant le dossier partout de la même façon, en disant quoi faire
+  (remplacer le lien par un vrai dossier, ou monter le disque à cet
+  emplacement), et `nemo deps verify` le signale comme altéré.
 - Un dossier de modèle ASR à moitié installé (fichiers manquants, vides ou
-  tronqués, sans reçu) s'affichait « absent » dans `nemo deps asr-models list` et
-  `show`, puis `verify` et `download` échouaient sans conseil. Il s'affiche
-  « incomplet » et les deux erreurs nomment la sortie : `nemo deps asr-models
-  remove <modèle> --engine <moteur>`, puis `nemo deps asr-models download
-  <modèle> --engine <moteur>`.
+  tronqués, sans reçu) s'affichait « absent » dans
+  `nemo config asr local model list` et `show` (aujourd'hui
+  `nemo deps asr-models list` et `show`), puis `verify` et `download` échouaient
+  sans conseil. Il s'affiche « incomplet » et les deux erreurs nomment la
+  sortie : `nemo deps asr-models remove <modèle> --engine <moteur>`, puis
+  `nemo deps asr-models download <modèle> --engine <moteur>`.
 - Après un recul de l'horloge (réglage manuel, synchronisation), une limite
   locale d'un profil IA (requêtes par minute, tokens par minute, par jour) comptait
   les requêtes datées dans le futur : un profil limité à une requête par minute

@@ -172,15 +172,22 @@ fn capitalized(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-fn threshold_text(calls: u64, amplification: u64) -> String {
-    let calls =
-        if calls == 0 { "désactivé".to_owned() } else { count_noun(calls, "appel", "appels") };
-    let amplification = if amplification == 0 {
-        "désactivé".to_owned()
-    } else {
-        format!("{amplification}{NO_BREAK_SPACE}×")
-    };
-    format!("{calls} ou {amplification}")
+fn threshold_clause(label: &str, calls: u64, amplification: u64) -> String {
+    match (calls, amplification) {
+        (0, 0) => format!("{label} : désactivé"),
+        (calls, 0) => {
+            format!("{label} à {} (amplification désactivée)", count_noun(calls, "appel", "appels"))
+        }
+        (0, amplification) => {
+            format!("{label} à {amplification}{NO_BREAK_SPACE}× (nombre d'appels désactivé)")
+        }
+        (calls, amplification) => {
+            format!(
+                "{label} à {} ou {amplification}{NO_BREAK_SPACE}×",
+                count_noun(calls, "appel", "appels")
+            )
+        }
+    }
 }
 
 /// Avis de charge : titre et pastille selon le niveau, cause, pistes pour réduire
@@ -263,9 +270,13 @@ pub(crate) fn workload_notice_model(
     );
     let thresholds = assessment.thresholds;
     model.add_paragraph(format!(
-        "Seuils : avertissement à {}, accord demandé à {} (`{}`).",
-        threshold_text(thresholds.warn_calls, thresholds.warn_amplification),
-        threshold_text(thresholds.confirm_calls, thresholds.confirm_amplification),
+        "Seuils : {}, {} (`{}`).",
+        threshold_clause("avertissement", thresholds.warn_calls, thresholds.warn_amplification),
+        threshold_clause(
+            "accord demandé",
+            thresholds.confirm_calls,
+            thresholds.confirm_amplification,
+        ),
         hints::config_defaults_set_workload("workload.confirm_calls"),
     ));
     model
@@ -590,5 +601,22 @@ mod tests {
         assert!(workload_fixed_instructions_line(&load).is_none());
         load.fixed_instruction_percent = Some(51);
         assert!(workload_fixed_instructions_line(&load).is_some());
+    }
+
+    #[test]
+    fn threshold_clauses_stay_grammatical_when_a_threshold_is_disabled() {
+        assert_eq!(
+            threshold_clause("accord demandé", 500, 20),
+            "accord demandé à 500 appels ou 20\u{a0}×"
+        );
+        assert_eq!(
+            threshold_clause("accord demandé", 0, 20),
+            "accord demandé à 20\u{a0}× (nombre d'appels désactivé)"
+        );
+        assert_eq!(
+            threshold_clause("avertissement", 40, 0),
+            "avertissement à 40 appels (amplification désactivée)"
+        );
+        assert_eq!(threshold_clause("accord demandé", 0, 0), "accord demandé : désactivé");
     }
 }
