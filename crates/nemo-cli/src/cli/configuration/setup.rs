@@ -403,21 +403,20 @@ fn legacy_sections(args: &SetupArgs) -> Result<(bool, bool)> {
 }
 
 pub(crate) fn validate_setup_timezone(value: &str) -> Result<()> {
-    // Le texte de l'analyseur est en anglais : seul le message français est gardé.
     if value.trim().parse::<chrono_tz::Tz>().is_err() {
-        bail!("fuseau horaire IANA inconnu : `{}`", value.trim());
+        bail!(
+            "fuseau horaire IANA inconnu : `{}` ; écris-le avec ses majuscules, par exemple Europe/Paris, America/St_Johns ou UTC",
+            value.trim()
+        );
     }
     Ok(())
 }
 
 pub(crate) fn prompt_timezone(ui: &mut dyn Prompter, default: &str) -> Result<String> {
     ask(ui, Question::with_default("Fuseau IANA", default), |value| {
-        validate_setup_timezone(value).map(|()| value.to_owned()).map_err(|error| {
-            Refusal::invalid(format!(
-                "{} (par exemple Africa/Porto-Novo)",
-                crate::cli::support::error_text(&error)
-            ))
-        })
+        validate_setup_timezone(value)
+            .map(|()| value.to_owned())
+            .map_err(|error| Refusal::invalid(crate::cli::support::error_text(&error).to_owned()))
     })
 }
 
@@ -919,5 +918,17 @@ mod unsupported_section_tests {
     fn terminal_less_refusal_points_to_the_public_commands() {
         let message = unsupported_section_message(SetupSectionArg::Audio, false);
         assert!(message.contains("se configure dans un terminal"), "{message}");
+    }
+
+    #[test]
+    fn timezone_refusal_matches_the_vault_error_examples() {
+        let message = match validate_setup_timezone("No/Such_Zone") {
+            Err(error) => error.to_string(),
+            Ok(()) => panic!("un fuseau inconnu doit être refusé"),
+        };
+        assert!(message.contains("Europe/Paris"), "{message}");
+        assert!(message.contains("America/St_Johns"), "{message}");
+        assert!(message.contains("UTC"), "{message}");
+        assert!(validate_setup_timezone("Africa/Porto-Novo").is_ok());
     }
 }

@@ -278,6 +278,13 @@ pub(crate) fn topic_suggestion_state() -> Checked {
     })
 }
 
+/// État d'une question : draft, active, disabled ou archived.
+pub(crate) fn question_state() -> Checked {
+    Checked(|value| {
+        value.parse::<nemo_domain::QuestionState>().map(drop).map_err(anyhow::Error::from)
+    })
+}
+
 /// Outil du catalogue de `nemo deps tools`.
 pub(crate) fn tool() -> Checked {
     Checked(|value| crate::cli::dependency_commands::parse_tool(value).map(drop))
@@ -347,6 +354,7 @@ mod tests {
                 &["nemo", "topics", "suggestions", "--state", "done"],
                 "valeurs possibles : pending, accepted, rejected",
             ),
+            (&["nemo", "questions", "list", "--state", "done"], "état de la question invalide"),
             (&["nemo", "session", "new", "--date", "22/12/2026"], "écris-la AAAA-MM-JJ"),
             (&["nemo", "session", "new", "--date", "2025-02-29"], "n'existe pas au calendrier"),
             (&["nemo", "year", "new", "X", "--start", "demain"], "par exemple 2026-12-22"),
@@ -372,6 +380,7 @@ mod tests {
             &["nemo", "deps", "asr-models", "remove", "silero-vad"],
             &["nemo", "config", "providers", "connections", "add", "g", "--kind", "google"],
             &["nemo", "config", "providers", "defaults", "clear", "text-generation"],
+            &["nemo", "questions", "list", "--state", "active"],
         ] {
             assert!(Cli::try_parse_from(arguments).is_ok(), "{arguments:?}");
         }

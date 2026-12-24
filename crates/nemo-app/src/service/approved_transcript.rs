@@ -238,9 +238,13 @@ mod lexicon_tests {
     fn stored_terms_follow_the_shared_lexicon_rule() {
         let artifact = serde_json::json!({"options": {"lexicon_terms": [
             "\u{feff}Réseau\u{200b} de  neurones", "réseau de neurones", "---", "\u{200b}",
+            "terme\u{202e}caché",
             "a\u{0}b", "NoSQL"
         ]}});
-        assert_eq!(approved_lexicon_terms(&artifact), ["Réseau de neurones", "NoSQL"]);
+        assert_eq!(
+            approved_lexicon_terms(&artifact),
+            ["Réseau de neurones", "termecaché", "NoSQL"]
+        );
         assert!(approved_lexicon_terms(&serde_json::json!({})).is_empty());
         let forms = serde_json::json!({"options": {"lexicon_terms": ["ﬂux", "Ｆlux", "flux"]}});
         assert_eq!(approved_lexicon_terms(&forms), ["ﬂux"]);

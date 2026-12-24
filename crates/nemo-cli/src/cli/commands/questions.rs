@@ -142,7 +142,7 @@ pub(crate) struct QuestionListArgs {
     #[arg(long)]
     pub(crate) course: Option<String>,
     /// draft, active, disabled ou archived.
-    #[arg(long)]
+    #[arg(long, value_parser = super::values::question_state())]
     pub(crate) state: Option<String>,
     /// Nombre maximal de questions (1 à 500).
     #[arg(

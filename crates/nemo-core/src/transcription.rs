@@ -592,12 +592,13 @@ mod tests {
                 "réseau de neurones".to_owned(),
                 "---".to_owned(),
                 "\u{200b}".to_owned(),
+                "terme\u{202e}caché".to_owned(),
                 "NoSQL".to_owned(),
             ],
             ..TranscriptionOptions::default()
         }
         .validate()?;
-        assert_eq!(options.lexicon_terms, ["Réseau de neurones", "NoSQL"]);
+        assert_eq!(options.lexicon_terms, ["Réseau de neurones", "termecaché", "NoSQL"]);
         let forms = TranscriptionOptions {
             lexicon_terms: vec!["ﬂux".to_owned(), "Ｆlux".to_owned(), "flux".to_owned()],
             ..TranscriptionOptions::default()

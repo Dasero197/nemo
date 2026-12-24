@@ -1197,7 +1197,9 @@ fn setup_timezone_validation_accepts_iana_and_rejects_unknown_values() {
     assert!(super::validate_setup_timezone(" ").is_err());
     assert!(matches!(
         super::validate_setup_timezone("Foo/Bar"),
-        Err(error) if format!("{error:#}") == "fuseau horaire IANA inconnu : `Foo/Bar`"
+        Err(error)
+            if format!("{error:#}")
+                == "fuseau horaire IANA inconnu : `Foo/Bar` ; écris-le avec ses majuscules, par exemple Europe/Paris, America/St_Johns ou UTC"
     ));
 }
 
