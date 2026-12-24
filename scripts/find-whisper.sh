@@ -200,7 +200,7 @@ else
 fi
 
 if ((${#FOUND_BINARIES[@]} == 0)); then
-  printf '\nÉtat incomplet : aucun exécutable whisper-cli trouvé. Installe-le avec nemo deps tools install whisper-cli, ou déclare le tien avec nemo config asr local set-whisper-cpp-program <chemin>.\n' >&2
+  printf '\nÉtat incomplet : aucun exécutable whisper-cli trouvé. Installe-le avec `nemo deps tools install whisper_cli`, ou déclare le tien avec `nemo config asr local set-whisper-cpp-program <chemin>`.\n' >&2
   if [[ "$SEARCH_HOME" == false ]]; then
     printf 'Pour élargir la recherche : scripts/find-whisper.sh --search-home\n' >&2
   fi

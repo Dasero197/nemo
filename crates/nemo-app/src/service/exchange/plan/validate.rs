@@ -259,6 +259,20 @@ fn validate_rows(indexed: &Indexed<'_>) -> Result<(), AppError> {
                     }
                 }
             }
+            if *table == ExchangeTable::AcademicYears
+                && let Some(timezone) = column_text(&row, "timezone")
+                && Vault::validate_timezone(&timezone).is_err()
+            {
+                // Une année importée avec un fuseau illisible daterait ses séances
+                // dans le fuseau du vault, sans le dire : le package est refusé.
+                let label =
+                    column_label(&row, "label").unwrap_or_else(|| display_line(&record.origin_id));
+                let timezone = display_line(&timezone);
+                return Err(refuse(format!(
+                    "l'année `{label}` porte le fuseau horaire IANA inconnu `{timezone}` ; \
+                     demande un nouvel export à la source (fuseaux valides : Europe/Paris, UTC...)"
+                )));
+            }
             if *table == ExchangeTable::SearchDocuments {
                 validate_search_document(indexed, record, &row)?;
             }

@@ -64,6 +64,16 @@ pub fn load_theme(directory: &Path, name: &str) -> Result<ThemeBundle> {
     ensure_plain_directory(&theme_dir)?;
 
     let theme_path = theme_dir.join("theme.toml");
+    if matches!(fs::symlink_metadata(&theme_path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        bail!(
+            "thème `{name}` incomplet : {} est absent ; supprime le dossier {} puis recrée le thème avec `{}`",
+            theme_path.readable(),
+            theme_dir.readable(),
+            crate::cli::hints::pdf_theme_init(name)
+        );
+    }
     let theme_source = read_bounded_file(&theme_path, nemo_export::MAX_THEME_TOML_BYTES as u64)?;
     let theme = PdfTheme::from_toml(
         std::str::from_utf8(&theme_source)
@@ -128,6 +138,9 @@ pub struct ThemeListing {
     pub themes: Vec<String>,
     /// Dossiers au nom inadmissible, liens symboliques : jamais chargés, signalés.
     pub ignored: Vec<PathBuf>,
+    /// Dossiers au nom valide mais sans `theme.toml` régulier (dossier vide,
+    /// reste d'une suppression partielle) : ni listés comme thèmes, ni chargés.
+    pub incomplete: Vec<PathBuf>,
 }
 
 /// Liste les thèmes. Une entrée qui n'est pas un thème utilisable (dossier caché
@@ -138,7 +151,11 @@ pub fn list_themes(directory: &Path) -> Result<ThemeListing> {
     let metadata = match fs::symlink_metadata(directory) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ThemeListing { themes: Vec::new(), ignored: Vec::new() });
+            return Ok(ThemeListing {
+                themes: Vec::new(),
+                ignored: Vec::new(),
+                incomplete: Vec::new(),
+            });
         }
         Err(error) => {
             return Err(error).with_context(|| {
@@ -152,6 +169,7 @@ pub fn list_themes(directory: &Path) -> Result<ThemeListing> {
 
     let mut themes = Vec::new();
     let mut ignored = Vec::new();
+    let mut incomplete = Vec::new();
     for entry in fs::read_dir(directory)
         .with_context(|| format!("lecture du répertoire des thèmes {}", directory.readable()))?
     {
@@ -168,14 +186,22 @@ pub fn list_themes(directory: &Path) -> Result<ThemeListing> {
         }
         if metadata.is_dir() {
             match name {
-                Some(name) if validate_theme_name(&name).is_ok() => themes.push(name),
+                Some(name) if validate_theme_name(&name).is_ok() => {
+                    let manifest = fs::symlink_metadata(entry.path().join("theme.toml"));
+                    if manifest.is_ok_and(|manifest| manifest.is_file()) {
+                        themes.push(name);
+                    } else {
+                        incomplete.push(entry.path());
+                    }
+                }
                 _ => ignored.push(entry.path()),
             }
         }
     }
     themes.sort_unstable();
     ignored.sort_unstable();
-    Ok(ThemeListing { themes, ignored })
+    incomplete.sort_unstable();
+    Ok(ThemeListing { themes, ignored, incomplete })
 }
 
 /// Dossier de sortie fixe de la validation, à côté du dossier des thèmes : le

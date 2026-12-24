@@ -544,6 +544,9 @@ impl NemoApp {
                             collect_files(&self.vault, &directory, &mut files)?;
                         }
                         if !files.iter().any(|(_, relative)| *relative == stored) {
+                            // Un original remplacé par un lien n'est pas listé : le dire avec
+                            // le même diagnostic que l'export ZIP ou dossier, pas « absent ».
+                            self.vault.resolve_relative(&stored)?;
                             return Err(AppError::Refused(format!(
                                 "l'original de la ressource {id} est absent du vault ; restaure-le depuis une sauvegarde ou retire cette ressource, puis relance l'export (`nemo doctor` vérifie le vault)"
                             )));

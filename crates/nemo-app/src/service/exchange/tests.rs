@@ -625,6 +625,53 @@ fn record_of<'a>(
     records.iter_mut().find(|record| record.entity_type == entity_type)
 }
 
+#[cfg(unix)]
+#[test]
+fn a_symlinked_original_is_named_as_such_by_the_package_export() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let original = source.app.vault().root().join(&source.material_path);
+    let outside = directory.path().join("dehors.txt");
+    std::fs::write(&outside, "autre contenu")?;
+    std::fs::remove_file(&original)?;
+    std::os::unix::fs::symlink(&outside, &original)?;
+    let package = directory.path().join("document.nemo-pack");
+    let error = export(&source.app, ExchangeScope::Document, &source.material_id, &package)
+        .err()
+        .ok_or_else(|| invalid("l'export aurait dû être refusé"))?;
+    let message = error.to_string();
+    assert!(message.contains("lien symbolique"), "{message}");
+    assert!(message.contains("nemo backup list") && !message.contains("est absent"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn a_forged_year_timezone_is_refused_at_import() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("year.nemo-pack");
+    export(&source.app, ExchangeScope::AcademicYear, &source.year_label, &package)?;
+    let forged = directory.path().join("forged.nemo-pack");
+    repack(&package, &forged, &|records, _| {
+        if let Some(year) = record_of(records, "academic_year") {
+            year.data["timezone"] = serde_json::Value::from("Nowhere/Land\n\u{1b}[31mX");
+            year.data["label"] = serde_json::Value::from("2026\nforgé\u{1b}[0m");
+        }
+    })?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let error = destination
+        .plan_import(&forged, &target(None, None), &options(), &mut |_| {})
+        .err()
+        .ok_or_else(|| invalid("le fuseau inconnu aurait dû être refusé"))?;
+    let message = error.to_string();
+    assert!(
+        message.contains("`Nowhere/Land [31mX`") && message.contains("`2026 forgé [0m`"),
+        "{message:?}"
+    );
+    assert!(!message.contains('\n') && !message.contains('\u{1b}'), "{message:?}");
+    Ok(())
+}
+
 #[test]
 fn forged_packages_are_refused_before_anything_is_written() -> TestResult {
     let directory = tempfile::tempdir()?;

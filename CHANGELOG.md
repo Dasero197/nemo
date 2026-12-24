@@ -2237,7 +2237,8 @@
   (`audio.peak_amplitude` vaut `0` en `--json`).
 - Sous Windows, `NEMO_EDITOR='code --wait'` échouait sur un message système
   brut, car `code` s'installe en `code.cmd`. L'éditeur est maintenant cherché
-  dans le `PATH` avec les suffixes de `PATHEXT`, et un éditeur introuvable
+  dans le `PATH` avec les suffixes de `PATHEXT` (avant le script sans extension
+  posé à côté, que Windows ne sait pas lancer), et un éditeur introuvable
   donne une erreur qui nomme `NEMO_EDITOR`. Un chemin réseau entre guillemets
   (`"\\serveur\partage\editeur.exe"`) perdait aussi un antislash : seul `\"`
   est un échappement entre guillemets doubles.
@@ -2610,6 +2611,22 @@
   ouverte, quand elle gardait les sorties de l'ouvreur. Nemo n'attend plus que
   10 secondes l'ouvreur, ignore sa sortie standard et laisse la visionneuse
   tourner.
+- Dans un PDF, un titre de section pouvait rester seul en bas de page, son
+  contenu commençant sur la page suivante. Le titre est maintenant rattaché à ce
+  qui le suit, dans le rendu intégré comme dans le kit des thèmes.
+- `nemo config pdf theme list` présentait comme thème un dossier sans
+  `theme.toml` (dossier vide, reste d'une suppression partielle), puis `nemo
+  build --theme` échouait sur une erreur système en anglais sans remède. Ce
+  dossier est maintenant signalé comme incomplet (clé `incomplete` en JSON) et
+  le thème refusé nomme `nemo config pdf theme init <nom>` pour le recréer.
+- Un package fabriqué à la main pouvait imposer à une année un fuseau horaire
+  inconnu : l'import réussissait, puis les séances prenaient en silence la date
+  du fuseau du vault. L'import refuse maintenant ce package en nommant l'année
+  et le fuseau.
+- `nemo backup` sur un vault contenant un lien symbolique ou un fichier
+  spécial répondait « entrée non prise en charge ou chemin dangereux » sans
+  issue. Le message dit que Nemo ne suit jamais les liens, demande de remplacer
+  l'entrée par le vrai fichier ou de la retirer, et renvoie vers `nemo doctor`.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

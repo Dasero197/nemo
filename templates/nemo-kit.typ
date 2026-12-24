@@ -168,15 +168,17 @@
 
 #let section_heading(title, level: 2, size: 15pt) = {
   v(8pt)
+  // `sticky` rattache le titre à ce qui suit : jamais seul en pied de page.
   block(
     inset: (left: 8pt, y: 2pt),
     stroke: (left: 2.2pt + accent),
+    sticky: true,
+    below: 4pt,
   )[
     #heading(level: level, numbering: none)[
       #text(title, size: size, weight: "bold", fill: ink)
     ]
   ]
-  v(4pt)
 }
 
 #let item_badges(item) = {

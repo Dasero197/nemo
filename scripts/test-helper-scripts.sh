@@ -50,7 +50,18 @@ grep -Fq 'nemo deps asr-models' "$TEMP_DIR/whisper.out" || fail "find-whisper ne
 EMPTY_HOME="$TEMP_DIR/home-empty"
 mkdir -p "$EMPTY_HOME"
 env -u XDG_CACHE_HOME HOME="$EMPTY_HOME" PATH="/usr/bin:/bin" bash "$ROOT_DIR/scripts/find-whisper.sh" > "$TEMP_DIR/whisper-empty.out" 2>&1 || true
-grep -Fq 'nemo deps tools install whisper-cli' "$TEMP_DIR/whisper-empty.out" || fail "find-whisper: commande d'installation absente ou invalide"
+grep -Fq '`nemo deps tools install whisper_cli`' "$TEMP_DIR/whisper-empty.out" || fail "find-whisper: commande d'installation absente"
+# Chaque commande citée entre apostrophes inversées passe par le vrai analyseur.
+NEMO_PARSE_BIN="${NEMO_BIN:-$ROOT_DIR/target/debug/nemo}"
+if [[ -x "$NEMO_PARSE_BIN" ]]; then
+  while IFS= read -r cited; do
+    cited="${cited//<chemin>/chemin}"
+    # shellcheck disable=SC2086
+    env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u WAYLAND_SOCKET HOME="$TEMP_DIR/home-parse" \
+      XDG_CONFIG_HOME="$TEMP_DIR/home-parse/c" NEMO_NO_UPDATE_CHECK=1 NEMO_NO_ONBOARDING=1 \
+      DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent "$NEMO_PARSE_BIN" ${cited#nemo } --help >/dev/null 2>&1 || fail "find-whisper cite une commande que Nemo refuse : $cited"
+  done < <(grep -o '`nemo [^`]*`' "$TEMP_DIR/whisper-empty.out" | tr -d '`')
+fi
 
 # --- gemini-nemo-config.sh : chaque commande est acceptée par Nemo -----------
 NEMO_BIN="${NEMO_BIN:-$ROOT_DIR/target/debug/nemo}"

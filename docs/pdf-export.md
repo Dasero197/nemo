@@ -78,7 +78,9 @@ la structure des pages. Les commandes de gestion sont
 
 `nemo config pdf theme list` ignore les dossiers cachés (`.git`) et signale, avec
 leur chemin, les autres entrées qui ne peuvent pas être un thème (nom hors
-lettres, chiffres, `-` et `_`, ou lien symbolique) sans bloquer la liste.
+lettres, chiffres, `-` et `_`, ou lien symbolique) sans bloquer la liste. Un dossier
+au nom valide mais sans `theme.toml` est signalé comme incomplet (clé `incomplete`
+en JSON) : supprime-le, puis recrée le thème avec `nemo config pdf theme init <nom>`.
 
 Dans un PDF, un mot de 30 signes ou plus sans espace, `/` ni `-` (hachage,
 base64) reçoit des points de coupe invisibles pour tenir dans la carte ; copié

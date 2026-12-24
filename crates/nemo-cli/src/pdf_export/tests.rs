@@ -96,6 +96,21 @@ fn a_stray_directory_or_link_does_not_block_the_theme_list() {
 }
 
 #[test]
+fn a_directory_without_theme_toml_is_reported_and_refused_with_a_remedy() {
+    let directory = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = directory.path().join("themes");
+    initialize_theme(&themes, "academic").expect("thème");
+    fs::create_dir(themes.join("stray")).expect("dossier vide");
+    let listing = list_themes(&themes).expect("liste");
+    assert_eq!(listing.themes, ["academic"]);
+    assert_eq!(listing.incomplete, [themes.join("stray")]);
+    let message = format!("{:#}", load_theme(&themes, "stray").expect_err("refus"));
+    assert!(message.contains("incomplet") && message.contains("theme.toml"), "{message}");
+    assert!(message.contains("nemo config pdf theme init stray"), "{message}");
+    assert!(!message.contains("os error"), "{message}");
+}
+
+#[test]
 fn an_existing_output_is_refused_with_a_way_out() {
     let directory = tempfile::tempdir().expect("répertoire temporaire");
     let existing = directory.path().join("lab.pdf.manifest.json");

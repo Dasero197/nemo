@@ -15,6 +15,8 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
             // Un nom hors UTF-8 ne se sérialise pas : on le rend avec remplacement.
             let ignored: Vec<String> =
                 listing.ignored.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+            let incomplete: Vec<String> =
+                listing.incomplete.iter().map(|path| path.to_string_lossy().into_owned()).collect();
             if json_output {
                 emit(
                     true,
@@ -22,6 +24,7 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
                         "status": "themes_listed",
                         "themes": themes,
                         "ignored": ignored,
+                        "incomplete": incomplete,
                     }),
                 )?;
             } else if themes.is_empty() {
@@ -35,6 +38,12 @@ pub(crate) fn run_pdf_theme_command(command: PdfThemeCommand, json_output: bool)
                 for path in &listing.ignored {
                     crate::nemo_eprintln!(
                         "Avertissement : {} n'est pas un thème utilisable (nom hors lettres, chiffres, `-` et `_`, ou lien symbolique) ; renomme-le ou supprime-le.",
+                        path.readable()
+                    );
+                }
+                for path in &listing.incomplete {
+                    crate::nemo_eprintln!(
+                        "Avertissement : {} n'est pas un thème complet (theme.toml absent) ; supprime ce dossier, puis recrée le thème avec `nemo config pdf theme init <nom>`.",
                         path.readable()
                     );
                 }

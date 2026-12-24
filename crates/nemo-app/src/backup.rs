@@ -143,7 +143,9 @@ pub enum BackupError {
         "fichier incomplet détecté : `{}` ; termine ou récupère ce traitement avant la sauvegarde ; si aucun traitement n'est en cours, c'est le reste d'un arrêt brutal. La prochaine commande Nemo le retire dès qu'il a plus d'une minute et que son auteur n'existe plus ; `nemo doctor` dit s'il en reste. Sinon, supprime ce fichier à la main", .0.readable()
     )]
     IncompleteFile(PathBuf),
-    #[error("entrée non prise en charge ou chemin dangereux dans le vault : `{}`", .0.readable())]
+    #[error(
+        "entrée non prise en charge dans le vault : `{}` (lien symbolique, périphérique ou chemin dangereux) ; Nemo ne suit jamais les liens : remplace-la par le vrai fichier ou retire-la, puis relance la commande ; si c'est l'original d'un document, `nemo doctor` le signale", .0.readable()
+    )]
     UnsafeEntry(PathBuf),
     #[error("le fichier source a changé pendant sa copie : `{}`", .0.readable())]
     SourceChanged(PathBuf),

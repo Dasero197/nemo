@@ -161,7 +161,7 @@ pub fn render_typst_source(
         source.push_str("#v(8pt)\n");
         writeln!(
             source,
-            "#block(inset: (left: 8pt, y: 2pt), stroke: (left: 2.2pt + rgb({})))[",
+            "#block(inset: (left: 8pt, y: 2pt), stroke: (left: 2.2pt + rgb({})), sticky: true, below: 4pt)[",
             typst_string(&theme.colors.accent)
         )
         .map_err(render_error)?;
@@ -186,7 +186,7 @@ pub fn render_typst_source(
             ))
         )
         .map_err(render_error)?;
-        source.push_str("]\n#v(4pt)\n");
+        source.push_str("]\n");
 
         let element_theme = theme.elements.get(&section.category).cloned().unwrap_or_default();
         if element_theme.columns > 1 {
@@ -932,6 +932,17 @@ mod tests {
         let default_template = include_str!("../../../templates/default.typ");
         assert!(default_template.contains(rule));
         assert!(default_template.contains(raw_rule));
+    }
+
+    #[test]
+    fn section_headings_stay_attached_to_their_content() {
+        let source = render_typst_source(&document("Concept : une notion."), &PdfTheme::default())
+            .expect("source Typst");
+        assert!(source.contains("sticky: true, below: 4pt)["), "{source}");
+        assert!(
+            NEMO_KIT_SOURCE.contains("sticky: true,"),
+            "le titre de section du kit doit rester rattaché à ce qui suit"
+        );
     }
 
     #[test]

@@ -342,15 +342,28 @@ pub fn find_in_path(program: &str) -> Option<PathBuf> {
     } else {
         Vec::new()
     };
-    std::env::split_paths(&path).find_map(|directory| {
-        let direct = directory.join(program);
-        if direct.is_file() {
-            return Some(direct);
-        }
-        extensions.iter().find_map(|extension| {
-            let with_extension = directory.join(format!("{program}{extension}"));
-            with_extension.is_file().then_some(with_extension)
-        })
+    std::env::split_paths(&path)
+        .find_map(|directory| resolve_in_directory(&directory, program, &extensions))
+}
+
+/// Résout `program` dans un dossier. Sans extensions exécutables (hors Windows),
+/// seul le nom exact compte. Avec elles (Windows, `PATHEXT`), un nom qui n'en
+/// porte pas essaie d'abord chaque suffixe : le script sans extension posé à
+/// côté de `code.cmd` (VS Code, shims npm) n'est pas exécutable par
+/// `CreateProcess` et ne doit jamais l'emporter.
+fn resolve_in_directory(directory: &Path, program: &str, extensions: &[String]) -> Option<PathBuf> {
+    let direct = directory.join(program);
+    if extensions.is_empty() {
+        return direct.is_file().then_some(direct);
+    }
+    let lowered = program.to_ascii_lowercase();
+    if extensions.iter().any(|extension| lowered.ends_with(extension.as_str())) && direct.is_file()
+    {
+        return Some(direct);
+    }
+    extensions.iter().find_map(|extension| {
+        let with_extension = directory.join(format!("{program}{extension}"));
+        with_extension.is_file().then_some(with_extension)
     })
 }
 
@@ -606,6 +619,34 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(200));
         assert!(!marker_alive(&format!("sleep\0{marker}")), "un descendant a survécu");
+        Ok(())
+    }
+
+    #[test]
+    fn windows_resolution_prefers_the_extension_over_the_bare_script()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        std::fs::write(directory.path().join("ed"), b"#!/bin/sh\n")?;
+        std::fs::write(directory.path().join("ed.cmd"), b"@echo off\n")?;
+        std::fs::write(directory.path().join("seul"), b"x")?;
+        std::fs::write(directory.path().join("prog.exe"), b"x")?;
+        let extensions = vec![".exe".to_owned(), ".cmd".to_owned()];
+        assert_eq!(
+            resolve_in_directory(directory.path(), "ed", &extensions),
+            Some(directory.path().join("ed.cmd"))
+        );
+        // Un nom nu sans suffixe exécutable correspondant n'est pas accepté.
+        assert_eq!(resolve_in_directory(directory.path(), "seul", &extensions), None);
+        // Un nom qui porte déjà une extension de PATHEXT reste pris tel quel.
+        assert_eq!(
+            resolve_in_directory(directory.path(), "prog.exe", &extensions),
+            Some(directory.path().join("prog.exe"))
+        );
+        // Hors Windows (aucune extension) : le nom exact.
+        assert_eq!(
+            resolve_in_directory(directory.path(), "ed", &[]),
+            Some(directory.path().join("ed"))
+        );
         Ok(())
     }
 }
