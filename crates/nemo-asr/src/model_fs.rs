@@ -88,10 +88,9 @@ pub(crate) fn ensure_directory_tree(root: &Path, target: &Path) -> CoreResult<()
                 )));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current).map_err(|create_error| {
+                nemo_fs::create_dir_private(&current).map_err(|create_error| {
                     model_error(format!("création de {} : {create_error}", current.readable()))
                 })?;
-                set_private_directory_permissions(&current)?;
             }
             Err(error) => {
                 return Err(model_error(format!("inspection de {} : {error}", current.readable())));

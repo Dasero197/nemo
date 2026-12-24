@@ -88,7 +88,7 @@ pub(super) fn backup_defaults(path: &Path) -> Result<Option<PathBuf>> {
 pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<()> {
     defaults.validate().context("validation des defaults")?;
     let parent = path.parent().context("répertoire parent des defaults absent")?;
-    fs::create_dir_all(parent).with_context(|| {
+    nemo_fs::create_dir_all_private(parent).with_context(|| {
         format!("création du répertoire de configuration {}", parent.readable())
     })?;
     #[cfg(unix)]

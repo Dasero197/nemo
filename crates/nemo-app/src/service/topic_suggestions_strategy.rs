@@ -52,7 +52,7 @@ pub(crate) struct TopicSuggestionsInput {
 impl TopicSuggestionsInput {
     pub(crate) fn to_value(&self) -> Result<serde_json::Value, AppError> {
         serde_json::to_value(self).map_err(|error| {
-            CoreError::Persistence(format!("entrée des suggestions de topics : {error}")).into()
+            CoreError::Persistence(format!("entrée des suggestions de notions : {error}")).into()
         })
     }
 }
@@ -184,7 +184,7 @@ impl AiOperationStrategy for TopicSuggestionsStrategy {
 
     fn build_reduce(&self, _children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
         Err(AiError::Strategy(
-            "les suggestions de topics sont consolidées localement, sans Reduce IA".to_owned(),
+            "les suggestions de notions sont consolidées localement, sans Reduce IA".to_owned(),
         ))
     }
 
@@ -228,7 +228,7 @@ impl AiOperationStrategy for TopicSuggestionsStrategy {
             }
             AiStageInput::Map(items) => self.accept(&item_payloads(items)?, &value),
             AiStageInput::Reduce(_) => Err(AiError::Strategy(
-                "aucune étape Reduce IA n'est attendue pour les suggestions de topics".to_owned(),
+                "aucune étape Reduce IA n'est attendue pour les suggestions de notions".to_owned(),
             )),
         }
     }

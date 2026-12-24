@@ -458,7 +458,7 @@ impl NemoApp {
         };
         if topics_by_id.is_empty() {
             return Err(CoreError::Conflict(
-                "aucun topic accepté pour cette séance ; lance `nemo topics suggest <session-ref>`, accepte les propositions, puis réessaie"
+                "aucune notion acceptée pour cette séance ; lance `nemo topics suggest <session-ref>`, accepte les propositions, puis réessaie"
                     .to_owned(),
             )
             .into());

@@ -77,7 +77,7 @@ impl FfmpegAudioEngine {
         }
 
         let denoised_directory = directory.join("denoised");
-        fs::create_dir(&denoised_directory).map_err(|error| {
+        nemo_fs::create_dir_private(&denoised_directory).map_err(|error| {
             external_error(
                 "deep-filter",
                 "smoke_test",

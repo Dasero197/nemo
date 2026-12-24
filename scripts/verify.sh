@@ -148,6 +148,8 @@ for task in ${TASKS[@]+"${TASKS[@]}"}; do
       ./scripts/check-crate-levels.sh
       section "Écritures atomiques"
       ./scripts/check-atomic-writes.sh
+      section "Créations privées de fichiers et dossiers"
+      ./scripts/check-private-writes.sh
       section "Autonomie architecturale de nemo-ai"
       ./scripts/check-nemo-ai-architecture.sh
       section "Isolation du trousseau des tests e2e"

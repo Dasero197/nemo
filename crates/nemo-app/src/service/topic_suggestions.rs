@@ -93,7 +93,7 @@ impl NemoApp {
         route: nemo_ai::AiRoute<'_>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<TopicSuggestionRunOutcome>, AppError> {
-        progress(ExecutionProgress::activity("Préparation du contexte et des topics existants"));
+        progress(ExecutionProgress::activity("Préparation du contexte et des notions existantes"));
         let outcome = self.suggest_topics_for_session_with_progress(
             &input.session_reference,
             input.recompute,
@@ -135,7 +135,9 @@ impl NemoApp {
         route: nemo_ai::AiRoute<'_>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TopicSuggestionRunOutcome, AppError> {
-        progress(ExecutionProgress::activity("Validation du fournisseur et du contexte topics"));
+        progress(ExecutionProgress::activity(
+            "Validation du fournisseur et du contexte de notions",
+        ));
         let (provider_profile, provider) = (route.profile, route.provider);
         provider_profile
             .validate()
@@ -183,7 +185,7 @@ impl NemoApp {
                 &input_relative,
                 &serde_json::to_vec_pretty(&input_manifest).map_err(|error| {
                     CoreError::Persistence(format!(
-                        "sérialisation du manifeste d'entrée topics : {error}"
+                        "sérialisation du manifeste d'entrée des notions : {error}"
                     ))
                 })?,
             )
@@ -212,7 +214,9 @@ impl NemoApp {
             self.write_new_digest_artifact(
                 &manifest_relative,
                 &serde_json::to_vec_pretty(manifest).map_err(|error| {
-                    CoreError::Persistence(format!("sérialisation du manifeste topics : {error}"))
+                    CoreError::Persistence(format!(
+                        "sérialisation du manifeste des notions : {error}"
+                    ))
                 })?,
             )
         };
@@ -243,7 +247,7 @@ impl NemoApp {
                 } else {
                     nemo_ai::AiRunPolicy::ReuseOrResume
                 },
-                label: "Suggestions IA de topics",
+                label: "Suggestions IA de notions",
             },
             &run_id,
             progress,
@@ -277,7 +281,9 @@ impl NemoApp {
         self.write_new_digest_artifact(
             &output_relative,
             &serde_json::to_vec_pretty(&draft).map_err(|error| {
-                CoreError::Persistence(format!("sérialisation des suggestions topics : {error}"))
+                CoreError::Persistence(format!(
+                    "sérialisation des suggestions de notions : {error}"
+                ))
             })?,
         )?;
         let engine_fields =
@@ -367,7 +373,7 @@ impl NemoApp {
             &suggestions,
         )?;
         progress(ExecutionProgress::activity(format!(
-            "Suggestions topics validées : {} proposition(s)",
+            "Suggestions de notions validées : {} proposition(s)",
             suggestions.len(),
         )));
         Ok(TopicSuggestionRunOutcome {
@@ -678,7 +684,7 @@ impl NemoApp {
                 Some("defer") | Some("respond") => {}
                 Some(other) => {
                     return Err(CoreError::Conflict(format!(
-                        "choix non pris en charge par l'adaptateur topics : {other}"
+                        "choix non pris en charge par l'adaptateur de notions : {other}"
                     ))
                     .into());
                 }
@@ -763,7 +769,7 @@ impl NemoApp {
         if course.status == CourseStatus::Archived {
             return Err(super::resource_helpers::archived_course_refusal(
                 &course,
-                "on ne peut pas y suggérer de topics",
+                "on ne peut pas y suggérer de notions",
             ));
         }
 
@@ -775,12 +781,12 @@ impl NemoApp {
             &nemo_config::defaults().document_extraction.ocr_languages,
         )?;
         progress(ExecutionProgress::activity(format!(
-            "Contexte topics prêt : {} extrait(s)",
+            "Contexte de notions prêt : {} extrait(s)",
             packet.chunks.len(),
         )));
         if packet.chunks.is_empty() {
             return Err(CoreError::Conflict(format!(
-                "aucun extrait exploitable pour proposer des topics : {} ; aucun appel IA n'a été effectué",
+                "aucun extrait exploitable pour proposer des notions : {} ; aucun appel IA n'a été effectué",
                 packet.empty_packet_advice()
             ))
             .into());

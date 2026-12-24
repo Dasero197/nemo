@@ -450,7 +450,7 @@ impl FfmpegAudioEngine {
         let program = verify_deep_filter(self.deep_filter_program.as_deref(), &resources_root)?;
         let temporary_output = work.output;
         let deep_filter_directory = work.directory.join("deepfilter");
-        fs::create_dir(&deep_filter_directory).map_err(|error| {
+        nemo_fs::create_dir_private(&deep_filter_directory).map_err(|error| {
             external_error(
                 "deep-filter",
                 "prepare",
@@ -493,7 +493,7 @@ impl FfmpegAudioEngine {
         ));
         // Le dossier de sortie existe avant l'appel : Nemo ne compte pas sur
         // deep-filter pour le créer.
-        fs::create_dir(&denoised_directory).map_err(|error| {
+        nemo_fs::create_dir_private(&denoised_directory).map_err(|error| {
             external_error(
                 "deep-filter",
                 "denoise",
