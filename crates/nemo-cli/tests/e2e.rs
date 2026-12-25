@@ -6603,8 +6603,7 @@ fn a_vault_whose_database_vanished_is_refused_and_never_recreated_empty() -> Res
     // La table replie le détail selon la largeur du terminal et la longueur du
     // chemin temporaire : ne pas supposer que cette phrase reste sur une ligne.
     assert!(stdout.contains("est vide"), "{stdout}");
-    assert!(stdout.contains("alors que le vault"), "{stdout}");
-    assert!(stdout.contains("contient des données"), "{stdout}");
+    assert!(stdout.contains("recrée pas pour ne pas faire croire"), "{stdout}");
     Ok(())
 }
 
