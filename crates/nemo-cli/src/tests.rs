@@ -4612,7 +4612,10 @@ fn the_guided_vault_section_survives_a_bad_path_and_a_bad_timezone()
     assert!(shown.contains("n'est pas un dossier") && shown.contains("; corrige"), "{shown}");
     assert!(shown.contains("fuseau horaire IANA inconnu"), "{shown}");
     assert!(vault.join("nemo-vault.toml").exists());
-    assert_eq!(session.vault_path, Some(vault.canonicalize()?));
+    assert_eq!(
+        session.vault_path.as_deref().map(nemo_fs::without_verbatim_prefix),
+        Some(nemo_fs::without_verbatim_prefix(&vault.canonicalize()?))
+    );
     Ok(())
 }
 

@@ -491,7 +491,7 @@ mod tests {
         let vault = Vault::initialize(directory.path().join("v"), "Europe/Paris")?;
         assert_eq!(vault.readable_path(Path::new(r"\\?\C:\vault")), Path::new(r"C:\vault"));
         assert_eq!(vault.readable_path(Path::new(r"\\?\UNC\srv\p")), Path::new(r"\\srv\p"));
-        assert_eq!(vault.display_root(), vault.root());
+        assert_eq!(vault.display_root(), nemo_fs::without_verbatim_prefix(vault.root()));
         Ok(())
     }
 

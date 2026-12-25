@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use super::command_scan_tests::{files_under, workspace_root};
+use super::command_scan_tests::{files_under, is_test_source_path, workspace_root};
 use super::debug_scan_tests::production_code;
 
 /// Crates dont le code de production affiche des chemins dérivés du vault ou résolus par
@@ -43,13 +43,7 @@ fn violations(root: &Path) -> Vec<String> {
         files_under(&root.join("crates").join(name).join("src"), "rs", &mut files);
         for path in files {
             let relative = path.strip_prefix(root).unwrap_or(&path).display().to_string();
-            let file = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-            if file.ends_with("tests.rs")
-                || file.starts_with("test")
-                || relative.contains("/tests/")
-                || relative.contains("_tests/")
-                || relative.ends_with("nemo-fs/src/verbatim.rs")
-            {
+            if is_test_source_path(&path) || path.ends_with(Path::new("nemo-fs/src/verbatim.rs")) {
                 continue;
             }
             let Ok(source) = std::fs::read_to_string(&path) else { continue };

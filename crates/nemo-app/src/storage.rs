@@ -554,11 +554,9 @@ mod tests {
             search_roots: vec![root, vault.clone()],
             redact_paths: false,
         });
-        let exact = fs::canonicalize(vault)?;
-        assert_eq!(
-            report.vaults.iter().filter(|entry| entry.path == exact.display().to_string()).count(),
-            1
-        );
+        use nemo_fs::ReadablePath;
+        let exact = fs::canonicalize(vault)?.readable();
+        assert_eq!(report.vaults.iter().filter(|entry| entry.path == exact).count(), 1);
         assert!(report.vaults[0].categories.iter().any(|category| category.kind == "other"));
         assert!(report.vaults[0].categories.iter().any(|category| category.kind == "database"));
         Ok(())

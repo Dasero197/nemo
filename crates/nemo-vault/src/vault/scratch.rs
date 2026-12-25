@@ -336,7 +336,15 @@ mod tests {
     }
 
     fn age(path: &Path, by: Duration) -> std::io::Result<()> {
-        File::open(path)?.set_modified(SystemTime::now() - by)
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Windows exige BACKUP_SEMANTICS pour ouvrir un dossier et régler son mtime.
+            options.custom_flags(0x0200_0000);
+        }
+        options.open(path)?.set_modified(SystemTime::now() - by)
     }
 
     fn run_directory(vault: &Vault) -> Result<PathBuf, Box<dyn std::error::Error>> {

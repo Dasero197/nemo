@@ -1114,6 +1114,7 @@ vad_filter = false
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_set_saved_under_a_windows_reserved_id_stays_usable()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
@@ -1131,6 +1132,14 @@ vad_filter = false
         assert!(store.clone_set(BUILTIN_STANDARD_ID, "nul").is_err());
         store.delete("aux", None)?;
         Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reserved_ids_are_rejected_for_new_sets_and_clones() {
+        let store = TranscribeSetStore::new(std::env::temp_dir().join("nemo-transcribe-set-test"));
+        assert!(store.clone_set(BUILTIN_STANDARD_ID, "aux").is_err());
+        assert!(store.clone_set(BUILTIN_STANDARD_ID, "nul").is_err());
     }
 
     #[test]

@@ -164,7 +164,7 @@ pub(crate) fn resolve_backup_reference(
     }
     match matches.len() {
         0 => Err(BackupError::BackupNotFound(reference.to_owned())),
-        1 => Ok(matches.remove(0).1),
+        1 => Ok(nemo_fs::without_verbatim_prefix(&matches.remove(0).1)),
         _ => Err(BackupError::AmbiguousReference {
             reference: reference.to_owned(),
             matches: matches
@@ -321,13 +321,14 @@ fn backup_maintenance_lock(
 }
 
 fn remove_backup_directory(vault: &Vault, path: &Path) -> Result<(), BackupError> {
-    let backup_root = vault.root().join(".nemo/backups");
+    let path = nemo_fs::without_verbatim_prefix(path);
+    let backup_root = nemo_fs::without_verbatim_prefix(&vault.root().join(".nemo/backups"));
     if path.parent() != Some(backup_root.as_path()) {
-        return Err(BackupError::UnsafeEntry(path.to_path_buf()));
+        return Err(BackupError::UnsafeEntry(path));
     }
-    let metadata = fs::symlink_metadata(path).map_err(|source| io_error(path, source))?;
+    let metadata = fs::symlink_metadata(&path).map_err(|source| io_error(&path, source))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(BackupError::UnsafeEntry(path.to_path_buf()));
+        return Err(BackupError::UnsafeEntry(path));
     }
-    fs::remove_dir_all(path).map_err(|source| io_error(path, source))
+    fs::remove_dir_all(&path).map_err(|source| io_error(&path, source))
 }

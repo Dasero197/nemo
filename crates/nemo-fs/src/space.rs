@@ -1,7 +1,7 @@
 //! Espace libre d'un volume.
 
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -9,6 +9,9 @@ use std::{
 ///
 /// `path` doit exister.
 pub fn available_space(path: &Path) -> io::Result<u64> {
+    // GetDiskFreeSpaceEx (Windows) accepte un chemin inexistant et renvoie l'espace
+    // du volume. Garder le contrat commun : le chemin fourni doit exister.
+    fs::metadata(path)?;
     fs2::available_space(path)
 }
 

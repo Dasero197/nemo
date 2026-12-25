@@ -89,7 +89,11 @@ mod tests {
             localize_os_errors(&format!("système de fichiers (`x`): {enoent}")),
             "système de fichiers (`x`): introuvable"
         );
-        let eacces = io::Error::from_raw_os_error(13).to_string();
+        #[cfg(unix)]
+        let permission_code = 13;
+        #[cfg(windows)]
+        let permission_code = 5;
+        let eacces = io::Error::from_raw_os_error(permission_code).to_string();
         assert_eq!(
             localize_os_errors(&format!("a : {eacces} ; b : {enoent}.")),
             "a : droits insuffisants ; b : introuvable."

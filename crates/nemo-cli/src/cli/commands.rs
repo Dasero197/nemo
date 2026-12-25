@@ -2,7 +2,13 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(name = "nemo", version, about = "Assistant académique local-first", long_about = None)]
+#[command(
+    name = "nemo",
+    bin_name = "nemo",
+    version,
+    about = "Assistant académique local-first",
+    long_about = None
+)]
 pub(crate) struct Cli {
     /// Chemin du vault Nemo (défaut : répertoire de données utilisateur).
     #[arg(long, global = true, env = "NEMO_VAULT")]

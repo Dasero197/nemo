@@ -128,6 +128,17 @@ pub(super) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// Vrai pour un fichier ou dossier de tests, indépendamment du séparateur de chemin.
+pub(super) fn is_test_source_path(path: &Path) -> bool {
+    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    file_name.starts_with("test")
+        || file_name.ends_with("tests.rs")
+        || path.components().any(|component| {
+            let Some(name) = component.as_os_str().to_str() else { return false };
+            name == "tests" || name.ends_with("_tests")
+        })
+}
+
 pub(super) fn files_under(directory: &Path, extension: &str, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(directory) else { return };
     let mut entries: Vec<_> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
@@ -354,8 +365,7 @@ fn rust_commands(root: &Path) -> Vec<Found> {
     let mut found = Vec::new();
     for path in files {
         let relative = path.strip_prefix(root).unwrap_or(&path).display().to_string();
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        if name.ends_with("tests.rs") || relative.contains("/tests/") {
+        if is_test_source_path(&path) {
             continue;
         }
         let Ok(source) = std::fs::read_to_string(&path) else { continue };
@@ -394,7 +404,10 @@ fn doc_commands(root: &Path) -> Vec<Found> {
     let mut found = Vec::new();
     for path in files {
         let relative = path.strip_prefix(root).unwrap_or(&path).display().to_string();
-        if relative.starts_with("docs/releases/") || relative.starts_with("docs/specification/") {
+        let path_from_root = path.strip_prefix(root).unwrap_or(&path);
+        if path_from_root.starts_with(Path::new("docs/releases"))
+            || path_from_root.starts_with(Path::new("docs/specification"))
+        {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };

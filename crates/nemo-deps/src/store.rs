@@ -1040,7 +1040,8 @@ mod tests {
         assert_eq!(held.kind, ErrorKind::Conflict);
         assert!(held.message.contains("en cours d'installation ou de retrait"), "{}", held.message);
 
-        let unsupported = std::fs::TryLockError::Error(std::io::Error::from_raw_os_error(5));
+        let unsupported =
+            std::fs::TryLockError::Error(std::io::Error::other("verrou indisponible"));
         let failed = lease_lock_error(&key, &unsupported);
         assert_eq!(failed.kind, ErrorKind::Io);
         assert!(failed.message.contains("verrou partagé de deep-filter"), "{}", failed.message);

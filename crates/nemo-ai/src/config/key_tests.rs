@@ -899,7 +899,9 @@ fn the_binding_ledger_exists_only_with_a_key_and_is_private() -> Result<(), Box<
 /// Le diagnostic du trousseau n'affiche pas le texte système anglais.
 #[test]
 fn the_keyring_diagnosis_is_localized() {
-    let text =
-        nemo_fs::localize_os_errors("Failed to connect: No such file or directory (os error 2)");
+    let text = nemo_fs::localize_os_errors(&format!(
+        "Failed to connect: {}",
+        std::io::Error::from_raw_os_error(2)
+    ));
     assert!(!text.contains("os error"), "{text}");
 }

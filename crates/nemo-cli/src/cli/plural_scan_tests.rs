@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use super::command_scan_tests::{
-    files_under, string_literals, without_test_module, workspace_root,
+    files_under, is_test_source_path, string_literals, without_test_module, workspace_root,
 };
 
 /// Noms comptés dont la quantité peut valoir 0 ou 1 dans un message. Les unités de
@@ -154,15 +154,14 @@ fn violations(root: &Path) -> Vec<String> {
     let mut problems = Vec::new();
     for path in files {
         let relative = path.strip_prefix(root).unwrap_or(&path).display().to_string();
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        if name.ends_with("tests.rs") || relative.contains("/tests/") {
+        if is_test_source_path(&path) {
             continue;
         }
         let Ok(source) = std::fs::read_to_string(&path) else { continue };
         for (line, text) in string_literals(without_test_module(&source)) {
-            let exempted = EXEMPTIONS
-                .iter()
-                .any(|(file, fragment, _)| relative.ends_with(file) && text.contains(fragment));
+            let exempted = EXEMPTIONS.iter().any(|(file, fragment, _)| {
+                path.ends_with(Path::new(file)) && text.contains(fragment)
+            });
             if exempted {
                 continue;
             }

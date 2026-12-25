@@ -361,6 +361,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_path_is_trimmed_and_checked_before_it_is_accepted() -> Result<()> {
         let mut script = Script::new("  /a/b  \n/ok\n");
         let accepted = ask_path(&mut script, Question::required("Dossier"), |path| {
@@ -421,6 +422,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_home_directory_must_be_absolute_else_the_next_variable_is_used() {
         let value = |text: &str| Some(std::ffi::OsString::from(text));
         let home = |values: Vec<Option<std::ffi::OsString>>| home_from(values.into_iter());
@@ -470,6 +472,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_expanded_path_is_shown_and_a_variable_is_asked_again() -> Result<()> {
         let mut script = Script::new("$HOME/x\n~/Nemo\n");
         let accepted = ask_path_with(
@@ -487,6 +490,49 @@ mod tests {
         let mut script = Script::new("/abs/x\n");
         ask_path_with(&mut script, Question::required("Dossier"), None, None, |_| Ok(()))?;
         assert!(!script.shown().contains("Emplacement :"), "{}", script.shown());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_trimmed_expanded_and_require_an_absolute_home() -> Result<()> {
+        let rejected = PathBuf::from(r"C:\a\b");
+        let accepted_path = PathBuf::from(r"C:\ok");
+        let mut script = Script::new("  C:\\a\\b  \r\nC:\\ok\r\n");
+        let accepted = ask_path(&mut script, Question::required("Dossier"), |path| {
+            if path == rejected {
+                Err(Refusal::invalid("dossier refusé"))
+            } else {
+                Ok(path.to_path_buf())
+            }
+        })?;
+        assert_eq!(accepted, accepted_path);
+        assert!(script.shown().contains("dossier refusé ; corrige"));
+
+        let value = |text: &str| Some(std::ffi::OsString::from(text));
+        let home = |values: Vec<Option<std::ffi::OsString>>| home_from(values.into_iter());
+        assert_eq!(
+            home(vec![value(r"C:\home\moi"), value(r"D:\profil")]),
+            Some(PathBuf::from(r"C:\home\moi"))
+        );
+        assert_eq!(
+            home(vec![value("relatif"), value(r"D:\profil")]),
+            Some(PathBuf::from(r"D:\profil"))
+        );
+
+        let expected_home = PathBuf::from(r"C:\Users\moi");
+        let mut script = Script::new("$HOME/x\r\n~/Nemo\r\n");
+        let accepted = ask_path_with(
+            &mut script,
+            Question::required("Dossier"),
+            Some(&expected_home),
+            Some(PathBuf::from(r"C:\ici")),
+            |path| Ok(path.to_path_buf()),
+        )?;
+        assert_eq!(accepted, expected_home.join("Nemo"));
+        let shown = script.shown();
+        assert!(shown.contains("Nemo ne remplace pas les variables"), "{shown}");
+        assert!(shown.contains(&format!("Emplacement : {}", expected_home.join("Nemo").display())));
         Ok(())
     }
 
