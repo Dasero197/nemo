@@ -1,8 +1,9 @@
 # Plan des fonctionnalités après l’audit
 
-État au 24/12/2026 : décisions produit consignées après échange avec le propriétaire; aucune
-implémentation commencée. Le plan couvre le rapport d’espace, le retrait des originaux sensibles,
-la preuve de reproductibilité, le nettoyage du vault et la purge des dépendances.
+État au 25/12/2026 : les trois features acceptées sont implémentées et leur audit automatisé est
+terminé sur des branches successives. Le rapport d'espace, le retrait des originaux sensibles,
+la trace durable, le nettoyage et la purge sont disponibles localement; aucune branche n'est
+poussée. La mascotte ASCII reste une piste distincte et différée.
 
 ## Décisions du propriétaire
 
@@ -81,6 +82,30 @@ contiennent un retrait.
 
 ### 3. Trace de reproductibilité, nettoyage et purge des dépendances
 
+**État de la branche `feature/reproducibility-cleanup` au 25/12/2026 : implémentée et vérifiée.**
+Les runs conservent dans SQLite les SHA-256 et tailles des manifestes d'entrée et des sorties.
+`nemo clean` couvre L0, les restes audio historiques et les WAV normalisés qui ont au moins une
+transcription associée et dont toutes les transcriptions sont réussies et validées; les jobs
+actifs ou les traces inconnues protègent le WAV. L'application rescane sous le verrou partagé avec
+les opérations de contenu et revalide les empreintes. `nemo deps prune`, `nemo backup prune` et
+`nemo backup remove` sont présents. Le niveau L3 cible un seul résultat IA payé par commande,
+exige `--include-paid`, `--yes` et la répétition de l'identifiant, garde le manifeste, met en
+quarantaine résultat et checkpoints ensemble, protège le dernier résultat de chaque identité et
+permet la restauration. L2 couvre
+les WAV normalisés sans référence ni job incomplet : il compare la source, les options, FFmpeg,
+FFprobe, le SHA-256 et la taille après une nouvelle normalisation, puis met le WAV en quarantaine
+et sait le restaurer. Les autres artefacts sans trace complète restent protégés. Les runs
+conservent leur empreinte d'entrée et de sortie quand ces fichiers existent et sont ordinaires;
+l'absence de preuve empêche le nettoyage. La relecture adverse a vérifié la restauration, les
+chemins symboliques, les changements entre aperçu et application, le dernier résultat IA, les
+checkpoints, les verrous de confidentialité/sauvegarde et les échecs de rollback. La gate complète
+`scripts/verify.sh < /dev/null` est passée avec `set -m` et l'environnement isolé.
+
+Une idée d’évolution non prioritaire reste en attente : afficher une petite mascotte Nemo en ASCII
+dans certaines commandes courtes et, pendant les opérations longues, proposer une animation ANSI
+à la place du spinner. Les visuels source (PNG/MP4) et les choix de terminal restent à fournir et
+à discuter; cette piste ne fait pas partie de la présente feature ni de son audit.
+
 - Ajouter un registre durable des entrées/sorties : SHA, taille, type d’artefact, source, options,
   pipeline, empreinte/version des outils et modèle. La trace doit survivre à la suppression du
   dossier du run.
@@ -141,10 +166,9 @@ Pour chacune des trois features :
 5. Mettre à jour changelog, documentation, fiches d’audit et rapport; fermer les points avant la
    feature suivante.
 
-## Point de branchement
+## Point de branchement (historique)
 
-La recommandation Q14 est de travailler depuis `develop`, mais son HEAD local `8c9493f` est 96
-commits derrière le HEAD d’audit `87d1aa5`. L’utilisateur avait également demandé de ne ramener
-l’ensemble sur `develop` qu’après l’implémentation. Le choix entre une branche issue de `87d1aa5`
-et l’intégration préalable des correctifs à `develop` est demandé séparément. Aucun changement de
-branche ni code feature n’est effectué avant cette décision.
+La reprise effective a créé des branches successives depuis le HEAD audité, conformément à la
+décision prise ensuite : `feature/confidential-document-removal`, puis
+`feature/reproducibility-cleanup`. Aucune branche n'est poussée; l'intégration à `develop` et
+`main` attendra la fin des trois features et leur audit.

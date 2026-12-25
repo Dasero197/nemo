@@ -117,6 +117,8 @@ pub(crate) enum DepsCommand {
     List,
     /// Vérifie hors ligne l'intégrité de ce que Nemo a installé : outils, modèles, débruiteurs.
     Verify,
+    /// Retire les anciennes versions et préparations des ressources gérées par Nemo.
+    Prune,
     /// Outils externes : FFmpeg, moteurs ASR, Typst, Tesseract, Node…
     Tools {
         #[command(subcommand)]
@@ -234,6 +236,17 @@ pub(crate) enum BackupCommand {
     /// Vérifie le manifest, les SHA-256 et l'inventaire d'une sauvegarde.
     Verify {
         /// Sauvegarde du vault : référence courte (celle de `nemo backup list`), UUID complet ou préfixe d'au moins 8 caractères
+        reference: String,
+    },
+    /// Prévisualise ou applique une rétention de sauvegardes vérifiées.
+    Prune {
+        /// Nombre de sauvegardes vérifiées à garder (au moins une est toujours protégée).
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100), default_value_t = 5)]
+        keep: u8,
+    },
+    /// Retire une sauvegarde locale en protégeant la plus récente vérifiée.
+    Remove {
+        /// Référence affichée par `nemo backup list`.
         reference: String,
     },
 }

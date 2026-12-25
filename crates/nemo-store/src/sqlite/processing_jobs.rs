@@ -219,7 +219,8 @@ impl ProcessingJobRepository for SqliteStore {
                 "SELECT id,job_id,attempt_number,engine,engine_version,model_id,
                         options_json,prompt_version,input_manifest_path,output_path,
                         schema_version,validation_state,state,error_code,error_message,
-                        created_at,finished_at
+                        created_at,finished_at,input_manifest_sha256,input_manifest_size_bytes,
+                        output_sha256,output_size_bytes
                  FROM processing_runs WHERE job_id=?1 ORDER BY attempt_number ASC",
             )
             .map_err(map_sql_error)?;
@@ -274,8 +275,9 @@ impl ProcessingJobRepository for SqliteStore {
                 "INSERT INTO processing_runs(
                     id,job_id,engine,engine_version,model_id,options_json,prompt_version,
                     input_manifest_path,output_path,schema_version,validation_state,created_at,
-                    attempt_number,state,finished_at,error_code,error_message
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10,?11,?12,'running',NULL,NULL,NULL)",
+                    attempt_number,state,finished_at,error_code,error_message,
+                    input_manifest_sha256,input_manifest_size_bytes
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10,?11,?12,'running',NULL,NULL,NULL,?13,?14)",
                 params![
                     run.id.to_string(),
                     run.job_id.to_string(),
@@ -290,6 +292,11 @@ impl ProcessingJobRepository for SqliteStore {
                     run.validation_state.as_str(),
                     run.created_at.to_rfc3339(),
                     i64::from(run.attempt_number),
+                    run.input_manifest_sha256,
+                    run.input_manifest_size_bytes
+                        .map(i64::try_from)
+                        .transpose()
+                        .map_err(|error| CoreError::Persistence(error.to_string()))?,
                 ],
             )
             .map_err(map_sql_error)?;
@@ -430,8 +437,9 @@ impl ProcessingJobRepository for SqliteStore {
                 .execute(
                     "UPDATE processing_runs
                      SET output_path=?1,validation_state=?2,state=?3,finished_at=?4,
-                         error_code=?5,error_message=?6
-                     WHERE id=?7 AND job_id=?8 AND attempt_number=?9 AND state='running'",
+                         error_code=?5,error_message=?6,input_manifest_sha256=?7,
+                         input_manifest_size_bytes=?8,output_sha256=?9,output_size_bytes=?10
+                     WHERE id=?11 AND job_id=?12 AND attempt_number=?13 AND state='running'",
                     params![
                         run.output_path,
                         run.validation_state.as_str(),
@@ -439,6 +447,16 @@ impl ProcessingJobRepository for SqliteStore {
                         run.finished_at.map(|value| value.to_rfc3339()),
                         run.failure.as_ref().map(|failure| failure.code.as_str()),
                         run.failure.as_ref().map(|failure| failure.message.as_str()),
+                        run.input_manifest_sha256,
+                        run.input_manifest_size_bytes
+                            .map(i64::try_from)
+                            .transpose()
+                            .map_err(|error| CoreError::Persistence(error.to_string()))?,
+                        run.output_sha256,
+                        run.output_size_bytes
+                            .map(i64::try_from)
+                            .transpose()
+                            .map_err(|error| CoreError::Persistence(error.to_string()))?,
                         run.id.to_string(),
                         run.job_id.to_string(),
                         i64::from(run.attempt_number),

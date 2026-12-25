@@ -90,7 +90,18 @@ impl NemoApp {
         metadata: RunMetadata,
     ) -> Result<ProcessingRun, AppError> {
         let mut job = self.resolve_processing_job(reference)?;
-        let run = job.start_attempt(metadata)?;
+        let mut run = job.start_attempt(metadata)?;
+        // Capture the source before execution; hashing it only at completion
+        // could record a file changed while the processor was running.
+        if let Ok(path) = self.vault.resolve_relative(Path::new(&run.input_manifest_path))
+            && let Ok(metadata) = std::fs::symlink_metadata(&path)
+            && metadata.is_file()
+            && !metadata.file_type().is_symlink()
+        {
+            let fingerprint = Vault::fingerprint_file(&path)?;
+            run.input_manifest_sha256 = Some(fingerprint.sha256);
+            run.input_manifest_size_bytes = Some(fingerprint.size_bytes);
+        }
         self.repository.start_processing_attempt(&job, &run)?;
         let run_id = run.id.to_string();
         tracing::Span::current().record("run_id", tracing::field::display(&run_id));
@@ -137,7 +148,38 @@ impl NemoApp {
         Self::ensure_not_cancelled(&job)?;
         let mut run = self.current_processing_run(job.id)?;
         let expected_state = job.state;
+        if let Some(expected_sha256) = run.input_manifest_sha256.as_deref() {
+            let path = self.vault.resolve_relative(Path::new(&run.input_manifest_path))?;
+            let actual = Vault::fingerprint_file(&path)?;
+            if actual.sha256 != expected_sha256
+                || Some(actual.size_bytes) != run.input_manifest_size_bytes
+            {
+                return Err(AppError::Refused(format!(
+                    "le manifeste d'entrée du traitement a changé pendant son exécution : {}",
+                    run.input_manifest_path
+                )));
+            }
+        }
+        let output_fingerprint = output_path
+            .as_deref()
+            .map(|relative| {
+                let path = self.vault.resolve_relative(Path::new(relative))?;
+                let metadata = std::fs::symlink_metadata(&path).map_err(|source| {
+                    nemo_vault::VaultError::Io { path: path.clone(), source }
+                })?;
+                if !metadata.is_file() || metadata.file_type().is_symlink() {
+                    return Err(AppError::Refused(format!(
+                        "la sortie du traitement n'est pas un fichier ordinaire du vault : {relative}"
+                    )));
+                }
+                Vault::fingerprint_file(&path).map_err(AppError::from)
+            })
+            .transpose()?;
         run.mark_succeeded(output_path, validation_state)?;
+        if let Some(fingerprint) = output_fingerprint {
+            run.output_sha256 = Some(fingerprint.sha256);
+            run.output_size_bytes = Some(fingerprint.size_bytes);
+        }
         job.mark_succeeded()?;
         self.repository.persist_processing_job(&job, expected_state, Some(&run))?;
         tracing::info!(

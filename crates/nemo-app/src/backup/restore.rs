@@ -7,6 +7,7 @@ pub(crate) fn restore_backup(
     dry_run: bool,
 ) -> Result<BackupRestoreReport, BackupError> {
     let backup_root = backup_path.as_ref();
+    let _maintenance = backup_read_lock(backup_root)?;
     let verification = verify_backup(backup_root)?;
     let manifest = read_backup_manifest(backup_root)?;
     const RESTORE_MARKER: &str = ".nemo-restore-in-progress";
@@ -114,4 +115,28 @@ pub(crate) fn restore_backup(
         let _ = fs::remove_dir_all(&destination);
     }
     restore_result
+}
+
+/// Sérialise la lecture/restauration d'un snapshot Nemo avec sa rétention.
+/// Un dossier copié hors d'un catalogue `.nemo/backups` reste autonome.
+fn backup_read_lock(path: &Path) -> Result<Option<nemo_fs::lock::LockGuard>, BackupError> {
+    let Some(backups) = path.parent() else { return Ok(None) };
+    let Some(internal) = backups.parent() else { return Ok(None) };
+    if backups.file_name().is_none_or(|name| name != "backups")
+        || internal.file_name().is_none_or(|name| name != ".nemo")
+    {
+        return Ok(None);
+    }
+    for directory in [internal, backups] {
+        let metadata =
+            fs::symlink_metadata(directory).map_err(|source| io_error(directory, source))?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(BackupError::UnsafeEntry(directory.to_path_buf()));
+        }
+    }
+    let lock_path = backups.join(".maintenance.lock");
+    nemo_fs::lock::try_shared(&lock_path)
+        .map_err(|source| io_error(&lock_path, source))?
+        .map(Some)
+        .ok_or(BackupError::MaintenanceBusy)
 }

@@ -452,6 +452,28 @@ impl NemoApp {
         crate::backup::verify_backup(path).map_err(AppError::from)
     }
 
+    /// Prévisualise ou applique la rétention des sauvegardes ; garde au moins la plus récente vérifiée.
+    pub fn prune_backups_at(
+        vault_path: impl AsRef<Path>,
+        keep_verified: usize,
+        apply: bool,
+    ) -> Result<crate::BackupPruneReport, AppError> {
+        let _guard = apply.then(|| nemo_shutdown::protect("purge des sauvegardes"));
+        let vault = Vault::open(vault_path)?;
+        crate::backup::prune_backups(&vault, keep_verified, apply).map_err(AppError::from)
+    }
+
+    /// Retire une sauvegarde locale après avoir vérifié que la dernière copie saine reste présente.
+    pub fn remove_backup_at(
+        vault_path: impl AsRef<Path>,
+        reference: &str,
+        apply: bool,
+    ) -> Result<crate::BackupRemoveReport, AppError> {
+        let _guard = apply.then(|| nemo_shutdown::protect("suppression d'une sauvegarde"));
+        let vault = Vault::open(vault_path)?;
+        crate::backup::remove_backup(&vault, reference, apply).map_err(AppError::from)
+    }
+
     /// Chemin de la sauvegarde locale désignée par son UUID ou un préfixe unique, sans
     /// ouvrir la base du vault.
     pub fn resolve_backup_path_at(

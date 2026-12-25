@@ -101,6 +101,10 @@ pub(super) fn run() -> Result<ExitCode> {
         Err(error) if runs_without_preferences(&cli.command) => (None, Some(error)),
         Err(error) => return Err(error),
     };
+    if let Command::Clean(args) = &cli.command {
+        clean::run(args, cli.yes, cli.json, vault_path.as_deref())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     // Doctor doit pouvoir s'exécuter même si le chemin du vault est invalide ou
     // inaccessible. Ses journaux restent dans le répertoire utilisateur, sans
     // dépendre du vault ni y créer de fichiers.
@@ -355,7 +359,15 @@ pub(super) fn run() -> Result<ExitCode> {
         // Le catalogue de sauvegardes ne dépend pas de la base : il reste consultable quand
         // elle manque ou est abîmée, c'est lui qui désigne la sauvegarde à restaurer.
         Command::Backup(args)
-            if matches!(args.command, Some(BackupCommand::List | BackupCommand::Verify { .. })) =>
+            if matches!(
+                args.command,
+                Some(
+                    BackupCommand::List
+                        | BackupCommand::Verify { .. }
+                        | BackupCommand::Prune { .. }
+                        | BackupCommand::Remove { .. }
+                )
+            ) =>
         {
             let root = vault_path.context(
                 "impossible de déterminer le répertoire utilisateur ; passe --vault PATH",
@@ -562,6 +574,7 @@ fn runs_without_preferences(command: &Command) -> bool {
         | Command::Setup(_)
         | Command::Init(_)
         | Command::Deps(_)
+        | Command::Clean(_)
         | Command::Config { .. }
         | Command::Year { .. }
         | Command::Course { .. }

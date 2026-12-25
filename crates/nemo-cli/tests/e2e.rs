@@ -4789,6 +4789,59 @@ fn leftovers_of_a_killed_command_are_swept_by_the_next_command_and_reported_by_d
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn clean_previews_crash_leftovers_and_requires_yes_to_remove_them() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let leftover = vault.join(".nemo/work/upload/0198-clean-preview");
+    fs::create_dir_all(&leftover)?;
+    let lock = leftover.join("lock");
+    fs::write(&lock, b"")?;
+    fs::File::open(&lock)?
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))?;
+
+    let preview = run_nemo(&vault, &config_home, string_args(&["clean", "--level", "0"]))?;
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["eligible"], 1);
+    assert!(leftover.exists(), "un aperçu ne retire rien");
+
+    let applied = run_nemo(&vault, &config_home, string_args(&["--yes", "clean", "--level", "0"]))?;
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["eligible"], 1);
+    assert!(!leftover.exists(), "--yes applique le balayage");
+    Ok(())
+}
+
+#[test]
+fn backup_retention_previews_removal_and_keeps_the_latest_verified_snapshot() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let vault = vault_with_content(workspace.path(), &config_home)?;
+    let first = run_nemo(&vault, &config_home, string_args(&["backup"]))?;
+    let second = run_nemo(&vault, &config_home, string_args(&["backup"]))?;
+    let first_id = required_string(&first["backup"], "backup_id")?.to_owned();
+    let second_id = required_string(&second["backup"], "backup_id")?.to_owned();
+
+    let preview = run_nemo(&vault, &config_home, string_args(&["backup", "prune", "--keep", "1"]))?;
+    assert_eq!(preview["removed"].as_array().map(Vec::len), Some(0));
+    assert_eq!(preview["candidates"].as_array().map(Vec::len), Some(1));
+    assert!(vault.join(".nemo/backups").join(&first_id).is_dir());
+    assert!(vault.join(".nemo/backups").join(&second_id).is_dir());
+
+    let applied =
+        run_nemo(&vault, &config_home, string_args(&["--yes", "backup", "prune", "--keep", "1"]))?;
+    assert_eq!(applied["removed"].as_array().map(Vec::len), Some(1));
+    let retained = required_string(&applied, "retained_verified")?;
+    assert!(vault.join(".nemo/backups").join(retained).is_dir());
+    assert!(
+        vault.join(".nemo/backups").join(&first_id).exists()
+            || vault.join(".nemo/backups").join(&second_id).exists()
+    );
+    Ok(())
+}
+
 /// Un `kill -9` pendant une écriture atomique, un appel IA, une copie de ressource ou une
 /// compilation laisse des restes que la commande suivante retire, que `nemo doctor` compte,
 /// et qui ne bloquent plus `nemo backup`.

@@ -1,5 +1,8 @@
 use super::create::split_racing_files;
-use super::{BackupError, BackupOptions, create_backup, restore_backup, verify_backup};
+use super::{
+    BackupError, BackupOptions, create_backup, prune_backups, remove_backup, restore_backup,
+    verify_backup,
+};
 use chrono::NaiveDate;
 use nemo_core::{AcademicRepository, SearchRepository};
 use nemo_domain::AcademicYear;
@@ -34,6 +37,43 @@ fn backup_waits_for_other_content_operations_to_finish() -> Result<(), Box<dyn s
     let _reader = nemo_fs::lock::try_shared(&privacy_path)?.ok_or("verrou partagé absent")?;
     let result = create_backup(&vault, &store, BackupOptions::default(), &[]);
     assert!(matches!(result, Err(BackupError::PrivacyBusy)));
+    Ok(())
+}
+
+#[test]
+fn backup_retention_waits_for_backup_and_privacy_operations()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let privacy_path = crate::privacy_lock::path(&vault);
+    let _reader = nemo_fs::lock::try_shared(&privacy_path)?.ok_or("verrou partagé absent")?;
+    let result = prune_backups(&vault, 0, true);
+    assert!(matches!(result, Err(BackupError::PrivacyBusy)));
+    assert!(summary.path.is_dir(), "la sauvegarde reste présente si l'opération est verrouillée");
+    Ok(())
+}
+
+#[test]
+fn backup_retention_refuses_a_snapshot_held_by_a_restore() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_directory, vault, store) = fixture()?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let lock_path = vault.root().join(".nemo/backups/.maintenance.lock");
+    let _reader = nemo_fs::lock::try_shared(&lock_path)?.ok_or("verrou partagé absent")?;
+    let result = prune_backups(&vault, 0, true);
+    assert!(matches!(result, Err(BackupError::MaintenanceBusy)));
+    assert!(summary.path.is_dir(), "la rétention ne retire pas un snapshot lu");
+    Ok(())
+}
+
+#[test]
+fn backup_restore_refuses_a_snapshot_held_by_retention() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let lock_path = vault.root().join(".nemo/backups/.maintenance.lock");
+    let _writer = nemo_fs::lock::try_exclusive(&lock_path)?.ok_or("verrou exclusif absent")?;
+    let result = restore_backup(&summary.path, vault.root().join("restored"), true);
+    assert!(matches!(result, Err(BackupError::MaintenanceBusy)));
     Ok(())
 }
 
@@ -839,6 +879,37 @@ fn backup_use_cases_keep_listing_creation_verification_and_restore_consistent()
     })?;
     assert!(restored.data.dry_run);
     assert!(!destination.exists());
+    Ok(())
+}
+
+#[test]
+fn backup_retention_keeps_the_last_verified_snapshot_and_removes_only_verified_excess()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let first = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let second = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let latest = super::list_backups(&vault)?[0].backup_id.clone();
+    let removable = if latest == first.backup_id {
+        second.backup_id.as_str()
+    } else {
+        first.backup_id.as_str()
+    };
+    let removal_preview = remove_backup(&vault, removable, false)?;
+    assert!(!removal_preview.removed);
+    assert_eq!(removal_preview.reference, removable);
+    assert!(first.path.exists(), "l'aperçu de suppression ne modifie rien");
+    let preview = prune_backups(&vault, 1, false)?;
+    assert_eq!(preview.retained.len(), 1);
+    assert!(preview.candidates.len() == 1);
+    assert!(first.path.exists() && second.path.exists(), "l'aperçu ne supprime rien");
+
+    let applied = prune_backups(&vault, 1, true)?;
+    assert_eq!(applied.removed.len(), 1);
+    assert_eq!(applied.retained.len(), 1);
+    let retained_path = vault.root().join(".nemo/backups").join(&applied.retained_verified);
+    assert!(retained_path.is_dir());
+    assert!(verify_backup(&retained_path).is_ok());
+    assert!(remove_backup(&vault, &applied.retained_verified, false).is_err());
     Ok(())
 }
 

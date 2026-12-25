@@ -57,7 +57,10 @@ fn processing_job_lifecycle_persists_attempts_and_progress_atomically()
     assert_eq!(store.get_processing_job(job.id)?.as_ref(), Some(&job));
     assert_eq!(store.list_processing_jobs(Some(JobState::Queued), 10)?.len(), 1);
 
-    let first_run = job.start_attempt(run_metadata()?)?;
+    let mut first_run = job.start_attempt(run_metadata()?)?;
+    let input_hash = "a".repeat(64);
+    first_run.input_manifest_sha256 = Some(input_hash.clone());
+    first_run.input_manifest_size_bytes = Some(42);
     store.start_processing_attempt(&job, &first_run)?;
     assert!(store.start_processing_attempt(&job, &first_run).is_err());
 
@@ -101,6 +104,9 @@ fn processing_job_lifecycle_persists_attempts_and_progress_atomically()
         })?;
     completed_run
         .mark_succeeded(Some("outputs/transcript.json".to_owned()), RunValidationState::Valid)?;
+    let output_hash = "b".repeat(64);
+    completed_run.output_sha256 = Some(output_hash.clone());
+    completed_run.output_size_bytes = Some(84);
     store.persist_processing_job(&completed_job, JobState::Running, Some(&completed_run))?;
 
     let final_job = store
@@ -113,11 +119,111 @@ fn processing_job_lifecycle_persists_attempts_and_progress_atomically()
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].attempt_number, 1);
     assert_eq!(runs[0].state, nemo_domain::ProcessingRunState::Failed);
+    assert_eq!(runs[0].input_manifest_sha256.as_deref(), Some(input_hash.as_str()));
+    assert_eq!(runs[0].input_manifest_size_bytes, Some(42));
     assert_eq!(runs[1].attempt_number, 2);
     assert_eq!(runs[1].state, nemo_domain::ProcessingRunState::Succeeded);
     assert_eq!(runs[1].output_path.as_deref(), Some("outputs/transcript.json"));
+    assert_eq!(runs[1].output_sha256.as_deref(), Some(output_hash.as_str()));
+    assert_eq!(runs[1].output_size_bytes, Some(84));
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn audio_cleanup_only_marks_validated_and_referenced_normalizations_removable()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("state.sqlite3");
+    let store = SqliteStore::open_or_create(&database)?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course = Course::new(year.id, "Cours", "cours")?;
+    store.create_course(&course)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::Other,
+        MediaKind::Audio,
+        "cours.wav",
+        "academic-years/2026-2027/courses/cours/materials/audio/original.wav",
+        "a".repeat(64),
+        1024,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None, None)?;
+
+    let mut normalize = ProcessingJob::with_max_attempts(
+        ProcessingTarget::Material(material.id),
+        ProcessingJobType::Transcription,
+        1,
+    )?;
+    store.create_processing_job(&normalize)?;
+    let mut normalization_run = normalize.start_attempt(RunMetadata::new(
+        "ffmpeg",
+        Some("7.0".to_owned()),
+        None,
+        serde_json::json!({"ffprobe_version":"7.0"}),
+        None,
+        "academic-years/2026-2027/courses/cours/materials/audio/metadata.json",
+        Some("audio-normalization-v2".to_owned()),
+    )?)?;
+    store.start_processing_attempt(&normalize, &normalization_run)?;
+    let normalized_path =
+        format!("audio/derived/audio/run-{}/normalized.wav", normalization_run.id.short_ref());
+    normalize.mark_succeeded()?;
+    normalization_run.mark_succeeded(Some(normalized_path), RunValidationState::Valid)?;
+    normalization_run.output_sha256 = Some("b".repeat(64));
+    normalization_run.output_size_bytes = Some(2048);
+    store.persist_processing_job(&normalize, JobState::Running, Some(&normalization_run))?;
+
+    let inventory = SqliteStore::audio_normalization_cleanup_inventory(&database)?;
+    assert_eq!(inventory.len(), 1);
+    assert!(inventory[0].replay_candidate);
+    assert!(!inventory[0].removable);
+
+    let mut transcription = ProcessingJob::with_max_attempts(
+        ProcessingTarget::Material(material.id),
+        ProcessingJobType::Transcription,
+        1,
+    )?;
+    store.create_processing_job(&transcription)?;
+    let mut transcription_run = transcription.start_attempt(RunMetadata::new(
+        "faster-whisper",
+        Some("1.2".to_owned()),
+        Some("model".to_owned()),
+        serde_json::json!({
+            "normalization_run_id": normalization_run.id,
+            "normalized_audio_sha256": "b".repeat(64),
+        }),
+        None,
+        "audio/derived/audio/normalization.json",
+        Some("faster-whisper-worker-json-v1".to_owned()),
+    )?)?;
+    store.start_processing_attempt(&transcription, &transcription_run)?;
+    transcription.mark_succeeded()?;
+    transcription_run.mark_succeeded(
+        Some("audio/derived/transcripts/run-1/transcript.json".to_owned()),
+        RunValidationState::Valid,
+    )?;
+    transcription_run.output_sha256 = Some("c".repeat(64));
+    transcription_run.output_size_bytes = Some(64);
+    store.persist_processing_job(&transcription, JobState::Running, Some(&transcription_run))?;
+
+    let inventory = SqliteStore::audio_normalization_cleanup_inventory(&database)?;
+    assert_eq!(inventory.len(), 1);
+    assert!(!inventory[0].replay_candidate);
+    assert!(inventory[0].removable);
+    assert_eq!(inventory[0].output_size_bytes, 2048);
+
+    let queued_retry = ProcessingJob::with_max_attempts(
+        ProcessingTarget::Material(material.id),
+        ProcessingJobType::Transcription,
+        1,
+    )?;
+    store.create_processing_job(&queued_retry)?;
+    let inventory = SqliteStore::audio_normalization_cleanup_inventory(&database)?;
+    assert!(!inventory[0].removable);
     Ok(())
 }
 
@@ -178,7 +284,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
     }
 
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 18);
+    assert_eq!(store.migration_version()?, 19);
     let connection = rusqlite::Connection::open(&path)?;
     let attempt_count: i64 = connection.query_row(
         "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
@@ -217,7 +323,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
 fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
-    assert_eq!(store.migration_version()?, 18);
+    assert_eq!(store.migration_version()?, 19);
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
     assert!(store.fts5_available()?);
@@ -350,8 +456,12 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
              ALTER TABLE session_materials DROP COLUMN page_ranges;
              ALTER TABLE materials DROP COLUMN original_removed;
              ALTER TABLE materials DROP COLUMN sensitive;
+             ALTER TABLE processing_runs DROP COLUMN output_size_bytes;
+             ALTER TABLE processing_runs DROP COLUMN output_sha256;
+             ALTER TABLE processing_runs DROP COLUMN input_manifest_size_bytes;
+             ALTER TABLE processing_runs DROP COLUMN input_manifest_sha256;
              DROP TABLE topic_redirects;
-             DELETE FROM schema_migrations WHERE version IN (12, 13, 14, 15, 16, 17, 18);",
+             DELETE FROM schema_migrations WHERE version IN (12, 13, 14, 15, 16, 17, 18, 19);",
         )?;
         // Avant la migration 14, une preuve sans plage temporelle pouvait être
         // enregistrée deux fois : les NULL de la clé primaire sont distincts.
@@ -365,7 +475,7 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
     }
 
     let migrated = SqliteStore::open_or_create(&path)?;
-    assert_eq!(migrated.migration_version()?, 18);
+    assert_eq!(migrated.migration_version()?, 19);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_question(question.id)?.as_ref(), Some(&question));
     assert_eq!(migrated.get_question_version(version.id)?.as_ref(), Some(&version));
@@ -449,7 +559,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
         )?;
         connection.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (19, 'future')",
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (20, 'future')",
             [],
         )?;
     }
@@ -458,7 +568,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
         Ok(_) => return Err("une version de migration future a été acceptée".into()),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("ne prend en charge que jusqu'à 18"));
+    assert!(error.to_string().contains("ne prend en charge que jusqu'à 19"));
 
     let connection = rusqlite::Connection::open(&path)?;
     let academic_schema_exists: i64 = connection.query_row(
@@ -472,7 +582,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
         statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?
     };
-    assert_eq!(versions, vec![19]);
+    assert_eq!(versions, vec![20]);
     Ok(())
 }
 
@@ -518,7 +628,7 @@ fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::
     }
 
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 18);
+    assert_eq!(store.migration_version()?, 19);
     let hits = store.search_documents("regularisation", 10)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "legacy-support.pdf");
@@ -573,7 +683,7 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
     }
 
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 18);
+    assert_eq!(store.migration_version()?, 19);
     assert_eq!(store.foreign_key_violations()?, 0);
     let connection = store.lock_store().map_err(std::io::Error::other)?;
     let (source_kind, original_name): (String, String) = connection.query_row(
@@ -771,7 +881,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
         )?;
     }
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 18);
+    assert_eq!(store.migration_version()?, 19);
     assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
     Ok(())
 }
@@ -2187,7 +2297,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
         )?;
     }
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 18);
+    assert_eq!(store.migration_version()?, 19);
     let connection = rusqlite::Connection::open(&path)?;
     let state: String = connection.query_row(
         "SELECT state FROM quiz_sessions WHERE id=?1",
@@ -2550,7 +2660,7 @@ fn concurrent_processes_migrate_the_same_database_without_failing()
     let connection = rusqlite::Connection::open(&database)?;
     let versions: i64 =
         connection.query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))?;
-    assert_eq!(versions, 18);
+    assert_eq!(versions, 19);
     Ok(())
 }
 
@@ -2608,14 +2718,18 @@ fn migrations_v15_v16_keep_courses_and_links_and_accept_the_ended_state()
              ALTER TABLE session_materials DROP COLUMN page_ranges;
              ALTER TABLE materials DROP COLUMN original_removed;
              ALTER TABLE materials DROP COLUMN sensitive;
+             ALTER TABLE processing_runs DROP COLUMN output_size_bytes;
+             ALTER TABLE processing_runs DROP COLUMN output_sha256;
+             ALTER TABLE processing_runs DROP COLUMN input_manifest_size_bytes;
+             ALTER TABLE processing_runs DROP COLUMN input_manifest_sha256;
              DROP TABLE topic_redirects;
-             DELETE FROM schema_migrations WHERE version IN (15, 16, 17, 18);",
+             DELETE FROM schema_migrations WHERE version IN (15, 16, 17, 18, 19);",
         )?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
     }
 
     let migrated = SqliteStore::open_or_create(&path)?;
-    assert_eq!(migrated.migration_version()?, 18);
+    assert_eq!(migrated.migration_version()?, 19);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_course(active.id)?.as_ref(), Some(&active));
     assert_eq!(

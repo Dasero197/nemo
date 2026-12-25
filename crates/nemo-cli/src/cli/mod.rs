@@ -76,6 +76,7 @@ use serde::Serialize;
 
 mod child;
 mod clap_text;
+mod clean;
 pub(crate) mod commands;
 mod configuration;
 mod dependency_commands;

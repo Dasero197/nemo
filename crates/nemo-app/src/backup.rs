@@ -29,7 +29,9 @@ mod restore;
 mod tests;
 
 pub(crate) use create::create_backup;
-pub(crate) use listing::{list_backups, resolve_backup_reference, verify_backup};
+pub(crate) use listing::{
+    list_backups, prune_backups, remove_backup, resolve_backup_reference, verify_backup,
+};
 pub(crate) use restore::restore_backup;
 
 use database::{
@@ -117,6 +119,23 @@ pub struct BackupVerification {
     pub missing_originals: Vec<String>,
 }
 
+/// Aperçu ou résultat d'une purge de sauvegardes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupPruneReport {
+    pub retained: Vec<String>,
+    pub candidates: Vec<String>,
+    pub removed: Vec<String>,
+    pub retained_verified: String,
+}
+
+/// Aperçu ou résultat de la suppression d'une sauvegarde précise.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupRemoveReport {
+    pub reference: String,
+    pub retained_verified: String,
+    pub removed: bool,
+}
+
 /// Résultat d'une prévalidation ou d'une restauration effective.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BackupRestoreReport {
@@ -148,6 +167,8 @@ pub enum BackupError {
     ActiveJobs(String),
     #[error("une opération sur le contenu du vault est déjà en cours ; réessaie après sa fin")]
     PrivacyBusy,
+    #[error("une sauvegarde est en cours de restauration ; réessaie après sa fin")]
+    MaintenanceBusy,
     #[error(
         "fichier incomplet détecté : `{}` ; termine ou récupère ce traitement avant la sauvegarde ; si aucun traitement n'est en cours, c'est le reste d'un arrêt brutal. La prochaine commande Nemo le retire dès qu'il a plus d'une minute et que son auteur n'existe plus ; `nemo doctor` dit s'il en reste. Sinon, supprime ce fichier à la main", .0.readable()
     )]

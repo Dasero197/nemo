@@ -3,6 +3,18 @@
 ## [Unreleased]
 ### Ajouté
 
+- Les tentatives de traitement conservent dans la base les empreintes SHA-256 et tailles des
+  manifestes d'entrée et des sorties; `nemo jobs show` expose l'empreinte de sortie après
+  suppression des dossiers temporaires. `nemo clean` prévisualise les restes sûrs (L0/L1),
+  reproduit les WAV éligibles au niveau L2 avant quarantaine/restauration, et peut mettre en
+  quarantaine un ancien résultat IA payé au niveau L3, après affichage du coût,
+  `--include-paid`, `--yes` et confirmation de l'identifiant; résultat et checkpoints se
+  restaurent ensemble avec `--restore-operation`. L1 couvre les WAV normalisés après réussite et
+  validation de toutes les transcriptions associées,
+  `nemo deps prune` liste les versions gérées périmées, et `nemo backup prune --keep N` garde
+  les sauvegardes vérifiées choisies ainsi que la dernière vérifiée. `nemo backup remove REF`
+  protège également cette dernière copie.
+
 - `nemo storage` (options `--root`, `--refresh`, `--redact-paths`) dresse un
   rapport local versionné des tailles apparentes et allouées, des espaces libres,
   des caches connus et des vaults découverts. Il classe les fichiers de chaque

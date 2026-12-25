@@ -4,6 +4,7 @@
 mod ai_contracts;
 mod ai_workload;
 mod backup;
+mod cleanup;
 mod digest;
 mod error;
 pub mod external_resources;
@@ -23,8 +24,14 @@ pub use ai_workload::{
     WorkloadReason, WorkloadRecord, WorkloadThresholds,
 };
 pub use backup::{
-    BackupError, BackupListEntry, BackupManifestStatus, BackupOptions, BackupRestoreReport,
-    BackupSummary, BackupVerification,
+    BackupError, BackupListEntry, BackupManifestStatus, BackupOptions, BackupPruneReport,
+    BackupRemoveReport, BackupRestoreReport, BackupSummary, BackupVerification,
+};
+pub use cleanup::{
+    apply_audio_normalization_cleanup, apply_audio_normalization_l2,
+    audio_normalization_cleanup_inventory, quarantine_paid_ai_result,
+    restore_audio_normalization_l2, restore_quarantined_ai_result,
+    verify_audio_normalization_reproduction,
 };
 pub use digest::{DIGEST_REDUCE_PROMPT_VERSION, DigestDetailLevel};
 pub use error::AppError;
@@ -41,6 +48,7 @@ pub use nemo_quiz::{
     QuizSessionState, selection_rule_problem,
 };
 pub use nemo_search::Proximity as SearchProximity;
+pub use nemo_store::AudioNormalizationCleanupRecord;
 pub use operations::{
     OperationActionCallback, OperationContext, OperationJournalRunError, run_with_events,
     run_with_interaction_events, run_with_operation_events, run_with_operation_journal,

@@ -470,7 +470,7 @@ fn validate_typed_row(
         ),
         ExchangeTable::ProcessingRuns => check(
             connection,
-            "SELECT id,job_id,attempt_number,engine,engine_version,model_id,options_json,prompt_version,input_manifest_path,output_path,schema_version,validation_state,state,error_code,error_message,created_at,finished_at FROM processing_runs WHERE id=?1",
+            "SELECT id,job_id,attempt_number,engine,engine_version,model_id,options_json,prompt_version,input_manifest_path,output_path,schema_version,validation_state,state,error_code,error_message,created_at,finished_at,input_manifest_sha256,input_manifest_size_bytes,output_sha256,output_size_bytes FROM processing_runs WHERE id=?1",
             id,
             row_to_processing_run,
         ),

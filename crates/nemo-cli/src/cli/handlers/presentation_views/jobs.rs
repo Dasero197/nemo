@@ -101,8 +101,15 @@ pub(crate) fn emit_job_details(json: bool, details: &nemo_app::ProcessingJobDeta
         model.add_paragraph("Aucune exécution enregistrée pour ce traitement.");
     } else {
         model.add_heading("Exécutions");
-        let mut table = PresentationTable::new(["Réf.", "Tentative", "Moteur", "Modèle", "État"])
-            .with_status_columns([4]);
+        let mut table = PresentationTable::new([
+            "Réf.",
+            "Tentative",
+            "Moteur",
+            "Modèle",
+            "État",
+            "SHA-256 sortie",
+        ])
+        .with_status_columns([4]);
         for run in &details.runs {
             table.add_row([
                 run.id.short_ref(),
@@ -118,6 +125,7 @@ pub(crate) fn emit_job_details(json: bool, details: &nemo_app::ProcessingJobDeta
                     nemo_domain::ProcessingRunState::Interrupted => "interrompue",
                 }
                 .to_owned(),
+                run.output_sha256.clone().unwrap_or_else(|| "—".to_owned()),
             ]);
         }
         model.add_table(table);

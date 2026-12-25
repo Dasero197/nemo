@@ -2511,6 +2511,7 @@ dependencies = [
  "nemo-notify",
  "nemo-onboarding",
  "nemo-shutdown",
+ "nemo-vault",
  "nemo-web",
  "reqwest",
  "rpassword",

@@ -1,7 +1,7 @@
 //! Dispatch des commandes operations de Nemo.
 use super::*;
 
-/// `nemo backup list` et `nemo backup verify` : le vault est lu sans sa base.
+/// Catalogue et rétention des sauvegardes, utilisables sans ouvrir la base du vault.
 pub(super) fn run_backup_catalog(
     root: &Path,
     cli: &DispatchOptions,
@@ -25,6 +25,18 @@ pub(super) fn run_backup_catalog(
                     }
                 })?;
             emit_backup_verification(cli.json, &verification)
+        }
+        Some(BackupCommand::Prune { keep }) => {
+            let report = run_with_cli_operation_events("backup.prune", cli.json, |_progress| {
+                NemoApp::prune_backups_at(root, usize::from(keep), cli.yes)
+            })?;
+            emit(cli.json, &report)
+        }
+        Some(BackupCommand::Remove { reference }) => {
+            let removed = run_with_cli_operation_events("backup.remove", cli.json, |_progress| {
+                NemoApp::remove_backup_at(root, &reference, cli.yes)
+            })?;
+            emit(cli.json, &removed)
         }
         _ => {
             let backups =
@@ -111,6 +123,9 @@ pub(super) fn dispatch(
                                 .map(|result| result.data)
                         })?;
                     emit_backup_verification(cli.json, &verification)?;
+                }
+                Some(BackupCommand::Prune { .. } | BackupCommand::Remove { .. }) => {
+                    bail!("cette commande doit être traitée depuis le catalogue de sauvegardes")
                 }
                 None => {
                     let summary =

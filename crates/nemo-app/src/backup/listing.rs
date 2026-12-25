@@ -210,3 +210,124 @@ pub(crate) fn verify_backup(path: impl AsRef<Path>) -> Result<BackupVerification
         missing_originals,
     })
 }
+
+/// Prévisualise ou applique la rétention; les entrées invalides restent toujours en place.
+pub(crate) fn prune_backups(
+    vault: &Vault,
+    keep_verified: usize,
+    apply: bool,
+) -> Result<BackupPruneReport, BackupError> {
+    let _lock = apply.then(|| backup_maintenance_lock(vault)).transpose()?;
+    // Backup creation and privacy changes hold this same exclusive lock. Take
+    // the inventory only after acquiring it so a just-published backup cannot
+    // be missed while deciding which verified snapshot is the newest one.
+    let backups = list_backups(vault)?;
+    if backups.is_empty() {
+        return Ok(BackupPruneReport {
+            retained: Vec::new(),
+            candidates: Vec::new(),
+            removed: Vec::new(),
+            retained_verified: String::new(),
+        });
+    }
+    let mut verified = Vec::new();
+    for backup in backups {
+        if backup.manifest_status != BackupManifestStatus::Valid {
+            continue;
+        }
+        if verify_backup(&backup.path).is_ok() {
+            verified.push(backup);
+        }
+    }
+    if verified.is_empty() {
+        return Err(BackupError::InvalidManifest(
+            "aucune sauvegarde vérifiée ne peut être protégée ; aucune purge n'est possible"
+                .to_owned(),
+        ));
+    }
+    verified.sort_by(|left, right| {
+        right.created_at.cmp(&left.created_at).then_with(|| right.backup_id.cmp(&left.backup_id))
+    });
+    let protected_count = keep_verified.max(1).min(verified.len());
+    let retained: Vec<_> =
+        verified[..protected_count].iter().map(|backup| backup.backup_id.clone()).collect();
+    let candidates: Vec<_> =
+        verified[protected_count..].iter().map(|backup| backup.backup_id.clone()).collect();
+    let retained_verified = retained[0].clone();
+    let mut removed = Vec::new();
+    if apply {
+        for backup in &verified[protected_count..] {
+            // Verify again immediately before deleting. A changed or malformed
+            // snapshot stays in place and makes the operation fail visibly.
+            verify_backup(&backup.path)?;
+            remove_backup_directory(vault, &backup.path)?;
+            removed.push(backup.backup_id.clone());
+        }
+    }
+    Ok(BackupPruneReport { retained, candidates, removed, retained_verified })
+}
+
+/// Retire une sauvegarde choisie, sauf la plus récente dont le contenu vérifie ses empreintes.
+pub(crate) fn remove_backup(
+    vault: &Vault,
+    reference: &str,
+    apply: bool,
+) -> Result<BackupRemoveReport, BackupError> {
+    let _lock = apply.then(|| backup_maintenance_lock(vault)).transpose()?;
+    let target = resolve_backup_reference(vault, reference)?;
+    let target_verification = verify_backup(&target)?;
+    let backups = list_backups(vault)?;
+    let mut verified = backups
+        .into_iter()
+        .filter(|backup| backup.manifest_status == BackupManifestStatus::Valid)
+        .filter(|backup| verify_backup(&backup.path).is_ok())
+        .collect::<Vec<_>>();
+    verified.sort_by(|left, right| {
+        right.created_at.cmp(&left.created_at).then_with(|| right.backup_id.cmp(&left.backup_id))
+    });
+    let Some(last_verified) = verified.first() else {
+        return Err(BackupError::InvalidManifest(
+            "aucune sauvegarde vérifiée ne peut être protégée".to_owned(),
+        ));
+    };
+    if last_verified.backup_id == target_verification.backup_id {
+        return Err(BackupError::InvalidManifest(
+            "la dernière sauvegarde vérifiée est protégée".to_owned(),
+        ));
+    }
+    if apply {
+        verify_backup(&target)?;
+        remove_backup_directory(vault, &target)?;
+    }
+    Ok(BackupRemoveReport {
+        reference: target_verification.backup_id,
+        retained_verified: last_verified.backup_id.clone(),
+        removed: apply,
+    })
+}
+
+fn backup_maintenance_lock(
+    vault: &Vault,
+) -> Result<(nemo_fs::lock::LockGuard, nemo_fs::lock::LockGuard), BackupError> {
+    let privacy_path = crate::privacy_lock::path(vault);
+    let privacy = nemo_fs::lock::try_exclusive(&privacy_path)
+        .map_err(|source| io_error(&privacy_path, source))?
+        .ok_or(BackupError::PrivacyBusy)?;
+    let path = vault.root().join(".nemo/backups/.maintenance.lock");
+    let maintenance = nemo_fs::lock::try_exclusive(&path)
+        .map_err(|source| io_error(&path, source))?
+        .ok_or(BackupError::MaintenanceBusy)?;
+    Ok((privacy, maintenance))
+}
+
+fn remove_backup_directory(vault: &Vault, path: &Path) -> Result<(), BackupError> {
+    let backup_root = vault.root().join(".nemo/backups");
+    if path.parent() != Some(backup_root.as_path()) {
+        return Err(BackupError::UnsafeEntry(path.to_path_buf()));
+    }
+    let metadata = fs::symlink_metadata(path).map_err(|source| io_error(path, source))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(BackupError::UnsafeEntry(path.to_path_buf()));
+    }
+    fs::remove_dir_all(path).map_err(|source| io_error(path, source))
+}

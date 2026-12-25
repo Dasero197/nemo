@@ -12,6 +12,74 @@ use super::{
 };
 
 #[test]
+fn clean_and_dependency_prune_default_to_previews() -> Result<(), Box<dyn std::error::Error>> {
+    let clean = Cli::try_parse_from(["nemo", "clean"])?;
+    assert!(matches!(
+        clean.command,
+        Command::Clean(super::commands::CleanArgs { level: 0, deps: false, .. })
+    ));
+    let clean_level_one = Cli::try_parse_from(["nemo", "clean", "--level", "1", "--yes"])?;
+    assert!(matches!(
+        clean_level_one.command,
+        Command::Clean(super::commands::CleanArgs { level: 1, deps: false, .. })
+    ));
+    let clean_level_three = Cli::try_parse_from([
+        "nemo",
+        "clean",
+        "--level",
+        "3",
+        "--operation",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "--include-paid",
+        "--confirm-operation",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "--yes",
+    ])?;
+    assert!(matches!(
+        clean_level_three.command,
+        Command::Clean(super::commands::CleanArgs { level: 3, include_paid: true, .. })
+    ));
+    let clean_level_two = Cli::try_parse_from([
+        "nemo",
+        "clean",
+        "--level",
+        "2",
+        "--run",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "--confirm-run",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "--yes",
+    ])?;
+    assert!(matches!(
+        clean_level_two.command,
+        Command::Clean(super::commands::CleanArgs { level: 2, run: Some(_), .. })
+    ));
+    assert!(Cli::try_parse_from(["nemo", "clean", "--level", "4"]).is_err());
+    let prune = Cli::try_parse_from(["nemo", "deps", "prune"])?;
+    assert!(matches!(
+        prune.command,
+        Command::Deps(super::DepsArgs { command: super::DepsCommand::Prune })
+    ));
+    let backup_prune = Cli::try_parse_from(["nemo", "backup", "prune", "--keep", "3"])?;
+    assert!(matches!(
+        backup_prune.command,
+        Command::Backup(super::BackupArgs {
+            command: Some(super::BackupCommand::Prune { keep: 3 }),
+            ..
+        })
+    ));
+    let backup_remove = Cli::try_parse_from(["nemo", "backup", "remove", "01234567"])?;
+    assert!(matches!(
+        backup_remove.command,
+        Command::Backup(super::BackupArgs {
+            command: Some(super::BackupCommand::Remove { .. }),
+            ..
+        })
+    ));
+    Ok(())
+}
+
+#[test]
 fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
     let upgrade = Cli::try_parse_from(["nemo", "upgrade"])?;
     assert!(matches!(upgrade.command, super::Command::Upgrade));

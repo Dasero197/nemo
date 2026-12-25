@@ -46,6 +46,8 @@ pub(crate) enum Command {
     Storage(StorageArgs),
     /// Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux.
     Deps(DepsArgs),
+    /// Repère ou retire les restes de travail connus de Nemo.
+    Clean(CleanArgs),
     /// Configure Nemo : ASR, audio, PDF, fournisseurs IA, defaults et vault.
     Config {
         #[command(subcommand)]
@@ -202,6 +204,37 @@ pub(crate) struct StorageArgs {
     /// Recalcule les mesures au lieu de réutiliser le rapport récent en cache.
     #[arg(long)]
     pub(crate) refresh: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct CleanArgs {
+    /// Niveau : 0 (restes d'arrêt brutal), 1 (WAV validés), 2 (reproductibles), 3 (anciens résultats IA).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=3), default_value_t = 0)]
+    pub(crate) level: u8,
+    /// Ajoute l'aperçu de `nemo deps prune` (appliqué avec `--yes`).
+    #[arg(long)]
+    pub(crate) deps: bool,
+    /// Opération IA à retirer en quarantaine (niveau 3).
+    #[arg(long, conflicts_with_all = ["restore_operation", "run", "restore_run"])]
+    pub(crate) operation: Option<String>,
+    /// Restaure le résultat d'une opération IA mise en quarantaine.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["operation", "run", "restore_run"])]
+    pub(crate) restore_operation: Option<String>,
+    /// Run de normalisation à reproduire puis mettre en quarantaine (niveau 2).
+    #[arg(long, conflicts_with_all = ["operation", "restore_operation", "restore_run"])]
+    pub(crate) run: Option<String>,
+    /// Restaure un WAV L2 mis en quarantaine.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["operation", "restore_operation", "run"])]
+    pub(crate) restore_run: Option<String>,
+    /// Autorise explicitement le retrait d'une sortie IA issue d'appels fournisseur.
+    #[arg(long, requires = "operation")]
+    pub(crate) include_paid: bool,
+    /// Confirmation textuelle : doit répéter exactement l'identifiant de `--operation`.
+    #[arg(long, value_name = "ID", requires = "operation")]
+    pub(crate) confirm_operation: Option<String>,
+    /// Confirmation textuelle : doit répéter exactement l'identifiant de `--run`.
+    #[arg(long, value_name = "ID", requires = "run")]
+    pub(crate) confirm_run: Option<String>,
 }
 
 // Domain-specific argument and command definitions.

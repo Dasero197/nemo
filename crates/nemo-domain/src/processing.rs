@@ -380,7 +380,17 @@ pub struct ProcessingRun {
     pub options: Value,
     pub prompt_version: Option<String>,
     pub input_manifest_path: String,
+    /// Empreinte persistée du manifeste d'entrée au moment de la réussite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_manifest_size_bytes: Option<u64>,
     pub output_path: Option<String>,
+    /// Empreinte persistée de la sortie au moment de la réussite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_size_bytes: Option<u64>,
     pub schema_version: Option<String>,
     pub validation_state: RunValidationState,
     pub state: ProcessingRunState,
@@ -401,7 +411,11 @@ impl ProcessingRun {
             options: metadata.options,
             prompt_version: metadata.prompt_version,
             input_manifest_path: metadata.input_manifest_path,
+            input_manifest_sha256: None,
+            input_manifest_size_bytes: None,
             output_path: None,
+            output_sha256: None,
+            output_size_bytes: None,
             schema_version: metadata.schema_version,
             validation_state: RunValidationState::Pending,
             state: ProcessingRunState::Running,

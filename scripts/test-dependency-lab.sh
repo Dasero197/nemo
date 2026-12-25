@@ -72,7 +72,8 @@ tar -czf "$FAKE_BUNDLE" -C "$FAKE_PACKAGE" nemo
 # Teste le véritable installateur local dans un HOME temporaire.
 FAKE_HOME="$TEMP_DIR/home"
 mkdir -p "$FAKE_HOME"
-HOME="$FAKE_HOME" XDG_CACHE_HOME="$FAKE_HOME/.cache" \
+env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
+  HOME="$FAKE_HOME" XDG_CACHE_HOME="$FAKE_HOME/.cache" \
   "$ROOT_DIR/docker/dependency-lab/install-local-bundle.sh" "$FAKE_BUNDLE" \
   > "$TEMP_DIR/install-output.txt"
 assert_file "$FAKE_HOME/.local/bin/nemo"
@@ -94,7 +95,8 @@ with tarfile.open(sys.argv[1], "w:gz") as archive:
     entry.size = len(payload)
     archive.addfile(entry, io.BytesIO(payload))
 PYTAR
-if HOME="$FAKE_HOME" XDG_CACHE_HOME="$FAKE_HOME/.cache" \
+if env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
+  HOME="$FAKE_HOME" XDG_CACHE_HOME="$FAKE_HOME/.cache" \
   "$ROOT_DIR/docker/dependency-lab/install-local-bundle.sh" "$EVIL_BUNDLE" \
   > "$TEMP_DIR/evil-output.txt" 2>&1; then
   fail 'une archive contenant un chemin de traversal a été acceptée'

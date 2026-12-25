@@ -25,7 +25,8 @@ const MIGRATION_15: &str = include_str!("../../migrations/0015_session_material_
 const MIGRATION_16: &str = include_str!("../../migrations/0016_course_lifecycle.sql");
 const MIGRATION_17: &str = include_str!("../../migrations/0017_topic_redirects.sql");
 const MIGRATION_18: &str = include_str!("../../migrations/0018_material_privacy.sql");
-const LATEST_MIGRATION_VERSION: i64 = 18;
+const MIGRATION_19: &str = include_str!("../../migrations/0019_processing_run_fingerprints.sql");
+const LATEST_MIGRATION_VERSION: i64 = 19;
 
 /// Refuse an incomplete or newer migration ledger before changing the schema.
 /// A database with an unsupported version must be opened by a compatible Nemo
@@ -55,7 +56,7 @@ fn validate_migration_history(connection: &Connection) -> Result<(), StoreError>
 /// Étapes du schéma, dans l'ordre. Les migrations qui reconstruisent des tables (9, 12 et 16)
 /// s'exécutent clés étrangères désactivées puis vérifient toutes les références avant
 /// d'être enregistrées.
-const MIGRATIONS: [(i64, &str, Option<&str>); 18] = [
+const MIGRATIONS: [(i64, &str, Option<&str>); 19] = [
     (1, MIGRATION_1, None),
     (2, MIGRATION_2, None),
     (3, MIGRATION_3, None),
@@ -86,6 +87,7 @@ const MIGRATIONS: [(i64, &str, Option<&str>); 18] = [
     ),
     (17, MIGRATION_17, None),
     (18, MIGRATION_18, None),
+    (19, MIGRATION_19, None),
 ];
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {

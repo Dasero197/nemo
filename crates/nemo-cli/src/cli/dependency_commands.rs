@@ -72,6 +72,7 @@ pub(super) fn run(
     match command {
         DepsCommand::List => list_overview(json)?,
         DepsCommand::Verify => verify_dependencies(json)?,
+        DepsCommand::Prune => prune_dependencies(json, yes)?,
         DepsCommand::Tools { command } => run_tools(command, json, no_interactive, yes)?,
         DepsCommand::AsrModels { command } => {
             super::configuration::run_asr_model_command(command, json, no_interactive, yes)?;
@@ -91,6 +92,63 @@ pub(super) fn run(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+pub(super) fn prune_dependencies(json: bool, confirmed: bool) -> Result<()> {
+    let root = nemo_config::user_resources_directory()
+        .context("résolution du dossier des ressources Nemo")?;
+    let store = nemo_deps::ResourceStore::new(&root);
+    let installed = store.list().context("inventaire des ressources Nemo gérées")?;
+    let mut keys: Vec<_> =
+        nemo_deps::RESOURCE_CATALOG.iter().map(|spec| nemo_deps::resource_key(spec.id)).collect();
+    keys.extend(installed.into_iter().map(|resource| resource.key));
+    keys.sort();
+    keys.dedup();
+    let mut candidates = Vec::new();
+    let mut apparent_bytes = 0_u64;
+    for key in &keys {
+        let inventory =
+            store.prune_inventory(key).with_context(|| format!("inventaire de {key}"))?;
+        apparent_bytes = apparent_bytes.saturating_add(inventory.apparent_bytes);
+        let found_candidates = !inventory.candidates.is_empty();
+        let expected_candidates = inventory.candidates.clone();
+        let expected_bytes = inventory.apparent_bytes;
+        candidates.extend(inventory.candidates.into_iter().map(|name| format!("{key}/{name}")));
+        if confirmed && found_candidates {
+            // Reprendre le verrou puis comparer l'inventaire évite d'appliquer un
+            // aperçu devenu obsolète pendant qu'un traitement publiait une ressource.
+            let lock = store.lock(key).with_context(|| format!("verrouillage de {key}"))?;
+            let current =
+                store.prune_inventory(key).with_context(|| format!("relecture de {key}"))?;
+            if current.candidates != expected_candidates || current.apparent_bytes != expected_bytes
+            {
+                bail!(
+                    "les éléments de {key} ont changé depuis l'aperçu ; relance `nemo deps prune` pour les examiner"
+                );
+            }
+            store.prune(&lock).with_context(|| format!("purge des anciennes versions de {key}"))?;
+        }
+    }
+    let status = if confirmed { "applied" } else { "preview" };
+    let mut model = nemo_core::PresentationModel::with_title("Purge des dépendances Nemo");
+    let count = super::handlers::count_noun(candidates.len() as u64, "dossier", "dossiers");
+    model.add_paragraph(if confirmed {
+        format!("{count} de versions et préparations nettoyés ({} octets apparents).", apparent_bytes)
+    } else {
+        format!("{count} retirables, environ {} octets apparents. Exécute `nemo deps prune --yes` pour les retirer.", apparent_bytes)
+    });
+    for candidate in &candidates {
+        model.add_paragraph(candidate.clone());
+    }
+    model = model.with_data(serde_json::json!({
+        "status": status,
+        "resources_scanned": keys,
+        "candidates": candidates,
+        "apparent_bytes": apparent_bytes,
+        "removed": confirmed,
+    }));
+    super::output::emit_model(json, &model)?;
+    Ok(())
 }
 
 /// `nemo deps tools` : outils du catalogue, hors ressources des débruiteurs.

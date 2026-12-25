@@ -42,7 +42,165 @@ pub struct SqliteStore {
     path: PathBuf,
 }
 
+/// Normalisation audio et décisions conservatrices de nettoyage L1/L2.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioNormalizationCleanupRecord {
+    pub run_id: String,
+    pub material_original_path: String,
+    pub material_sha256: String,
+    pub engine_version: String,
+    pub options_json: String,
+    pub output_path: String,
+    pub output_sha256: String,
+    pub output_size_bytes: u64,
+    pub replay_candidate: bool,
+    pub removable: bool,
+}
+
 impl SqliteStore {
+    /// Classe les WAV normalisés dont la base conserve la trace. Seules les
+    /// normalisations référencées par des transcriptions toutes réussies et
+    /// validées sont admissibles à L1; les jobs en attente/en cours, les runs
+    /// incomplets et les références mal formées protègent le fichier.
+    pub fn audio_normalization_cleanup_inventory(
+        database: impl AsRef<Path>,
+    ) -> Result<Vec<AudioNormalizationCleanupRecord>, StoreError> {
+        let connection = Connection::open_with_flags(
+            database.as_ref(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.execute_batch("BEGIN DEFERRED")?;
+        let mut statement = connection.prepare(
+            "SELECT r.id,r.output_path,r.output_sha256,r.output_size_bytes,
+                    r.state,r.validation_state,j.target_id,m.stored_path,m.sha256,
+                    COALESCE(r.engine_version,''),r.options_json
+             FROM processing_runs r JOIN processing_jobs j ON j.id=r.job_id
+             JOIN materials m ON m.id=j.target_id
+             WHERE j.target_type='material' AND j.job_type='transcription'
+               AND r.engine='ffmpeg' AND r.schema_version='audio-normalization-v2'
+               AND r.output_path IS NOT NULL
+             ORDER BY r.id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (
+                run_id,
+                output_path,
+                output_sha256,
+                output_size,
+                state,
+                validation,
+                material_id,
+                material_original_path,
+                material_sha256,
+                engine_version,
+                options_json,
+            ) = row?;
+            let (Some(output_sha256), Some(output_size)) = (output_sha256, output_size) else {
+                records.push(AudioNormalizationCleanupRecord {
+                    run_id,
+                    material_original_path,
+                    material_sha256,
+                    engine_version,
+                    options_json,
+                    output_path,
+                    output_sha256: String::new(),
+                    output_size_bytes: 0,
+                    replay_candidate: false,
+                    removable: false,
+                });
+                continue;
+            };
+            let normalization_valid = state == "succeeded" && validation == "valid";
+            let mut referenced = false;
+            let mut protected = !normalization_valid;
+
+            let mut transcriptions = connection.prepare(
+                "SELECT r.options_json,r.state,r.validation_state,j.state
+                 FROM processing_runs r JOIN processing_jobs j ON j.id=r.job_id
+                 WHERE j.target_type='material' AND j.target_id=?1
+                   AND j.job_type='transcription'",
+            )?;
+            let rows = transcriptions.query_map([&material_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?;
+            for transcription in rows {
+                let (options, run_state, run_validation, job_state) = transcription?;
+                if !matches!(job_state.as_str(), "succeeded" | "cancelled") {
+                    protected = true;
+                }
+                let Ok(options) = serde_json::from_str::<serde_json::Value>(&options) else {
+                    protected = true;
+                    continue;
+                };
+                if options.get("normalization_run_id").and_then(serde_json::Value::as_str)
+                    != Some(run_id.as_str())
+                {
+                    continue;
+                }
+                referenced = true;
+                if options.get("normalized_audio_sha256").and_then(serde_json::Value::as_str)
+                    != Some(output_sha256.as_str())
+                {
+                    protected = true;
+                }
+                if run_state != "succeeded" || run_validation != "valid" || job_state != "succeeded"
+                {
+                    protected = true;
+                }
+            }
+            let pending_job: bool = connection.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM processing_jobs
+                    WHERE target_type='material' AND target_id=?1
+                      AND job_type='transcription' AND state NOT IN ('succeeded','cancelled')
+                 )",
+                [&material_id],
+                |row| row.get(0),
+            )?;
+            protected |= pending_job;
+            records.push(AudioNormalizationCleanupRecord {
+                run_id,
+                material_original_path,
+                material_sha256,
+                engine_version,
+                options_json,
+                output_path,
+                output_sha256,
+                output_size_bytes: u64::try_from(output_size).map_err(|error| {
+                    StoreError::Migration(format!(
+                        "taille de normalisation audio invalide : {error}"
+                    ))
+                })?,
+                replay_candidate: normalization_valid && !referenced && !protected,
+                removable: normalization_valid && referenced && !protected,
+            });
+        }
+        drop(statement);
+        connection.execute_batch("COMMIT")?;
+        Ok(records)
+    }
+
     /// Ouvre une base qui doit déjà exister : un fichier absent ou vide est refusé
     /// avec [`StoreError::MissingDatabase`], jamais recréé en silence.
     ///

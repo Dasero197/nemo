@@ -359,6 +359,8 @@ fn operation_label(operation_name: &str) -> &'static str {
         "audio.transcribe" => "transcription",
         "audio.transcribe.preflight" => "contrôle avant la transcription",
         "backup.create" => "création de la sauvegarde",
+        "backup.prune" => "purge des anciennes sauvegardes",
+        "backup.remove" => "suppression d'une sauvegarde",
         "backup.restore" => "restauration de la sauvegarde",
         "backup.verify" => "vérification de la sauvegarde",
         "compact.run" => "compaction des extraits",

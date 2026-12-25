@@ -211,6 +211,12 @@ impl Vault {
         self.legacy_audio_scratch(min_age, true)
     }
 
+    /// Compte les restes audio historiques admissibles sans modifier le vault.
+    #[must_use]
+    pub fn legacy_audio_scratch_inventory(&self, min_age: Duration) -> SweepReport {
+        self.legacy_audio_scratch(min_age, false)
+    }
+
     /// Compte, sans rien retirer, ce que [`Vault::sweep_legacy_audio_scratch`]
     /// et le balayage de `.nemo/work/audio` retireraient, y compris un
     /// `normalized.wav` sans `normalization.json` plus ancien que `legacy_min_age`.

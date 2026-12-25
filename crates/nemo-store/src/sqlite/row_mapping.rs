@@ -113,10 +113,16 @@ fn read_processing_run(row: &Row<'_>) -> rusqlite::Result<ProcessingRun> {
     let error_message: Option<String> = row.get(14)?;
     let created_at: String = row.get(15)?;
     let finished_at: Option<String> = row.get(16)?;
+    let input_manifest_sha256: Option<String> = row.get(17)?;
+    let input_manifest_size: Option<i64> = row.get(18)?;
+    let output_sha256: Option<String> = row.get(19)?;
+    let output_size: Option<i64> = row.get(20)?;
     let options =
         serde_json::from_str(&options_json).map_err(|error| conversion_error(6, error))?;
     let attempt_number =
         u32::try_from(attempt_number).map_err(|error| conversion_error(2, error))?;
+    validate_processing_fingerprint(17, input_manifest_sha256.as_deref(), input_manifest_size)?;
+    validate_processing_fingerprint(19, output_sha256.as_deref(), output_size)?;
 
     Ok(ProcessingRun {
         id: parse_sql_id(0, &id)?,
@@ -128,7 +134,15 @@ fn read_processing_run(row: &Row<'_>) -> rusqlite::Result<ProcessingRun> {
         options,
         prompt_version: row.get(7)?,
         input_manifest_path: row.get(8)?,
+        input_manifest_sha256,
+        input_manifest_size_bytes: input_manifest_size
+            .map(|value| u64::try_from(value).map_err(|error| conversion_error(18, error)))
+            .transpose()?,
         output_path: row.get(9)?,
+        output_sha256,
+        output_size_bytes: output_size
+            .map(|value| u64::try_from(value).map_err(|error| conversion_error(20, error)))
+            .transpose()?,
         schema_version,
         validation_state: parse_sql_enum(11, &validation_state)?,
         state: parse_sql_enum(12, &state)?,
@@ -136,6 +150,35 @@ fn read_processing_run(row: &Row<'_>) -> rusqlite::Result<ProcessingRun> {
         created_at: parse_sql_datetime(15, &created_at)?,
         finished_at: finished_at.map(|value| parse_sql_datetime(16, &value)).transpose()?,
     })
+}
+
+fn validate_processing_fingerprint(
+    hash_index: usize,
+    hash: Option<&str>,
+    size: Option<i64>,
+) -> rusqlite::Result<()> {
+    let invalid = || {
+        conversion_error(
+            hash_index,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "empreinte et taille de traitement incohérentes",
+            ),
+        )
+    };
+    match (hash, size) {
+        (None, None) => Ok(()),
+        (Some(hash), Some(size))
+            if size >= 0
+                && hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
 }
 
 /// Lit une ligne ; si une valeur ne se convertit pas, l'erreur nomme la table et

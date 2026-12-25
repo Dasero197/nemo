@@ -364,6 +364,7 @@ Commandes :
   doctor      Diagnostique l'environnement et, s'il existe, le vault
   storage     Affiche l’occupation locale de Nemo sans modifier les données inspectées
   deps        Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux
+  clean       Repère ou retire les restes de travail connus de Nemo
   config      Configure Nemo : ASR, audio, PDF, fournisseurs IA, defaults et vault
   upgrade     Vérifie et installe explicitement la dernière version de Nemo
   year        Gère les années académiques
@@ -558,9 +559,22 @@ Utilisation : nemo deps [OPTIONS] <COMMAND>
 Commandes :
   list               Vue d'ensemble : outils, modèles ASR et débruiteurs vocaux, avec leur état
   verify             Vérifie hors ligne l'intégrité de ce que Nemo a installé : outils, modèles, débruiteurs
+  prune              Retire les anciennes versions et préparations des ressources gérées par Nemo
   tools              Outils externes : FFmpeg, moteurs ASR, Typst, Tesseract, Node…
   asr-models         Modèles de transcription des moteurs locaux (faster-whisper, whisper.cpp)
   voice-enhancement  Débruiteurs vocaux : modèles RNNoise et exécutable DeepFilterNet
+```
+
+`nemo deps prune` affiche les dossiers connus comme retirables et leur taille apparente.
+`--yes` applique la purge après reprise d'un verrou par ressource; une ressource utilisée
+par un traitement en cours reste protégée.
+
+## `nemo deps prune`
+
+```text
+Retire les anciennes versions et préparations des ressources gérées par Nemo
+
+Utilisation : nemo deps prune [OPTIONS]
 ```
 
 ## `nemo deps list`
@@ -578,6 +592,40 @@ Vérifie hors ligne l'intégrité de ce que Nemo a installé : outils, modèles,
 
 Utilisation : nemo deps verify [OPTIONS]
 ```
+
+## `nemo clean`
+
+```text
+Repère ou retire les restes de travail connus de Nemo
+
+Utilisation : nemo clean
+
+Options :
+      --level <LEVEL>              Niveau : 0 (restes d'arrêt brutal), 1 (WAV validés), 2 (reproductibles), 3 (anciens résultats IA) [défaut : 0]
+      --deps                       Ajoute l'aperçu de `nemo deps prune` (appliqué avec `--yes`)
+      --operation <OPERATION>      Opération IA à retirer en quarantaine (niveau 3)
+      --restore-operation <ID>     Restaure le résultat d'une opération IA mise en quarantaine
+      --run <RUN>                  Run de normalisation à reproduire puis mettre en quarantaine (niveau 2)
+      --restore-run <ID>           Restaure un WAV L2 mis en quarantaine
+      --include-paid               Autorise explicitement le retrait d'une sortie IA issue d'appels fournisseur
+      --confirm-operation <ID>     Confirmation textuelle : doit répéter exactement l'identifiant de `--operation`
+      --confirm-run <ID>           Confirmation textuelle : doit répéter exactement l'identifiant de `--run`
+```
+
+Sans `--yes`, `nemo clean` ne supprime rien. Le niveau 0 inventorie les temporaires dont
+l'abandon est établi par les verrous et l'âge; le niveau 1 ajoute les restes audio historiques
+et les WAV normalisés dont toutes les transcriptions associées sont réussies et validées. Les
+WAV requis par un job en attente, en cours ou incomplet restent protégés; l'aperçu est rescanné
+avant application et les empreintes sont contrôlées. `--deps` ajoute la purge gérée par
+`nemo deps prune`. Le niveau 3 vise une seule opération par appel avec `--operation`; il exige
+`--include-paid`, `--yes` et la répétition de l'identifiant complet avec `--confirm-operation`.
+Le résultat est mis en quarantaine; son manifeste, son historique d'usage et ses checkpoints
+restent disponibles. `--restore-operation ID --yes` remet le résultat en place. Le dernier
+résultat terminé d'une même identité et les sorties dont le coût n'est pas connu restent protégés.
+Le niveau 2 accepte un run de normalisation audio seulement si le manifeste source, les versions
+FFmpeg/FFprobe, les options, le SHA et la taille d'entrée/sortie concordent après reproduction.
+Le WAV part en quarantaine et se restaure avec `--restore-run ID --yes`; la quarantaine n'est pas
+comptée comme espace libéré.
 
 ## `nemo deps tools`
 
@@ -4241,6 +4289,10 @@ Arguments :
   <REFERENCE>  Job : identifiant complet ou préfixe
 ```
 
+Chaque run réussi conserve dans SQLite l'empreinte SHA-256 et la taille de sa sortie,
+ainsi que celles de son manifeste d'entrée quand celui-ci existe. Ces valeurs restent
+consultables avec `--json` après le retrait du dossier du run.
+
 ## `nemo jobs retry`
 
 ```text
@@ -4275,6 +4327,8 @@ Utilisation : nemo backup [OPTIONS] [COMMAND]
 Commandes :
   list    Liste les sauvegardes du vault sans recalculer leurs empreintes
   verify  Vérifie le manifest, les SHA-256 et l'inventaire d'une sauvegarde
+  prune   Prévisualise ou applique une rétention de sauvegardes vérifiées
+  remove  Retire une sauvegarde locale en protégeant la plus récente vérifiée
 
 Options :
       --exclude-media   Exclut explicitement les fichiers médias d'origine et les dérivations audio
@@ -4300,6 +4354,37 @@ Utilisation : nemo backup verify [OPTIONS] <REFERENCE>
 Arguments :
   <REFERENCE>  Sauvegarde du vault : référence courte (celle de `nemo backup list`), UUID complet ou préfixe d'au moins 8 caractères
 ```
+
+## `nemo backup prune`
+
+```text
+Prévisualise ou applique une rétention de sauvegardes vérifiées
+
+Utilisation : nemo backup prune [OPTIONS]
+
+Options :
+      --keep <KEEP>     Nombre de sauvegardes vérifiées à garder (au moins une est toujours protégée) [défaut : 5]
+```
+
+`nemo backup prune` garde cinq sauvegardes vérifiées par défaut; `--keep N` règle ce nombre.
+La commande n'efface rien sans `--yes`, et conserve toujours au moins la dernière copie dont
+les empreintes et le payload sont valides. Les sauvegardes invalides restent en place pour
+permettre un diagnostic manuel.
+
+## `nemo backup remove`
+
+```text
+Retire une sauvegarde locale en protégeant la plus récente vérifiée
+
+Utilisation : nemo backup remove [OPTIONS] <REFERENCE>
+
+Arguments :
+  <REFERENCE>  Référence affichée par `nemo backup list`
+```
+
+`nemo backup remove REF` affiche la sauvegarde visée et la copie protégée. `--yes` applique
+la suppression après une nouvelle vérification. La plus récente sauvegarde intégralement
+vérifiée est protégée.
 
 ## `nemo restore`
 

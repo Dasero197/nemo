@@ -113,6 +113,15 @@ pub struct ResourceStore {
     root: PathBuf,
 }
 
+/// Aperçu des dossiers qu'une purge retirerait pour une ressource gérée.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PruneInventory {
+    /// Dossiers reconnus par le magasin, sans suivre leurs liens symboliques.
+    pub candidates: Vec<String>,
+    /// Taille apparente estimée des entrées candidates.
+    pub apparent_bytes: u64,
+}
+
 impl ResourceStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -332,7 +341,7 @@ impl ResourceStore {
         // la même version) reste en place : `prune` la retire une fois la nouvelle
         // confirmée, `roll_back` la rétablit sinon.
         let _ = displaced;
-        self.cleanup(lock, false)?;
+        self.cleanup(lock, false, false)?;
         Ok(Installed {
             key: lock.key.clone(),
             version: version.to_owned(),
@@ -477,6 +486,65 @@ impl ResourceStore {
         (installed, problems)
     }
 
+    /// Inventorie en lecture seule les préparations et versions périmées d'une ressource.
+    /// L'application doit toujours reprendre le verrou et recalculer cet inventaire.
+    pub fn prune_inventory(&self, key: &ResourceKey) -> Result<PruneInventory> {
+        let directory = self.resource_directory(key);
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(DepsError::new(
+                    ErrorKind::Conflict,
+                    format!("le dossier de {key} n'est pas un dossier ordinaire"),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(PruneInventory { candidates: Vec::new(), apparent_bytes: 0 });
+            }
+            Err(error) => {
+                return Err(DepsError::io(
+                    format!("inspection de {}", directory.readable()),
+                    &error,
+                ));
+            }
+        }
+        let current = self.current(key)?.map(|installed| installed.version);
+        let entries = std::fs::read_dir(&directory).map_err(|error| {
+            DepsError::io(format!("inventaire de {}", directory.readable()), &error)
+        })?;
+        let mut candidates = Vec::new();
+        let mut apparent_bytes = 0_u64;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                DepsError::io(format!("inventaire de {}", directory.readable()), &error)
+            })?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kind = entry.file_type().map_err(|error| {
+                DepsError::io(format!("inspection de {}", entry.path().readable()), &error)
+            })?;
+            if !kind.is_dir() {
+                continue;
+            }
+            let stale_version = !name.starts_with('.')
+                && current.as_deref() != Some(name.as_str())
+                && read_json::<Receipt>(&entry.path().join(RECEIPT_FILE))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|receipt| receipt.key == *key);
+            let known = name.starts_with(STAGING_PREFIX)
+                || name.starts_with(REMOVING_PREFIX)
+                || name == DOWNLOADS_DIR
+                || name.starts_with(".replaced-")
+                || stale_version;
+            if known {
+                apparent_bytes = apparent_bytes.saturating_add(apparent_tree_bytes(&entry.path())?);
+                candidates.push(name);
+            }
+        }
+        candidates.sort();
+        Ok(PruneInventory { candidates, apparent_bytes })
+    }
+
     fn collect(
         &self,
         directory: &Path,
@@ -520,7 +588,7 @@ impl ResourceStore {
     /// la version publiée. Un binaire en cours d'exécution peut empêcher la
     /// suppression sous Windows : le nettoyage suivant s'en chargera.
     pub fn prune(&self, lock: &ResourceLock) -> Result<()> {
-        self.cleanup(lock, true)
+        self.cleanup(lock, true, true)
     }
 
     /// Annule une publication qui n'a pas passé sa vérification : la version
@@ -581,14 +649,41 @@ impl ResourceStore {
             .map(|(_, path)| path)
     }
 
-    fn cleanup(&self, lock: &ResourceLock, stale_versions: bool) -> Result<()> {
+    fn cleanup(&self, lock: &ResourceLock, stale_versions: bool, strict: bool) -> Result<()> {
         let current = self.current(&lock.key)?.map(|installed| installed.version);
-        let Ok(entries) = std::fs::read_dir(&lock.directory) else {
-            return Ok(());
+        let entries = match std::fs::read_dir(&lock.directory) {
+            Ok(entries) => entries,
+            Err(_) if !strict => return Ok(()),
+            Err(error) => {
+                return Err(DepsError::io(
+                    format!("inventaire de {}", lock.directory.readable()),
+                    &error,
+                ));
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) if !strict => continue,
+                Err(error) => {
+                    return Err(DepsError::io(
+                        format!("inventaire de {}", lock.directory.readable()),
+                        &error,
+                    ));
+                }
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(_) if !strict => continue,
+                Err(error) => {
+                    return Err(DepsError::io(
+                        format!("inspection de {}", entry.path().readable()),
+                        &error,
+                    ));
+                }
+            };
+            if !kind.is_dir() {
                 continue;
             }
             let stale_version = stale_versions
@@ -601,20 +696,50 @@ impl ResourceStore {
             // Une copie mise de côté n'est retirée qu'avec les versions périmées :
             // `roll_back` doit pouvoir la rétablir jusque-là.
             let replaced = stale_versions && name.starts_with(".replaced-");
+            let downloads = stale_versions && name == DOWNLOADS_DIR;
             if name.starts_with(STAGING_PREFIX)
                 || name.starts_with(REMOVING_PREFIX)
                 || replaced
+                || downloads
                 || stale_version
             {
                 if stale_version {
-                    let _ = retire_directory(&entry.path());
+                    let result = retire_directory(&entry.path());
+                    if strict {
+                        result?;
+                    }
                 } else {
-                    let _ = std::fs::remove_dir_all(entry.path());
+                    let result = std::fs::remove_dir_all(entry.path());
+                    if strict {
+                        result.map_err(|error| {
+                            DepsError::io(
+                                format!("suppression de {}", entry.path().readable()),
+                                &error,
+                            )
+                        })?;
+                    }
                 }
             }
         }
         Ok(())
     }
+}
+
+fn apparent_tree_bytes(path: &Path) -> Result<u64> {
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|error| DepsError::io(format!("inspection de {}", path.readable()), &error))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Ok(metadata.len());
+    }
+    let mut total = metadata.len();
+    for entry in std::fs::read_dir(path)
+        .map_err(|error| DepsError::io(format!("inventaire de {}", path.readable()), &error))?
+    {
+        let entry = entry
+            .map_err(|error| DepsError::io(format!("inventaire de {}", path.readable()), &error))?;
+        total = total.saturating_add(apparent_tree_bytes(&entry.path())?);
+    }
+    Ok(total)
 }
 
 /// Supprime un dossier de version : il est d'abord renommé en nom de travail
@@ -839,6 +964,33 @@ mod tests {
                     .map_err(|error| format!("manche {round} : {error}"))?;
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn prune_inventory_reports_only_managed_work_directories_without_following_links() -> TestResult
+    {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path().join("resources"));
+        let key = ResourceKey::new("typst")?;
+        published(&store, &key)?;
+        let lock = store.lock(&key)?;
+        let staging = store.staging(&lock)?;
+        std::fs::write(staging.path().join("large.bin"), vec![7; 4096])?;
+        #[cfg(unix)]
+        let outside = tempfile::tempdir()?;
+        #[cfg(unix)]
+        std::fs::write(outside.path().join("must-not-count.bin"), vec![8; 8192])?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), lock.directory.join("outside-link"))?;
+        let inventory = store.prune_inventory(&key)?;
+        assert_eq!(inventory.candidates.len(), 1);
+        assert!(inventory.candidates[0].starts_with(STAGING_PREFIX));
+        assert!(inventory.apparent_bytes >= 4096);
+        #[cfg(unix)]
+        assert!(inventory.apparent_bytes < 8192, "la taille extérieure ne doit pas être suivie");
+        assert!(lock.directory.join("v1").exists(), "la version courante est protégée");
+        drop(staging);
         Ok(())
     }
 

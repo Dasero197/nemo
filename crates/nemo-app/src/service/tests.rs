@@ -1239,6 +1239,8 @@ fn audio_capture_creates_job_manifest_and_imports_into_explicit_session()
     assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
     assert_eq!(outcome.run.validation_state, nemo_domain::RunValidationState::Valid);
     assert_eq!(outcome.ingest.material.media_kind, nemo_domain::MediaKind::Audio);
+    assert_eq!(outcome.run.output_sha256.as_deref(), Some(outcome.ingest.material.sha256.as_str()));
+    assert_eq!(outcome.run.output_size_bytes, Some(outcome.ingest.material.size_bytes));
     assert!(outcome.ingest.created);
     assert!(outcome.ingest.session_linked);
 
@@ -1451,6 +1453,10 @@ fn processing_job_commands_share_the_persisted_lifecycle() -> Result<(), Box<dyn
     let job = app
         .create_processing_job(ProcessingTarget::Session(session.id), ProcessingJobType::Digest)?;
     assert_eq!(app.list_processing_jobs(None, 10)?.len(), 1);
+    let manifest_path = app.vault().root().join("manifests/material.json");
+    std::fs::create_dir_all(manifest_path.parent().ok_or("parent absent")?)?;
+    std::fs::write(&manifest_path, br#"{"source":"before-run"}"#)?;
+    let input_fingerprint = Vault::fingerprint_file(&manifest_path)?;
 
     app.start_processing_attempt(
         &job.id.short_ref(),
@@ -1471,6 +1477,11 @@ fn processing_job_commands_share_the_persisted_lifecycle() -> Result<(), Box<dyn
     assert_eq!(details.job.state, nemo_domain::JobState::Failed);
     assert_eq!(details.runs.len(), 1);
     assert_eq!(details.runs[0].state, nemo_domain::ProcessingRunState::Failed);
+    assert_eq!(
+        details.runs[0].input_manifest_sha256.as_deref(),
+        Some(input_fingerprint.sha256.as_str())
+    );
+    assert_eq!(details.runs[0].input_manifest_size_bytes, Some(input_fingerprint.size_bytes));
 
     let refused = app
         .retry_processing_job(&job.id.short_ref())
@@ -1489,6 +1500,48 @@ fn processing_job_commands_share_the_persisted_lifecycle() -> Result<(), Box<dyn
     let cancelled = app.cancel_processing_job(&job.id.short_ref())?;
     assert_eq!(cancelled.state, nemo_domain::JobState::Cancelled);
     assert_eq!(app.show_processing_job(&job.id.short_ref())?.runs.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn processing_success_refuses_an_input_manifest_changed_during_the_run()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_domain::{ProcessingJobType, ProcessingTarget, RunMetadata, RunValidationState};
+
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Traçabilité", None)?;
+    let date = NaiveDate::from_ymd_opt(2026, 12, 25).ok_or("date invalide")?;
+    let session = app.create_session(&course.id.short_ref(), Some(date), None)?;
+    let manifest = app.vault().root().join("manifests/input.json");
+    std::fs::create_dir_all(manifest.parent().ok_or("parent absent")?)?;
+    std::fs::write(&manifest, br#"{"input":"original"}"#)?;
+    let job = app
+        .create_processing_job(ProcessingTarget::Session(session.id), ProcessingJobType::Digest)?;
+    let reference = job.id.short_ref();
+    app.start_processing_attempt(
+        &reference,
+        RunMetadata::new(
+            "fake-engine",
+            Some("1.0".to_owned()),
+            None,
+            serde_json::json!({}),
+            None,
+            "manifests/input.json",
+            None,
+        )?,
+    )?;
+    std::fs::write(&manifest, br#"{"input":"changed"}"#)?;
+
+    let error = app
+        .succeed_processing_job(&reference, None, RunValidationState::Valid)
+        .err()
+        .ok_or("le manifeste modifié doit empêcher la réussite")?
+        .to_string();
+    assert!(error.contains("a changé pendant son exécution"), "{error}");
+    assert_eq!(app.show_processing_job(&reference)?.job.state, nemo_domain::JobState::Running);
     Ok(())
 }
 
@@ -1648,6 +1701,10 @@ fn pdf_extraction_is_traced_persisted_and_indexed_without_mutating_source()
     assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
     assert_eq!(outcome.run.engine, nemo_docs::EXTRACTION_ENGINE_ID);
     assert_eq!(outcome.run.validation_state, nemo_domain::RunValidationState::Valid);
+    let stored_output =
+        Vault::fingerprint_file(&app.vault().resolve_relative(&outcome.output_path)?)?;
+    assert_eq!(outcome.run.output_sha256.as_deref(), Some(stored_output.sha256.as_str()));
+    assert_eq!(outcome.run.output_size_bytes, Some(stored_output.size_bytes));
     assert_eq!(outcome.run.options["ocr"].as_bool(), Some(true));
     assert_eq!(outcome.extraction.source_path, imported.material.stored_path);
 
@@ -1877,6 +1934,10 @@ fn audio_normalization_is_traced_and_keeps_the_original_immutable()
     let normalized = app.normalize_audio(&imported.material.id.short_ref())?;
     assert_eq!(normalized.job.state, nemo_domain::JobState::Succeeded);
     assert_eq!(normalized.run.state, nemo_domain::ProcessingRunState::Succeeded);
+    assert_eq!(normalized.run.output_sha256.as_deref(), Some(normalized.output_sha256.as_str()));
+    assert_eq!(normalized.run.output_size_bytes, Some(normalized.output_size_bytes));
+    assert!(normalized.run.input_manifest_sha256.as_deref().is_some_and(|sha| sha.len() == 64));
+    assert!(normalized.run.input_manifest_size_bytes.is_some());
     assert_eq!(normalized.audio.codec_name, "pcm_s16le");
     assert_eq!(normalized.audio.sample_rate_hz, 16_000);
     assert_eq!(normalized.audio.channels, 1);
