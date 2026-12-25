@@ -61,44 +61,12 @@ jobs:
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg
-      # Les dépendances Homebrew peuvent être compilées depuis les sources sur Intel ;
-      # utiliser les binaires statiques signés et épinglés évite ce long build.
-      - name: Install FFmpeg on macOS Intel
-        if: runner.os == 'macOS' && runner.arch == 'X64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="9.1"
-          bin_dir="$RUNNER_TEMP/ffmpeg/bin"
-          mkdir -p "$bin_dir"
-
-          ffmpeg_archive="$RUNNER_TEMP/ffmpeg-${version}.zip"
-          curl --fail --location --silent --show-error \
-            "https://evermeet.cx/ffmpeg/ffmpeg-${version}.zip" \
-            --output "$ffmpeg_archive"
-          printf '%s  %s\n' \
-            "9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a" \
-            "$ffmpeg_archive" | shasum -a 256 --check
-          unzip -p "$ffmpeg_archive" ffmpeg > "$bin_dir/ffmpeg"
-          chmod 0755 "$bin_dir/ffmpeg"
-
-          ffprobe_archive="$RUNNER_TEMP/ffprobe-${version}.zip"
-          curl --fail --location --silent --show-error \
-            "https://evermeet.cx/ffmpeg/ffprobe-${version}.zip" \
-            --output "$ffprobe_archive"
-          printf '%s  %s\n' \
-            "fe81b028c213d6387a5c6b315692b3ceddcd31eb6dae55bbcae257a862573918" \
-            "$ffprobe_archive" | shasum -a 256 --check
-          unzip -p "$ffprobe_archive" ffprobe > "$bin_dir/ffprobe"
-          chmod 0755 "$bin_dir/ffprobe"
-
-          "$bin_dir/ffmpeg" -version
-          "$bin_dir/ffprobe" -version
-          echo "$bin_dir" >> "$GITHUB_PATH"
+      # Sur Intel, Homebrew compile les dépendances depuis les sources faute de bouteilles.
       - name: Install FFmpeg on macOS
-        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install ffmpeg
       - name: Install FFmpeg on Windows
         if: runner.os == 'Windows'
