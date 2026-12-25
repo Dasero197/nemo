@@ -282,11 +282,27 @@ fn discover_vaults(root: &Path) -> Discovery {
 }
 
 fn deduplicate_paths(paths: &mut Vec<PathBuf>) {
-    let mut seen = HashSet::new();
-    paths.retain(|path| {
-        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        seen.insert(canonical)
-    });
+    let mut normalized: Vec<_> = paths
+        .drain(..)
+        .map(|path| {
+            let is_symlink =
+                fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink());
+            let path = if is_symlink { path } else { fs::canonicalize(&path).unwrap_or(path) };
+            (path, is_symlink)
+        })
+        .collect();
+    normalized.sort_by_key(|(path, _)| (path.components().count(), path.clone()));
+
+    let mut unique = Vec::<(PathBuf, bool)>::new();
+    for (path, is_symlink) in normalized {
+        if unique.iter().any(|(parent, parent_is_symlink)| {
+            *parent == path || (!is_symlink && !parent_is_symlink && path.starts_with(parent))
+        }) {
+            continue;
+        }
+        unique.push((path, is_symlink));
+    }
+    *paths = unique.into_iter().map(|(path, _)| path).collect();
 }
 
 fn push_location(
@@ -384,7 +400,11 @@ fn measure_vault_categories(root: &Path) -> Vec<StorageCategory> {
         .map(|(kind, walker)| {
             let (retained_because, release_command) = match kind.as_str() {
                 "database" => (
-                    "La base contient le catalogue, les décisions et l’historique des traitements.",
+                    "La base contient le catalogue, les décisions et les états de traitement.",
+                    None,
+                ),
+                "ai-runs" => (
+                    "Les runs et résultats IA sont conservés pour la consultation, les preuves et la reprise.",
                     None,
                 ),
                 "originals" => (
@@ -401,7 +421,7 @@ fn measure_vault_categories(root: &Path) -> Vec<StorageCategory> {
                 ),
                 "work" => (
                     "Les dossiers de travail actifs sont conservés pour permettre la reprise.",
-                    Some("nemo doctor"),
+                    None,
                 ),
                 "backups" => (
                     "Les sauvegardes sont gardées pour la restauration du vault.",
@@ -435,6 +455,11 @@ fn classify_vault_file(relative: &Path) -> &'static str {
         "work"
     } else if components.starts_with(&[".nemo", "logs"]) {
         "logs"
+    } else if ["digests", "compactions", "assistance"]
+        .iter()
+        .any(|directory| components.starts_with(&[".nemo", directory]))
+    {
+        "ai-runs"
     } else if components.first() == Some(&".nemo")
         && components.get(1).is_some_and(|name| name.starts_with("state.sqlite3"))
     {
@@ -479,7 +504,7 @@ fn display_path(path: &Path, home: Option<&Path>, redact_paths: bool) -> String 
 
 #[cfg(test)]
 mod tests {
-    use super::{StorageInput, classify_vault_file, inspect_storage};
+    use super::{StorageInput, classify_vault_file, deduplicate_paths, inspect_storage};
     use std::fs;
     use tempfile::tempdir;
 
@@ -531,6 +556,27 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_roots_are_pruned_without_resolving_symlinks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir()?;
+        let parent = directory.path().join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child)?;
+        let link = directory.path().join("link");
+        symlink(&parent, &link)?;
+
+        let mut roots = vec![child, link.clone(), parent.clone()];
+        deduplicate_paths(&mut roots);
+        assert!(roots.contains(&parent));
+        assert!(roots.contains(&link));
+        assert_eq!(roots.len(), 2);
+        Ok(())
+    }
+
     #[test]
     fn categorizes_vault_files_by_their_paths() {
         assert_eq!(
@@ -558,6 +604,14 @@ mod tests {
                 "academic-years/y/c/materials/id/derived/audio/a.wav"
             )),
             "derived"
+        );
+        assert_eq!(
+            classify_vault_file(std::path::Path::new(".nemo/digests/runs/session/run/result.json")),
+            "ai-runs"
+        );
+        assert_eq!(
+            classify_vault_file(std::path::Path::new(".nemo/compactions/session/run/result.json")),
+            "ai-runs"
         );
     }
 }

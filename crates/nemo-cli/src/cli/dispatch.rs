@@ -715,6 +715,7 @@ fn load_storage_report(
 ) -> nemo_app::StorageReport {
     const CACHE_VERSION: u32 = 1;
     const CACHE_MAX_AGE: chrono::Duration = chrono::Duration::minutes(10);
+    const CACHE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
     let mut roots = vec![input.executable_directory.clone()];
     let home = nemo_config::user_home_directory().ok();
@@ -754,9 +755,7 @@ fn load_storage_report(
 
     if !refresh
         && let Some(path) = cache_path
-        && std::fs::symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
-        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(Some(bytes)) = nemo_fs::read_bounded(path, CACHE_MAX_BYTES)
         && let Ok(mut cache) = serde_json::from_slice::<StorageReportCache>(&bytes)
         && cache.version == CACHE_VERSION
         && cache.roots == root_key
@@ -782,6 +781,7 @@ fn load_storage_report(
             roots: root_key,
             report: report.clone(),
         })
+        && u64::try_from(bytes.len()).is_ok_and(|size| size <= CACHE_MAX_BYTES)
     {
         let _ = nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private);
     }
@@ -805,7 +805,8 @@ fn redact_storage_report(report: &mut nemo_app::StorageReport) {
 
 fn storage_kind_label(kind: &str) -> &str {
     match kind {
-        "database" => "base et runs IA",
+        "database" => "base",
+        "ai-runs" => "runs IA",
         "originals" => "originaux",
         "extracted" => "extraits",
         "derived" => "dérivés",
@@ -953,6 +954,25 @@ mod storage_report_cache_tests {
         );
         assert!(!target_report.cached);
         assert_eq!(target_report.vaults.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_an_oversized_cache_and_rebuilds_it() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let cache_path = directory.path().join("cache/storage-report.json");
+        fs::create_dir_all(cache_path.parent().ok_or("dossier cache absent")?)?;
+        fs::write(&cache_path, vec![b'x'; 32 * 1024 * 1024 + 1])?;
+        let input = StorageInput {
+            executable_directory: directory.path().to_path_buf(),
+            search_roots: Vec::new(),
+            redact_paths: false,
+        };
+
+        let report = load_storage_report(&input, &[], Some(&cache_path), false);
+        assert!(!report.cached);
+        let rebuilt = fs::metadata(cache_path)?.len();
+        assert!(rebuilt < 1024 * 1024, "cache rebuilt unexpectedly large: {rebuilt} bytes");
         Ok(())
     }
 }
