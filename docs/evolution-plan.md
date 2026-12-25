@@ -1,7 +1,26 @@
 # Plan d'évolution de Nemo (après la 0.5.0)
 
 Document d'idées, pas d'engagement. Chaque piste devra recevoir sa propre spécification
-avant d'être implémentée. Rédigé le 2026-12-12, complété les 2026-12-13 et 2026-12-15.
+avant d'être implémentée. Rédigé le 2026-12-12, complété les 2026-12-13 et 2026-12-15;
+position de release actualisée le 2026-12-25.
+
+## Position actuelle
+
+La 0.5.2 est la dernière release publiée. Les trois chantiers acceptés après l'audit —
+`nemo storage`, le retrait des originaux confidentiels et la traçabilité/nettoyage — sont
+implémentés et vérifiés localement sur `feature/reproducibility-cleanup`. Ils doivent encore
+passer par les PR vers `develop`, puis `main`, et par la CI GitHub avant la préparation de la
+prochaine release. Voir [le plan des fonctionnalités après l'audit](./plan-fonctionnalites-post-audit.md)
+et [le chemin de release](./developer-guide.md#branches-et-chemin-vers-une-release).
+
+Les anciennes listes des sections 5 et 6 consignent des pistes relevées en décembre; elles ne
+constituent pas à elles seules le périmètre de la prochaine release. Il faut les revalider après
+l'intégration et avant de figer les notes de release.
+
+La mascotte ASCII animée, destinée à remplacer certains spinners et à précéder quelques
+commandes, reste une idée différée. Les sources graphiques et vidéo devront être converties en
+images terminal compatibles et évaluées séparément; ce travail n'entre pas dans la clôture de
+l'audit ni dans les trois chantiers déjà implémentés.
 
 ## 1. Usage étudiant : ce qui manque aujourd'hui
 

@@ -1,6 +1,19 @@
 # Changelog
 
 ## [Unreleased]
+### Corrigé
+
+- Les écritures de répertoires privés de l'application passent toutes par les primitives
+  privées de `nemo-fs`; `scripts/check-private-writes.sh` bloque les nouvelles créations
+  directes non protégées. La validation des lexiques de transcription partage aussi la règle
+  de rejet des caractères invisibles et bidirectionnels.
+- Les commandes de configuration du fuseau horaire citent des exemples valides, dont
+  `Europe/Paris`, `America/St_Johns` et `UTC`. Les messages affichés parlent de « notions »
+  plutôt que de « topics ».
+- Les sauvegardes conservent les données utilisateur `.nemo`; les sondes d'outils et le retrait
+  de modèles ASR évitent respectivement de bloquer sur un processus enfant et de laisser un
+  modèle supprimé dans l'état annoncé.
+
 ### Ajouté
 
 - Les tentatives de traitement conservent dans la base les empreintes SHA-256 et tailles des

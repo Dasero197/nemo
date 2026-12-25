@@ -2,8 +2,11 @@
 
 État au 25/12/2026 : les trois features acceptées sont implémentées et leur audit automatisé est
 terminé sur des branches successives. Le rapport d'espace, le retrait des originaux sensibles,
-la trace durable, le nettoyage et la purge sont disponibles localement; aucune branche n'est
-poussée. La mascotte ASCII reste une piste distincte et différée.
+la trace durable, le nettoyage et la purge sont disponibles sur `feature/reproducibility-cleanup`
+(HEAD `6af1731`). La vérification locale complète est verte. L'intégration vers `develop`, puis
+`main`, reste à faire par les PR et contrôles GitHub prévus dans le guide développeur; la
+préparation et la publication de la prochaine release viennent ensuite. La mascotte ASCII reste
+une piste distincte et différée.
 
 ## Décisions du propriétaire
 
@@ -170,5 +173,7 @@ Pour chacune des trois features :
 
 La reprise effective a créé des branches successives depuis le HEAD audité, conformément à la
 décision prise ensuite : `feature/confidential-document-removal`, puis
-`feature/reproducibility-cleanup`. Aucune branche n'est poussée; l'intégration à `develop` et
-`main` attendra la fin des trois features et leur audit.
+`feature/reproducibility-cleanup`. Les trois features et leur audit sont terminés. La branche
+`feature/reproducibility-cleanup` est la branche source complète pour la PR vers `develop` ; les
+anciennes branches intermédiaires ne sont pas nécessaires à l'intégration. Après validation et
+fusion dans `develop`, préparer une PR de `develop` vers `main` avec les contrôles de release.
