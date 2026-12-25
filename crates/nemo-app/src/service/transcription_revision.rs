@@ -320,14 +320,17 @@ pub(super) fn apply_transcription_segment_edits(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::acquire_transcription_revision_lock;
     use super::{
-        StoredTranscriptionRevision, acquire_transcription_revision_lock,
-        apply_transcription_segment_edits, ensure_transcription_edit_draft_is_current,
-        validate_stored_transcription_revision,
+        StoredTranscriptionRevision, apply_transcription_segment_edits,
+        ensure_transcription_edit_draft_is_current, validate_stored_transcription_revision,
     };
     use crate::{TranscriptionEditDraft, TranscriptionSegmentEdit};
     use chrono::Utc;
+    #[cfg(unix)]
     use nemo_vault::Vault;
+    #[cfg(unix)]
     use std::path::Path;
     use uuid::Uuid;
 

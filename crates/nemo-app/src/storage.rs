@@ -506,7 +506,9 @@ fn display_path(path: &Path, home: Option<&Path>, redact_paths: bool) -> String 
 
 #[cfg(test)]
 mod tests {
-    use super::{StorageInput, classify_vault_file, deduplicate_paths, inspect_storage};
+    #[cfg(unix)]
+    use super::deduplicate_paths;
+    use super::{StorageInput, classify_vault_file, inspect_storage};
     use std::fs;
     use tempfile::tempdir;
 

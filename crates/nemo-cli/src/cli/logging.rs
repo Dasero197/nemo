@@ -214,7 +214,9 @@ fn prune_expired_logs(directory: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{daily_log_path, ensure_directory, vault_log_directory};
+    #[cfg(unix)]
+    use super::ensure_directory;
+    use super::{daily_log_path, vault_log_directory};
     use chrono::NaiveDate;
     use std::fs;
 

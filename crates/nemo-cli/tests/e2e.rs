@@ -5835,6 +5835,7 @@ fn scripted_topic_suggestions_with_a_hallucinated_topic(
 }
 
 /// Séance d'un petit PDF (faux `pdftotext`) et d'un fournisseur qui répond selon `script`.
+#[cfg(target_os = "linux")]
 fn a_session_with_a_small_pdf(
     workspace: &Path,
     script: Vec<ScriptedAnswer>,

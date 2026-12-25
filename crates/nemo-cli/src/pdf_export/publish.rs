@@ -1,9 +1,11 @@
 //! Chemins de sortie, écriture de fichiers et publication atomique sans écrasement.
 
 use nemo_fs::ReadablePath;
+#[cfg(unix)]
+use std::fs::File;
 use std::{
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
 };

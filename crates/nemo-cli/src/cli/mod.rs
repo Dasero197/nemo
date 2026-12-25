@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::process::Stdio;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::{OsStr, OsString},
@@ -5,7 +7,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, BufRead, IsTerminal, Write},
     path::{Path, PathBuf},
-    process::{Command as ProcessCommand, ExitCode, Stdio},
+    process::{Command as ProcessCommand, ExitCode},
     str::FromStr,
     sync::mpsc,
     thread,
@@ -104,7 +106,7 @@ use crate::{history, pdf_export, presentation};
 use discovery::{discover_cli_tree, discovery_presentation_model};
 
 use crate::history::run_git_history;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::history::run_git_history_with_binary;
 pub(crate) use commands::Cli;
 #[cfg(test)]
