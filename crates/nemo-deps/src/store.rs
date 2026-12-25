@@ -980,15 +980,19 @@ mod tests {
         #[cfg(unix)]
         let outside = tempfile::tempdir()?;
         #[cfg(unix)]
-        std::fs::write(outside.path().join("must-not-count.bin"), vec![8; 8192])?;
+        std::fs::write(outside.path().join("must-not-count.bin"), vec![8; 4 * 1024 * 1024])?;
         #[cfg(unix)]
-        std::os::unix::fs::symlink(outside.path(), lock.directory.join("outside-link"))?;
+        std::os::unix::fs::symlink(outside.path(), staging.path().join("outside-link"))?;
         let inventory = store.prune_inventory(&key)?;
         assert_eq!(inventory.candidates.len(), 1);
         assert!(inventory.candidates[0].starts_with(STAGING_PREFIX));
         assert!(inventory.apparent_bytes >= 4096);
         #[cfg(unix)]
-        assert!(inventory.apparent_bytes < 8192, "la taille extérieure ne doit pas être suivie");
+        assert!(
+            inventory.apparent_bytes < 1024 * 1024,
+            "la taille extérieure ne doit pas être suivie : {} octets",
+            inventory.apparent_bytes
+        );
         assert!(lock.directory.join("v1").exists(), "la version courante est protégée");
         drop(staging);
         Ok(())

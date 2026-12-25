@@ -80,6 +80,7 @@ pub(super) fn run() -> Result<ExitCode> {
             .unwrap_or_default();
         let input = nemo_app::StorageInput {
             executable_directory,
+            home_directory: None,
             search_roots: roots.clone(),
             redact_paths: args.redact_paths,
         };
@@ -898,6 +899,8 @@ mod storage_report_cache_tests {
     fn reuses_recent_measurements_until_refresh_and_redacts_cached_paths()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
+        let home = directory.path().join("home");
+        fs::create_dir(&home)?;
         let search_root = directory.path().join("search");
         let vault = search_root.join("vault");
         fs::create_dir_all(vault.join(".nemo"))?;
@@ -905,6 +908,7 @@ mod storage_report_cache_tests {
         let cache_path = directory.path().join("cache/storage-report.json");
         let input = StorageInput {
             executable_directory: directory.path().join("bin"),
+            home_directory: Some(home),
             search_roots: vec![search_root.clone()],
             redact_paths: false,
         };
@@ -938,6 +942,8 @@ mod storage_report_cache_tests {
         use std::os::unix::fs::symlink;
 
         let directory = tempdir()?;
+        let home = directory.path().join("home");
+        fs::create_dir(&home)?;
         let actual = directory.path().join("actual");
         let vault = actual.join("vault");
         fs::create_dir_all(vault.join(".nemo"))?;
@@ -947,6 +953,7 @@ mod storage_report_cache_tests {
         let cache_path = directory.path().join("cache/storage-report.json");
         let symlink_input = StorageInput {
             executable_directory: directory.path().join("bin"),
+            home_directory: Some(home),
             search_roots: vec![link.clone()],
             redact_paths: false,
         };
@@ -973,11 +980,14 @@ mod storage_report_cache_tests {
     #[test]
     fn refuses_an_oversized_cache_and_rebuilds_it() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
+        let home = directory.path().join("home");
+        fs::create_dir(&home)?;
         let cache_path = directory.path().join("cache/storage-report.json");
         fs::create_dir_all(cache_path.parent().ok_or("dossier cache absent")?)?;
         fs::write(&cache_path, vec![b'x'; 32 * 1024 * 1024 + 1])?;
         let input = StorageInput {
             executable_directory: directory.path().to_path_buf(),
+            home_directory: Some(home),
             search_roots: Vec::new(),
             redact_paths: false,
         };

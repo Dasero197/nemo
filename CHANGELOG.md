@@ -32,7 +32,9 @@
   rapport local versionné des tailles apparentes et allouées, des espaces libres,
   des caches connus et des vaults découverts. Il classe les fichiers de chaque
   vault, indique pourquoi Nemo les conserve, garde les mesures dix minutes et
-  permet de masquer les chemins.
+  permet de masquer les chemins. Il ne suit pas les liens symboliques; le comptage
+  des liens durs est exact quand la plateforme expose une identité stable, et
+  `allocated_bytes` reste indisponible sous Windows.
 - `nemo ingest add --sensitive` et `nemo doc mark --sensitive|unmark|withhold` gèrent
   l'état confidentiel et le retrait des originaux. `nemo export` omet les originaux
   confidentiels par défaut (`--include-sensitive` les inclut explicitement), marque

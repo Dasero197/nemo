@@ -547,7 +547,11 @@ dix minutes; `--refresh` recalcule les mesures. `--redact-paths` remplace les ch
 `--json` produit le rapport versionné pour les scripts. Pour chaque vault, les fichiers sont
 classés par emplacement (base, originaux, extraits, dérivés, travail, sauvegardes, journaux ou
 autres); le rapport précise pourquoi Nemo les conserve et, lorsqu’une commande sûre existe, la
-commande qui peut libérer l’espace.
+commande qui peut libérer l’espace. Nemo ne suit pas les liens symboliques. Les liens durs sont
+dédupliqués quand le système fournit une identité de fichier stable; sous Windows, le comptage
+se déduplique par chemin canonique et peut donc compter deux fois un même fichier lié sous deux
+chemins. Le champ JSON `allocated_bytes` vaut `null` sous Windows, où cette mesure demanderait
+une API non sûre.
 
 ## `nemo deps`
 

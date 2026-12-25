@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 pub struct StorageInput {
     /// Dossier qui contient le binaire Nemo.
     pub executable_directory: PathBuf,
+    /// Dossier personnel à inspecter; `None` résout celui de l'utilisateur actif.
+    pub home_directory: Option<PathBuf>,
     /// Racines supplémentaires demandées par l’utilisateur.
     pub search_roots: Vec<PathBuf>,
     /// Remplace les chemins absolus par une mention masquée dans le rapport.
@@ -26,7 +28,7 @@ pub struct StorageInput {
 pub struct StorageUsage {
     /// Nombre de fichiers ordinaires distincts comptés.
     pub files: u64,
-    /// Octets apparents, liens durs dédupliqués.
+    /// Octets apparents; les liens durs sont dédupliqués quand le système expose leur identité.
     pub apparent_bytes: u64,
     /// Octets alloués, `None` si la plateforme ne les expose pas sans API non sûre.
     pub allocated_bytes: Option<u64>,
@@ -103,7 +105,7 @@ pub struct StorageReport {
 /// Construit un rapport local; aucun contenu de fichier n’est lu ni modifié.
 #[must_use]
 pub fn inspect_storage(input: &StorageInput) -> StorageReport {
-    let home = nemo_config::user_home_directory().ok();
+    let home = input.home_directory.clone().or_else(|| nemo_config::user_home_directory().ok());
     let mut discovery_roots = Vec::new();
     if let Some(home) = &home {
         discovery_roots.push(home.clone());
@@ -521,6 +523,7 @@ mod tests {
 
         let report = inspect_storage(&StorageInput {
             executable_directory: directory.path().join("bin"),
+            home_directory: Some(directory.path().to_path_buf()),
             search_roots: vec![root],
             redact_paths: true,
         });
@@ -536,6 +539,8 @@ mod tests {
     #[test]
     fn deduplicates_overlapping_search_roots() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
+        let home = directory.path().join("home");
+        fs::create_dir(&home)?;
         let root = directory.path().join("scan");
         let vault = root.join("vault");
         fs::create_dir_all(vault.join(".nemo"))?;
@@ -543,6 +548,7 @@ mod tests {
         fs::write(vault.join(".nemo/state.sqlite3"), b"database")?;
         let report = inspect_storage(&StorageInput {
             executable_directory: directory.path().to_path_buf(),
+            home_directory: Some(home),
             search_roots: vec![root, vault.clone()],
             redact_paths: false,
         });

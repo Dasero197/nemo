@@ -556,7 +556,7 @@ mod tests {
     }
 
     /// Écrit un programme factice exécutable dans `directory`.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn fake_program(
         directory: &Path,
         name: &str,

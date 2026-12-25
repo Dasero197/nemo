@@ -14,16 +14,16 @@ guarded=(
   crates/nemo-app/src/service/exchange/documents.rs
 )
 for file in "${guarded[@]}"; do
-  rg -q 'original_for\(' "$file" || fail "$file doit passer par original_for"
-  if rg -n 'resolve_relative\(&material\.stored_path\)' "$file"; then
+  grep -Eq 'original_for\(' "$file" || fail "$file doit passer par original_for"
+  if grep -En 'resolve_relative\(&material\.stored_path\)' "$file"; then
     fail "$file résout directement le chemin d'un original"
   fi
 done
 
 open_handler=crates/nemo-cli/src/cli/handlers/open.rs
-rg -q 'resolve_material_original_path\(' "$open_handler" \
+grep -Eq 'resolve_material_original_path\(' "$open_handler" \
   || fail "$open_handler doit utiliser resolve_material_original_path"
-if rg -n 'resolve_relative\(&material\.stored_path\)' "$open_handler"; then
+if grep -En 'resolve_relative\(&material\.stored_path\)' "$open_handler"; then
   fail "$open_handler résout directement le chemin d'un original"
 fi
 

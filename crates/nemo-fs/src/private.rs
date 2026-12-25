@@ -186,7 +186,10 @@ pub struct Exposure {
 /// est complète.
 #[must_use]
 pub fn find_exposed(root: &Path, limit: usize, sample: usize) -> Exposure {
+    #[cfg(unix)]
     let mut report = Exposure { complete: true, ..Exposure::default() };
+    #[cfg(not(unix))]
+    let report = Exposure { complete: true, ..Exposure::default() };
     #[cfg(unix)]
     {
         let mut pending = vec![root.to_path_buf()];

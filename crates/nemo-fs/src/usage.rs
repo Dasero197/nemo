@@ -11,7 +11,7 @@ use std::{
 pub struct TreeUsage {
     /// Nombre de fichiers ordinaires distincts comptés.
     pub files: u64,
-    /// Taille apparente des fichiers, liens durs comptés une seule fois.
+    /// Taille apparente des fichiers, liens durs dédupliqués quand le système expose leur identité.
     pub apparent_bytes: u64,
     /// Blocs alloués; absent quand la plateforme ne les expose pas sans API non sûre.
     pub allocated_bytes: Option<u64>,
@@ -22,7 +22,7 @@ pub struct TreeUsage {
 }
 
 /// Accumulateur partageable entre plusieurs racines pour éviter de recompter
-/// un fichier accessible par plusieurs chemins ou liens durs.
+/// un fichier accessible par plusieurs chemins canoniques ou liens durs connus.
 #[derive(Debug, Default)]
 pub struct UsageWalker {
     usage: TreeUsage,
@@ -119,11 +119,6 @@ enum FileIdentity {
         device: u64,
         inode: u64,
     },
-    #[cfg(windows)]
-    Windows {
-        volume: u32,
-        index: u64,
-    },
     Canonical(PathBuf),
 }
 
@@ -136,15 +131,8 @@ fn file_identity(path: &Path, metadata: &fs::Metadata) -> Option<FileIdentity> {
             return Some(FileIdentity::Unix { device: metadata.dev(), inode });
         }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if let (Some(volume), Some(index)) =
-            (metadata.volume_serial_number(), metadata.file_index())
-        {
-            return Some(FileIdentity::Windows { volume, index });
-        }
-    }
+    #[cfg(not(unix))]
+    let _ = metadata;
     fs::canonicalize(path).ok().map(FileIdentity::Canonical)
 }
 
@@ -167,6 +155,7 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    #[cfg(unix)]
     #[test]
     fn counts_regular_files_once_across_hard_links_and_roots() -> std::io::Result<()> {
         let directory = tempdir()?;
@@ -183,6 +172,22 @@ mod tests {
         assert_eq!(usage.apparent_bytes, 4);
         #[cfg(unix)]
         assert!(usage.allocated_bytes.is_some());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn counts_the_same_canonical_path_once_across_roots() -> std::io::Result<()> {
+        let directory = tempdir()?;
+        let file = directory.path().join("same-file");
+        fs::write(&file, b"nemo")?;
+
+        let mut walker = UsageWalker::new();
+        walker.add_root(&file);
+        walker.add_root(&file);
+        let usage = walker.finish();
+        assert_eq!(usage.files, 1);
+        assert_eq!(usage.apparent_bytes, 4);
         Ok(())
     }
 
