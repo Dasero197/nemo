@@ -6600,7 +6600,11 @@ fn a_vault_whose_database_vanished_is_refused_and_never_recreated_empty() -> Res
 
     // `nemo doctor` rend l'état visible au lieu d'afficher « tout va bien ».
     let (_code, stdout, _stderr) = run_nemo_raw_human(&vault, &config_home, &["doctor"])?;
-    assert!(stdout.contains("` est vide alors"), "{stdout}");
+    // La table replie le détail selon la largeur du terminal et la longueur du
+    // chemin temporaire : ne pas supposer que cette phrase reste sur une ligne.
+    assert!(stdout.contains("est vide"), "{stdout}");
+    assert!(stdout.contains("alors que le vault"), "{stdout}");
+    assert!(stdout.contains("contient des données"), "{stdout}");
     Ok(())
 }
 
