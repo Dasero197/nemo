@@ -48,6 +48,7 @@ Nouveau ? Lis le [README](../README.md) (5 minutes), puis le
 - [Laboratoire Docker — build local sur Ubuntu, Fedora et Arch](./dependency-lab-local-build.md)
 - [Validation de bout en bout](./e2e-validation.md)
 - [Checklist de publication open source](./open-source-release-checklist.md)
+- [Notes de publication 0.6.0](./releases/v0.6.0.md)
 - [Notes de publication 0.5.2](./releases/v0.5.2.md)
 - [Notes de publication 0.5.1](./releases/v0.5.1.md)
 - [Notes de publication 0.5.0](./releases/v0.5.0.md)

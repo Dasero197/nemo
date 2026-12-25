@@ -6,16 +6,16 @@ position de release actualisée le 2026-12-25.
 
 ## Position actuelle
 
-La 0.5.2 est la dernière release publiée. Les trois chantiers acceptés après l'audit —
-`nemo storage`, le retrait des originaux confidentiels et la traçabilité/nettoyage — sont
-implémentés et vérifiés localement sur `feature/reproducibility-cleanup`. Ils doivent encore
-passer par les PR vers `develop`, puis `main`, et par la CI GitHub avant la préparation de la
-prochaine release. Voir [le plan des fonctionnalités après l'audit](./plan-fonctionnalites-post-audit.md)
+La 0.5.2 est la dernière release publiée ; la **0.6.0** est en préparation. Les trois
+chantiers acceptés après l'audit — `nemo storage`, le retrait des originaux confidentiels et
+la traçabilité/nettoyage — sont fusionnés dans `develop` (PR #15) et inclus dans les
+[notes de publication 0.6.0](./releases/v0.6.0.md). Voir
+[le plan des fonctionnalités après l'audit](./plan-fonctionnalites-post-audit.md)
 et [le chemin de release](./developer-guide.md#branches-et-chemin-vers-une-release).
 
-Les anciennes listes des sections 5 et 6 consignent des pistes relevées en décembre; elles ne
-constituent pas à elles seules le périmètre de la prochaine release. Il faut les revalider après
-l'intégration et avant de figer les notes de release.
+Les anciennes listes des sections 5 et 6 consignent des pistes relevées en décembre (dont une
+partie est déjà couverte par l'audit et la 0.6.0) ; elles ne constituent pas à elles seules
+le périmètre d'une future release et devront être revalidées point par point.
 
 La mascotte ASCII animée, destinée à remplacer certains spinners et à précéder quelques
 commandes, reste une idée différée. Les sources graphiques et vidéo devront être converties en
@@ -263,7 +263,7 @@ que cela change la logique, des messages ou la structure. À décider point par 
 - **nemo-package** : `scan` non découpé (état mutable partagé).
 - **nemo-media** : `WriterContext` pour `writer_loop`.
 
-## 7. Organisation git après la 0.5.0
+## 7. Organisation git (depuis la 0.5.0)
 
 - `main` ne reçoit que les releases ; le travail se fait sur des branches de fonctionnalité
   fusionnées dans `develop`, puis `develop` → `main` à chaque release.

@@ -487,5 +487,6 @@ Le package est une archive tar compressée en zstd, éventuellement enveloppée 
 chiffrement age v1 (phrase secrète, scrypt). Sa première entrée est `manifest.json` (format,
 portée, vault source, empreintes). Viennent ensuite `records/<type>.json` (les
 enregistrements) et `blobs/sha256/<xx>/<sha256>` (les fichiers, dédupliqués par contenu). Le
-format est versionné (`nemo-package` 1.0) et lu par la crate `nemo-package`, qui ne dépend
-d'aucune autre crate Nemo.
+format est versionné (`nemo-package` 1.0 pour un package complet, **1.1** lorsqu'il
+contient un original retiré) et lu par la crate `nemo-package`, qui ne dépend que des
+primitives `nemo-fs` et `nemo-redact`.
