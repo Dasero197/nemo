@@ -998,10 +998,10 @@ fn external_error(operation: &'static str, message: impl Into<String>) -> CoreEr
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        FasterWhisperEngine, is_unsupported_worker_protocol, new_request_id, path_to_utf8,
-        validate_completed_payload,
-    };
+    #[cfg(unix)]
+    use super::{FasterWhisperEngine, path_to_utf8};
+    use super::{is_unsupported_worker_protocol, new_request_id, validate_completed_payload};
+    #[cfg(unix)]
     use nemo_core::TranscriptionEngine;
     use serde_json::json;
     use std::path::Path;

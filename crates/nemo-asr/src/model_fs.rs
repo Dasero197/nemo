@@ -108,6 +108,8 @@ pub(crate) fn set_private_directory_permissions(path: &Path) -> CoreResult<()> {
             model_error(format!("protection du répertoire {} : {error}", path.readable()))
         })?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
