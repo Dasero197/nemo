@@ -618,6 +618,9 @@
   retrait, et l'état restauré par import est réparé même après une interruption.
   Les copies d'un même SHA conservent aussi leur marque sensible ; les marqueurs
   d'export dossier et ZIP gardent des noms distincts des fichiers ordinaires.
+- `nemo storage` distingue maintenant la base des runs et résultats IA, ne
+  présente plus `nemo doctor` comme une commande de libération d’espace, et
+  refuse les caches de rapport trop volumineux avant de les lire.
 - `nemo backup` excluait tout le dossier `.nemo/` hors base SQLite et
   brouillons de transcription : une restauration perdait les digests,
   compactions, suggestions de topics, brouillons de questions, captures audio
