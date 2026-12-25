@@ -330,6 +330,29 @@ impl ExchangeRepository for SqliteStore {
                 )
                 .map_err(map_sql_error)?;
         }
+        // Une marque sensible suit le SHA, même si le package crée une nouvelle identité
+        // dans un autre cours ou vient d'une version antérieure à la confidentialité.
+        transaction
+            .execute(
+                "UPDATE materials AS target SET sensitive=1
+                 WHERE sensitive=0 AND EXISTS (
+                   SELECT 1 FROM materials AS marked
+                   WHERE marked.sha256=target.sha256 AND marked.sensitive=1
+                 )",
+                [],
+            )
+            .map_err(map_sql_error)?;
+        for material in &batch.restore_material_originals {
+            let changed = transaction
+                .execute("UPDATE materials SET original_removed=0 WHERE id=?1", params![material])
+                .map_err(map_sql_error)?;
+            if changed == 0 {
+                return Err(CoreError::Conflict(
+                    "un original à rétablir a disparu pendant l'import ; rien n'a été validé"
+                        .to_owned(),
+                ));
+            }
+        }
         let violations = foreign_key_violations(&transaction)?;
         if violations.difference(&baseline).next().is_some() {
             return Err(CoreError::Conflict(
