@@ -61,8 +61,14 @@ jobs:
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg
+      # macOS Intel ne dispose plus de bouteilles Homebrew précompilées pour les
+      # dépendances de FFmpeg (openssl@4, cmake, etc. compilés depuis les sources
+      # pendant plus de 30 min). Les tests CI n'exigent pas le vrai binaire FFmpeg ;
+      # il reste installé sur Linux, macOS ARM et Windows.
       - name: Install FFmpeg on macOS
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install ffmpeg
       - name: Install FFmpeg on Windows
         if: runner.os == 'Windows'
