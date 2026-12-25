@@ -258,6 +258,9 @@ nemo deps asr-models download small
 nemo deps voice-enhancement list
 nemo deps voice-enhancement install rnnoise
 nemo deps voice-enhancement remove deep-filter
+
+# Nettoyage des versions gérées périmées (aperçu par défaut, --yes pour appliquer)
+nemo deps prune
 ```
 
 Les anciennes formes `nemo deps install|remove|upgrade` restent reconnues et

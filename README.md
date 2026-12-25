@@ -14,7 +14,7 @@
 [![CI](https://github.com/Dasero197/nemo/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/Dasero197/nemo/actions/workflows/ci.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
-> **Version actuelle :** le workspace Nemo est en version `0.5.2`. Avant la
+> **Version actuelle :** le workspace Nemo est en version `0.6.0`. Avant la
 > `1.0`, commandes et formats peuvent encore évoluer ; chaque changement est
 > noté dans le [changelog](./CHANGELOG.md).
 
@@ -92,6 +92,8 @@ nemo session new --title "TD 3"    # une séance par cours suivi
 nemo search "théorème de Bayes"    # retrouve un cours, un document ou un passage
 nemo context use <ref>             # reprendre un autre cours ou une autre séance
 nemo backup --verify               # sauvegarde vérifiée du vault
+nemo storage                       # rapport local d'espace disque (lecture seule)
+nemo clean                         # prévisualise les fichiers temporaires nettoyables
 ```
 
 ## Fin de semestre

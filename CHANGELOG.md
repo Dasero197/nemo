@@ -1,18 +1,6 @@
 # Changelog
 
-## [Unreleased]
-### Corrigé
-
-- Les écritures de répertoires privés de l'application passent toutes par les primitives
-  privées de `nemo-fs`; `scripts/check-private-writes.sh` bloque les nouvelles créations
-  directes non protégées. La validation des lexiques de transcription partage aussi la règle
-  de rejet des caractères invisibles et bidirectionnels.
-- Les commandes de configuration du fuseau horaire citent des exemples valides, dont
-  `Europe/Paris`, `America/St_Johns` et `UTC`. Les messages affichés parlent de « notions »
-  plutôt que de « topics ».
-- Les sauvegardes conservent les données utilisateur `.nemo`; les sondes d'outils et le retrait
-  de modèles ASR évitent respectivement de bloquer sur un processus enfant et de laisser un
-  modèle supprimé dans l'état annoncé.
+## [0.6.0] — 2026-12-25
 
 ### Ajouté
 
@@ -35,8 +23,9 @@
   permet de masquer les chemins. Il ne suit pas les liens symboliques; le comptage
   des liens durs est exact quand la plateforme expose une identité stable, et
   `allocated_bytes` reste indisponible sous Windows.
-- `nemo ingest add --sensitive` et `nemo doc mark --sensitive|unmark|withhold` gèrent
-  l'état confidentiel et le retrait des originaux. `nemo export` omet les originaux
+- `nemo ingest add --sensitive`, `nemo doc mark <ref> --sensitive`, `nemo doc unmark <ref>`
+  et `nemo doc withhold <ref>` gèrent l'état confidentiel et le retrait des originaux.
+  `nemo export` omet les originaux
   confidentiels par défaut (`--include-sensitive` les inclut explicitement), marque
   les retraits dans les packages 1.1 et les signale dans les exports dossier/ZIP.
   `nemo transcribe --allow-sensitive-remote` autorise au cas par cas l'ASR distant
@@ -523,16 +512,18 @@
 
 ### Compatibilité et migration
 
-- Les packages (avec ou sans phrase secrète, codes de contrôle compris), la base
-  SQLite, `defaults.toml`, le registre des fournisseurs et `nemo-vault.toml`
+- Les packages complets (format **1.0**, avec ou sans phrase secrète, codes de contrôle
+  compris), la base SQLite, `defaults.toml`, le registre des fournisseurs et `nemo-vault.toml`
   écrits par la 0.5.2 sont relus sans perte : des fichiers produits par le vrai
-  binaire 0.5.2 sont dans les tests, et un package exporté par cette version
-  s'importe avec la 0.5.2. Les trousseaux (Secret Service, Keychain, Windows)
+  binaire 0.5.2 sont dans les tests, et un package complet exporté par cette version
+  s'importe avec la 0.5.2. Un package contenant un original retiré passe au format **1.1**,
+  non lu par la 0.5.2. Les trousseaux (Secret Service, Keychain, Windows)
   ne se testent pas hors de ces systèmes : leur compatibilité reste à confirmer
   par les retours des utilisateurs.
-- La base SQLite passe à la migration 17 (table `topic_redirects`, créée vide) :
-  une base de la 0.5.2 est migrée à l'ouverture, et une base migrée ne s'ouvre
-  plus avec la 0.5.2.
+- La base SQLite passe aux migrations **17 à 19** (table `topic_redirects` créée vide,
+  colonnes `sensitive`/`original_removed` sur `materials`, empreintes durables
+  d'entrée/sortie sur `processing_runs`) : une base de la 0.5.2 est migrée à l'ouverture,
+  et une base migrée ne s'ouvre plus avec la 0.5.2.
 - Transcribe Sets : `schema_version` reste à 1, mais les nouvelles options
   (`vad_parameters`, `best_of`, `repetition_penalty`, `no_repeat_ngram_size`,
   `hallucination_silence_threshold`, `entropy_threshold`, `log_prob_threshold`,
@@ -626,6 +617,16 @@
 
 ### Corrigé
 
+- Les écritures de répertoires privés de l'application passent toutes par les primitives
+  privées de `nemo-fs`; `scripts/check-private-writes.sh` bloque les nouvelles créations
+  directes non protégées. La validation des lexiques de transcription partage aussi la règle
+  de rejet des caractères invisibles et bidirectionnels.
+- Les commandes de configuration du fuseau horaire citent des exemples valides, dont
+  `Europe/Paris`, `America/St_Johns` et `UTC`. Les messages affichés parlent de « notions »
+  plutôt que de « topics ».
+- Les sauvegardes conservent les données utilisateur `.nemo`; les sondes d'outils et le retrait
+  de modèles ASR évitent respectivement de bloquer sur un processus enfant et de laisser un
+  modèle supprimé dans l'état annoncé.
 - Les retraits de fichiers confidentiels et les traitements qui lisent ou
   publient des originaux sont maintenant coordonnés : une sauvegarde ne peut
   plus copier un original retiré après avoir pris son inventaire, une

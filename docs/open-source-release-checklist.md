@@ -15,7 +15,7 @@ Cette liste distingue les éléments déjà présents dans le dépôt de ceux qu
 - [x] Changelog.
 - [x] Schémas versionnés et configuration centrale des defaults.
 - [x] Catalogue typé `nemo-deps` : importance, stratégies de vérification, plateformes, sources et graphe de prérequis.
-- [x] `nemo doctor`, `nemo deps list` et `nemo deps tools install` raccordés au catalogue commun ; notes de publication 0.2.0 préparées.
+- [x] `nemo doctor`, `nemo deps list` et `nemo deps tools install` raccordés au catalogue commun ; notes de publication historisées depuis la 0.2.0 jusqu'à la 0.6.0.
 - [x] Licence AGPL-3.0-only choisie et déclarée dans Cargo.
 - [x] `.gitignore` couvrant notamment les vaults, bases, sauvegardes, secrets, modèles et artefacts.
 
@@ -36,14 +36,14 @@ Cette liste distingue les éléments déjà présents dans le dépôt de ceux qu
 - [ ] Générer les notes de release depuis le changelog et joindre les limitations connues et dépendances externes requises.
 - [x] Vérifier les permissions du workflow GitHub Actions et épingler les actions tierces selon la politique de sécurité du dépôt (actions épinglées par SHA de commit, pas de cache Cargo dans le build de release).
 
-## Versionnement et publication 0.2.0
+## Versionnement et publication courante
 
-Le workspace passe de `0.1.0` à `0.2.0` pour signaler l'ajout fonctionnel du
-catalogue et de la gestion guidée des dépendances externes. Cette version reste
-pré-1.0 : elle ne constitue pas une promesse de stabilité complète des APIs.
-Avant publication, vérifier que le tag est `v0.2.0`, que les notes
-[`releases/v0.2.0.md`](./releases/v0.2.0.md) correspondent au changelog et que
-les assets construits proviennent bien de ce tag.
+Pour la release en préparation, le workspace passe de `0.5.2` à `0.6.0` (version
+pré-1.0 : des évolutions de commandes et de formats restent possibles avant la
+`1.0`, et chaque changement important est documenté dans le changelog et les
+notes de publication). Avant publication, vérifier que le tag est `v0.6.0`, que
+les notes [`releases/v0.6.0.md`](./releases/v0.6.0.md) correspondent au
+changelog et que les assets construits proviennent bien de ce tag.
 
 ## Chemin d'une release
 

@@ -33,7 +33,7 @@ Les builds non installés conservent une copie compilée dans l'exécutable, de 
 |---|---|
 | `app` | Fuseau horaire initial utilisé pour créer un nouveau vault. |
 | `cli` | Limites de listes et valeurs initiales de certaines options CLI. |
-| `user_defaults` | Valeurs livrées pour le mécanisme de préférences `nemo config defaults` (`digest.detail_level`, `digest.enrichment`, `question_generation.max_questions`, `quiz.*`, `asr.*`, `workload.*`). |
+| `user_defaults` | Valeurs livrées pour le mécanisme de préférences `nemo config defaults` (`digest.detail_level`, `digest.enrichment`, `question_generation.max_questions`, `quiz.*`, `asr.*`, `audio.*`, `onboarding.postpone_hours`, `transcript.hesitations`, `workload.*`). |
 | `quiz` | Taille et intervalle de répétition des nouveaux quiz. |
 | `audio` | Délais d'inspection/normalisation et paramètres WAV normalisés. |
 | `transcription` | Anciennes valeurs conservées dans les defaults embarqués pour compatibilité interne ; les préférences utilisateur sont désormais gérées sous `asr.*`. |
@@ -48,7 +48,7 @@ Le contrat de forme est publié dans [`schemas/defaults.schema.json`](../schemas
 ## Trois niveaux à ne pas confondre
 
 - **Defaults applicatifs** (`config/defaults.json`) : valeurs fournies par la version de Nemo. Ils sont communs à tous les utilisateurs de ce binaire et ne contiennent pas de secrets.
-- **Préférences utilisateur** (`defaults.toml`, gérées par `nemo config defaults set|reset`) : surcharges persistées localement pour les choix réellement personnalisables.
+- **Préférences utilisateur** (`defaults.toml`, gérées par `nemo config defaults set|add|remove|reset`) : surcharges persistées localement pour les choix réellement personnalisables (`add` et `remove` s'appliquent aux clés de liste comme `transcript.hesitations` et `notifications.events`).
 - **Options explicites de commande** : valeurs ponctuelles qui priment sur les préférences utilisateur.
 
 Les profils de fournisseurs sont stockés par `nemo-ai` dans `ai/providers.toml` ; les secrets restent dans le trousseau ou dans l'environnement. Le fichier global des defaults ne doit jamais contenir de secret, chemin privé propre à une personne ou donnée de cours.

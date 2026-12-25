@@ -1,12 +1,9 @@
 # Plan des fonctionnalités après l’audit
 
-État au 25/12/2026 : les trois features acceptées sont implémentées et leur audit automatisé est
-terminé sur des branches successives. Le rapport d'espace, le retrait des originaux sensibles,
-la trace durable, le nettoyage et la purge sont disponibles sur `feature/reproducibility-cleanup`
-(HEAD `6af1731`). La vérification locale complète est verte. L'intégration vers `develop`, puis
-`main`, reste à faire par les PR et contrôles GitHub prévus dans le guide développeur; la
-préparation et la publication de la prochaine release viennent ensuite. La mascotte ASCII reste
-une piste distincte et différée.
+État au 25/12/2026 : les trois features acceptées sont implémentées, auditées et fusionnées
+dans `develop` (PR #15). Elles entrent dans la release **Nemo 0.6.0** en préparation ; la
+validation sur `main` et la publication du tag suivent le chemin prévu dans le guide développeur.
+La mascotte ASCII reste une piste distincte et différée.
 
 ## Décisions du propriétaire
 
@@ -85,7 +82,7 @@ contiennent un retrait.
 
 ### 3. Trace de reproductibilité, nettoyage et purge des dépendances
 
-**État de la branche `feature/reproducibility-cleanup` au 25/12/2026 : implémentée et vérifiée.**
+**État au 25/12/2026 : implémentée, vérifiée et fusionnée dans `develop` (PR #15, release 0.6.0).**
 Les runs conservent dans SQLite les SHA-256 et tailles des manifestes d'entrée et des sorties.
 `nemo clean` couvre L0, les restes audio historiques et les WAV normalisés qui ont au moins une
 transcription associée et dont toutes les transcriptions sont réussies et validées; les jobs
