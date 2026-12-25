@@ -14,10 +14,12 @@ use std::{
 
 use nemo_export::{ApprovedDigestDocument, ElementCategory, PdfTheme};
 
+#[cfg(target_os = "linux")]
+use super::compile::typst_version;
 use super::{
     compile::{
         COMPILE_TIMEOUT, TypstDiagnostics, compile_pdf_document_with_binary, theme_font_coverage,
-        typst_version, typst_version_within,
+        typst_version_within,
     },
     demo::validation_fixture,
     manifest::sha256_hex,
