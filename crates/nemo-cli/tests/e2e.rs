@@ -1865,6 +1865,7 @@ fn remove_all_credentials_without_a_keyring_fails_closed() -> Result<()> {
 }
 
 /// Faux serveur Ollama : répond aux requêtes dans l'ordre donné, une par connexion.
+#[cfg(target_os = "linux")]
 fn spawn_fake_ollama(
     responses: Vec<String>,
 ) -> Result<(String, std::thread::JoinHandle<Vec<String>>)> {
@@ -1874,6 +1875,7 @@ fn spawn_fake_ollama(
 /// Serveur de test qui lance `before_reply(n)` avant de répondre à la requête `n` :
 /// de quoi changer la configuration pendant qu'une commande attend le réseau.
 /// Chaque réponse porte son statut HTTP.
+#[cfg(target_os = "linux")]
 fn spawn_fake_server_with(
     responses: Vec<(u16, String)>,
     mut before_reply: impl FnMut(usize) + Send + 'static,
@@ -4604,6 +4606,7 @@ fn ai_usage_resolves_a_short_operation_reference_like_ai_show() -> Result<()> {
 
 /// Une sortie humaine de configuration ne montre ni clé interne (`snake_case`,
 /// chemin pointé) ni dump du registre : des phrases, pas un tableau Champ/Valeur.
+#[cfg(target_os = "linux")]
 fn assert_plain_outcome(shown: &str) {
     assert!(!shown.contains("registry."), "{shown}");
     assert!(!shown.contains("Champ"), "{shown}");
@@ -5014,6 +5017,7 @@ fn export_refuses_an_existing_or_unreachable_destination_with_an_actionable_mess
 
 /// Texte français déterministe d'environ `bytes` octets, pour un cours que les
 /// budgets d'un modèle à petite fenêtre découpent en centaines d'appels.
+#[cfg(target_os = "linux")]
 fn generated_course_text(seed: u64, bytes: usize) -> String {
     const SYLLABLES: [&str; 12] =
         ["ma", "ti", "ro", "ne", "ca", "lu", "vi", "so", "de", "pa", "ri", "mon"];
@@ -5037,6 +5041,7 @@ fn generated_course_text(seed: u64, bytes: usize) -> String {
 /// Cours d'une séance avec un fournisseur qui refuse toute requête (HTTP 400,
 /// jamais rejouée) : de quoi vérifier que chaque commande IA affiche le conseil
 /// de reprise de sa propre commande quand la génération échoue.
+#[cfg(target_os = "linux")]
 fn a_session_with_a_provider_that_rejects_requests(
     workspace: &Path,
 ) -> Result<(PathBuf, PathBuf, String)> {
@@ -5079,6 +5084,7 @@ fn a_session_with_a_provider_that_rejects_requests(
     Ok((vault, config_home, session_id))
 }
 
+#[cfg(target_os = "linux")]
 fn failure_advice_on_stderr(
     vault: &Path,
     config_home: &Path,
@@ -5482,6 +5488,7 @@ fn providers_set_pricing_declares_and_clears_the_price() -> Result<()> {
 
 /// Séance prête pour une commande IA, face à un fournisseur qui accepte la
 /// requête sans jamais répondre : la commande attend le réseau jusqu'au signal.
+#[cfg(target_os = "linux")]
 struct SilentProviderSession {
     vault: PathBuf,
     config_home: PathBuf,
@@ -5491,15 +5498,18 @@ struct SilentProviderSession {
     server: std::thread::JoinHandle<()>,
 }
 
+#[cfg(target_os = "linux")]
 fn a_session_with_a_silent_provider(workspace: &Path) -> Result<SilentProviderSession> {
     a_session_with_a_provider_answering_then_silent(workspace, Vec::new())
 }
 
 /// Réponse scriptée d'un fournisseur de test : reçoit le contexte JSON de la
 /// requête (`CONTEXTE_JSON`) et rend la sortie du modèle.
+#[cfg(target_os = "linux")]
 type ScriptedAnswer = fn(&serde_json::Value) -> serde_json::Value;
 
 /// Contexte JSON que Nemo place dans le message utilisateur d'une requête.
+#[cfg(target_os = "linux")]
 fn request_context(body: &str) -> serde_json::Value {
     let text = serde_json::from_str::<serde_json::Value>(body)
         .ok()
@@ -5527,6 +5537,7 @@ fn request_context(body: &str) -> serde_json::Value {
 
 /// Comme `a_session_with_a_silent_provider`, mais le fournisseur répond d'abord
 /// aux premières requêtes selon `script`, puis devient muet.
+#[cfg(target_os = "linux")]
 fn a_session_with_a_provider_answering_then_silent(
     workspace: &Path,
     script: Vec<ScriptedAnswer>,
@@ -5634,6 +5645,7 @@ fn a_session_with_a_provider_answering_then_silent(
     Ok(SilentProviderSession { vault, config_home, session_id, accepted, release, server })
 }
 
+#[cfg(target_os = "linux")]
 impl SilentProviderSession {
     /// Lance la commande, attend qu'elle ait atteint le fournisseur, lui envoie
     /// `signals` SIGINT d'affilée et rend sa sortie une fois le processus terminé,
@@ -5704,6 +5716,7 @@ fn ctrl_c_during_compact_run_exits_130_and_advises_the_exact_resume_command() ->
 
 /// Premier extrait paginé du contexte : seules les preuves paginées ou horodatées
 /// servent à générer des questions.
+#[cfg(target_os = "linux")]
 fn paged_chunk(context: &serde_json::Value) -> &serde_json::Value {
     context["chunks"]
         .as_array()
@@ -5717,6 +5730,7 @@ fn paged_chunk(context: &serde_json::Value) -> &serde_json::Value {
 
 /// Réponses du fournisseur pour bâtir un digest approuvé : le digest, les
 /// questions des sources (aucune), puis les suggestions de topics.
+#[cfg(target_os = "linux")]
 fn scripted_digest_answer(context: &serde_json::Value) -> serde_json::Value {
     let chunk = paged_chunk(context);
     let quote: String = chunk["content"].as_str().unwrap_or_default().chars().take(24).collect();
@@ -5740,10 +5754,12 @@ fn scripted_digest_answer(context: &serde_json::Value) -> serde_json::Value {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn scripted_no_source_questions(_: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "schema_version": 1, "questions": [] })
 }
 
+#[cfg(target_os = "linux")]
 fn scripted_topic_suggestion(context: &serde_json::Value) -> serde_json::Value {
     let chunk = paged_chunk(context);
     let quote: String = chunk["content"].as_str().unwrap_or_default().chars().take(24).collect();
@@ -5764,6 +5780,7 @@ fn scripted_topic_suggestion(context: &serde_json::Value) -> serde_json::Value {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn scripted_empty_topic_suggestion(_: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "schema_version": 1, "suggestions": [] })
 }
@@ -5815,12 +5832,14 @@ fn topics_suggest_accepts_an_empty_answer_and_says_so() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn scripted_digest_with_an_unknown_chunk(context: &serde_json::Value) -> serde_json::Value {
     let mut answer = scripted_digest_answer(context);
     answer["items"][0]["evidence"][0]["chunk_id"] = serde_json::json!("chunk-inexistant");
     answer
 }
 
+#[cfg(target_os = "linux")]
 fn scripted_topic_suggestions_with_a_hallucinated_topic(
     context: &serde_json::Value,
 ) -> serde_json::Value {
@@ -5973,6 +5992,7 @@ fn an_empty_packet_names_the_commands_that_fix_it_in_every_flow() -> Result<()> 
 }
 
 /// Lance une commande avec un `PATH` réduit à `bin`, pour de faux outils externes.
+#[cfg(target_os = "linux")]
 fn nemo_with_path(
     session: &SilentProviderSession,
     bin: &Path,
@@ -8244,6 +8264,7 @@ fn tables_stay_aligned_when_a_course_name_is_not_latin() -> Result<()> {
 /// Réponse à n'importe quelle étape d'un digest Map/Reduce. Map : un élément cité exactement et
 /// un second dont la citation n'est pas dans la source. Reduce : reprend tous les éléments de
 /// ses fragments. Sinon : aucune question des sources.
+#[cfg(target_os = "linux")]
 fn scripted_map_reduce_stage(context: &serde_json::Value) -> serde_json::Value {
     if let Some(fragments) = context["fragments"].as_array() {
         let items: Vec<&serde_json::Value> = fragments

@@ -22,6 +22,7 @@ use policy::*;
 
 pub(crate) use git::run_git_history;
 #[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use git::run_git_history_with_binary;
 
 #[derive(Debug, Args)]
