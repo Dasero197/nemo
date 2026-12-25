@@ -499,8 +499,9 @@ fn backup_reference_accepts_the_short_reference_shown_by_the_list()
     fs::create_dir(backups.join(second))?;
     let short = nemo_domain::short_ref_from_str(first).ok_or("référence courte")?;
     assert_eq!(short, "1234000000000001");
-    assert_eq!(resolve_backup_reference(&vault, &short)?, backups.join(first));
-    assert_eq!(resolve_backup_reference(&vault, &short.to_uppercase())?, backups.join(first));
+    let expected = nemo_fs::without_verbatim_prefix(&backups.join(first));
+    assert_eq!(resolve_backup_reference(&vault, &short)?, expected);
+    assert_eq!(resolve_backup_reference(&vault, &short.to_uppercase())?, expected);
     match resolve_backup_reference(&vault, "12345678") {
         Err(BackupError::AmbiguousReference { matches, .. }) => {
             assert!(matches.contains("1234000000000001"), "{matches}");

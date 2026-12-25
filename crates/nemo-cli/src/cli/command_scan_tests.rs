@@ -506,6 +506,7 @@ fn shell_words(text: &str) -> Result<Vec<String>, String> {
 
 /// Remplace les emplacements ; refuse un `{…}` anonyme, inconnu ou collé à un mot.
 fn substitute(span: &str, origin: &str) -> Result<String, String> {
+    let portable_origin = origin.replace('\\', "/");
     let mut text = span.replace("{{", "\u{1}").replace("}}", "\u{2}");
     while let Some(start) = text.find('{') {
         let end = text[start..].find('}').map(|end| start + end).ok_or("accolade non fermée")?;
@@ -520,7 +521,8 @@ fn substitute(span: &str, origin: &str) -> Result<String, String> {
             ));
         }
         let declared = PLACEHOLDERS.iter().any(|(file, declared)| {
-            origin.strip_prefix(file).is_some_and(|rest| rest.starts_with(':')) && *declared == name
+            portable_origin.strip_prefix(file).is_some_and(|rest| rest.starts_with(':'))
+                && *declared == name
         });
         if !declared {
             return Err(format!(
