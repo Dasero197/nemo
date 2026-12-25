@@ -924,7 +924,10 @@ mod tests {
         accept_existing_directory(&directory)?;
         let file = root.path().join("file");
         std::fs::write(&file, b"x")?;
+        #[cfg(unix)]
         let mut rejected = vec![file];
+        #[cfg(not(unix))]
+        let rejected = vec![file];
         #[cfg(unix)]
         {
             let link = root.path().join("link");

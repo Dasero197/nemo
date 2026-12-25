@@ -11,6 +11,7 @@ use nemo_deps::{
     transfer::HttpClient,
 };
 
+#[cfg(unix)]
 use super::deep_filter::{
     DeepFilterOrigin, DeepFilterProgram, DeepFilterState, inspect_deep_filter_with, ready_or_error,
 };
