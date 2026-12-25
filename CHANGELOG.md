@@ -8,7 +8,7 @@
   des caches connus et des vaults découverts. Il classe les fichiers de chaque
   vault, indique pourquoi Nemo les conserve, garde les mesures dix minutes et
   permet de masquer les chemins.
-- `nemo ingest add --sensitive` et `nemo doc sensitive|normal|withhold` gèrent
+- `nemo ingest add --sensitive` et `nemo doc mark --sensitive|unmark|withhold` gèrent
   l'état confidentiel et le retrait des originaux. `nemo export` omet les originaux
   confidentiels par défaut (`--include-sensitive` les inclut explicitement), marque
   les retraits dans les packages 1.1 et les signale dans les exports dossier/ZIP.

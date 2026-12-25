@@ -111,7 +111,8 @@ nemo export session <SESSION_REF> --format zip --output ./seance.zip
 ### Marquer et retirer un original confidentiel
 
 Utilise `nemo ingest add <fichier> --source <type> --sensitive` à l'import ou
-`nemo doc sensitive <document>` ensuite. La marque suit les copies de même SHA-256.
+`nemo doc mark <document> --sensitive` ensuite; `nemo doc unmark <document>` retire
+la marque. Elle suit les copies de même SHA-256.
 L'ASR distant d'un audio confidentiel est refusé sauf si tu ajoutes
 `--allow-sensitive-remote` à `nemo transcribe`. Pour retirer l'original tout en gardant
 les données dérivées, lance `nemo doc withhold <document> --yes`. Un réimport du même

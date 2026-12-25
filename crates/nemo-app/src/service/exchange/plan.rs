@@ -572,6 +572,7 @@ impl NemoApp {
                     || matches!(fates.get(&record.origin_id), Some(MaterialFate::Reanchor { .. }))
             })
             .flat_map(|record| record.files.iter().map(move |file| (record, file)))
+            .filter(|(_, file)| !file.withheld)
             .filter(|(record, file)| {
                 !skipped_files.contains(&(record.id.clone(), file.name.clone().unwrap_or_default()))
             })

@@ -107,30 +107,40 @@ impl NemoApp {
 
             let source_kind = material.source_kind.as_str().to_owned();
             let source_title = material.original_name.clone();
-            let source_path = self.vault.resolve_relative(&material.stored_path)?;
+            let source_path = if material.original_removed {
+                None
+            } else {
+                Some(self.original_for(&material, OriginalUse::DigestPreparation)?)
+            };
             match material.media_kind {
                 MediaKind::Pdf => {
-                    verify_material_fingerprint(
+                    let extracted = match self.load_reusable_pdf_extraction(
                         &material,
-                        &source_path,
-                        OriginalUse::DigestPreparation,
-                    )?;
-                    let extracted =
-                        match self.load_reusable_pdf_extraction(&material, ocr, ocr_languages)? {
-                            Some(extraction) => extraction,
-                            None => {
-                                self.extract_pdf(&material.id.short_ref(), ocr, ocr_languages)
-                                    .map_err(|error| {
-                                        unreadable_pdf_error(&material, &session, exclusion, error)
-                                    })?
-                                    .extraction
-                            }
-                        };
-                    verify_material_fingerprint(
-                        &material,
-                        &source_path,
-                        OriginalUse::DigestPreparation,
-                    )?;
+                        ocr,
+                        ocr_languages,
+                    )? {
+                        Some(extraction) => extraction,
+                        None if material.original_removed => {
+                            return Err(AppError::Refused(format!(
+                                "l'original de « {} » a été retiré et aucune extraction réutilisable n'est enregistrée ; réimporte le PDF de même SHA-256 avant de préparer le digest",
+                                material.original_name
+                            )));
+                        }
+                        None => {
+                            self.extract_pdf(&material.id.short_ref(), ocr, ocr_languages)
+                                .map_err(|error| {
+                                    unreadable_pdf_error(&material, &session, exclusion, error)
+                                })?
+                                .extraction
+                        }
+                    };
+                    if let Some(source_path) = &source_path {
+                        verify_material_fingerprint(
+                            &material,
+                            source_path,
+                            OriginalUse::DigestPreparation,
+                        )?;
+                    }
                     let selected_pages = page_ranges.get(&material.id);
                     if let Some(ranges) = selected_pages {
                         let page_count = extracted.document_page_count();
@@ -210,9 +220,63 @@ impl NemoApp {
                     }
                 }
                 MediaKind::Text => {
-                    let metadata =
-                        inspect_original(&material, &source_path, OriginalUse::DigestPreparation)?;
-                    if metadata.len() > MAX_DIGEST_TEXT_SOURCE_BYTES {
+                    let text = if material.original_removed {
+                        let indexed = self.search_repository
+                            .material_content(&material.id.to_string())?
+                            .ok_or_else(|| AppError::Refused(format!(
+                                "l'original de « {} » a été retiré et son texte extrait n'est pas disponible dans l'index",
+                                material.original_name
+                            )))?;
+                        indexed
+                            .strip_prefix(&format!("{}\n", material.original_name))
+                            .unwrap_or("")
+                            .to_owned()
+                    } else {
+                        let source_path = source_path.as_ref().ok_or_else(|| {
+                            AppError::Refused(format!(
+                                "le chemin de l'original de « {} » n'est pas disponible",
+                                material.original_name
+                            ))
+                        })?;
+                        let metadata = inspect_original(
+                            &material,
+                            source_path,
+                            OriginalUse::DigestPreparation,
+                        )?;
+                        if metadata.len() > MAX_DIGEST_TEXT_SOURCE_BYTES {
+                            omitted_materials.push(DigestOmittedMaterial {
+                                source_id,
+                                title: source_title,
+                                media_kind: material.media_kind.as_str().to_owned(),
+                                reason: format!(
+                                    "le texte dépasse la limite de {} octets",
+                                    MAX_DIGEST_TEXT_SOURCE_BYTES
+                                ),
+                                explicitly_excluded: false,
+                            });
+                            continue;
+                        }
+                        verify_material_fingerprint(
+                            &material,
+                            source_path,
+                            OriginalUse::DigestPreparation,
+                        )?;
+                        let bytes =
+                            read_regular_file_limited(source_path, MAX_DIGEST_TEXT_SOURCE_BYTES)?;
+                        verify_material_fingerprint(
+                            &material,
+                            source_path,
+                            OriginalUse::DigestPreparation,
+                        )?;
+                        String::from_utf8(bytes).map_err(|error| {
+                            CoreError::Persistence(format!(
+                                "la ressource texte {} n'est pas en UTF-8 : {error}",
+                                source_path.readable()
+                            ))
+                        })?
+                    };
+                    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_DIGEST_TEXT_SOURCE_BYTES
+                    {
                         omitted_materials.push(DigestOmittedMaterial {
                             source_id,
                             title: source_title,
@@ -225,24 +289,6 @@ impl NemoApp {
                         });
                         continue;
                     }
-                    verify_material_fingerprint(
-                        &material,
-                        &source_path,
-                        OriginalUse::DigestPreparation,
-                    )?;
-                    let bytes =
-                        read_regular_file_limited(&source_path, MAX_DIGEST_TEXT_SOURCE_BYTES)?;
-                    verify_material_fingerprint(
-                        &material,
-                        &source_path,
-                        OriginalUse::DigestPreparation,
-                    )?;
-                    let text = String::from_utf8(bytes).map_err(|error| {
-                        CoreError::Persistence(format!(
-                            "la ressource texte {} n'est pas en UTF-8 : {error}",
-                            source_path.readable()
-                        ))
-                    })?;
                     if !parts_is_empty_text(&text) {
                         chunks.push(DigestContextChunk {
                             chunk_id: format!("{}:text", material.id),
@@ -270,17 +316,14 @@ impl NemoApp {
                     }
                 }
                 MediaKind::Audio => {
-                    verify_material_fingerprint(
-                        &material,
-                        &source_path,
-                        OriginalUse::DigestPreparation,
-                    )?;
                     let approved = self.load_approved_transcription(&material)?;
-                    verify_material_fingerprint(
-                        &material,
-                        &source_path,
-                        OriginalUse::DigestPreparation,
-                    )?;
+                    if let Some(source_path) = &source_path {
+                        verify_material_fingerprint(
+                            &material,
+                            source_path,
+                            OriginalUse::DigestPreparation,
+                        )?;
+                    }
                     let Some(approved) = approved else {
                         omitted_materials.push(DigestOmittedMaterial {
                             source_id,

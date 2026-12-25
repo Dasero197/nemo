@@ -170,6 +170,19 @@ impl SearchRepository for SqliteStore {
         collect_rows(rows)
     }
 
+    fn material_content(&self, material_id: &str) -> CoreResult<Option<String>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let stored = connection
+            .query_row(
+                "SELECT content FROM search_documents WHERE target_type='material' AND target_id=?1",
+                [material_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        Ok(stored.map(|content| original_content(&content).to_owned()))
+    }
+
     fn rebuild_search_index(&self) -> CoreResult<usize> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
         let transaction = connection

@@ -88,6 +88,41 @@ fn sample_with(
 }
 
 #[test]
+fn withheld_file_requires_feature_11_and_does_not_add_a_blob() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let mut builder = PackageBuilder::new(header());
+    builder.add_record(PackageRecord::new(
+        "course",
+        "c1",
+        serde_json::json!({"name": "Anglais"}),
+    ))?;
+    let mut material =
+        PackageRecord::new("material", "m1", serde_json::json!({"original_removed": true}))
+            .with_ref("course", "course", "c1");
+    material.files.push(builder.add_withheld_file(
+        "original",
+        &"a".repeat(64),
+        12_345,
+        Some("materials/notes.txt"),
+    )?);
+    builder.add_record(material)?;
+    let output = directory.path().join("withheld.nemo-pack");
+    let summary = builder.write(&output, WriteOptions::default(), &mut no_progress())?;
+    assert_eq!(summary.manifest.format_version.minor, 1);
+    assert_eq!(summary.manifest.required_features, vec!["withheld-files"]);
+    assert!(summary.manifest.blobs.is_empty());
+    let package = PackageReader::open(&output)?.verify(&mut |_| true)?;
+    let original = package
+        .records
+        .iter()
+        .find_map(|record| record.files.first())
+        .ok_or("description de l'original retiré absente")?;
+    assert!(original.withheld);
+    assert_eq!(original.size, 12_345);
+    Ok(())
+}
+
+#[test]
 fn a_package_round_trips_through_verify_and_extract() -> TestResult {
     for profile in
         [CompressionProfile::Maximum, CompressionProfile::Balanced, CompressionProfile::Fast]

@@ -2257,6 +2257,7 @@ fn ingest_record_and_recover_parse_explicit_contract_options()
         "01a1b163fd385b85",
         "--source",
         "professor_lecture",
+        "--sensitive",
         "--device",
         "alsa:default",
     ])?;
@@ -2264,7 +2265,7 @@ fn ingest_record_and_recover_parse_explicit_contract_options()
         record.command,
         super::Command::Ingest {
             command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
-                args: super::IngestRecordArgs { source: Some(_), .. },
+                args: super::IngestRecordArgs { source: Some(_), sensitive: true, .. },
                 ..
             })
         }

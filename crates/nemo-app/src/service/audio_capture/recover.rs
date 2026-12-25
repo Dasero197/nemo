@@ -255,6 +255,9 @@ impl NemoApp {
                 return Err(error);
             }
         };
+        if manifest.sensitive {
+            self.set_material_sensitive(&ingest.material.id.short_ref(), true)?;
+        }
         manifest.state = "imported".to_owned();
         manifest.process_id = 0;
         manifest.failure = None;

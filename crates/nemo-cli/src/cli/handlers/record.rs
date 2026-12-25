@@ -10,6 +10,7 @@ pub(crate) fn run_ingest_record(
         Some(IngestRecordCommand::Devices) => {
             if record.args.session.is_some()
                 || record.args.source.is_some()
+                || record.args.sensitive
                 || record.args.device.is_some()
                 || record.args.duration_seconds.is_some()
                 || record.args.noise_sample_seconds.is_some()
@@ -146,6 +147,7 @@ pub(crate) fn run_ingest_record(
                 &source_kind,
                 selected_device_id,
                 noise_sample_duration_ms,
+                args.sensitive,
                 progress,
             )
         })?;

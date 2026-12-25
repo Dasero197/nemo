@@ -127,6 +127,24 @@ fn digest_prepare_includes_text_and_records_explicit_exclusions()
     assert!(excluded.chunks.is_empty());
     assert_eq!(excluded.omitted_materials.len(), 1);
     assert!(excluded.omitted_materials[0].explicitly_excluded);
+
+    // Le retrait de l'original ne retire pas le texte extrait de l'index ni du digest.
+    let material_ref = material.material.id.short_ref();
+    app.set_material_sensitive(&material_ref, true)?;
+    app.withhold_material_original(&material_ref)?;
+    let after_withhold =
+        app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    assert_eq!(after_withhold.chunks.len(), 1);
+    assert_eq!(after_withhold.chunks[0].content, "Définition de la régression linéaire.");
+    let rebuilt = app.rebuild_search_index()?;
+    assert_eq!(rebuilt, 1);
+    let hits = app.search(&crate::SearchInput {
+        query: "régression linéaire".to_owned(),
+        kinds: vec![crate::SearchKind::Content],
+        page: 1,
+        limit: 10,
+    })?;
+    assert_eq!(hits.total, 1, "la reconstruction conserve le texte extrait");
     Ok(())
 }
 

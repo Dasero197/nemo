@@ -92,17 +92,27 @@ impl NemoApp {
         // document même s'il figure dans plusieurs séances.
         let withheld_sensitive = planned
             .iter()
-            .filter(|file| file.material.sensitive && !input.include_sensitive)
+            .filter(|file| {
+                file.material.original_removed
+                    || (file.material.sensitive && !input.include_sensitive)
+            })
             .map(|file| file.material.id)
             .collect::<BTreeSet<_>>()
             .len();
         let planned = planned.into_iter().flat_map(|file| {
-            if file.material.sensitive && !input.include_sensitive {
+            if file.material.original_removed
+                || (file.material.sensitive && !input.include_sensitive)
+            {
                 let relative = format!("{}.nemo-retire.txt", file.relative);
+                let message = if file.material.original_removed {
+                    "Original déjà retiré du vault ; aucun fichier source n'est disponible pour cet export.\n".to_owned()
+                } else {
+                    "Original confidentiel omis de cet export. Pour inclure explicitement les originaux confidentiels, relance `nemo export` avec `--include-sensitive`.\n".to_owned()
+                };
                 vec![PlannedFile {
                     relative,
                     material: file.material,
-                    marker: Some("Original confidentiel omis de cet export. Pour inclure explicitement les originaux confidentiels, relance `nemo export` avec `--include-sensitive`.\n".to_owned()),
+                    marker: Some(message),
                 }]
             } else {
                 vec![PlannedFile { marker: None, ..file }]
@@ -115,7 +125,7 @@ impl NemoApp {
                 sources.push(None);
                 continue;
             }
-            let source = self.vault.resolve_relative(&file.material.stored_path)?;
+            let source = self.original_for(&file.material, OriginalUse::Open)?;
             if verified.insert(file.material.id) {
                 verify_export_original(&file.material, &source)?;
             }
@@ -978,8 +988,28 @@ mod tests {
             &mut |_| {},
         );
         let message = missing.err().map(|error| error.to_string()).unwrap_or_default();
-        assert!(message.contains("notes.txt") && message.contains("absent ou illisible"));
+        assert!(message.contains("notes.txt") && message.contains("est absent du vault"));
         assert!(!message.contains("conflit :") && !message.contains("erreur de persistance"));
+
+        // Un original retiré reste omis même si l'export autorise les originaux
+        // confidentiels : l'option ne peut pas recréer les octets supprimés.
+        app.set_material_sensitive(&second.material.id.short_ref(), true)?;
+        app.withhold_material_original(&second.material.id.short_ref())?;
+        let withheld_output = directory.path().join("export-withheld");
+        let withheld = app.export_documents(
+            &ExportDocumentsInput {
+                output: withheld_output.clone(),
+                include_sensitive: true,
+                ..input(ExchangeScope::Document, second.material.id.short_ref())
+            },
+            &mut |_| {},
+        )?;
+        assert_eq!(withheld.withheld_sensitive, 1);
+        assert!(withheld.entries[0].ends_with(".nemo-retire.txt"));
+        assert!(
+            std::fs::read_to_string(withheld_output.join(&withheld.entries[0]))?
+                .contains("déjà retiré")
+        );
         Ok(())
     }
 

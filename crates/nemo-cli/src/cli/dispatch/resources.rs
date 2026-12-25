@@ -220,8 +220,8 @@ pub(super) fn dispatch(
                         }),
                     )?;
                 }
-                DocCommand::Sensitive { reference } => {
-                    let material = app.set_material_sensitive(&reference, true)?;
+                DocCommand::Mark { reference, sensitive } => {
+                    let material = app.set_material_sensitive(&reference, sensitive)?;
                     emit_outcome(
                         cli.json,
                         "Ressource confidentielle",
@@ -230,10 +230,10 @@ pub(super) fn dispatch(
                             "« {} » et ses copies de même empreinte sont marqués confidentiels.",
                             material.original_name
                         )],
-                        &serde_json::json!({"status":"sensitive", "resource":material.id, "sensitive":true}),
+                        &serde_json::json!({"status":"sensitive", "resource":material.id, "sensitive":sensitive}),
                     )?;
                 }
-                DocCommand::Normal { reference } => {
+                DocCommand::Unmark { reference } => {
                     let material = app.set_material_sensitive(&reference, false)?;
                     emit_outcome(
                         cli.json,

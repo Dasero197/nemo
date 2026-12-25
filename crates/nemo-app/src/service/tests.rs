@@ -3365,6 +3365,18 @@ fn remote_transcription_records_the_provider_profile_without_a_local_model()
     )?)?;
     assert!(transcript["model_sha256"].is_null());
     assert_eq!(transcript["model"]["remote"]["provider_kind"].as_str(), Some("gemini"));
+    app.withhold_material_original(&imported.material.id.short_ref())?;
+    let refused_after_withhold = app.transcribe_audio_use_case(
+        &crate::TranscribeAudioInput {
+            material_reference: imported.material.id.short_ref(),
+            preflight,
+            options: TranscriptionOptions::default(),
+            normalization_run_reference: None,
+            allow_sensitive_remote: true,
+        },
+        &mut progress,
+    );
+    assert!(refused_after_withhold.is_err(), "un original retiré ne doit jamais partir à l'ASR");
     Ok(())
 }
 
@@ -5649,12 +5661,39 @@ fn withholding_sensitive_original_can_be_restored_by_same_sha_reimport()
     let source = dir.path().join("confidentiel.txt");
     std::fs::write(&source, "Une information personnelle conservée dans les extraits.")?;
     let imported = app.ingest_add(&source, "personal_note", Some(&course.id.short_ref()), None)?;
+    let other_course = app.create_course("Notes partagées", None)?;
+    let duplicate =
+        app.ingest_add(&source, "personal_note", Some(&other_course.id.short_ref()), None)?;
     let reference = imported.material.id.short_ref();
     app.set_material_sensitive(&reference, true)?;
+    assert!(app.show_material(&duplicate.material.id.short_ref())?.sensitive);
+    let later_course = app.create_course("Notes réimportées", None)?;
+    let later_copy =
+        app.ingest_add(&source, "personal_note", Some(&later_course.id.short_ref()), None)?;
+    assert!(later_copy.material.sensitive);
+    assert!(app.show_material(&later_copy.material.id.short_ref())?.sensitive);
+    app.remove_material(&duplicate.material.id.short_ref())?;
     let withheld = app.withhold_material_original(&reference)?;
     assert!(withheld.sensitive && withheld.original_removed);
     let stored = app.vault().resolve_relative(&withheld.stored_path)?;
     assert!(!stored.exists());
+    let duplicate_after = app
+        .list_archived_materials(None, None)?
+        .into_iter()
+        .find(|material| material.id == duplicate.material.id)
+        .ok_or("copie archivée absente")?;
+    assert!(duplicate_after.original_removed && duplicate_after.sensitive);
+    assert!(!app.vault().resolve_relative(&duplicate_after.stored_path)?.exists());
+    let later_after = app.show_material(&later_copy.material.id.short_ref())?;
+    assert!(later_after.original_removed && later_after.sensitive);
+    let doctor = app.doctor(true);
+    let originals_check = doctor
+        .checks
+        .iter()
+        .find(|check| check.name == "material_originals")
+        .ok_or("contrôle des originaux absent")?;
+    assert!(matches!(originals_check.status, CheckStatus::Ok), "{originals_check:?}");
+    assert!(originals_check.detail.contains("retiré"), "{}", originals_check.detail);
     let manifest_path = std::path::Path::new(&withheld.stored_path)
         .parent()
         .ok_or("dossier du document")?

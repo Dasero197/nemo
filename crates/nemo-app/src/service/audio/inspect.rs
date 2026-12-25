@@ -135,7 +135,7 @@ impl NemoApp {
     ) -> Result<AudioInspectOutcome, AppError> {
         progress(ExecutionProgress::activity("Préparation de l'inspection audio"));
         let material = self.resolve_audio_material(reference)?;
-        let source_path = self.vault.resolve_relative(&material.stored_path)?;
+        let source_path = self.original_for(&material, OriginalUse::AudioInspection)?;
         verify_material_fingerprint(&material, &source_path, OriginalUse::AudioInspection)?;
         progress(ExecutionProgress::activity("Vérification de la ressource audio"));
         let inspection = self
@@ -157,7 +157,7 @@ impl NemoApp {
     ) -> Result<PathBuf, AppError> {
         let material = self.resolve_audio_material(reference)?;
         if !normalized {
-            return Ok(self.vault.resolve_relative(&material.stored_path)?);
+            return self.original_for(&material, OriginalUse::AudioPlayback);
         }
 
         let jobs = self.repository.list_processing_jobs_for_target(

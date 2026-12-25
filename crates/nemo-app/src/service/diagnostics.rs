@@ -246,7 +246,12 @@ impl NemoApp {
             Ok(materials) => {
                 let mut missing: Vec<String> = Vec::new();
                 let mut unsafe_paths: Vec<String> = Vec::new();
+                let mut withheld = 0usize;
                 for material in &materials {
+                    if material.original_removed {
+                        withheld = withheld.saturating_add(1);
+                        continue;
+                    }
                     match self.vault.resolve_relative(&material.stored_path) {
                         Ok(path) => {
                             if std::fs::symlink_metadata(path).is_err() {
@@ -267,7 +272,12 @@ impl NemoApp {
                         ),
                     });
                 }
-                if missing.is_empty() {
+                if missing.is_empty() && unsafe_paths.is_empty() && withheld > 0 {
+                    checks.push(ok_check(
+                        "material_originals",
+                        format!("tous les originaux attendus sont présents ; {withheld} original(aux) retiré(s) volontairement"),
+                    ));
+                } else if missing.is_empty() {
                     if unsafe_paths.is_empty() {
                         checks.push(ok_check(
                             "material_originals",

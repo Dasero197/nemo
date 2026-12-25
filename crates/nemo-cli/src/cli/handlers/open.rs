@@ -31,24 +31,7 @@ pub(crate) fn material_original_path(
     app: &NemoApp,
     material: &nemo_domain::Material,
 ) -> Result<PathBuf> {
-    if material.original_removed {
-        bail!(
-            "l'original de « {} » a été retiré volontairement ; réimporte un fichier de même SHA-256 avec `nemo ingest add <fichier> --source <type>`",
-            material.original_name
-        );
-    }
-    let path = app.vault().resolve_relative(&material.stored_path)?;
-    if matches!(
-        fs::symlink_metadata(&path),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    ) {
-        bail!(
-            "l'original de « {name} » est absent du vault : restaure-le depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`), ou retire le document avec `{remove}`",
-            name = material.original_name,
-            remove = crate::cli::hints::doc_remove(&material.id.short_ref())
-        );
-    }
-    Ok(path)
+    Ok(app.resolve_material_original_path(&material.id.to_string())?)
 }
 
 pub(crate) fn validate_open_target(path: &Path) -> Result<PathBuf> {

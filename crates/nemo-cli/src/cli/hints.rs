@@ -866,6 +866,7 @@ pub(crate) fn extract(resource: &str) -> NemoCommand {
 }
 
 /// `nemo doc remove <ressource> --yes`.
+#[cfg(test)]
 pub(crate) fn doc_remove(resource: &str) -> NemoCommand {
     NemoCommand::new(&["doc", "remove"]).value("ressource", resource).flag("--yes")
 }

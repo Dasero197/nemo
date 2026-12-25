@@ -63,6 +63,7 @@ impl NemoApp {
             source_kind,
             device_id,
             None,
+            false,
             progress,
         )
     }
@@ -76,6 +77,7 @@ impl NemoApp {
         source_kind: &str,
         device_id: Option<&str>,
         noise_sample_duration_ms: Option<u64>,
+        sensitive: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<(AudioCaptureStarted, ActiveAudioCapture), AppError> {
         if let Some(duration_ms) = noise_sample_duration_ms
@@ -170,6 +172,7 @@ impl NemoApp {
             session_title: session.title.clone(),
             course_id: course.id.to_string(),
             source_kind: source_kind.as_str().to_owned(),
+            sensitive,
             started_at: now.clone(),
             updated_at: now,
             process_id: std::process::id(),
@@ -488,6 +491,9 @@ impl NemoApp {
                 return Err(error);
             }
         };
+        if capture.manifest.sensitive {
+            self.set_material_sensitive(&ingest.material.id.short_ref(), true)?;
+        }
         capture.manifest.state = "imported".to_owned();
         capture.manifest.process_id = 0;
         capture.manifest.material_id = Some(ingest.material.id.to_string());

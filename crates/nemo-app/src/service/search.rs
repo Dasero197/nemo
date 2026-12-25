@@ -337,6 +337,23 @@ impl NemoApp {
                 )
                 .into());
             }
+            // Le contenu des documents volontairement retirés reste la projection
+            // canonique de recherche ; ne pas le remplacer par le seul titre.
+            if material.original_removed {
+                progress(ExecutionProgress::percentage(
+                    u8::try_from(
+                        (index + 1).saturating_mul(90).checked_div(total).unwrap_or(90).min(90),
+                    )
+                    .unwrap_or(90),
+                    format!(
+                        "Conservation de l'index de {} ({}/{})",
+                        material.original_name,
+                        index + 1,
+                        total
+                    ),
+                ));
+                continue;
+            }
             // Un original absent ou illisible ne doit pas empêcher d'indexer les autres :
             // le document est nommé dans le compte rendu final.
             let stored_path = self.vault.resolve_relative(&material.stored_path);

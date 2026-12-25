@@ -148,8 +148,8 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             | DocCommand::Link { .. }
             | DocCommand::Refresh { .. }
             | DocCommand::Remove { .. }
-            | DocCommand::Sensitive { .. }
-            | DocCommand::Normal { .. }
+            | DocCommand::Mark { .. }
+            | DocCommand::Unmark { .. }
             | DocCommand::Withhold { .. } => None,
         },
         Command::Audio { command } => match command {

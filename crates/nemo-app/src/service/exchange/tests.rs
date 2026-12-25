@@ -212,6 +212,10 @@ fn sensitive_document_export_withholds_original_and_marks_package_v11() -> TestR
     assert_eq!(report.withheld_sensitive, 1);
     let verified = nemo_package::PackageReader::open(&package)?.verify(&mut |_| true)?;
     assert_eq!(verified.manifest.format_version.minor, 1);
+    assert_eq!(
+        verified.manifest.withheld.as_ref().map(|summary| (summary.mode.as_str(), summary.count)),
+        Some(("originals", 1))
+    );
     let record = verified
         .records
         .iter()
@@ -222,7 +226,14 @@ fn sensitive_document_export_withholds_original_and_marks_package_v11() -> TestR
         record.data.get("original_removed").and_then(serde_json::Value::as_bool),
         Some(true)
     );
-    assert!(record.files.iter().all(|file| file.role != "original"));
+    let withheld_original = record
+        .files
+        .iter()
+        .find(|file| file.role == "original")
+        .ok_or("entrée retirée de l'original absente")?;
+    assert!(withheld_original.withheld);
+    assert!(verified.manifest.required_features.iter().any(|feature| feature == "withheld-files"));
+    assert!(verified.manifest.blobs.iter().all(|blob| blob.sha256 != withheld_original.sha256));
     let original_sha = source.app.show_material(&source.material_id)?.sha256;
     assert!(verified.manifest.blobs.iter().all(|blob| blob.sha256 != original_sha));
     let destination = NemoApp::initialize(directory.path().join("withheld-destination"), None)?;

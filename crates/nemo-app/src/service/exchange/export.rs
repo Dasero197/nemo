@@ -501,6 +501,7 @@ impl NemoApp {
                 || (exchange_bool(row, "sensitive") && !input.include_sensitive)
         }) {
             builder.require_format_minor(1);
+            builder.require_feature("withheld-files");
         }
         let mut present: BTreeSet<String> = BTreeSet::new();
         for (table, rows) in &selection.rows {
@@ -643,6 +644,20 @@ impl NemoApp {
                         .collect(),
                     _ => Vec::new(),
                 };
+                if withheld_original && *table == ExchangeTable::Materials {
+                    let stored = column_text(row, "stored_path").unwrap_or_default();
+                    let stored = super::portable::portable_vault_path(&stored);
+                    let sha256 = column_text(row, "sha256").unwrap_or_default();
+                    let size =
+                        row.get("size_bytes").and_then(serde_json::Value::as_u64).ok_or_else(
+                            || AppError::Refused("taille de l'original retiré invalide".to_owned()),
+                        )?;
+                    record.files.push(
+                        builder
+                            .add_withheld_file("original", &sha256, size, Some(&stored))
+                            .map_err(package_error)?,
+                    );
+                }
                 for (path, relative, role) in files {
                     let relative = super::portable::portable_vault_path(&relative);
                     // Mêmes règles que l'import : un package que le destinataire

@@ -2416,7 +2416,7 @@ Options :
 ```text
 Enregistre le microphone dans une séance avec des contrôles adaptés au terminal
 
-Utilisation : nemo ingest record [OPTIONS] [COMMAND]
+Utilisation : nemo ingest record [COMMAND]
 
 Commandes :
   devices  Liste les périphériques d'entrée audio locaux
@@ -2424,6 +2424,7 @@ Commandes :
 Options :
       --session <SESSION>               Séance cible ; défaut : séance active ou séance unique du contexte
       --source <SOURCE>                 Provenance intellectuelle ; demandée interactivement si elle est absente
+      --sensitive                       Marque confidentiel le document capturé, y compris s'il est récupéré plus tard
       --device <DEVICE>                 Identifiant exact d'un périphérique listé par `nemo audio devices`
       --duration <SECONDS>              Arrête automatiquement la capture après cette durée (1 à 86 400 secondes). Obligatoire avec --json, --no-interactive ou sans terminal
       --noise-sample-seconds <SECONDS>  Enregistre ce préambule de bruit avant le début du cours (5, 10, 15 ou 20 secondes). L'audio est conservé en entier et le préambule sert uniquement à l'apprentissage du bruit
@@ -2472,8 +2473,8 @@ Commandes :
   list     Liste les ressources
   show     Affiche les métadonnées d'une ressource
   open     Ouvre le fichier original d'une ressource dans l'application système
-  sensitive  Marque une ressource et ses copies de même empreinte comme confidentielles
-  normal   Retire l'étiquette confidentielle d'une ressource et de ses copies de même empreinte
+  mark     Marque une ressource et ses copies de même empreinte comme confidentielles
+  unmark   Retire l'étiquette confidentielle d'une ressource et de ses copies de même empreinte
   withhold  Supprime l'original d'une ressource confidentielle en gardant ses données dérivées
   link     Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours
   unlink   Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier
@@ -2538,23 +2539,26 @@ Arguments :
   <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
-## `nemo doc sensitive`
+## `nemo doc mark`
 
 ```text
 Marque une ressource et ses copies de même empreinte comme confidentielles
 
-Utilisation : nemo doc sensitive [OPTIONS] <REFERENCE>
+Utilisation : nemo doc mark --sensitive <REFERENCE>
 
 Arguments :
   <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court
+
+Options :
+  --sensitive  Confirme que la marque posée est « confidentiel »
 ```
 
-## `nemo doc normal`
+## `nemo doc unmark`
 
 ```text
 Retire l'étiquette confidentielle d'une ressource et de ses copies de même empreinte
 
-Utilisation : nemo doc normal [OPTIONS] <REFERENCE>
+Utilisation : nemo doc unmark [OPTIONS] <REFERENCE>
 
 Arguments :
   <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court

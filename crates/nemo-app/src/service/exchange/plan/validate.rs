@@ -447,9 +447,20 @@ pub(in crate::service::exchange) fn check_material_original(
     let originals = record.files.iter().filter(|file| file.role == "original").collect::<Vec<_>>();
     let removed = row.get("original_removed").and_then(serde_json::Value::as_bool).unwrap_or(false);
     if removed {
-        if format_minor < 1 || !originals.is_empty() {
+        let [original] = originals.as_slice() else {
             return Err(refuse(
-                "un original retiré exige le format 1.1 et ne doit pas contenir de blob original",
+                "un original retiré doit avoir une seule entrée descriptive dans le package",
+            ));
+        };
+        let size = row.get("size_bytes").and_then(serde_json::Value::as_u64);
+        if format_minor < 1
+            || !original.withheld
+            || original.name != column_text(&row, "stored_path")
+            || Some(original.sha256.as_str()) != column_text(&row, "sha256").as_deref()
+            || Some(original.size) != size
+        {
+            return Err(refuse(
+                "un original retiré exige une entrée `withheld` cohérente et le format 1.1",
             ));
         }
         return Ok(());
@@ -458,7 +469,8 @@ pub(in crate::service::exchange) fn check_material_original(
         return Err(refuse("un document doit porter exactement un original"));
     };
     let size = row.get("size_bytes").and_then(serde_json::Value::as_u64);
-    if original.name != column_text(&row, "stored_path")
+    if original.withheld
+        || original.name != column_text(&row, "stored_path")
         || Some(original.sha256.as_str()) != column_text(&row, "sha256").as_deref()
         || Some(original.size) != size
     {

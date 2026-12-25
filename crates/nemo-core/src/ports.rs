@@ -196,6 +196,9 @@ pub trait SearchRepository: Send + Sync {
     /// `limit` est compris entre 1 et [`MAX_SEARCH_HITS`].
     fn search_documents(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>>;
 
+    /// Lit le contenu canonique d'une ressource indexée, sans les mots techniques de repli.
+    fn material_content(&self, material_id: &str) -> CoreResult<Option<String>>;
+
     /// Reconstruit l'index FTS5 depuis la table canonique `search_documents`.
     fn rebuild_search_index(&self) -> CoreResult<usize>;
 }

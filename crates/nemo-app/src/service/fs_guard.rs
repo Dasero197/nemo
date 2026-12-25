@@ -10,6 +10,8 @@ pub(super) enum OriginalUse {
     Extraction,
     AudioNormalization,
     AudioInspection,
+    AudioPlayback,
+    Open,
     PageCount,
     DigestPreparation,
     Removal,
@@ -21,10 +23,41 @@ impl OriginalUse {
             Self::Extraction => "l'extraction est interrompue",
             Self::AudioNormalization => "la préparation de l'audio est interrompue",
             Self::AudioInspection => "l'inspection de l'audio est interrompue",
+            Self::AudioPlayback => "la lecture de l'audio est interrompue",
+            Self::Open => "l'ouverture du document est interrompue",
             Self::PageCount => "le comptage des pages est interrompu",
             Self::DigestPreparation => "la préparation du digest est interrompue",
             Self::Removal => "le retrait est refusé pour éviter une perte accidentelle",
         }
+    }
+}
+
+impl NemoApp {
+    /// Seul point d'accès à un original : l'état retiré est vérifié avant toute résolution
+    /// ou lecture du chemin enregistré.
+    pub(super) fn original_for(
+        &self,
+        material: &Material,
+        operation: OriginalUse,
+    ) -> Result<PathBuf, AppError> {
+        if material.original_removed {
+            return Err(AppError::Refused(format!(
+                "l'original de « {} » a été retiré volontairement : {}. Réimporte un fichier de même SHA-256 avec `nemo ingest add <fichier> --source <type>` pour le rétablir",
+                material.original_name,
+                operation.consequence(),
+            )));
+        }
+        let path = self.vault.resolve_relative(&material.stored_path)?;
+        inspect_original(material, &path, operation)?;
+        Ok(path)
+    }
+
+    /// Résout et vérifie un original ouvert depuis la CLI.
+    pub fn resolve_material_original_path(&self, reference: &str) -> Result<PathBuf, AppError> {
+        let material = self.resolve_material(reference)?;
+        let path = self.original_for(&material, OriginalUse::Open)?;
+        verify_material_fingerprint(&material, &path, OriginalUse::Open)?;
+        Ok(path)
     }
 }
 

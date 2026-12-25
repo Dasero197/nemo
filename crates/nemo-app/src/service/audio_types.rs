@@ -113,6 +113,9 @@ pub(super) struct AudioCaptureManifest {
     pub(super) session_title: String,
     pub(super) course_id: String,
     pub(super) source_kind: String,
+    /// La ressource à importer après la capture doit rester confidentielle, même en reprise.
+    #[serde(default)]
+    pub(super) sensitive: bool,
     pub(super) started_at: String,
     pub(super) updated_at: String,
     pub(super) process_id: u32,

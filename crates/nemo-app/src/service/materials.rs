@@ -19,13 +19,14 @@ impl NemoApp {
         }
         let mut updated = material;
         updated.sensitive = sensitive;
-        for copy in self
+        for mut copy in self
             .repository
             .list_materials(None)?
             .into_iter()
             .chain(self.repository.list_archived_materials(None, None)?)
             .filter(|copy| copy.sha256 == updated.sha256)
         {
+            copy.sensitive = sensitive;
             self.sync_material_manifest_privacy(&copy)?;
         }
         Ok(updated)
@@ -43,40 +44,66 @@ impl NemoApp {
                 material.original_name,
             )));
         }
-        let path = self.vault.resolve_relative(&material.stored_path)?;
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                return Err(AppError::Refused(
-                    "l'original doit être un fichier régulier du vault".to_owned(),
-                ));
+        let copies = self
+            .repository
+            .list_materials(None)?
+            .into_iter()
+            .chain(self.repository.list_archived_materials(None, None)?)
+            .filter(|copy| copy.sha256 == material.sha256)
+            .collect::<Vec<_>>();
+        // Valide toutes les copies avant la première suppression. La confidentialité
+        // suit le SHA-256 ; garder un doublon identique sur disque annulerait le retrait.
+        for copy in &copies {
+            if copy.original_removed {
+                continue;
             }
-            Ok(_) => {
-                let fingerprint = Vault::fingerprint_file(&path)?;
-                if fingerprint.sha256 != material.sha256
-                    || fingerprint.size_bytes != material.size_bytes
-                {
-                    return Err(changed_original_error(&material, OriginalUse::Removal));
+            let path = self.vault.resolve_relative(&copy.stored_path)?;
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                    return Err(AppError::Refused(format!(
+                        "l'original de « {} » doit être un fichier régulier du vault",
+                        copy.original_name
+                    )));
                 }
-                if material.media_kind == MediaKind::Audio {
-                    if let Some(directory) = Path::new(&material.stored_path).parent() {
+                Ok(_) => {
+                    let fingerprint = Vault::fingerprint_file(&path)?;
+                    if fingerprint.sha256 != copy.sha256
+                        || fingerprint.size_bytes != copy.size_bytes
+                    {
+                        return Err(changed_original_error(copy, OriginalUse::Removal));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(nemo_vault::VaultError::Io { path, source: error }.into()),
+            }
+        }
+        for copy in copies {
+            if !copy.original_removed {
+                if copy.media_kind == MediaKind::Audio {
+                    if let Some(directory) = Path::new(&copy.stored_path).parent() {
                         remove_audio_files(&self.vault.resolve_relative(directory)?)?;
                     }
                 } else {
-                    self.vault.remove_file(Path::new(&material.stored_path))?;
+                    let path = self.vault.resolve_relative(&copy.stored_path)?;
+                    if path.is_file() {
+                        self.vault.remove_file(Path::new(&copy.stored_path))?;
+                    }
+                }
+                if !self.repository.set_material_original_removed(copy.id, true)? {
+                    return Err(CoreError::NotFound {
+                        entity: "ressource",
+                        reference: copy.id.short_ref(),
+                    }
+                    .into());
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(nemo_vault::VaultError::Io { path, source: error }.into()),
-        }
-        if !self.repository.set_material_original_removed(material.id, true)? {
-            return Err(CoreError::NotFound {
-                entity: "ressource",
-                reference: material_reference.to_owned(),
+            let mut updated = copy;
+            updated.original_removed = true;
+            self.sync_material_manifest_privacy(&updated)?;
+            if updated.id == material.id {
+                material = updated;
             }
-            .into());
         }
-        material.original_removed = true;
-        self.sync_material_manifest_privacy(&material)?;
         Ok(material)
     }
 

@@ -150,6 +150,8 @@ for task in ${TASKS[@]+"${TASKS[@]}"}; do
       ./scripts/check-atomic-writes.sh
       section "Créations privées de fichiers et dossiers"
       ./scripts/check-private-writes.sh
+      section "Accès protégés aux originaux"
+      ./scripts/check-original-access.sh
       section "Autonomie architecturale de nemo-ai"
       ./scripts/check-nemo-ai-architecture.sh
       section "Isolation du trousseau des tests e2e"

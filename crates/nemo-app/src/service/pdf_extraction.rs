@@ -134,7 +134,7 @@ impl NemoApp {
             ))
             .into());
         }
-        let source_path = self.vault.resolve_relative(&material.stored_path)?;
+        let source_path = self.original_for(&material, OriginalUse::Extraction)?;
         verify_material_fingerprint(&material, &source_path, OriginalUse::Extraction)?;
 
         let material_directory = Path::new(&material.stored_path).parent().ok_or_else(|| {

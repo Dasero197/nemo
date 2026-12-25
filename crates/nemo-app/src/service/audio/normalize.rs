@@ -84,7 +84,7 @@ impl NemoApp {
         let material = self.resolve_audio_material(reference)?;
         self.ensure_operations_allowed(material.course_id)?;
         self.sweep_legacy_audio_scratch();
-        let source_path = self.vault.resolve_relative(&material.stored_path)?;
+        let source_path = self.original_for(&material, OriginalUse::AudioNormalization)?;
         verify_material_fingerprint(&material, &source_path, OriginalUse::AudioNormalization)?;
 
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
@@ -300,7 +300,7 @@ impl NemoApp {
     ) -> Result<Option<AudioNormalizationOutcome>, AppError> {
         let material = self.resolve_audio_material(reference)?;
         // L'original doit être celui que la base décrit, comme pour une normalisation.
-        let source = self.vault.resolve_relative(&material.stored_path)?;
+        let source = self.original_for(&material, OriginalUse::AudioNormalization)?;
         verify_material_fingerprint(&material, &source, OriginalUse::AudioNormalization)?;
         let options = effective_normalization_options(&material, options)?;
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;

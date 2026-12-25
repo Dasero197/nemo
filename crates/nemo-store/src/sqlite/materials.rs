@@ -15,7 +15,7 @@ impl MaterialRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let changed = connection
             .execute(
-                "UPDATE materials SET original_removed=?1 WHERE id=?2 AND archived_at IS NULL",
+                "UPDATE materials SET original_removed=?1 WHERE id=?2",
                 params![removed, id.to_string()],
             )
             .map_err(map_sql_error)?;
@@ -266,8 +266,8 @@ impl MaterialRepository for SqliteStore {
             }
         } else {
             transaction.execute(
-                "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,sensitive)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,COALESCE((SELECT MAX(sensitive) FROM materials WHERE sha256=?7),0))",
                 params![
                     material.id.to_string(),
                     material.course_id.to_string(),
@@ -281,7 +281,15 @@ impl MaterialRepository for SqliteStore {
                     material.created_at.to_rfc3339(),
                 ],
             ).map_err(map_sql_error)?;
-            (material.clone(), true)
+            let inserted = transaction
+                .query_row(
+                    "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
+                     FROM materials WHERE id=?1",
+                    params![material.id.to_string()],
+                    row_to_material,
+                )
+                .map_err(map_sql_error)?;
+            (inserted, true)
         };
 
         let link = if let Some(session_id) = session_id {

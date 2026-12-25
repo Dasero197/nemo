@@ -56,6 +56,9 @@ pub(crate) struct IngestRecordArgs {
     /// Provenance intellectuelle ; demandée interactivement si elle est absente.
     #[arg(long)]
     pub(crate) source: Option<String>,
+    /// Marque confidentiel le document capturé, y compris s'il est récupéré plus tard.
+    #[arg(long)]
+    pub(crate) sensitive: bool,
     /// Identifiant exact d'un périphérique listé par `nemo audio devices`.
     #[arg(long)]
     pub(crate) device: Option<String>,
@@ -200,12 +203,15 @@ pub(crate) enum DocCommand {
         reference: String,
     },
     /// Marque une ressource et ses copies de même empreinte comme confidentielles.
-    Sensitive {
+    Mark {
         /// Ressource : nom de fichier original, identifiant complet ou court.
         reference: String,
+        /// Confirme que la marque posée est « confidentiel ».
+        #[arg(long, required = true)]
+        sensitive: bool,
     },
     /// Retire l'étiquette confidentielle d'une ressource et de ses copies de même empreinte.
-    Normal {
+    Unmark {
         /// Ressource : nom de fichier original, identifiant complet ou court.
         reference: String,
     },

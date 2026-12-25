@@ -63,6 +63,7 @@ pub use hash::{is_sha256_hex, sha256_file};
 pub use manifest::{
     BlobEntry, CompressionInfo, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME, FormatVersion,
     KNOWN_FEATURES, PACKAGE_EXTENSION, PackageManifest, PackageScope, Producer, RecordSetEntry,
+    WithheldSummary,
 };
 pub use reader::{BlobSelector, ExtractedPackage, PackageReader, ReadLimits, VerifiedPackage};
 pub use record::{PackageRecord, RecordFile, record_id};
