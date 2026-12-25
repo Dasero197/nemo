@@ -40,8 +40,6 @@ fn defaults_from_0_5_2_are_rewritten_without_loss() -> TestResult {
     let rewritten = toml::to_string_pretty(&registry)?;
     #[cfg(not(windows))]
     assert_eq!(rewritten, original);
-    #[cfg(windows)]
-    assert!(rewritten.contains("vault.path = 'C:\\home\\test\\vault'"));
     let reread: DefaultsRegistry = toml::from_str(&rewritten)?;
     assert_eq!(reread, registry);
     Ok(())

@@ -4988,8 +4988,19 @@ mod context_topics;
 
 /// Vieillit un fichier ou un dossier de `by` secondes.
 fn age_path(path: &Path, by: u64) -> std::io::Result<()> {
-    std::fs::File::open(path)?
-        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(by))
+    let modified = std::time::SystemTime::now() - std::time::Duration::from_secs(by);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = std::fs::File::options();
+        // Windows demande ces droits pour vieillir aussi les dossiers de fixture.
+        options.access_mode(0x0100).custom_flags(0x0200_0000);
+        options.open(path)?.set_modified(modified)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::File::open(path)?.set_modified(modified)
+    }
 }
 
 #[test]
