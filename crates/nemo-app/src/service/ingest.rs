@@ -191,16 +191,25 @@ impl NemoApp {
         if let Some(existing) = matching_material.as_ref()
             && existing.archived_at.is_none()
         {
+            let mut registered = existing.clone();
+            if existing.original_removed {
+                // Un original retiré ne redevient disponible qu'après une source
+                // complète dont l'empreinte a été contrôlée plus haut.
+                self.vault.copy_file_atomic(source_path, &existing.stored_path)?;
+                self.repository.set_material_original_removed(existing.id, false)?;
+                registered.original_removed = false;
+                self.sync_material_manifest_privacy(&registered)?;
+            }
             let changes = if let Some(session) = &session {
                 self.repository.link_material_to_sessions(existing.id, &[session.id], pages)?
             } else {
                 MaterialLinkChanges::default()
             };
-            let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
-            let text_index_warning = self.index_material(existing, &existing_path)?;
+            let existing_path = self.vault.resolve_relative(&registered.stored_path)?;
+            let text_index_warning = self.index_material(&registered, &existing_path)?;
             let session_pages = self.session_pages_of(session.as_ref(), existing.id)?;
             return Ok(IngestOutcome {
-                material: existing.clone(),
+                material: registered,
                 created: false,
                 session_linked: changes.created > 0,
                 session_pages_updated: changes.pages_updated > 0,

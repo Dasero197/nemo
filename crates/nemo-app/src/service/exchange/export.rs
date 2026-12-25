@@ -57,6 +57,12 @@ fn unique_ids(rows: &[ExchangeRow], column: &str) -> Vec<String> {
         .collect()
 }
 
+fn exchange_bool(row: &ExchangeRow, column: &str) -> bool {
+    row.get(column).is_some_and(|value| {
+        value.as_bool().unwrap_or_else(|| value.as_i64().is_some_and(|number| number != 0))
+    })
+}
+
 /// Lignes sélectionnées, par table.
 #[derive(Default)]
 pub(super) struct Selection {
@@ -490,6 +496,12 @@ impl NemoApp {
             origin_context,
         };
         let mut builder = nemo_package::PackageBuilder::new(header);
+        if selection.rows.get(&ExchangeTable::Materials).into_iter().flatten().any(|row| {
+            exchange_bool(row, "original_removed")
+                || (exchange_bool(row, "sensitive") && !input.include_sensitive)
+        }) {
+            builder.require_format_minor(1);
+        }
         let mut present: BTreeSet<String> = BTreeSet::new();
         for (table, rows) in &selection.rows {
             for row in rows {
@@ -498,6 +510,7 @@ impl NemoApp {
             }
         }
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        let mut withheld_sensitive = 0_usize;
         let total_records = selection.rows.values().map(Vec::len).sum::<usize>();
         let mut handled = 0_usize;
         for (table, rows) in &selection.rows {
@@ -507,6 +520,24 @@ impl NemoApp {
                 }
                 let id = origin_id(*table, row);
                 let mut data = row.clone();
+                let withheld_original = *table == ExchangeTable::Materials
+                    && (exchange_bool(row, "original_removed")
+                        || (exchange_bool(row, "sensitive") && !input.include_sensitive));
+                if *table == ExchangeTable::Materials {
+                    data.insert(
+                        "sensitive".to_owned(),
+                        serde_json::Value::Bool(exchange_bool(row, "sensitive")),
+                    );
+                    data.insert(
+                        "original_removed".to_owned(),
+                        serde_json::Value::Bool(
+                            withheld_original || exchange_bool(row, "original_removed"),
+                        ),
+                    );
+                }
+                if withheld_original && exchange_bool(row, "sensitive") {
+                    withheld_sensitive = withheld_sensitive.saturating_add(1);
+                }
                 if *table == ExchangeTable::Materials
                     && let Some(stored) = column_text(row, "stored_path")
                 {
@@ -543,7 +574,39 @@ impl NemoApp {
                         if !directory.as_os_str().is_empty() {
                             collect_files(&self.vault, &directory, &mut files)?;
                         }
-                        if !files.iter().any(|(_, relative)| *relative == stored) {
+                        if withheld_original {
+                            files.retain(|(_, relative)| {
+                                if relative == &stored {
+                                    return false;
+                                }
+                                if row.get("media_kind").and_then(serde_json::Value::as_str)
+                                    == Some("audio")
+                                {
+                                    let extension = Path::new(relative)
+                                        .extension()
+                                        .and_then(|value| value.to_str())
+                                        .unwrap_or("")
+                                        .to_ascii_lowercase();
+                                    return !matches!(
+                                        extension.as_str(),
+                                        "wav"
+                                            | "mp3"
+                                            | "m4a"
+                                            | "aac"
+                                            | "flac"
+                                            | "ogg"
+                                            | "opus"
+                                            | "wma"
+                                            | "aiff"
+                                            | "aif"
+                                    );
+                                }
+                                true
+                            });
+                        }
+                        if !withheld_original
+                            && !files.iter().any(|(_, relative)| *relative == stored)
+                        {
                             // Un original remplacé par un lien n'est pas listé : le dire avec
                             // le même diagnostic que l'export ZIP ou dossier, pas « absent ».
                             self.vault.resolve_relative(&stored)?;
@@ -553,8 +616,9 @@ impl NemoApp {
                         }
                         // L'original doit encore être celui de la fiche : sinon le package
                         // serait refusé à l'import, chez le destinataire.
-                        if let Some((path, _)) =
-                            files.iter().find(|(_, relative)| *relative == stored)
+                        if !withheld_original
+                            && let Some((path, _)) =
+                                files.iter().find(|(_, relative)| *relative == stored)
                         {
                             super::documents::verify_original_content(
                                 &column_text(row, "original_name").unwrap_or_else(|| id.clone()),
@@ -643,6 +707,7 @@ impl NemoApp {
             label,
             records: counts,
             files: summary.manifest.blobs.len(),
+            withheld_sensitive,
             uncompressed_bytes: summary.uncompressed_bytes,
             compressed_bytes: summary.compressed_bytes,
             size_percent: summary

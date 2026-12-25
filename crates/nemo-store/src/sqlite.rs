@@ -160,10 +160,37 @@ impl SqliteStore {
             database.as_ref(),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        let mut statement =
-            connection.prepare("SELECT stored_path FROM materials WHERE archived_at IS NULL")?;
+        let mut statement = connection.prepare(
+            "SELECT stored_path FROM materials WHERE archived_at IS NULL AND original_removed=0",
+        )?;
         let paths = statement.query_map([], |row| row.get::<_, String>(0))?;
         Ok(paths.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Chemins et types des originaux sensibles, pour les sauvegardes qui les excluent.
+    pub fn sensitive_material_paths(
+        database: impl AsRef<Path>,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let connection = Connection::open_with_flags(
+            database.as_ref(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let mut statement = connection.prepare(
+            "SELECT stored_path,media_kind FROM materials WHERE sensitive=1 AND original_removed=0",
+        )?;
+        let paths = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(paths.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Marque comme retirés dans une copie de sauvegarde les originaux sensibles exclus.
+    pub fn mark_sensitive_originals_removed(&self) -> Result<(), StoreError> {
+        let connection = self.lock_store().map_err(StoreError::Migration)?;
+        connection.pragma_update(None, "journal_mode", "DELETE")?;
+        connection.execute(
+            "UPDATE materials SET original_removed=1 WHERE sensitive=1 AND original_removed=0",
+            [],
+        )?;
+        Ok(())
     }
 
     /// Version de migration courante.

@@ -59,6 +59,12 @@ pub(crate) fn emit_documents_export_report(
         },
     )
     .add("Taille", nemo_app::human_bytes(report.total_bytes));
+    if report.withheld_sensitive > 0 {
+        model.add_paragraph(format!(
+            "{} original(aux) confidentiel(s) ont été remplacés par un fichier explicatif. Ajoute `--include-sensitive` pour les inclure.",
+            report.withheld_sensitive
+        ));
+    }
     model.add_key_values(kv);
     for (folder, names) in nemo_app::documents_by_folder(&report.entries) {
         model.add_heading(folder);
@@ -78,6 +84,7 @@ pub(crate) fn emit_export_report(json: bool, report: &nemo_app::ExportPackageRep
         .add("Contenu", format!("{} « {} »", report.scope.label(), report.label))
         .add("Enregistrements", counts_line(&report.records))
         .add("Fichiers", report.files.to_string())
+        .add("Originaux confidentiels retirés", report.withheld_sensitive.to_string())
         .add(
             "Taille",
             format!(
@@ -99,6 +106,12 @@ pub(crate) fn emit_export_report(json: bool, report: &nemo_app::ExportPackageRep
         )
         .add("Code de contrôle", report.check_code.clone());
     model.add_key_values(kv);
+    if report.withheld_sensitive > 0 {
+        model.add_paragraph(format!(
+            "{} original(aux) confidentiel(s) non inclus ; le package marque ces documents comme retirés. Ajoute `--include-sensitive` pour inclure explicitement les originaux.",
+            report.withheld_sensitive
+        ));
+    }
     model.add_paragraph(format!(
         "Transmets le code de contrôle par un autre canal que le fichier (message, oral) ; le destinataire le vérifie avec `{}`.",
         crate::cli::hints::import_expecting(&report.check_code)

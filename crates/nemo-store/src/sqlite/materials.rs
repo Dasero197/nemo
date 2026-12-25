@@ -2,6 +2,26 @@ use super::*;
 use nemo_domain::{PageRanges, PageSelection};
 
 impl MaterialRepository for SqliteStore {
+    fn set_material_sensitive(&self, id: MaterialId, sensitive: bool) -> CoreResult<bool> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let changed = connection.execute(
+            "UPDATE materials SET sensitive=?1 WHERE sha256=(SELECT sha256 FROM materials WHERE id=?2)",
+            params![sensitive, id.to_string()],
+        ).map_err(map_sql_error)?;
+        Ok(changed > 0)
+    }
+
+    fn set_material_original_removed(&self, id: MaterialId, removed: bool) -> CoreResult<bool> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let changed = connection
+            .execute(
+                "UPDATE materials SET original_removed=?1 WHERE id=?2 AND archived_at IS NULL",
+                params![removed, id.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        Ok(changed > 0)
+    }
+
     fn find_material_by_hash(
         &self,
         course_id: CourseId,
@@ -10,7 +30,7 @@ impl MaterialRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         connection
             .query_row(
-                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
                  FROM materials WHERE course_id=?1 AND sha256=?2",
                 params![course_id.to_string(), sha256.to_ascii_lowercase()],
                 row_to_material,
@@ -23,7 +43,7 @@ impl MaterialRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         connection
             .query_row(
-                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
                  FROM materials WHERE id=?1 AND archived_at IS NULL",
                 params![id.to_string()],
                 row_to_material,
@@ -35,7 +55,7 @@ impl MaterialRepository for SqliteStore {
     fn list_materials(&self, course_id: Option<CourseId>) -> CoreResult<Vec<Material>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection.prepare(
-            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
              FROM materials WHERE archived_at IS NULL AND (?1 IS NULL OR course_id=?1)
              ORDER BY created_at DESC,id DESC",
         ).map_err(map_sql_error)?;
@@ -53,7 +73,7 @@ impl MaterialRepository for SqliteStore {
     ) -> CoreResult<Vec<Material>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection.prepare(
-            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at
+            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at,m.sensitive,m.original_removed
              FROM materials m
              WHERE m.archived_at IS NOT NULL
                AND (?1 IS NULL OR m.course_id=?1)
@@ -79,7 +99,7 @@ impl MaterialRepository for SqliteStore {
     fn list_session_materials(&self, session_id: SessionId) -> CoreResult<Vec<Material>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection.prepare(
-            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at
+            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at,m.sensitive,m.original_removed
              FROM materials m JOIN session_materials sm ON sm.material_id=m.id
              WHERE sm.session_id=?1 AND m.archived_at IS NULL ORDER BY sm.linked_at DESC,m.id",
         ).map_err(map_sql_error)?;
@@ -195,7 +215,7 @@ impl MaterialRepository for SqliteStore {
 
         let existing = transaction
             .query_row(
-                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
                  FROM materials WHERE course_id=?1 AND sha256=?2",
                 params![material.course_id.to_string(), material.sha256],
                 row_to_material,
@@ -235,7 +255,7 @@ impl MaterialRepository for SqliteStore {
                     )
                     .map_err(map_sql_error)?;
                 let restored = transaction.query_row(
-                    "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                    "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
                      FROM materials WHERE id=?1 AND archived_at IS NULL",
                     params![existing.id.to_string()],
                     row_to_material,

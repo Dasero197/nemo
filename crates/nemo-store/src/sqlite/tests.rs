@@ -178,7 +178,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
     }
 
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 17);
+    assert_eq!(store.migration_version()?, 18);
     let connection = rusqlite::Connection::open(&path)?;
     let attempt_count: i64 = connection.query_row(
         "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
@@ -217,10 +217,53 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
 fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
-    assert_eq!(store.migration_version()?, 17);
+    assert_eq!(store.migration_version()?, 18);
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
     assert!(store.fts5_available()?);
+    Ok(())
+}
+
+#[test]
+fn material_privacy_persists_and_sensitive_mark_propagates_by_sha()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open_or_create(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let first_course = Course::new(year.id, "Cours A", "cours-a")?;
+    let second_course = Course::new(year.id, "Cours B", "cours-b")?;
+    store.create_course(&first_course)?;
+    store.create_course(&second_course)?;
+    let first = Material::new(
+        first_course.id,
+        SourceKind::Other,
+        MediaKind::Pdf,
+        "a.pdf",
+        "a/original.pdf",
+        "b".repeat(64),
+        7,
+        serde_json::json!({}),
+    )?;
+    let second = Material::new(
+        second_course.id,
+        SourceKind::Other,
+        MediaKind::Pdf,
+        "b.pdf",
+        "b/original.pdf",
+        "b".repeat(64),
+        7,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&first, None, None)?;
+    store.register_material(&second, None, None)?;
+
+    assert!(store.set_material_sensitive(first.id, true)?);
+    assert!(store.get_material(first.id)?.ok_or("document A absent")?.sensitive);
+    assert!(store.get_material(second.id)?.ok_or("document B absent")?.sensitive);
+    assert!(store.set_material_original_removed(first.id, true)?);
+    assert!(store.get_material(first.id)?.ok_or("document A absent")?.original_removed);
+    assert!(!store.get_material(second.id)?.ok_or("document B absent")?.original_removed);
     Ok(())
 }
 
@@ -305,8 +348,10 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
              DROP TABLE import_entity_origins;
              DROP TABLE imported_packages;
              ALTER TABLE session_materials DROP COLUMN page_ranges;
+             ALTER TABLE materials DROP COLUMN original_removed;
+             ALTER TABLE materials DROP COLUMN sensitive;
              DROP TABLE topic_redirects;
-             DELETE FROM schema_migrations WHERE version IN (12, 13, 14, 15, 16, 17);",
+             DELETE FROM schema_migrations WHERE version IN (12, 13, 14, 15, 16, 17, 18);",
         )?;
         // Avant la migration 14, une preuve sans plage temporelle pouvait être
         // enregistrée deux fois : les NULL de la clé primaire sont distincts.
@@ -320,7 +365,7 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
     }
 
     let migrated = SqliteStore::open_or_create(&path)?;
-    assert_eq!(migrated.migration_version()?, 17);
+    assert_eq!(migrated.migration_version()?, 18);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_question(question.id)?.as_ref(), Some(&question));
     assert_eq!(migrated.get_question_version(version.id)?.as_ref(), Some(&version));
@@ -404,7 +449,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
         )?;
         connection.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (18, 'future')",
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (19, 'future')",
             [],
         )?;
     }
@@ -413,7 +458,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
         Ok(_) => return Err("une version de migration future a été acceptée".into()),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("ne prend en charge que jusqu'à 17"));
+    assert!(error.to_string().contains("ne prend en charge que jusqu'à 18"));
 
     let connection = rusqlite::Connection::open(&path)?;
     let academic_schema_exists: i64 = connection.query_row(
@@ -427,7 +472,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
         statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?
     };
-    assert_eq!(versions, vec![18]);
+    assert_eq!(versions, vec![19]);
     Ok(())
 }
 
@@ -473,7 +518,7 @@ fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::
     }
 
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 17);
+    assert_eq!(store.migration_version()?, 18);
     let hits = store.search_documents("regularisation", 10)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "legacy-support.pdf");
@@ -528,7 +573,7 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
     }
 
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 17);
+    assert_eq!(store.migration_version()?, 18);
     assert_eq!(store.foreign_key_violations()?, 0);
     let connection = store.lock_store().map_err(std::io::Error::other)?;
     let (source_kind, original_name): (String, String) = connection.query_row(
@@ -726,7 +771,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
         )?;
     }
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 17);
+    assert_eq!(store.migration_version()?, 18);
     assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
     Ok(())
 }
@@ -2142,7 +2187,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
         )?;
     }
     let store = SqliteStore::open_or_create(&path)?;
-    assert_eq!(store.migration_version()?, 17);
+    assert_eq!(store.migration_version()?, 18);
     let connection = rusqlite::Connection::open(&path)?;
     let state: String = connection.query_row(
         "SELECT state FROM quiz_sessions WHERE id=?1",
@@ -2505,7 +2550,7 @@ fn concurrent_processes_migrate_the_same_database_without_failing()
     let connection = rusqlite::Connection::open(&database)?;
     let versions: i64 =
         connection.query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))?;
-    assert_eq!(versions, 17);
+    assert_eq!(versions, 18);
     Ok(())
 }
 
@@ -2561,14 +2606,16 @@ fn migrations_v15_v16_keep_courses_and_links_and_accept_the_ended_state()
              ALTER TABLE courses_v14 RENAME TO courses;
              CREATE INDEX idx_courses_year_status ON courses(academic_year_id, status);
              ALTER TABLE session_materials DROP COLUMN page_ranges;
+             ALTER TABLE materials DROP COLUMN original_removed;
+             ALTER TABLE materials DROP COLUMN sensitive;
              DROP TABLE topic_redirects;
-             DELETE FROM schema_migrations WHERE version IN (15, 16, 17);",
+             DELETE FROM schema_migrations WHERE version IN (15, 16, 17, 18);",
         )?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
     }
 
     let migrated = SqliteStore::open_or_create(&path)?;
-    assert_eq!(migrated.migration_version()?, 17);
+    assert_eq!(migrated.migration_version()?, 18);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_course(active.id)?.as_ref(), Some(&active));
     assert_eq!(

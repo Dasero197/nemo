@@ -361,6 +361,7 @@ impl NemoApp {
 
         progress(ExecutionProgress::step_started("Enregistrement en base"));
         let manifest = &extracted.package.manifest;
+        let restore_material_originals = computed.restore_material_originals.clone();
         let batch = ExchangeBatch {
             rows: computed.rows,
             package: ImportedPackage {
@@ -389,6 +390,14 @@ impl NemoApp {
                 return Err(with_abandon_hint(error, &plan_id).into());
             }
         };
+        for id in restore_material_originals {
+            let mut material = self.show_material(&id)?;
+            if material.original_removed {
+                self.repository.set_material_original_removed(material.id, false)?;
+                material.original_removed = false;
+                self.sync_material_manifest_privacy(&material)?;
+            }
+        }
         stored.report.state = "applied".to_owned();
         stored.import_id = Some(import_id.clone());
         self.save_plan(&stored)?;

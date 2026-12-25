@@ -3,6 +3,110 @@
 use super::*;
 
 impl NemoApp {
+    /// Marque ou dé-marque une ressource et toutes les copies au même SHA-256.
+    pub fn set_material_sensitive(
+        &self,
+        material_reference: &str,
+        sensitive: bool,
+    ) -> Result<Material, AppError> {
+        let material = self.resolve_material(material_reference)?;
+        if !self.repository.set_material_sensitive(material.id, sensitive)? {
+            return Err(CoreError::NotFound {
+                entity: "ressource",
+                reference: material_reference.to_owned(),
+            }
+            .into());
+        }
+        let mut updated = material;
+        updated.sensitive = sensitive;
+        for copy in self
+            .repository
+            .list_materials(None)?
+            .into_iter()
+            .chain(self.repository.list_archived_materials(None, None)?)
+            .filter(|copy| copy.sha256 == updated.sha256)
+        {
+            self.sync_material_manifest_privacy(&copy)?;
+        }
+        Ok(updated)
+    }
+
+    /// Retire physiquement l'original d'un document marqué sensible.
+    pub fn withhold_material_original(
+        &self,
+        material_reference: &str,
+    ) -> Result<Material, AppError> {
+        let mut material = self.resolve_material(material_reference)?;
+        if !material.sensitive {
+            return Err(AppError::Refused(format!(
+                "marque d'abord « {} » comme confidentiel, puis relance le retrait de l'original",
+                material.original_name,
+            )));
+        }
+        let path = self.vault.resolve_relative(&material.stored_path)?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(AppError::Refused(
+                    "l'original doit être un fichier régulier du vault".to_owned(),
+                ));
+            }
+            Ok(_) => {
+                let fingerprint = Vault::fingerprint_file(&path)?;
+                if fingerprint.sha256 != material.sha256
+                    || fingerprint.size_bytes != material.size_bytes
+                {
+                    return Err(changed_original_error(&material, OriginalUse::Removal));
+                }
+                if material.media_kind == MediaKind::Audio {
+                    if let Some(directory) = Path::new(&material.stored_path).parent() {
+                        remove_audio_files(&self.vault.resolve_relative(directory)?)?;
+                    }
+                } else {
+                    self.vault.remove_file(Path::new(&material.stored_path))?;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(nemo_vault::VaultError::Io { path, source: error }.into()),
+        }
+        if !self.repository.set_material_original_removed(material.id, true)? {
+            return Err(CoreError::NotFound {
+                entity: "ressource",
+                reference: material_reference.to_owned(),
+            }
+            .into());
+        }
+        material.original_removed = true;
+        self.sync_material_manifest_privacy(&material)?;
+        Ok(material)
+    }
+
+    pub(super) fn sync_material_manifest_privacy(
+        &self,
+        material: &Material,
+    ) -> Result<(), AppError> {
+        let Some(directory) = Path::new(&material.stored_path).parent() else {
+            return Ok(());
+        };
+        let manifest_path = directory.join("metadata.json");
+        let absolute = self.vault.resolve_relative(&manifest_path)?;
+        let bytes = read_regular_file_limited(&absolute, 4 * 1024 * 1024)?;
+        let mut manifest: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+            CoreError::Persistence(format!("fiche de ressource invalide : {error}"))
+        })?;
+        let object = manifest.as_object_mut().ok_or_else(|| {
+            CoreError::Persistence("la fiche de ressource doit être un objet JSON".to_owned())
+        })?;
+        object.insert("sensitive".to_owned(), serde_json::Value::Bool(material.sensitive));
+        object.insert(
+            "original_removed".to_owned(),
+            serde_json::Value::Bool(material.original_removed),
+        );
+        let bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|error| CoreError::Persistence(error.to_string()))?;
+        self.vault.write_atomic(&manifest_path, &bytes)?;
+        Ok(())
+    }
+
     /// Liste les ressources globales, d'un cours ou d'une séance.
     pub fn list_materials(
         &self,
@@ -354,4 +458,39 @@ impl NemoApp {
     ) -> Result<ApplicationResult<Material>, AppError> {
         self.remove_material(&input.material_reference).map(ApplicationResult::ok)
     }
+}
+
+/// Retire les fichiers audio du dossier de la ressource sans suivre les liens symboliques.
+fn remove_audio_files(directory: &Path) -> Result<(), AppError> {
+    let entries = std::fs::read_dir(directory)
+        .map_err(|source| nemo_vault::VaultError::Io { path: directory.to_path_buf(), source })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| nemo_vault::VaultError::Io {
+            path: directory.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path)
+            .map_err(|source| nemo_vault::VaultError::Io { path: path.clone(), source })?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            remove_audio_files(&path)?;
+        } else if metadata.is_file() {
+            let extension = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(
+                extension.as_str(),
+                "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "wma" | "aiff" | "aif"
+            ) {
+                std::fs::remove_file(&path)
+                    .map_err(|source| nemo_vault::VaultError::Io { path, source })?;
+            }
+        }
+    }
+    Ok(())
 }

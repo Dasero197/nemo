@@ -7,8 +7,10 @@ pub(super) fn run_backup_catalog(
     cli: &DispatchOptions,
     args: BackupArgs,
 ) -> Result<()> {
-    if args.exclude_media || args.verify {
-        bail!("--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande");
+    if args.exclude_media || args.exclude_sensitive || args.verify {
+        bail!(
+            "--exclude-media, --exclude-sensitive et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
+        );
     }
     match args.command {
         Some(BackupCommand::Verify { reference }) => {
@@ -89,18 +91,18 @@ pub(super) fn dispatch(
         Command::Backup(args) => {
             match args.command {
                 Some(BackupCommand::List) => {
-                    if args.exclude_media || args.verify {
+                    if args.exclude_media || args.exclude_sensitive || args.verify {
                         bail!(
-                            "--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
+                            "--exclude-media, --exclude-sensitive et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
                         );
                     }
                     let backups = app.list_backups_use_case(&ListBackupsInput {})?.data;
                     emit_backups_list(cli.json, &backups)?;
                 }
                 Some(BackupCommand::Verify { reference }) => {
-                    if args.exclude_media || args.verify {
+                    if args.exclude_media || args.exclude_sensitive || args.verify {
                         bail!(
-                            "--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
+                            "--exclude-media, --exclude-sensitive et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
                         );
                     }
                     let verification =
@@ -115,6 +117,7 @@ pub(super) fn dispatch(
                         run_with_cli_operation_events("backup.create", cli.json, |_progress| {
                             app.create_backup_use_case(&CreateBackupInput {
                                 exclude_media: args.exclude_media,
+                                exclude_sensitive: args.exclude_sensitive,
                             })
                             .map(|result| result.data)
                         })?;

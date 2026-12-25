@@ -124,7 +124,13 @@ pub(crate) fn run_ingest_add(
             app.ingest_add_use_case(&input, progress).map(|result| result.data)
         });
         return match imported {
-            Ok(outcome) => Ok(outcome),
+            Ok(mut outcome) => {
+                if args.sensitive {
+                    outcome.material =
+                        app.set_material_sensitive(&outcome.material.id.to_string(), true)?;
+                }
+                Ok(outcome)
+            }
             Err(error) => {
                 let retained_path = uploaded.retain();
                 Err(error).context(format!(
@@ -154,9 +160,13 @@ pub(crate) fn run_ingest_add(
         noise_sample_duration_ms,
         pages,
     };
-    run_with_cli_operation_events("ingest.add", json_output, |progress| {
+    let mut outcome = run_with_cli_operation_events("ingest.add", json_output, |progress| {
         app.ingest_add_use_case(&input, progress).map(|result| result.data)
-    })
+    })?;
+    if args.sensitive {
+        outcome.material = app.set_material_sensitive(&outcome.material.id.to_string(), true)?;
+    }
+    Ok(outcome)
 }
 
 fn resolve_ingest_noise_sample(

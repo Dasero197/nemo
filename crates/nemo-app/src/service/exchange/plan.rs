@@ -33,6 +33,8 @@ pub(super) struct ComputedPlan {
     pub(super) origins: Vec<EntityOrigin>,
     pub(super) files: Vec<FileAction>,
     pub(super) reactivate: Vec<String>,
+    /// Documents retirés localement dont un package apporte à nouveau l'original complet.
+    pub(super) restore_material_originals: Vec<String>,
     pub(super) target_key: String,
     pub(super) root_origin_id: String,
     pub(super) fingerprint: String,
@@ -49,6 +51,32 @@ fn same_name(left: &ExchangeRow, right: &ExchangeRow) -> bool {
         (Some(left), Some(right)) => nemo_search::same_term(&left, &right),
         _ => false,
     }
+}
+
+/// Un manifeste peut différer uniquement parce que le retrait a modifié les deux
+/// marqueurs de confidentialité. L'import restaure ensuite ces marqueurs avec la ligne
+/// du document; toutes les autres différences restent des conflits ordinaires.
+fn metadata_matches_except_privacy(local: &Path, incoming: &Path) -> bool {
+    fn read(path: &Path) -> Option<serde_json::Value> {
+        let metadata = fs::symlink_metadata(path).ok()?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.len() > 4 * 1024 * 1024
+        {
+            return None;
+        }
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+    let (Some(mut local), Some(mut incoming)) = (read(local), read(incoming)) else {
+        return false;
+    };
+    for value in [&mut local, &mut incoming] {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("sensitive");
+            object.remove("original_removed");
+        }
+    }
+    local == incoming
 }
 
 fn origin_of(record_id: &str) -> &str {
@@ -315,6 +343,8 @@ impl NemoApp {
         let local_by_sha = exchange.exchange_rows(ExchangeTable::Materials, "sha256", &shas)?;
         let mut fates: BTreeMap<String, MaterialFate> = BTreeMap::new();
         let mut reactivate = Vec::new();
+        let mut restore_material_originals = Vec::new();
+        let mut restore_metadata_paths = BTreeSet::new();
         let mut skipped_files: BTreeSet<(String, String)> = BTreeSet::new();
         let mut reanchored = 0_usize;
         for record in &material_records {
@@ -333,6 +363,27 @@ impl NemoApp {
                 .find(|local| column_text(local, "id").as_deref() == Some(origin.as_str()));
             let fate = if let Some(local) = same_content {
                 let local_id = column_text(local, "id").unwrap_or_default();
+                let local_removed = local.get("original_removed").is_some_and(|value| {
+                    value
+                        .as_bool()
+                        .unwrap_or_else(|| value.as_i64().is_some_and(|number| number != 0))
+                });
+                let incoming_removed = row.get("original_removed").is_some_and(|value| {
+                    value
+                        .as_bool()
+                        .unwrap_or_else(|| value.as_i64().is_some_and(|number| number != 0))
+                });
+                let package_has_original = record.files.iter().any(|file| file.role == "original");
+                if local_removed && !incoming_removed && package_has_original {
+                    restore_material_originals.push(local_id.clone());
+                    if let Some(stored) = column_text(local, "stored_path")
+                        && let Some(parent) = Path::new(&stored).parent()
+                    {
+                        restore_metadata_paths.insert(
+                            parent.join("metadata.json").to_string_lossy().replace('\\', "/"),
+                        );
+                    }
+                }
                 if local.get("archived_at").is_some_and(|value| !value.is_null()) {
                     reactivate.push(local_id.clone());
                     merges.push(format!("document « {name} » retiré localement : il est restauré"));
@@ -732,7 +783,12 @@ impl NemoApp {
             let absolute = self.vault.resolve_relative(&path)?;
             let kind = match fs::symlink_metadata(&absolute) {
                 Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                    if Vault::fingerprint_file(&absolute)?.sha256 == sha256 {
+                    let same_bytes = Vault::fingerprint_file(&absolute)?.sha256 == sha256;
+                    let privacy_metadata_only = restore_metadata_paths.contains(&path)
+                        && package
+                            .blob_path(&file.sha256)
+                            .is_some_and(|blob| metadata_matches_except_privacy(&absolute, &blob));
+                    if same_bytes || privacy_metadata_only {
                         FileActionKind::Identical
                     } else {
                         FileActionKind::Conflict
@@ -813,6 +869,7 @@ impl NemoApp {
             origins,
             files,
             reactivate,
+            restore_material_originals,
             target_key: destination.target_key,
             root_origin_id: origin_of(&manifest.scope.root).to_owned(),
             fingerprint,

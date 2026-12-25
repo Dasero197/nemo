@@ -123,6 +123,7 @@ pub(super) fn copy_directory(
     options: BackupOptions,
     files: &mut Vec<BackupFileEntry>,
     excluded_media_count: &mut usize,
+    sensitive: &mut SensitiveExclusion,
 ) -> Result<(), BackupError> {
     let source_directory = source_root.join(relative_directory);
     if !relative_directory.as_os_str().is_empty() {
@@ -167,6 +168,7 @@ pub(super) fn copy_directory(
                 options,
                 files,
                 excluded_media_count,
+                sensitive,
             )?;
             continue;
         }
@@ -178,6 +180,10 @@ pub(super) fn copy_directory(
         }
         if options.exclude_media && is_media_file(relative) {
             *excluded_media_count = (*excluded_media_count).saturating_add(1);
+            continue;
+        }
+        if options.exclude_sensitive && is_sensitive_backup_file(relative, &sensitive.paths) {
+            sensitive.count = sensitive.count.saturating_add(1);
             continue;
         }
 
@@ -192,6 +198,7 @@ pub(super) fn estimate_backup_payload(
     source_root: &Path,
     relative_directory: &Path,
     options: BackupOptions,
+    excluded_sensitive_paths: &std::collections::BTreeSet<PathBuf>,
 ) -> Result<(u64, usize), BackupError> {
     let source_directory = source_root.join(relative_directory);
     let mut entries = fs::read_dir(&source_directory)
@@ -227,7 +234,7 @@ pub(super) fn estimate_backup_payload(
         }
         if metadata.is_dir() {
             let (directory_bytes, directory_files) =
-                estimate_backup_payload(source_root, relative, options)?;
+                estimate_backup_payload(source_root, relative, options, excluded_sensitive_paths)?;
             total_bytes = total_bytes.checked_add(directory_bytes).ok_or_else(|| {
                 BackupError::InvalidManifest("taille estimée hors limites".to_owned())
             })?;
@@ -245,6 +252,10 @@ pub(super) fn estimate_backup_payload(
         if options.exclude_media && is_media_file(relative) {
             continue;
         }
+        if options.exclude_sensitive && is_sensitive_backup_file(relative, excluded_sensitive_paths)
+        {
+            continue;
+        }
         total_bytes = total_bytes.checked_add(metadata.len()).ok_or_else(|| {
             BackupError::InvalidManifest("taille estimée hors limites".to_owned())
         })?;
@@ -254,6 +265,32 @@ pub(super) fn estimate_backup_payload(
     }
 
     Ok((total_bytes, files_count))
+}
+
+pub(super) struct SensitiveExclusion {
+    pub(super) paths: std::collections::BTreeSet<PathBuf>,
+    pub(super) count: usize,
+}
+
+fn is_sensitive_backup_file(
+    relative: &Path,
+    excluded: &std::collections::BTreeSet<PathBuf>,
+) -> bool {
+    if excluded.contains(relative) {
+        return true;
+    }
+    excluded.iter().any(|directory| relative.starts_with(directory) && is_audio_file(relative))
+}
+
+fn is_audio_file(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "wma" | "aiff" | "aif"
+    )
 }
 
 pub(super) fn optional_file_size(path: &Path) -> Result<u64, BackupError> {

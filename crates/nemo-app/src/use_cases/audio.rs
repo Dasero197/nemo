@@ -49,6 +49,9 @@ pub struct TranscribeAudioInput {
     /// Run FFmpeg préparé et validé avant l'inférence, si la CLI a proposé un aperçu.
     #[serde(default)]
     pub normalization_run_reference: Option<String>,
+    /// Consentement ponctuel à l'envoi d'un document confidentiel au moteur distant.
+    #[serde(default)]
+    pub allow_sensitive_remote: bool,
 }
 
 /// Entrée de récupération locale d'un JSON Whisper brut depuis un job échoué.

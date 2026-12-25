@@ -60,6 +60,13 @@ pub(super) fn inspect_original(
     path: &Path,
     operation: OriginalUse,
 ) -> Result<fs::Metadata, AppError> {
+    if material.original_removed {
+        return Err(AppError::Refused(format!(
+            "l'original de « {} » a été retiré volontairement : {}. Pour le rétablir, réimporte un fichier ayant le même SHA-256 avec `nemo ingest add <fichier> --source <type>`",
+            material.original_name,
+            operation.consequence(),
+        )));
+    }
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

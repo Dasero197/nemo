@@ -165,6 +165,7 @@ pub(super) fn dispatch(
                     nemo_app::DocumentsExportFormat::Folder
                 },
                 overwrite: args.force,
+                include_sensitive: args.include_sensitive,
             };
             let report = run_with_cli_operation_events("export.documents", cli.json, |progress| {
                 app.export_documents(&input, progress)
@@ -188,6 +189,7 @@ pub(super) fn dispatch(
                 output: args.output,
                 compression: args.compression.compression(),
                 overwrite: args.force,
+                include_sensitive: args.include_sensitive,
                 passphrase,
             };
             let report = run_with_cli_operation_events("export", cli.json, |progress| {

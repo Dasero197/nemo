@@ -147,7 +147,10 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             | DocCommand::Add(_)
             | DocCommand::Link { .. }
             | DocCommand::Refresh { .. }
-            | DocCommand::Remove { .. } => None,
+            | DocCommand::Remove { .. }
+            | DocCommand::Sensitive { .. }
+            | DocCommand::Normal { .. }
+            | DocCommand::Withhold { .. } => None,
         },
         Command::Audio { command } => match command {
             AudioCommand::List { session: session_ref, course: course_ref, .. } => {

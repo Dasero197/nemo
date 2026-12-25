@@ -219,6 +219,9 @@ pub(crate) struct BackupArgs {
     /// Exclut explicitement les fichiers médias d'origine et les dérivations audio.
     #[arg(long)]
     pub(crate) exclude_media: bool,
+    /// Exclut les originaux confidentiels et leurs dérivations audio.
+    #[arg(long)]
+    pub(crate) exclude_sensitive: bool,
     /// Relit indépendamment le manifest et vérifie les empreintes après la copie.
     #[arg(long)]
     pub(crate) verify: bool,

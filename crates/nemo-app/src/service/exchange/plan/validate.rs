@@ -377,7 +377,7 @@ fn validate_files(extracted: &ExtractedPackage, indexed: &Indexed<'_>) -> Result
             continue;
         }
         if record.entity_type == "material" {
-            check_material_original(record)?;
+            check_material_original(record, extracted.package.manifest.format_version.minor)?;
         } else if !record.files.is_empty() && record.entity_type != "session" {
             return Err(refuse(format!("des fichiers sont attachés à `{}`", record.entity_type)));
         }
@@ -441,9 +441,19 @@ fn validate_files(extracted: &ExtractedPackage, indexed: &Indexed<'_>) -> Result
 /// (chemin, empreinte, taille).
 pub(in crate::service::exchange) fn check_material_original(
     record: &PackageRecord,
+    format_minor: u32,
 ) -> Result<(), AppError> {
     let row = object(record);
     let originals = record.files.iter().filter(|file| file.role == "original").collect::<Vec<_>>();
+    let removed = row.get("original_removed").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    if removed {
+        if format_minor < 1 || !originals.is_empty() {
+            return Err(refuse(
+                "un original retiré exige le format 1.1 et ne doit pas contenir de blob original",
+            ));
+        }
+        return Ok(());
+    }
     let [original] = originals.as_slice() else {
         return Err(refuse("un document doit porter exactement un original"));
     };

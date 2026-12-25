@@ -41,6 +41,9 @@ pub struct ExportDocumentsInput {
     /// Remplace une archive ou des fichiers déjà présents.
     #[serde(default)]
     pub overwrite: bool,
+    /// Inclut explicitement les originaux marqués confidentiels.
+    #[serde(default)]
+    pub include_sensitive: bool,
 }
 
 /// Bilan d'un export de documents.
@@ -54,6 +57,8 @@ pub struct ExportDocumentsReport {
     pub files: usize,
     /// Documents distincts exportés.
     pub documents: usize,
+    /// Originaux confidentiels remplacés par un marqueur explicatif.
+    pub withheld_sensitive: usize,
     pub total_bytes: u64,
     /// Chemins relatifs écrits, dans l'ordre.
     pub entries: Vec<String>,
@@ -63,6 +68,7 @@ pub struct ExportDocumentsReport {
 struct PlannedFile {
     relative: String,
     material: Material,
+    marker: Option<String>,
 }
 
 impl NemoApp {
@@ -84,17 +90,44 @@ impl NemoApp {
         }
         // Les originaux sont vérifiés avant d'écrire quoi que ce soit, une fois par
         // document même s'il figure dans plusieurs séances.
+        let withheld_sensitive = planned
+            .iter()
+            .filter(|file| file.material.sensitive && !input.include_sensitive)
+            .map(|file| file.material.id)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let planned = planned.into_iter().flat_map(|file| {
+            if file.material.sensitive && !input.include_sensitive {
+                let relative = format!("{}.nemo-retire.txt", file.relative);
+                vec![PlannedFile {
+                    relative,
+                    material: file.material,
+                    marker: Some("Original confidentiel omis de cet export. Pour inclure explicitement les originaux confidentiels, relance `nemo export` avec `--include-sensitive`.\n".to_owned()),
+                }]
+            } else {
+                vec![PlannedFile { marker: None, ..file }]
+            }
+        }).collect::<Vec<_>>();
         let mut verified = BTreeSet::new();
         let mut sources = Vec::with_capacity(planned.len());
         for file in &planned {
+            if file.marker.is_some() {
+                sources.push(None);
+                continue;
+            }
             let source = self.vault.resolve_relative(&file.material.stored_path)?;
             if verified.insert(file.material.id) {
                 verify_export_original(&file.material, &source)?;
             }
-            sources.push(source);
+            sources.push(Some(source));
         }
         let documents = planned.iter().map(|file| file.material.id).collect::<BTreeSet<_>>().len();
-        let total_bytes = planned.iter().map(|file| file.material.size_bytes).sum();
+        let total_bytes = planned
+            .iter()
+            .map(|file| {
+                file.marker.as_ref().map_or(file.material.size_bytes, |marker| marker.len() as u64)
+            })
+            .sum();
         let path = match input.format {
             DocumentsExportFormat::Zip => {
                 let archive = zip_destination(&input.output, &label)?;
@@ -113,6 +146,7 @@ impl NemoApp {
             label,
             files: planned.len(),
             documents,
+            withheld_sensitive,
             total_bytes,
             entries: planned.into_iter().map(|file| file.relative).collect(),
         })
@@ -171,6 +205,7 @@ impl NemoApp {
                                 None => name.clone(),
                             },
                             material: file.material,
+                            marker: None,
                         },
                     ),
                 );
@@ -249,7 +284,7 @@ fn plan_files(folder: &str, mut materials: Vec<Material>, planned: &mut Vec<Plan
     let mut names = UniqueNames::default();
     for material in materials {
         let name = names.claim(&portable_segment(&material.original_name));
-        planned.push(PlannedFile { relative: format!("{folder}/{name}"), material });
+        planned.push(PlannedFile { relative: format!("{folder}/{name}"), material, marker: None });
     }
 }
 
@@ -371,7 +406,7 @@ fn zip_destination(output: &Path, label: &str) -> Result<PathBuf, AppError> {
 fn write_zip(
     archive: &Path,
     planned: &[PlannedFile],
-    sources: &[PathBuf],
+    sources: &[Option<PathBuf>],
     overwrite: bool,
     progress: &mut ProgressCallback<'_>,
 ) -> Result<(), AppError> {
@@ -407,22 +442,28 @@ fn write_zip(
                 .into());
             }
             // Audio, images et PDF sont déjà compressés : ils sont stockés tels quels.
-            let method = match file.material.media_kind {
-                MediaKind::Text | MediaKind::Document | MediaKind::Other => {
+            let method = match (file.marker.is_some(), file.material.media_kind) {
+                (true, _) => zip::CompressionMethod::Deflated,
+                (_, MediaKind::Text | MediaKind::Document | MediaKind::Other) => {
                     zip::CompressionMethod::Deflated
                 }
                 _ => zip::CompressionMethod::Stored,
             };
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(method)
-                .large_file(file.material.size_bytes >= u64::from(u32::MAX));
+            let options =
+                zip::write::SimpleFileOptions::default().compression_method(method).large_file(
+                    file.marker.is_none() && file.material.size_bytes >= u64::from(u32::MAX),
+                );
             writer
                 .start_file(file.relative.as_str(), options)
                 .map_err(|error| CoreError::Persistence(format!("archive ZIP : {error}")))?;
-            let mut input = File::open(source).map_err(|error| io_error(source, &error))?;
-            let copied =
-                io::copy(&mut input, &mut writer).map_err(|error| io_error(source, &error))?;
-            ensure_complete_copy(source, copied, file.material.size_bytes)?;
+            if let Some(marker) = &file.marker {
+                writer.write_all(marker.as_bytes()).map_err(|error| io_error(archive, &error))?;
+            } else if let Some(source) = source {
+                let mut input = File::open(source).map_err(|error| io_error(source, &error))?;
+                let copied =
+                    io::copy(&mut input, &mut writer).map_err(|error| io_error(source, &error))?;
+                ensure_complete_copy(source, copied, file.material.size_bytes)?;
+            }
             report_file(progress, index, planned.len(), &file.relative);
         }
         let mut inner = writer
@@ -441,7 +482,7 @@ fn write_zip(
 fn write_folder(
     root: &Path,
     planned: &[PlannedFile],
-    sources: &[PathBuf],
+    sources: &[Option<PathBuf>],
     overwrite: bool,
     progress: &mut ProgressCallback<'_>,
 ) -> Result<(), AppError> {
@@ -486,7 +527,15 @@ fn write_folder(
         let directory = target.parent().unwrap_or(root);
         let mut staged = nemo_fs::scratch::partial::PartialFile::create(directory, "export")
             .map_err(|error| io_error(directory, &error))?;
-        copy_document(source, &mut staged, file.material.size_bytes)?;
+        if let Some(marker) = &file.marker {
+            staged
+                .file_mut()
+                .write_all(marker.as_bytes())
+                .map_err(|error| io_error(staged.path(), &error))?;
+            staged.sync().map_err(|error| io_error(staged.path(), &error))?;
+        } else if let Some(source) = source {
+            copy_document(source, &mut staged, file.material.size_bytes)?;
+        }
         staged.publish_replacing(&target).map_err(|error| publish_error(&target, &error))?;
         report_file(progress, index, planned.len(), &file.relative);
     }
@@ -700,6 +749,7 @@ mod tests {
             output: folder.clone(),
             format: DocumentsExportFormat::Folder,
             overwrite: false,
+            include_sensitive: false,
         };
         let report = app.export_documents(&input, &mut |_| {})?;
         let base = "2026-2027/Réseaux _ bases";
@@ -734,6 +784,7 @@ mod tests {
             output: directory.path().to_path_buf(),
             format: DocumentsExportFormat::Zip,
             overwrite: false,
+            include_sensitive: false,
         };
         let zipped = app.export_documents(&zip_input, &mut |_| {})?;
         assert!(zipped.path.ends_with("TCP.zip"), "{}", zipped.path);
@@ -762,6 +813,39 @@ mod tests {
     }
 
     #[test]
+    fn folder_export_replaces_sensitive_original_with_an_explanation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Notes", None)?;
+        let source = directory.path().join("confidentiel.txt");
+        std::fs::write(&source, "contenu privé")?;
+        let material =
+            app.ingest_add(&source, "personal_note", Some(&course.id.short_ref()), None)?;
+        app.set_material_sensitive(&material.material.id.short_ref(), true)?;
+        let output = directory.path().join("export");
+        let report = app.export_documents(
+            &ExportDocumentsInput {
+                scope: ExchangeScope::Course,
+                reference: course.id.short_ref(),
+                output: output.clone(),
+                format: DocumentsExportFormat::Folder,
+                overwrite: false,
+                include_sensitive: false,
+            },
+            &mut |_| {},
+        )?;
+        assert_eq!(report.withheld_sensitive, 1);
+        assert!(report.entries[0].ends_with("confidentiel.txt.nemo-retire.txt"));
+        let marker = std::fs::read_to_string(output.join(&report.entries[0]))?;
+        assert!(marker.contains("--include-sensitive"));
+        assert_eq!(std::fs::read_dir(&output)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn a_folder_export_sweeps_only_its_own_partials_in_the_folders_it_writes_to()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -779,6 +863,7 @@ mod tests {
             output: folder.clone(),
             format: DocumentsExportFormat::Folder,
             overwrite: true,
+            include_sensitive: false,
         };
         let first = app.export_documents(&input, &mut |_| {})?;
         let written = folder.join(&first.entries[0]);
@@ -848,6 +933,7 @@ mod tests {
             output: output.clone(),
             format: DocumentsExportFormat::Folder,
             overwrite: false,
+            include_sensitive: false,
         };
         let empty =
             app.export_documents(&input(ExchangeScope::Course, course.id.short_ref()), &mut |_| {});

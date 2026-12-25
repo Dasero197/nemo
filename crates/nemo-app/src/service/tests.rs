@@ -3320,6 +3320,21 @@ fn remote_transcription_records_the_provider_profile_without_a_local_model()
         return Err("le préflight distant doit porter l'identité du profil".into());
     };
     assert_eq!(identity.profile_id, "gemini-audio");
+    app.set_material_sensitive(&imported.material.id.short_ref(), true)?;
+    let refused = app.transcribe_audio_use_case(
+        &crate::TranscribeAudioInput {
+            material_reference: imported.material.id.short_ref(),
+            preflight: preflight.clone(),
+            options: TranscriptionOptions::default(),
+            normalization_run_reference: None,
+            allow_sensitive_remote: false,
+        },
+        &mut progress,
+    );
+    let Err(refused) = refused else {
+        return Err("la transcription distante sensible aurait dû être refusée".into());
+    };
+    assert!(refused.to_string().contains("--allow-sensitive-remote"));
 
     let outcome = app
         .transcribe_audio_use_case(
@@ -3328,6 +3343,7 @@ fn remote_transcription_records_the_provider_profile_without_a_local_model()
                 preflight: preflight.clone(),
                 options: TranscriptionOptions::default(),
                 normalization_run_reference: None,
+                allow_sensitive_remote: true,
             },
             &mut progress,
         )?
@@ -3441,6 +3457,7 @@ fn a_failed_remote_transcription_announces_the_pieces_really_received()
                 preflight,
                 options: TranscriptionOptions::default(),
                 normalization_run_reference: None,
+                allow_sensitive_remote: false,
             },
             &mut collect,
         );
@@ -5618,6 +5635,42 @@ fn text_import_warns_when_content_cannot_be_indexed_and_labels_are_not_searchabl
     let report = app.rebuild_search_index_with_progress(&mut |_| {})?;
     assert_eq!(report.text_not_indexed.len(), 1);
     assert!(report.text_not_indexed[0].contains("theoreme.txt"));
+    Ok(())
+}
+
+#[test]
+fn withholding_sensitive_original_can_be_restored_by_same_sha_reimport()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.short_ref())?;
+    let course = app.create_course("Notes", None)?;
+    let source = dir.path().join("confidentiel.txt");
+    std::fs::write(&source, "Une information personnelle conservée dans les extraits.")?;
+    let imported = app.ingest_add(&source, "personal_note", Some(&course.id.short_ref()), None)?;
+    let reference = imported.material.id.short_ref();
+    app.set_material_sensitive(&reference, true)?;
+    let withheld = app.withhold_material_original(&reference)?;
+    assert!(withheld.sensitive && withheld.original_removed);
+    let stored = app.vault().resolve_relative(&withheld.stored_path)?;
+    assert!(!stored.exists());
+    let manifest_path = std::path::Path::new(&withheld.stored_path)
+        .parent()
+        .ok_or("dossier du document")?
+        .join("metadata.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(app.vault().resolve_relative(&manifest_path)?)?)?;
+    assert_eq!(manifest["sensitive"].as_bool(), Some(true));
+    assert_eq!(manifest["original_removed"].as_bool(), Some(true));
+    let restored = app.ingest_add(&source, "personal_note", Some(&course.id.short_ref()), None)?;
+    assert_eq!(restored.material.id, imported.material.id);
+    assert!(restored.material.sensitive);
+    assert!(!restored.material.original_removed);
+    assert!(stored.is_file());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(app.vault().resolve_relative(&manifest_path)?)?)?;
+    assert_eq!(manifest["original_removed"].as_bool(), Some(false));
     Ok(())
 }
 

@@ -518,8 +518,11 @@ impl NemoApp {
         &self,
         input: &crate::CreateBackupInput,
     ) -> Result<ApplicationResult<crate::BackupSummary>, AppError> {
-        self.create_backup(crate::BackupOptions { exclude_media: input.exclude_media })
-            .map(ApplicationResult::ok)
+        self.create_backup(crate::BackupOptions {
+            exclude_media: input.exclude_media,
+            exclude_sensitive: input.exclude_sensitive,
+        })
+        .map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé de vérification d'une sauvegarde locale par référence.

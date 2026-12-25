@@ -75,8 +75,12 @@ fn backup_skips_scratch_directories_and_files() -> Result<(), Box<dyn std::error
     fs::create_dir_all(&run)?;
     fs::write(run.join("normalized.wav"), b"WAV")?;
     fs::write(material.join("notes.md"), b"Notes")?;
-    let before =
-        super::estimate_backup_payload(vault.root(), Path::new(""), BackupOptions::default())?;
+    let before = super::estimate_backup_payload(
+        vault.root(),
+        Path::new(""),
+        BackupOptions::default(),
+        &std::collections::BTreeSet::new(),
+    )?;
     fs::create_dir_all(run.join(".nemo-audio-2.partial.deepfilter/denoised"))?;
     fs::write(run.join(".nemo-audio-1.partial.wav"), b"partiel")?;
     fs::write(run.join(".nemo-audio-2.partial.deepfilter/source.wav"), b"source")?;
@@ -84,8 +88,12 @@ fn backup_skips_scratch_directories_and_files() -> Result<(), Box<dyn std::error
     fs::create_dir_all(vault.root().join(".nemo/work/audio/group"))?;
     fs::write(vault.root().join(".nemo/work/audio/group/output.partial.wav"), b"travail")?;
 
-    let after =
-        super::estimate_backup_payload(vault.root(), Path::new(""), BackupOptions::default())?;
+    let after = super::estimate_backup_payload(
+        vault.root(),
+        Path::new(""),
+        BackupOptions::default(),
+        &std::collections::BTreeSet::new(),
+    )?;
     let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
 
     let payload = summary.path.join("payload");
@@ -119,13 +127,22 @@ fn backup_keeps_user_internal_directories_but_not_cache_or_backups()
     }
     fs::create_dir_all(vault.root().join(".nemo/cache-interne"))?;
     fs::write(vault.root().join(".nemo/cache-interne/x"), b"x")?;
-    let estimated =
-        super::estimate_backup_payload(vault.root(), Path::new(""), BackupOptions::default())?;
+    let estimated = super::estimate_backup_payload(
+        vault.root(),
+        Path::new(""),
+        BackupOptions::default(),
+        &std::collections::BTreeSet::new(),
+    )?;
     let before_without = {
         for dir in super::BACKUP_INCLUDED_INTERNAL_DIRS {
             fs::remove_dir_all(vault.root().join(".nemo").join(dir))?;
         }
-        super::estimate_backup_payload(vault.root(), Path::new(""), BackupOptions::default())?
+        super::estimate_backup_payload(
+            vault.root(),
+            Path::new(""),
+            BackupOptions::default(),
+            &std::collections::BTreeSet::new(),
+        )?
     };
     assert_eq!(
         estimated.1,
@@ -149,7 +166,12 @@ fn backup_keeps_user_internal_directories_but_not_cache_or_backups()
     assert!(!payload.join(".nemo/backups").exists());
     verify_backup(&summary.path)?;
 
-    let without_media = create_backup(&vault, &store, BackupOptions { exclude_media: true }, &[])?;
+    let without_media = create_backup(
+        &vault,
+        &store,
+        BackupOptions { exclude_media: true, ..BackupOptions::default() },
+        &[],
+    )?;
     let no_media_payload = without_media.path.join("payload");
     assert!(!no_media_payload.join(".nemo/captures/cap-1/capture.ready.wav").exists());
     assert!(no_media_payload.join(".nemo/digests/runs/s1/run-1/digest.json").exists());
@@ -169,7 +191,12 @@ fn exclude_media_keeps_text_and_omits_originals_and_audio_derivations()
     fs::write(material.join("extracted/content.md"), b"Texte extrait")?;
     fs::write(vault.root().join("notes.md"), b"Notes")?;
 
-    let summary = create_backup(&vault, &store, BackupOptions { exclude_media: true }, &[])?;
+    let summary = create_backup(
+        &vault,
+        &store,
+        BackupOptions { exclude_media: true, ..BackupOptions::default() },
+        &[],
+    )?;
     let payload = summary.path.join("payload");
     assert!(
         !payload.join("academic-years/year/courses/course/materials/one/original.pdf").exists()
@@ -189,6 +216,59 @@ fn exclude_media_keeps_text_and_omits_originals_and_audio_derivations()
     assert_eq!(summary.excluded_media_count, 2);
     assert!(!summary.media_included);
     verify_backup(&summary.path)?;
+    Ok(())
+}
+
+#[test]
+fn exclude_sensitive_audio_backup_omits_audio_derivatives_but_keeps_transcript()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_core::MaterialRepository;
+    use nemo_domain::{Course, Material, MediaKind, SourceKind};
+    let (_directory, vault, store) = fixture()?;
+    let year = store.list_years()?.remove(0);
+    let course = Course::new(year.id, "Cours audio", "cours-audio")?;
+    store.create_course(&course)?;
+    let stored = "academic-years/2026-2027/courses/cours-audio/materials/n/audio.wav";
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorLecture,
+        MediaKind::Audio,
+        "audio.wav",
+        stored,
+        "b".repeat(64),
+        6,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None, None)?;
+    let original = vault.root().join(stored);
+    fs::create_dir_all(original.parent().ok_or("dossier du document")?)?;
+    fs::write(&original, b"audio")?;
+    let normalized =
+        original.parent().ok_or("dossier du document")?.join("derived/audio/normalized.wav");
+    fs::create_dir_all(normalized.parent().ok_or("dossier audio dérivé")?)?;
+    fs::write(&normalized, b"normalise")?;
+    let transcript = original.parent().ok_or("dossier du document")?.join("transcript.json");
+    fs::write(&transcript, "transcription conservée")?;
+    assert!(store.set_material_sensitive(material.id, true)?);
+
+    let summary = create_backup(
+        &vault,
+        &store,
+        BackupOptions { exclude_sensitive: true, ..BackupOptions::default() },
+        &[],
+    )?;
+    assert_eq!(summary.excluded_sensitive_count, 2);
+    let payload = summary.path.join("payload");
+    assert!(!payload.join(stored).exists());
+    assert!(!payload.join(normalized.strip_prefix(vault.root())?).exists());
+    assert_eq!(
+        fs::read(payload.join(transcript.strip_prefix(vault.root())?))?,
+        "transcription conservée".as_bytes()
+    );
+    verify_backup(&summary.path)?;
+    let snapshot = SqliteStore::open_existing(payload.join(".nemo/state.sqlite3"))?;
+    let restored = snapshot.get_material(material.id)?.ok_or("document absent de la copie")?;
+    assert!(restored.sensitive && restored.original_removed);
     Ok(())
 }
 
@@ -723,7 +803,10 @@ fn backup_use_cases_keep_listing_creation_verification_and_restore_consistent()
     let initial = app.list_backups_use_case(&crate::ListBackupsInput {})?;
     assert!(initial.data.is_empty());
 
-    let created = app.create_backup_use_case(&crate::CreateBackupInput { exclude_media: false })?;
+    let created = app.create_backup_use_case(&crate::CreateBackupInput {
+        exclude_media: false,
+        exclude_sensitive: false,
+    })?;
     let listed = app.list_backups_use_case(&crate::ListBackupsInput {})?;
     assert_eq!(listed.data.len(), 1);
     assert_eq!(listed.data[0].backup_id, created.data.backup_id);

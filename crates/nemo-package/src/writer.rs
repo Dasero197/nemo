@@ -73,12 +73,23 @@ pub struct PackageBuilder {
     header: PackageHeader,
     records: BTreeMap<String, PackageRecord>,
     blobs: BTreeMap<String, PendingBlob>,
+    format_minor: u32,
 }
 
 impl PackageBuilder {
     #[must_use]
     pub fn new(header: PackageHeader) -> Self {
-        Self { header, records: BTreeMap::new(), blobs: BTreeMap::new() }
+        Self {
+            header,
+            records: BTreeMap::new(),
+            blobs: BTreeMap::new(),
+            format_minor: FORMAT_MINOR,
+        }
+    }
+
+    /// Déclare le plus petit format mineur nécessaire aux enregistrements ajoutés.
+    pub fn require_format_minor(&mut self, minor: u32) {
+        self.format_minor = self.format_minor.max(minor);
     }
 
     /// Ajoute un fichier du disque ; un contenu identique déjà ajouté n'est stocké qu'une fois.
@@ -186,7 +197,7 @@ impl PackageBuilder {
         });
         let manifest = PackageManifest {
             format_name: FORMAT_NAME.to_owned(),
-            format_version: FormatVersion { major: FORMAT_MAJOR, minor: FORMAT_MINOR },
+            format_version: FormatVersion { major: FORMAT_MAJOR, minor: self.format_minor },
             package_id: uuid::Uuid::now_v7().to_string(),
             scope: self.header.scope,
             created_at: Utc::now(),

@@ -28,6 +28,7 @@ impl NemoApp {
             &input.preflight,
             input.options.clone(),
             input.normalization_run_reference.as_deref(),
+            input.allow_sensitive_remote,
             progress,
         )
         .map(ApplicationResult::ok)
@@ -56,7 +57,7 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
         let preflight = self.preflight_transcription_with_explicit_path(model_path, progress)?;
-        self.transcribe_audio_with_preflight(reference, &preflight, options, None, progress)
+        self.transcribe_audio_with_preflight(reference, &preflight, options, None, false, progress)
     }
 
     /// Transcrit en réutilisant un run FFmpeg déjà validé, sans refaire la normalisation.
@@ -74,6 +75,7 @@ impl NemoApp {
             &preflight,
             options,
             Some(normalization_run_reference),
+            false,
             progress,
         )
     }
@@ -84,6 +86,7 @@ impl NemoApp {
         preflight: &AsrPreflight,
         options: TranscriptionOptions,
         normalization_run_reference: Option<&str>,
+        allow_sensitive_remote: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
         let _activity = nemo_shutdown::activity("transcription audio");
@@ -115,6 +118,15 @@ impl NemoApp {
         let options = options.validate()?;
         let requested_language_override = options.language_override.clone();
         let material = self.resolve_audio_material(reference)?;
+        if material.sensitive
+            && engine_id == nemo_core::AsrEngineId::Remote
+            && !allow_sensitive_remote
+        {
+            return Err(AppError::Refused(format!(
+                "« {} » est marqué confidentiel : le moteur ASR distant ne peut pas recevoir cet audio sans consentement explicite ; après accord, relance avec l’option `--allow-sensitive-remote`",
+                material.original_name,
+            )));
+        }
         // Résoudre depuis le cours propriétaire du matériel, jamais depuis le contexte actif.
         let course =
             self.repository.get_course(material.course_id)?.ok_or_else(|| CoreError::NotFound {

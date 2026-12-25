@@ -74,6 +74,7 @@ fn export(
             output: output.to_path_buf(),
             compression: ExportCompression::Fast,
             overwrite: false,
+            include_sensitive: false,
             passphrase: None,
         },
         &mut |_| {},
@@ -198,6 +199,72 @@ fn year_round_trip_preserves_everything_and_is_idempotent() -> TestResult {
     other.apply_import(&merge.plan_id, false, &mut |_| {})?;
     assert_eq!(count(&other, "academic_years")?, 1);
     assert_eq!(count(&other, "courses")?, 1);
+    Ok(())
+}
+
+#[test]
+fn sensitive_document_export_withholds_original_and_marks_package_v11() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    source.app.set_material_sensitive(&source.material_id, true)?;
+    let package = directory.path().join("confidentiel.nemo-pack");
+    let report = export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+    assert_eq!(report.withheld_sensitive, 1);
+    let verified = nemo_package::PackageReader::open(&package)?.verify(&mut |_| true)?;
+    assert_eq!(verified.manifest.format_version.minor, 1);
+    let record = verified
+        .records
+        .iter()
+        .find(|record| record.entity_type == "material")
+        .ok_or("document absent du package")?;
+    assert_eq!(record.data.get("sensitive").and_then(serde_json::Value::as_bool), Some(true));
+    assert_eq!(
+        record.data.get("original_removed").and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    assert!(record.files.iter().all(|file| file.role != "original"));
+    let original_sha = source.app.show_material(&source.material_id)?.sha256;
+    assert!(verified.manifest.blobs.iter().all(|blob| blob.sha256 != original_sha));
+    let destination = NemoApp::initialize(directory.path().join("withheld-destination"), None)?;
+    let destination_year = destination.create_year(&source.year_label, None, None, None)?;
+    destination.use_year(&destination_year.label)?;
+    let destination_course = destination.create_course("Apprentissage automatique", None)?;
+    let plan = destination.plan_import(
+        &package,
+        &target(None, Some(&destination_course.id.short_ref())),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    let imported = destination.show_material(&source.material_id)?;
+    assert!(imported.sensitive && imported.original_removed);
+    assert!(!destination.vault().resolve_relative(&imported.stored_path)?.exists());
+    Ok(())
+}
+
+#[test]
+fn complete_package_restores_same_sha_withheld_original_on_import() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("complete.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+    source.app.set_material_sensitive(&source.material_id, true)?;
+    let withheld = source.app.withhold_material_original(&source.material_id)?;
+    assert!(withheld.original_removed);
+    assert!(!source.app.vault().resolve_relative(&withheld.stored_path)?.exists());
+
+    let plan = source.app.plan_import(
+        &package,
+        &target(None, None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    assert!(plan.conflicts.is_empty(), "conflits inattendus : {:?}", plan.conflicts);
+    source.app.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    let restored = source.app.show_material(&source.material_id)?;
+    assert!(restored.sensitive);
+    assert!(!restored.original_removed);
+    assert!(source.app.vault().resolve_relative(&restored.stored_path)?.is_file());
     Ok(())
 }
 
@@ -813,6 +880,7 @@ fn an_encrypted_package_needs_its_passphrase_and_matches_its_check_code() -> Tes
             output: package.clone(),
             compression: ExportCompression::Fast,
             overwrite: false,
+            include_sensitive: false,
             passphrase: Some(nemo_package::SecretString::from("cheval agrafe pile".to_owned())),
         },
         &mut |_| {},

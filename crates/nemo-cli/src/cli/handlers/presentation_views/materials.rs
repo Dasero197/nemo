@@ -21,6 +21,8 @@ fn material_key_values(
         .add("Provenance", material.source_kind.label())
         .add("Taille", format_size_bytes(material.size_bytes))
         .add("Empreinte SHA-256", material.sha256.clone())
+        .add("Confidentialité", if material.sensitive { "Confidentiel" } else { "Normal" })
+        .add("Original", if material.original_removed { "Retiré" } else { "Présent" })
         .add("Importée le", crate::cli::format_instant(&material.created_at));
     if let Some(archived_at) = material.archived_at {
         kv.add("Archivée le", crate::cli::format_instant(&archived_at));

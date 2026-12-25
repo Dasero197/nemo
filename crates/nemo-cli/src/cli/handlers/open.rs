@@ -31,6 +31,12 @@ pub(crate) fn material_original_path(
     app: &NemoApp,
     material: &nemo_domain::Material,
 ) -> Result<PathBuf> {
+    if material.original_removed {
+        bail!(
+            "l'original de « {} » a été retiré volontairement ; réimporte un fichier de même SHA-256 avec `nemo ingest add <fichier> --source <type>`",
+            material.original_name
+        );
+    }
     let path = app.vault().resolve_relative(&material.stored_path)?;
     if matches!(
         fs::symlink_metadata(&path),

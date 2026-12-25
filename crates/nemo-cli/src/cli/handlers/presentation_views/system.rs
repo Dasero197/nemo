@@ -348,7 +348,8 @@ pub(crate) fn emit_backup_created(
             } else {
                 format!("{} fichier(s) exclus", summary.excluded_media_count)
             },
-        );
+        )
+        .add("Originaux confidentiels exclus", summary.excluded_sensitive_count.to_string());
     if let Some(verification) = verification {
         kv.add(
             "Vérification",

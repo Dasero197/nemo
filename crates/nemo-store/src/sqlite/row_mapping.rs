@@ -304,6 +304,8 @@ fn read_material(row: &Row<'_>) -> rusqlite::Result<Material> {
     let metadata_json: String = row.get(8)?;
     let created_at: String = row.get(9)?;
     let archived_at: Option<String> = row.get(10)?;
+    let sensitive: bool = row.get(11)?;
+    let original_removed: bool = row.get(12)?;
     let size_bytes = u64::try_from(size_bytes).map_err(|error| conversion_error(7, error))?;
     let metadata =
         serde_json::from_str(&metadata_json).map_err(|error| conversion_error(8, error))?;
@@ -317,6 +319,8 @@ fn read_material(row: &Row<'_>) -> rusqlite::Result<Material> {
         sha256: row.get(6)?,
         size_bytes,
         metadata,
+        sensitive,
+        original_removed,
         created_at: parse_sql_datetime(9, &created_at)?,
         archived_at: archived_at.map(|value| parse_sql_datetime(10, &value)).transpose()?,
     })

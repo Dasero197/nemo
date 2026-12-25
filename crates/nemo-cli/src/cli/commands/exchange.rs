@@ -90,6 +90,9 @@ pub(crate) struct ExportArgs {
     /// Remplace le fichier de sortie s'il existe déjà.
     #[arg(long)]
     pub(crate) force: bool,
+    /// Inclut les originaux marqués confidentiels dans le package.
+    #[arg(long)]
+    pub(crate) include_sensitive: bool,
     /// Chiffre le package par phrase secrète (format age), demandée deux fois en saisie masquée.
     #[arg(long)]
     pub(crate) encrypt: bool,

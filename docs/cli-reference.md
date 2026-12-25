@@ -2395,7 +2395,7 @@ Commandes :
 ```text
 Importe un fichier et calcule signature, SHA-256 et taille
 
-Utilisation : nemo ingest add [OPTIONS] --source <SOURCE> [PATH]
+Utilisation : nemo ingest add --source <SOURCE> [PATH]
 
 Arguments :
   [PATH]  Fichier source local à importer ; l'original n'est jamais modifié
@@ -2404,6 +2404,7 @@ Options :
       --upload                          Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local
       --upload-tunnel                   Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
       --source <SOURCE>                 Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
+      --sensitive                       Marque la ressource et ses copies de même empreinte comme confidentielles dès l'import
       --course <COURSE>                 Cours propriétaire ; facultatif si --session est fourni
       --session <SESSION>               Séance cible ; permet de déduire le cours propriétaire
       --noise-sample-seconds <SECONDS>  Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole
@@ -2471,6 +2472,9 @@ Commandes :
   list     Liste les ressources
   show     Affiche les métadonnées d'une ressource
   open     Ouvre le fichier original d'une ressource dans l'application système
+  sensitive  Marque une ressource et ses copies de même empreinte comme confidentielles
+  normal   Retire l'étiquette confidentielle d'une ressource et de ses copies de même empreinte
+  withhold  Supprime l'original d'une ressource confidentielle en gardant ses données dérivées
   link     Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours
   unlink   Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier
   refresh  Accepte un original modifié à la main : enregistre son contenu actuel ; extractions et digests faits sur l'ancien contenu ne sont plus réutilisés
@@ -2482,7 +2486,7 @@ Commandes :
 ```text
 Ajoute un support (alias de ingest add)
 
-Utilisation : nemo doc add [OPTIONS] --source <SOURCE> [PATH]
+Utilisation : nemo doc add --source <SOURCE> [PATH]
 
 Arguments :
   [PATH]  Fichier source local à importer ; l'original n'est jamais modifié
@@ -2491,6 +2495,7 @@ Options :
       --upload                          Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local
       --upload-tunnel                   Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
       --source <SOURCE>                 Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
+      --sensitive                       Marque la ressource et ses copies de même empreinte comme confidentielles dès l'import
       --course <COURSE>                 Cours propriétaire ; facultatif si --session est fourni
       --session <SESSION>               Séance cible ; permet de déduire le cours propriétaire
       --noise-sample-seconds <SECONDS>  Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole
@@ -2531,6 +2536,39 @@ Utilisation : nemo doc open [OPTIONS] <REFERENCE>
 
 Arguments :
   <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+```
+
+## `nemo doc sensitive`
+
+```text
+Marque une ressource et ses copies de même empreinte comme confidentielles
+
+Utilisation : nemo doc sensitive [OPTIONS] <REFERENCE>
+
+Arguments :
+  <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court
+```
+
+## `nemo doc normal`
+
+```text
+Retire l'étiquette confidentielle d'une ressource et de ses copies de même empreinte
+
+Utilisation : nemo doc normal [OPTIONS] <REFERENCE>
+
+Arguments :
+  <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court
+```
+
+## `nemo doc withhold`
+
+```text
+Supprime l'original d'une ressource confidentielle en gardant ses données dérivées
+
+Utilisation : nemo doc withhold [OPTIONS] <REFERENCE>
+
+Arguments :
+  <REFERENCE>  Ressource confidentielle : nom de fichier original, identifiant complet ou court
 ```
 
 ## `nemo doc link`
@@ -2706,6 +2744,9 @@ Arguments :
           Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre
 
 Options :
+      --allow-sensitive-remote
+          Autorise ponctuellement l'envoi au moteur distant d'un original confidentiel
+
       --engine <ENGINE>
           Moteur ASR pour cette commande seulement, sans changer la configuration : local (moteur local préféré), remote, faster-whisper ou whisper.cpp
 
@@ -4233,6 +4274,7 @@ Commandes :
 
 Options :
       --exclude-media   Exclut explicitement les fichiers médias d'origine et les dérivations audio
+      --exclude-sensitive  Exclut les originaux confidentiels et leurs dérivations audio
       --verify          Relit indépendamment le manifest et vérifie les empreintes après la copie
 ```
 
@@ -4275,7 +4317,7 @@ Options :
 ```text
 Exporte une année, un cours, une séance ou un document : package Nemo portable, ou ses seuls documents (ZIP, dossier)
 
-Utilisation : nemo export [OPTIONS] --output <CHEMIN> <year|course|session|document> <REFERENCE>
+Utilisation : nemo export --output <CHEMIN> <year|course|session|document> <REFERENCE>
 
 Arguments :
   <year|course|session|document>
@@ -4316,6 +4358,9 @@ Options :
 
       --force
           Remplace le fichier de sortie s'il existe déjà
+
+      --include-sensitive
+          Inclut les originaux marqués confidentiels dans le package
 
       --encrypt
           Chiffre le package par phrase secrète (format age), demandée deux fois en saisie masquée

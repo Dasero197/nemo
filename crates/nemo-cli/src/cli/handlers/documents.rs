@@ -229,6 +229,8 @@ pub(crate) fn list_doc_entries_with_scope(
                 sha256: material.sha256,
                 size_bytes: material.size_bytes,
                 metadata: material.metadata,
+                sensitive: material.sensitive,
+                original_removed: material.original_removed,
                 created_at: material.created_at.to_rfc3339(),
                 sessions,
                 archived_at: archived_at.clone(),

@@ -1,3 +1,4 @@
+use super::filesystem::SensitiveExclusion;
 use super::*;
 
 /// Crée une image complète du vault, en sauvegardant SQLite via son API Backup.
@@ -28,8 +29,23 @@ pub(crate) fn create_backup(
         return Err(BackupError::UnsafeEntry(database_source));
     }
 
+    let mut excluded_sensitive_paths = std::collections::BTreeSet::new();
+    if options.exclude_sensitive {
+        for (stored, media_kind) in SqliteStore::sensitive_material_paths(&database_source)? {
+            let stored = PathBuf::from(stored);
+            if media_kind == "audio" {
+                if let Some(parent) = stored.parent() {
+                    excluded_sensitive_paths.insert(parent.to_path_buf());
+                }
+            } else {
+                excluded_sensitive_paths.insert(stored);
+            }
+        }
+    }
+
+    let mut sensitive = SensitiveExclusion { paths: excluded_sensitive_paths, count: 0 };
     let (payload_bytes, payload_files) =
-        estimate_backup_payload(vault.root(), Path::new(""), options)?;
+        estimate_backup_payload(vault.root(), Path::new(""), options, &sensitive.paths)?;
     let database_wal = vault.root().join(".nemo/state.sqlite3-wal");
     let database_bytes = database_metadata
         .len()
@@ -84,6 +100,10 @@ pub(crate) fn create_backup(
         // base qui citait des fichiers absents de la sauvegarde.
         let database_destination = payload_root.join(DATABASE_RELATIVE_PATH);
         store.backup_to(&database_destination)?;
+        if options.exclude_sensitive {
+            let snapshot = SqliteStore::open_existing(&database_destination)?;
+            snapshot.mark_sensitive_originals_removed()?;
+        }
 
         let mut files = Vec::new();
         let mut excluded_media_count = 0_usize;
@@ -94,6 +114,7 @@ pub(crate) fn create_backup(
             options,
             &mut files,
             &mut excluded_media_count,
+            &mut sensitive,
         )?;
         // Un original absent de la copie mais présent dans le vault trahit une course avec un
         // import : la sauvegarde est refusée. Absent du vault lui-même, c'est une perte déjà
@@ -123,6 +144,7 @@ pub(crate) fn create_backup(
             vault_id: vault.config().vault_id.clone(),
             created_at,
             media_included: !options.exclude_media,
+            excluded_sensitive_count: sensitive.count,
             excluded_media_count,
             total_bytes,
             files: files.clone(),
@@ -137,6 +159,7 @@ pub(crate) fn create_backup(
             created_at,
             files_count: files.len(),
             excluded_media_count,
+            excluded_sensitive_count: sensitive.count,
             total_bytes,
             media_included: !options.exclude_media,
             missing_originals: missing_originals.clone(),

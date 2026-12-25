@@ -143,6 +143,12 @@ pub struct Material {
     pub sha256: String,
     pub size_bytes: u64,
     pub metadata: Value,
+    /// Marque explicite de confidentialité, distincte de la provenance.
+    #[serde(default)]
+    pub sensitive: bool,
+    /// L'original a été retiré tandis que les données dérivées restent disponibles.
+    #[serde(default)]
+    pub original_removed: bool,
     pub created_at: DateTime<Utc>,
     /// Date de retrait du catalogue actif ; les preuves et runs historiques sont conservés.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,6 +235,8 @@ impl Material {
             sha256,
             size_bytes,
             metadata,
+            sensitive: false,
+            original_removed: false,
             created_at: Utc::now(),
             archived_at: None,
         })

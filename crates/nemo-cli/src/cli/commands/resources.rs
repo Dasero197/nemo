@@ -17,6 +17,9 @@ pub(crate) struct IngestAddArgs {
     /// Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other.
     #[arg(long)]
     pub(crate) source: String,
+    /// Marque la ressource et ses copies de même empreinte comme confidentielles dès l'import.
+    #[arg(long)]
+    pub(crate) sensitive: bool,
     /// Cours propriétaire ; facultatif si --session est fourni.
     #[arg(long)]
     pub(crate) course: Option<String>,
@@ -159,6 +162,8 @@ pub(crate) struct DocListEntry {
     pub(crate) sha256: String,
     pub(crate) size_bytes: u64,
     pub(crate) metadata: serde_json::Value,
+    pub(crate) sensitive: bool,
+    pub(crate) original_removed: bool,
     pub(crate) created_at: String,
     pub(crate) sessions: Vec<DocListSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,6 +197,21 @@ pub(crate) enum DocCommand {
     /// Ouvre le fichier original d'une ressource dans l'application système.
     Open {
         /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+        reference: String,
+    },
+    /// Marque une ressource et ses copies de même empreinte comme confidentielles.
+    Sensitive {
+        /// Ressource : nom de fichier original, identifiant complet ou court.
+        reference: String,
+    },
+    /// Retire l'étiquette confidentielle d'une ressource et de ses copies de même empreinte.
+    Normal {
+        /// Ressource : nom de fichier original, identifiant complet ou court.
+        reference: String,
+    },
+    /// Supprime l'original d'une ressource confidentielle en gardant ses données dérivées.
+    Withhold {
+        /// Ressource confidentielle : nom de fichier original, identifiant complet ou court.
         reference: String,
     },
     /// Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours.

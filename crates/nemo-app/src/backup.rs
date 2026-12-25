@@ -62,6 +62,8 @@ pub struct BackupOptions {
     /// Exclut les fichiers médias d'origine et les dérivations audio.
     /// Par défaut, aucune ressource n'est exclue.
     pub exclude_media: bool,
+    /// Exclut les originaux confidentiels et les dérivations audio de même nature.
+    pub exclude_sensitive: bool,
 }
 
 /// Résumé public d'une sauvegarde créée.
@@ -72,6 +74,7 @@ pub struct BackupSummary {
     pub created_at: DateTime<Utc>,
     pub files_count: usize,
     pub excluded_media_count: usize,
+    pub excluded_sensitive_count: usize,
     pub total_bytes: u64,
     pub media_included: bool,
     /// Originaux de documents actifs déjà absents du vault au moment de la sauvegarde.
@@ -206,6 +209,8 @@ struct BackupManifest {
     vault_id: String,
     created_at: DateTime<Utc>,
     media_included: bool,
+    #[serde(default)]
+    excluded_sensitive_count: usize,
     excluded_media_count: usize,
     total_bytes: u64,
     files: Vec<BackupFileEntry>,

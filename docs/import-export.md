@@ -67,6 +67,8 @@ Options :
   saisie masquée (8 caractères au minimum ; plusieurs mots sont recommandés).
 - `--passphrase-stdin` : chiffre avec la phrase secrète lue sur la première ligne de l'entrée
   standard, pour les scripts.
+- `--include-sensitive` : inclut explicitement les originaux marqués confidentiels. Sans cette
+  option, le package garde leurs données dérivées et inscrit l'original comme retiré.
 
 Le rapport d'export affiche le **code de contrôle** du package (voir plus bas) et indique s'il
 est chiffré.
@@ -103,6 +105,21 @@ nemo export session <SESSION_REF> --format zip --output ./seance.zip
 
 - Seuls les fichiers originaux sont écrits : ni transcription, ni extraction, ni digest, ni
   métadonnées Nemo. Le résultat ne se réimporte pas avec `nemo import`.
+- Les originaux confidentiels sont remplacés par un fichier explicatif `.nemo-retire.txt` ;
+  `--include-sensitive` les inclut explicitement.
+
+### Marquer et retirer un original confidentiel
+
+Utilise `nemo ingest add <fichier> --source <type> --sensitive` à l'import ou
+`nemo doc sensitive <document>` ensuite. La marque suit les copies de même SHA-256.
+L'ASR distant d'un audio confidentiel est refusé sauf si tu ajoutes
+`--allow-sensitive-remote` à `nemo transcribe`. Pour retirer l'original tout en gardant
+les données dérivées, lance `nemo doc withhold <document> --yes`. Un réimport du même
+SHA-256 restaure l'original et son état complet.
+
+Les sauvegardes conservent tout par défaut. `nemo backup --exclude-sensitive` omet les
+originaux confidentiels et les dérivations audio correspondantes, marque ces originaux
+comme retirés dans la base de la sauvegarde et garde les données dérivées de nature différente.
 - Un document lié à plusieurs séances figure dans chacune ; deux documents de même nom dans un
   dossier sont départagés (`support (2).pdf`). Les caractères interdits par Windows ou macOS
   (`/ \ : * ? " < > |`) sont remplacés par `_`.

@@ -116,6 +116,10 @@ pub trait MaterialRepository: Send + Sync {
         session_id: Option<SessionId>,
         pages: Option<&PageSelection>,
     ) -> CoreResult<MaterialRegistration>;
+    /// Met à jour l'étiquette sensible de tous les exemplaires du même contenu.
+    fn set_material_sensitive(&self, id: MaterialId, sensitive: bool) -> CoreResult<bool>;
+    /// Enregistre l'absence voulue de l'original après son retrait physique.
+    fn set_material_original_removed(&self, id: MaterialId, removed: bool) -> CoreResult<bool>;
     /// Lie une ressource à des séances. `pages` fixe la portion de chaque lien ;
     /// `None` laisse la portion des liens existants inchangée.
     fn link_material_to_sessions(

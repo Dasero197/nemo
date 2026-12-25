@@ -168,6 +168,9 @@ pub(crate) struct TranscribeArgs {
     /// Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre.
     #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
     pub(crate) references: Vec<String>,
+    /// Autorise ponctuellement l'envoi au moteur distant d'un original confidentiel.
+    #[arg(long)]
+    pub(crate) allow_sensitive_remote: bool,
     /// Moteur ASR pour cette commande seulement, sans changer la configuration :
     /// local (moteur local préféré), remote, faster-whisper ou whisper.cpp.
     #[arg(long, value_enum, value_name = "ENGINE")]

@@ -435,7 +435,7 @@ fn validate_typed_row(
         ),
         ExchangeTable::Materials => check(
             connection,
-            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at FROM materials WHERE id=?1",
+            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed FROM materials WHERE id=?1",
             id,
             row_to_material,
         ),

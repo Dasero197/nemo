@@ -74,8 +74,10 @@ fn operational_inputs_reject_unknown_fields() -> Result<(), serde_json::Error> {
     assert!(serde_json::from_str::<DoctorInput>(r#"{"full":false,"extra":true}"#).is_err());
     assert!(serde_json::from_str::<ListBackupsInput>(r#"{"extra":true}"#).is_err());
     assert!(
-        serde_json::from_str::<CreateBackupInput>(r#"{"exclude_media":false,"extra":true}"#)
-            .is_err()
+        serde_json::from_str::<CreateBackupInput>(
+            r#"{"exclude_media":false,"exclude_sensitive":false,"extra":true}"#
+        )
+        .is_err()
     );
     assert!(
         serde_json::from_str::<VerifyBackupInput>(r#"{"reference":"backup-1","extra":true}"#)

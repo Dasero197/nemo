@@ -159,6 +159,9 @@ pub struct ExportPackageInput {
     pub compression: ExportCompression,
     #[serde(default)]
     pub overwrite: bool,
+    /// Inclut explicitement les originaux marqués confidentiels.
+    #[serde(default)]
+    pub include_sensitive: bool,
 }
 
 /// Bilan d'un export.
@@ -172,6 +175,8 @@ pub struct ExportPackageReport {
     pub records: BTreeMap<String, u64>,
     /// Contenus distincts stockés (originaux et dérivés).
     pub files: usize,
+    /// Originaux confidentiels omis de l'archive.
+    pub withheld_sensitive: usize,
     pub uncompressed_bytes: u64,
     pub compressed_bytes: u64,
     /// Taille de l'archive en pourcentage du volume non compressé.
@@ -591,7 +596,7 @@ impl NemoApp {
             // La fiche d'un document doit décrire son original : un package que l'import
             // refuserait n'est pas déclaré valide.
             for record in package.records.iter().filter(|record| record.entity_type == "material") {
-                plan::check_material_original(record)?;
+                plan::check_material_original(record, package.manifest.format_version.minor)?;
             }
             (package.manifest, Some(package.records), package.compressed_bytes, true)
         } else {

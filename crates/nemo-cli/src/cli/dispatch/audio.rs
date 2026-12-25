@@ -313,6 +313,7 @@ fn transcribe_material(
         preflight,
         options,
         normalization_run_reference: Some(normalized.run.id.short_ref()),
+        allow_sensitive_remote: args.allow_sensitive_remote,
     };
     let outcome = run_with_cli_operation_events("audio.transcribe", cli.json, |progress| {
         app.transcribe_audio_use_case(&input, progress).map(|result| result.data)

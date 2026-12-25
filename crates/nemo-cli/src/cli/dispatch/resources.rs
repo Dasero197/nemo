@@ -220,6 +220,63 @@ pub(super) fn dispatch(
                         }),
                     )?;
                 }
+                DocCommand::Sensitive { reference } => {
+                    let material = app.set_material_sensitive(&reference, true)?;
+                    emit_outcome(
+                        cli.json,
+                        "Ressource confidentielle",
+                        nemo_core::PresentationBadge::success("CONFIDENTIEL"),
+                        vec![format!(
+                            "« {} » et ses copies de même empreinte sont marqués confidentiels.",
+                            material.original_name
+                        )],
+                        &serde_json::json!({"status":"sensitive", "resource":material.id, "sensitive":true}),
+                    )?;
+                }
+                DocCommand::Normal { reference } => {
+                    let material = app.set_material_sensitive(&reference, false)?;
+                    emit_outcome(
+                        cli.json,
+                        "Ressource normale",
+                        nemo_core::PresentationBadge::success("NORMAL"),
+                        vec![format!(
+                            "« {} » et ses copies de même empreinte sont marqués comme normaux.",
+                            material.original_name
+                        )],
+                        &serde_json::json!({"status":"normal", "resource":material.id, "sensitive":false}),
+                    )?;
+                }
+                DocCommand::Withhold { reference } => {
+                    let material = app
+                        .show_material_use_case(&ShowMaterialInput {
+                            material_reference: reference.clone(),
+                        })?
+                        .data;
+                    batch::confirm_valid(
+                        cli,
+                        std::slice::from_ref(&reference),
+                        |_| Ok(()),
+                        |_| {
+                            format!(
+                                "Supprimer l'original de « {} » ? Les extraits et résultats pédagogiques seront gardés.",
+                                material.original_name
+                            )
+                        },
+                        "le retrait de l'original exige --yes en mode --json ou non interactif",
+                        "retrait de l'original annulé",
+                    )?;
+                    let material = app.withhold_material_original(&reference)?;
+                    emit_outcome(
+                        cli.json,
+                        "Original retiré",
+                        nemo_core::PresentationBadge::success("RETIRÉ"),
+                        vec![format!(
+                            "L'original de « {} » a été retiré ; les données dérivées restent disponibles.",
+                            material.original_name
+                        )],
+                        &serde_json::json!({"status":"withheld", "resource":material.id, "sensitive":material.sensitive, "original_removed":material.original_removed}),
+                    )?;
+                }
                 DocCommand::Link { resources, sessions, pages } => {
                     let pages = combine_page_selections(&pages)?;
                     // Les séances sont résolues une fois pour toutes les ressources.
