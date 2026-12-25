@@ -289,7 +289,8 @@ pub(crate) fn is_category_content_prefix(category: ElementCategory, label: &str)
     }
 }
 
-pub(crate) const ALL_CATEGORIES: [ElementCategory; 33] = [
+/// Toutes les catégories du contrat documentaire, dans l'ordre stable du catalogue.
+pub const ALL_CATEGORIES: [ElementCategory; 33] = [
     ElementCategory::CourseOutline,
     ElementCategory::Section,
     ElementCategory::Summary,

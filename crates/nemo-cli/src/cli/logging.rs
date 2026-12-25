@@ -1,3 +1,4 @@
+use nemo_fs::ReadablePath;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -7,7 +8,6 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, Utc};
-use directories::ProjectDirs;
 use tracing_subscriber::{
     EnvFilter,
     layer::{Layer, SubscriberExt},
@@ -50,7 +50,7 @@ pub(super) fn initialize(cli: &Cli, vault_path: Option<&Path>) -> Result<()> {
         .try_init()
         .context("initialisation du système de journalisation")?;
     if let Some(error) = prune_error {
-        tracing::warn!(error = %format!("{error:#}"), "nettoyage des anciens journaux impossible");
+        tracing::warn!(error = %crate::cli::support::error_text(&error), "nettoyage des anciens journaux impossible");
     }
     Ok(())
 }
@@ -60,15 +60,15 @@ fn resolve_log_directory(vault_path: Option<&Path>) -> Result<PathBuf> {
         return ensure_directory(&PathBuf::from(configured));
     }
 
-    if let Some(vault_path) = vault_path {
-        if let Some(directory) = vault_log_directory(vault_path)? {
-            return Ok(directory);
-        }
+    if let Some(vault_path) = vault_path
+        && let Some(directory) = vault_log_directory(vault_path)?
+    {
+        return Ok(directory);
     }
 
-    let directories = ProjectDirs::from("org", "Nemo", "Nemo")
+    let data_directory = nemo_config::user_data_directory()
         .context("impossible de déterminer le répertoire de données utilisateur pour les logs")?;
-    ensure_directory(&directories.data_dir().join("logs"))
+    ensure_directory(&data_directory.join("logs"))
 }
 
 fn vault_log_directory(vault_path: &Path) -> Result<Option<PathBuf>> {
@@ -77,7 +77,7 @@ fn vault_log_directory(vault_path: &Path) -> Result<Option<PathBuf>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(error).with_context(|| {
-                format!("résolution du vault pour les logs : {}", vault_path.display())
+                format!("résolution du vault pour les logs : {}", vault_path.readable())
             });
         }
     };
@@ -85,7 +85,7 @@ fn vault_log_directory(vault_path: &Path) -> Result<Option<PathBuf>> {
     let metadata = match fs::symlink_metadata(&metadata_directory) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| metadata_directory.display().to_string()),
+        Err(error) => return Err(error).with_context(|| metadata_directory.readable()),
     };
     if metadata.file_type().is_symlink() {
         bail!("le répertoire .nemo ne peut pas être un lien symbolique pour la journalisation");
@@ -103,48 +103,32 @@ fn vault_log_directory(vault_path: &Path) -> Result<Option<PathBuf>> {
 fn ensure_directory(path: &Path) -> Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            bail!("le répertoire de logs ne peut pas être un lien symbolique : {}", path.display());
+            bail!(
+                "le répertoire de logs ne peut pas être un lien symbolique : {}",
+                path.readable()
+            );
         }
         Ok(metadata) if !metadata.is_dir() => {
-            bail!("le chemin des logs n'est pas un dossier : {}", path.display());
+            bail!("le chemin des logs n'est pas un dossier : {}", path.readable());
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(path)
-                .with_context(|| format!("création du répertoire de logs {}", path.display()))?;
+            nemo_fs::create_dir_all_private(path)
+                .with_context(|| format!("création du répertoire de logs {}", path.readable()))?;
             let metadata = fs::symlink_metadata(path)
-                .with_context(|| format!("inspection du répertoire de logs {}", path.display()))?;
+                .with_context(|| format!("inspection du répertoire de logs {}", path.readable()))?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                bail!("le répertoire de logs a changé pendant sa création : {}", path.display());
+                bail!("le répertoire de logs a changé pendant sa création : {}", path.readable());
             }
-            restrict_to_owner(path)?;
         }
         Err(error) => {
             return Err(error)
-                .with_context(|| format!("inspection du répertoire de logs {}", path.display()));
+                .with_context(|| format!("inspection du répertoire de logs {}", path.readable()));
         }
     }
 
     fs::canonicalize(path)
-        .with_context(|| format!("résolution du répertoire de logs {}", path.display()))
-}
-
-/// Retire les droits groupe/autres d'un répertoire de logs que Nemo vient de créer.
-fn restrict_to_owner(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(path)?.permissions();
-        let private_mode = permissions.mode() & !0o077;
-        if permissions.mode() != private_mode {
-            permissions.set_mode(private_mode);
-            fs::set_permissions(path, permissions)
-                .with_context(|| format!("protection du répertoire de logs {}", path.display()))?;
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+        .with_context(|| format!("résolution du répertoire de logs {}", path.readable()))
 }
 
 fn daily_log_path(directory: &Path, date: NaiveDate, max_bytes: u64) -> io::Result<PathBuf> {
@@ -158,7 +142,7 @@ fn daily_log_path(directory: &Path, date: NaiveDate, max_bytes: u64) -> io::Resu
                 if metadata.file_type().is_symlink() || !metadata.is_file() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        format!("fichier journal non régulier : {}", path.display()),
+                        format!("fichier journal non régulier : {}", path.readable()),
                     ));
                 }
                 if metadata.len() < max_bytes {
@@ -206,7 +190,7 @@ fn daily_log_writer(
 fn prune_expired_logs(directory: &Path) -> Result<()> {
     let now = SystemTime::now();
     for entry in fs::read_dir(directory)
-        .with_context(|| format!("lecture du répertoire de logs {}", directory.display()))?
+        .with_context(|| format!("lecture du répertoire de logs {}", directory.readable()))?
     {
         let entry = entry?;
         let name = entry.file_name();
@@ -222,7 +206,7 @@ fn prune_expired_logs(directory: &Path) -> Result<()> {
         let Ok(modified) = metadata.modified() else { continue };
         if now.duration_since(modified).unwrap_or_default() > LOG_RETENTION {
             fs::remove_file(&path)
-                .with_context(|| format!("suppression d'un ancien journal {}", path.display()))?;
+                .with_context(|| format!("suppression d'un ancien journal {}", path.readable()))?;
         }
     }
     Ok(())
@@ -230,7 +214,9 @@ fn prune_expired_logs(directory: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{daily_log_path, ensure_directory, vault_log_directory};
+    #[cfg(unix)]
+    use super::ensure_directory;
+    use super::{daily_log_path, vault_log_directory};
     use chrono::NaiveDate;
     use std::fs;
 

@@ -31,7 +31,8 @@ impl ProcessingJobRepository for SqliteStore {
         .map_err(map_sql_error)?;
         if course_status.as_deref() == Some("archived") {
             return Err(CoreError::Conflict(
-                "le cours est archivé : il est en lecture seule, aucun traitement n'est possible"
+                "le cours est archivé : il est en lecture seule, aucun traitement n'est possible ; \
+                 rouvre-le avec `nemo course reopen <cours>`"
                     .to_owned(),
             ));
         }
@@ -93,8 +94,8 @@ impl ProcessingJobRepository for SqliteStore {
             || prefix.len() > 36
             || !prefix.chars().all(|value| value.is_ascii_hexdigit())
         {
-            return Err(CoreError::Conflict(
-                "référence de job invalide : utilise au moins quatre caractères hexadécimaux"
+            return Err(CoreError::InvalidArgument(
+                "référence de job invalide : utilise au moins quatre caractères hexadécimaux ; `nemo jobs list` montre les existants"
                     .to_owned(),
             ));
         }
@@ -122,7 +123,7 @@ impl ProcessingJobRepository for SqliteStore {
         limit: usize,
     ) -> CoreResult<Vec<ProcessingJob>> {
         if !(1..=100).contains(&limit) {
-            return Err(CoreError::Conflict(
+            return Err(CoreError::InvalidArgument(
                 "la limite des jobs doit être comprise entre 1 et 100".to_owned(),
             ));
         }
@@ -181,7 +182,7 @@ impl ProcessingJobRepository for SqliteStore {
         limit: usize,
     ) -> CoreResult<Vec<ProcessingJob>> {
         if !(1..=100).contains(&limit) {
-            return Err(CoreError::Conflict(
+            return Err(CoreError::InvalidArgument(
                 "la limite des jobs ciblés doit être comprise entre 1 et 100".to_owned(),
             ));
         }
@@ -218,7 +219,8 @@ impl ProcessingJobRepository for SqliteStore {
                 "SELECT id,job_id,attempt_number,engine,engine_version,model_id,
                         options_json,prompt_version,input_manifest_path,output_path,
                         schema_version,validation_state,state,error_code,error_message,
-                        created_at,finished_at
+                        created_at,finished_at,input_manifest_sha256,input_manifest_size_bytes,
+                        output_sha256,output_size_bytes
                  FROM processing_runs WHERE job_id=?1 ORDER BY attempt_number ASC",
             )
             .map_err(map_sql_error)?;
@@ -273,8 +275,9 @@ impl ProcessingJobRepository for SqliteStore {
                 "INSERT INTO processing_runs(
                     id,job_id,engine,engine_version,model_id,options_json,prompt_version,
                     input_manifest_path,output_path,schema_version,validation_state,created_at,
-                    attempt_number,state,finished_at,error_code,error_message
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10,?11,?12,'running',NULL,NULL,NULL)",
+                    attempt_number,state,finished_at,error_code,error_message,
+                    input_manifest_sha256,input_manifest_size_bytes
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10,?11,?12,'running',NULL,NULL,NULL,?13,?14)",
                 params![
                     run.id.to_string(),
                     run.job_id.to_string(),
@@ -289,6 +292,11 @@ impl ProcessingJobRepository for SqliteStore {
                     run.validation_state.as_str(),
                     run.created_at.to_rfc3339(),
                     i64::from(run.attempt_number),
+                    run.input_manifest_sha256,
+                    run.input_manifest_size_bytes
+                        .map(i64::try_from)
+                        .transpose()
+                        .map_err(|error| CoreError::Persistence(error.to_string()))?,
                 ],
             )
             .map_err(map_sql_error)?;
@@ -378,21 +386,21 @@ impl ProcessingJobRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        if job.state == JobState::Queued && expected_state != JobState::Queued {
-            if let ProcessingTarget::Material(material_id) = job.target {
-                let material_is_active = transaction
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1 AND archived_at IS NULL)",
-                        params![material_id.to_string()],
-                        |row| row.get::<_, bool>(0),
-                    )
-                    .map_err(map_sql_error)?;
-                if !material_is_active {
-                    return Err(CoreError::Conflict(
-                        "impossible de relancer ce job : sa ressource source est archivée"
-                            .to_owned(),
-                    ));
-                }
+        if job.state == JobState::Queued
+            && expected_state != JobState::Queued
+            && let ProcessingTarget::Material(material_id) = job.target
+        {
+            let material_is_active = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1 AND archived_at IS NULL)",
+                    params![material_id.to_string()],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(map_sql_error)?;
+            if !material_is_active {
+                return Err(CoreError::Conflict(
+                    "impossible de relancer ce job : sa ressource source est archivée".to_owned(),
+                ));
             }
         }
         let changed = transaction
@@ -429,8 +437,9 @@ impl ProcessingJobRepository for SqliteStore {
                 .execute(
                     "UPDATE processing_runs
                      SET output_path=?1,validation_state=?2,state=?3,finished_at=?4,
-                         error_code=?5,error_message=?6
-                     WHERE id=?7 AND job_id=?8 AND attempt_number=?9 AND state='running'",
+                         error_code=?5,error_message=?6,input_manifest_sha256=?7,
+                         input_manifest_size_bytes=?8,output_sha256=?9,output_size_bytes=?10
+                     WHERE id=?11 AND job_id=?12 AND attempt_number=?13 AND state='running'",
                     params![
                         run.output_path,
                         run.validation_state.as_str(),
@@ -438,6 +447,16 @@ impl ProcessingJobRepository for SqliteStore {
                         run.finished_at.map(|value| value.to_rfc3339()),
                         run.failure.as_ref().map(|failure| failure.code.as_str()),
                         run.failure.as_ref().map(|failure| failure.message.as_str()),
+                        run.input_manifest_sha256,
+                        run.input_manifest_size_bytes
+                            .map(i64::try_from)
+                            .transpose()
+                            .map_err(|error| CoreError::Persistence(error.to_string()))?,
+                        run.output_sha256,
+                        run.output_size_bytes
+                            .map(i64::try_from)
+                            .transpose()
+                            .map_err(|error| CoreError::Persistence(error.to_string()))?,
                         run.id.to_string(),
                         run.job_id.to_string(),
                         i64::from(run.attempt_number),

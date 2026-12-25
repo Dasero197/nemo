@@ -98,7 +98,9 @@ pub(super) fn window_wait(
         if count >= limit {
             // Il faut que `count - limit + 1` enregistrements sortent de la fenêtre.
             let index = usize::try_from(count - limit).unwrap_or(usize::MAX);
-            let release = in_window.get(index)?.started_at_ms.saturating_add(window_ms);
+            // Une date future (horloge reculée depuis) compte comme maintenant :
+            // l'attente ne dépasse jamais la fenêtre.
+            let release = in_window.get(index)?.started_at_ms.min(now).saturating_add(window_ms);
             return Some(millis(release - now));
         }
     }
@@ -112,7 +114,9 @@ pub(super) fn window_wait(
             for record in &in_window {
                 total = total.saturating_sub(record.tokens);
                 if total <= limit {
-                    return Some(millis(record.started_at_ms.saturating_add(window_ms) - now));
+                    return Some(millis(
+                        record.started_at_ms.min(now).saturating_add(window_ms) - now,
+                    ));
                 }
             }
         }

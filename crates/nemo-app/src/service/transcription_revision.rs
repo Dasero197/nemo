@@ -212,14 +212,7 @@ pub(super) fn acquire_transcription_revision_lock(
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let mut options = OpenOptions::new();
-            options.read(true).write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&absolute) {
+            match nemo_fs::private_create_new().read(true).open(&absolute) {
                 Ok(file) => {
                     FileExt::try_lock_exclusive(&file).map_err(|error| {
                         CoreError::Conflict(format!(
@@ -261,9 +254,15 @@ pub(super) fn acquire_transcription_revision_lock(
         )
         .into());
     }
-    FileExt::try_lock_exclusive(&file).map_err(|_| {
-        CoreError::Conflict("une autre édition de cette transcription est déjà en cours".to_owned())
+    let acquired = nemo_fs::lock::try_lock_file(&file).map_err(|error| {
+        CoreError::Persistence(format!("verrou des révisions de transcription : {error}"))
     })?;
+    if !acquired {
+        return Err(CoreError::Conflict(
+            "une autre édition de cette transcription est déjà en cours".to_owned(),
+        )
+        .into());
+    }
     Ok(file)
 }
 
@@ -321,14 +320,17 @@ pub(super) fn apply_transcription_segment_edits(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::acquire_transcription_revision_lock;
     use super::{
-        StoredTranscriptionRevision, acquire_transcription_revision_lock,
-        apply_transcription_segment_edits, ensure_transcription_edit_draft_is_current,
-        validate_stored_transcription_revision,
+        StoredTranscriptionRevision, apply_transcription_segment_edits,
+        ensure_transcription_edit_draft_is_current, validate_stored_transcription_revision,
     };
     use crate::{TranscriptionEditDraft, TranscriptionSegmentEdit};
     use chrono::Utc;
+    #[cfg(unix)]
     use nemo_vault::Vault;
+    #[cfg(unix)]
     use std::path::Path;
     use uuid::Uuid;
 
@@ -430,6 +432,7 @@ mod tests {
             end_ms: None,
             text: None,
             message: "nouveau diagnostic".to_owned(),
+            disposition: None,
         });
         assert!(ensure_transcription_edit_draft_is_current(&draft, &current).is_err());
         Ok(())

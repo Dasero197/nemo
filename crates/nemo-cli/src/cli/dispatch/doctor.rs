@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Exécute le diagnostic sans rendre l'existence d'un vault préalable obligatoire.
 ///
@@ -8,15 +9,29 @@ pub(super) fn run(
     args: DoctorArgs,
     json: bool,
     vault_path: Option<&Path>,
-    vault_resolution_error: Option<&str>,
+    vault_resolution_error: Option<&anyhow::Error>,
 ) -> Result<()> {
     let mut report = if let Some(error) = vault_resolution_error {
-        report_with_vault_check(
-            args.full,
-            nemo_app::CheckStatus::Error,
-            "vault_configuration",
-            format!("impossible de résoudre la configuration du vault : {error}"),
-        )
+        // Le chemin du vault vient de `defaults.toml` : son erreur figure déjà dans
+        // le contrôle `user_defaults`, inutile de la répéter ici.
+        if crate::cli::configuration::user_defaults_file_error(error).is_some() {
+            report_with_vault_check(
+                args.full,
+                nemo_app::CheckStatus::Warning,
+                "vault_configuration",
+                "vault non vérifié : son chemin se lit dans les préférences, illisibles (voir `user_defaults`)".to_owned(),
+            )
+        } else {
+            report_with_vault_check(
+                args.full,
+                nemo_app::CheckStatus::Error,
+                "vault_configuration",
+                format!(
+                    "impossible de résoudre la configuration du vault : {}",
+                    crate::cli::support::error_text(error)
+                ),
+            )
+        }
     } else if let Some(path) = vault_path {
         inspect_vault_path(path, args.full)
     } else {
@@ -30,7 +45,7 @@ pub(super) fn run(
 
     // Toujours exécuter les contrôles système, même si le vault est absent,
     // inaccessible ou invalide. Cela rend `doctor` utile dès le premier lancement.
-    report.checks.extend(crate::cli::dependency_commands::doctor_checks()?);
+    report.checks.extend(crate::cli::dependency_commands::doctor_checks());
 
     emit_doctor_report(json, &report)?;
     if report.has_errors() {
@@ -53,13 +68,13 @@ fn inspect_vault_path(path: &Path, full: bool) -> nemo_app::DoctorReport {
             full,
             nemo_app::CheckStatus::Error,
             "vault",
-            format!("impossible d'inspecter {} : {error}", path.display()),
+            format!("impossible d'inspecter {} : {error}", path.readable()),
         ),
         Ok(metadata) if !metadata.is_dir() => report_with_vault_check(
             full,
             nemo_app::CheckStatus::Error,
             "vault",
-            format!("le chemin du vault n'est pas un dossier : {}", path.display()),
+            format!("le chemin du vault n'est pas un dossier : {}", path.readable()),
         ),
         Ok(_) => match std::fs::symlink_metadata(path.join("nemo-vault.toml")) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -71,16 +86,16 @@ fn inspect_vault_path(path: &Path, full: bool) -> nemo_app::DoctorReport {
                 "vault",
                 format!(
                     "impossible d'inspecter la configuration du vault {} : {error}",
-                    path.display()
+                    path.readable()
                 ),
             ),
-            Ok(_) => match NemoApp::open(path) {
+            Ok(_) => match NemoApp::open_with_full_sweep(path) {
                 Ok(app) => app.doctor_use_case(&DoctorInput { full }).data,
                 Err(error) => report_with_vault_check(
                     full,
                     nemo_app::CheckStatus::Error,
                     "vault",
-                    format!("ouverture de {} impossible : {error}", path.display()),
+                    format!("ouverture de {} impossible : {error}", path.readable()),
                 ),
             },
         },
@@ -101,7 +116,7 @@ fn inspect_uninitialized_vault_directory(path: &Path, full: bool) -> nemo_app::D
                     "vault",
                     format!(
                         "vault incomplet : {} existe mais nemo-vault.toml est absent",
-                        marker_path.display()
+                        marker_path.readable()
                     ),
                 );
             }
@@ -111,7 +126,7 @@ fn inspect_uninitialized_vault_directory(path: &Path, full: bool) -> nemo_app::D
                     full,
                     nemo_app::CheckStatus::Error,
                     "vault",
-                    format!("impossible d'inspecter {} : {error}", marker_path.display()),
+                    format!("impossible d'inspecter {} : {error}", marker_path.readable()),
                 );
             }
         }
@@ -126,12 +141,11 @@ fn inspect_uninitialized_vault_directory(path: &Path, full: bool) -> nemo_app::D
 }
 
 fn uninitialized_vault_detail(path: &Path) -> String {
+    let shown = path.readable();
     format!(
-        "aucun vault Nemo initialisé à {}. Exécute `nemo setup --vault \"{}\"` ou \
-         `nemo init --vault \"{}\"`.",
-        path.display(),
-        path.display(),
-        path.display()
+        "aucun vault Nemo initialisé à {shown}. Exécute `{}` ou `{}`.",
+        crate::cli::hints::setup_vault(&shown),
+        crate::cli::hints::init(&shown, None)
     )
 }
 

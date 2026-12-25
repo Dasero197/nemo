@@ -10,6 +10,7 @@
 //! écrite au format JSON de whisper.cpp, comme les moteurs locaux : la
 //! quarantaine et la récupération restent identiques.
 
+use nemo_fs::ReadablePath;
 use std::{
     fs,
     io::Write,
@@ -39,6 +40,14 @@ use merge::{group_words, merge_pieces, primary_language};
 
 /// Recouvrement entre deux morceaux consécutifs.
 const OVERLAP_MS: u64 = 2_000;
+
+/// Supprime les points de reprise de transcription distante abandonnés depuis plus de
+/// quatorze jours (du texte transcrit qui ne servira plus), sans attendre la prochaine
+/// transcription distante. Un point de reprise verrouillé appartient à une transcription
+/// en cours et n'est jamais touché.
+pub fn purge_stale_remote_work(work_root: &Path) {
+    purge_stale_work_directories(work_root, Path::new(""));
+}
 
 /// Moteur ASR distant ; voir la documentation du module.
 pub struct RemoteAsrEngine {
@@ -75,19 +84,18 @@ impl RemoteAsrEngine {
         let work_directory =
             self.work_root.join(work_key(&audio.sha256, &identity, self.segment_ms, options));
         purge_stale_work_directories(&self.work_root, &work_directory);
-        fs::create_dir_all(&work_directory).map_err(|error| {
+        nemo_fs::create_dir_all_private(&work_directory).map_err(|error| {
             remote_error("checkpoint", format!("création du dossier de reprise : {error}"))
         })?;
         // Deux transcriptions du même audio partageraient ce dossier : la
         // première terminée le supprimerait sous l'autre.
         let lock_path = work_directory.with_extension("lock");
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
+        let lock = nemo_fs::private_lock_file()
             .open(&lock_path)
             .map_err(|error| remote_error("lock", format!("verrou de reprise : {error}")))?;
-        if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+        let acquired = nemo_fs::lock::try_lock_file(&lock)
+            .map_err(|error| remote_error("lock", format!("verrou de reprise : {error}")))?;
+        if !acquired {
             return Err(remote_error(
                 "lock",
                 "une transcription distante de cet audio est déjà en cours dans un autre processus Nemo",
@@ -98,6 +106,10 @@ impl RemoteAsrEngine {
         let cancellation = AiCancellation::new();
         let cancel_on_shutdown = cancellation.clone();
         let _subscription = nemo_shutdown::token().on_request(move || cancel_on_shutdown.cancel());
+        // `nemo jobs cancel` : l'envoi en cours va jusqu'à sa réponse (conservée pour la
+        // reprise), mais aucun autre morceau n'est demandé (donc payé).
+        let cancel_on_job = cancellation.clone();
+        let _job_subscription = nemo_shutdown::task::on_cancel(move || cancel_on_job.cancel());
         let total = pieces.len();
         let mut transcripts = Vec::with_capacity(total);
         for (index, piece) in pieces.iter().enumerate() {
@@ -183,15 +195,12 @@ impl RemoteAsrEngine {
         });
         let bytes = serde_json::to_vec_pretty(&raw)
             .map_err(|error| remote_error("write_output", format!("sérialisation : {error}")))?;
-        let mut file =
-            fs::OpenOptions::new().write(true).create_new(true).open(output_json).map_err(
-                |error| {
-                    remote_error(
-                        "write_output",
-                        format!("création de {} : {error}", output_json.display()),
-                    )
-                },
-            )?;
+        let mut file = nemo_fs::private_create_new().open(output_json).map_err(|error| {
+            remote_error(
+                "write_output",
+                format!("création de {} : {error}", output_json.readable()),
+            )
+        })?;
         file.write_all(&bytes).and_then(|()| file.sync_all()).map_err(|error| {
             remote_error("write_output", format!("écriture de la sortie : {error}"))
         })?;
@@ -202,7 +211,9 @@ impl RemoteAsrEngine {
         drop(lock);
         // Le verrou n'a plus d'objet ; un échec de suppression est sans effet.
         let _removed = fs::remove_file(&lock_path);
-        crate::parse_whisper_json_for_recovery(&bytes)
+        // Le nettoyage des défauts de décodage revient à `nemo-app`, qui relit
+        // ce JSON brut.
+        crate::parse_whisper_json(&bytes).map(|parsed| parsed.output)
     }
 }
 

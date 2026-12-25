@@ -16,6 +16,9 @@ pub struct RecordFile {
     /// sans validation par l'importeur).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Indique que le contenu existe mais a été volontairement retiré du package.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
 }
 
 /// Enregistrement d'une entité : données JSON, références vers d'autres enregistrements
@@ -258,6 +261,14 @@ pub(crate) fn validate_records(
                     "fichier mal décrit dans `{}`",
                     record.id
                 )));
+            }
+            if file.withheld {
+                if !manifest.required_features.iter().any(|feature| feature == "withheld-files") {
+                    return Err(PackageError::invalid(
+                        "un fichier retiré exige la fonctionnalité `withheld-files`",
+                    ));
+                }
+                continue;
             }
             match blobs.get(file.sha256.as_str()) {
                 Some(size) if *size == file.size => {

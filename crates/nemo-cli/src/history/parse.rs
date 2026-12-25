@@ -52,7 +52,9 @@ pub(super) fn parse_log(bytes: &[u8]) -> Result<Vec<Value>> {
         bail!("format inattendu de `git log`");
     }
     Ok(fields
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|fields| {
             json!({
                 "commit": fields[0],

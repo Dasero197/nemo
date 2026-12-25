@@ -7,7 +7,7 @@ impl SqliteStore {
         &self,
         session: &QuizSession,
     ) -> CoreResult<QuizSessionDetails> {
-        session.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        session.validate().map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         if session.state != QuizSessionState::InProgress
             || session.finished_at.is_some()
             || session.grade.is_some()
@@ -127,7 +127,7 @@ impl SqliteStore {
         {
             if existing == answer {
                 let graded = grade_answer(&details.plan, existing)
-                    .map_err(|error| CoreError::Conflict(error.to_string()))?;
+                    .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
                 transaction.commit().map_err(map_sql_error)?;
                 return Ok(graded);
             }
@@ -141,20 +141,23 @@ impl SqliteStore {
                 "la session de quiz n'est plus ouverte aux réponses".to_owned(),
             ));
         }
-        if answer.answered_at < details.session.started_at || answer.answered_at > Utc::now() {
+        // Si l'horloge a reculé depuis le début de la session, `started_at` est dans le futur :
+        // la réponse datée de ce début (la plus petite date valide) reste acceptée.
+        let latest_allowed = Utc::now().max(details.session.started_at);
+        if answer.answered_at < details.session.started_at || answer.answered_at > latest_allowed {
             return Err(CoreError::Conflict(
                 "la réponse est horodatée hors de la fenêtre temporelle de la session".to_owned(),
             ));
         }
         let graded = grade_answer(&details.plan, answer)
-            .map_err(|error| CoreError::Conflict(error.to_string()))?;
+            .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         let planned = details
             .plan
             .ordered_questions
             .iter()
             .find(|item| item.question_id == answer.question_id)
             .ok_or_else(|| {
-                CoreError::Conflict("la réponse vise une question hors plan".to_owned())
+                CoreError::InvalidArgument("la réponse vise une question hors plan".to_owned())
             })?;
         let version_number: i64 = transaction
             .query_row(
@@ -165,15 +168,17 @@ impl SqliteStore {
             .optional()
             .map_err(map_sql_error)?
             .ok_or_else(|| {
-                CoreError::Conflict("la version exacte de la réponse est introuvable".to_owned())
+                CoreError::InvalidArgument(
+                    "la version exacte de la réponse est introuvable".to_owned(),
+                )
             })?;
         if u32::try_from(version_number).ok() != Some(planned.version_no) {
-            return Err(CoreError::Conflict(
+            return Err(CoreError::InvalidArgument(
                 "le numéro de version de la réponse ne correspond pas au plan".to_owned(),
             ));
         }
         let elapsed_ms = answer.elapsed_ms.map(i64::try_from).transpose().map_err(|error| {
-            CoreError::Conflict(format!("durée de réponse hors limites : {error}"))
+            CoreError::InvalidArgument(format!("durée de réponse hors limites : {error}"))
         })?;
         let selected_json =
             serde_json::to_string(&answer.selected_option_ids).map_err(|error| {
@@ -216,7 +221,7 @@ impl SqliteStore {
             ));
         }
         let grade = grade_quiz(&details.plan, &details.answers)
-            .map_err(|error| CoreError::Conflict(error.to_string()))?;
+            .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         let grade_json = serde_json::to_string(&grade).map_err(|error| {
             CoreError::Persistence(format!("sérialisation du résultat du quiz : {error}"))
         })?;
@@ -227,7 +232,7 @@ impl SqliteStore {
         let elapsed_total_ms = i64::try_from(grade.elapsed_total_ms).map_err(|error| {
             CoreError::Persistence(format!("durée totale hors limites : {error}"))
         })?;
-        let finished_at = Utc::now();
+        let finished_at = Utc::now().max(details.session.started_at);
         let changed = transaction
             .execute(
                 "UPDATE quiz_sessions SET state='completed',finished_at=?1,grade_json=?2,
@@ -273,7 +278,7 @@ impl SqliteStore {
         }
         transaction.execute(
             "UPDATE quiz_sessions SET state='abandoned',finished_at=?1 WHERE id=?2 AND state='in_progress'",
-            params![Utc::now().to_rfc3339(), id.to_string()],
+            params![Utc::now().max(details.session.started_at).to_rfc3339(), id.to_string()],
         ).map_err(map_sql_error)?;
         transaction.commit().map_err(map_sql_error)?;
         load_quiz_session_details(&connection, id)?.map(|details| details.session).ok_or_else(

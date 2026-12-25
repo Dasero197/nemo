@@ -38,6 +38,16 @@ assert_contains "$TEMP_DIR/help.txt" 'local-build'
 assert_contains "$TEMP_DIR/help.txt" 'local-start'
 assert_contains "$TEMP_DIR/help.txt" 'local-shell'
 
+# `clean` doit réellement supprimer les images : les services portent un nom
+# d'image personnalisé, que `--rmi local` laisse en place.
+STUB_BIN="$TEMP_DIR/stub-bin"
+mkdir -p "$STUB_BIN"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/docker.log"\n' "$TEMP_DIR" > "$STUB_BIN/docker"
+chmod 0755 "$STUB_BIN/docker"
+PATH="$STUB_BIN:$PATH" "$ROOT_DIR/scripts/dependency-lab.sh" clean >/dev/null
+assert_contains "$TEMP_DIR/docker.log" '--rmi all'
+assert_not_contains "$TEMP_DIR/docker.log" '--rmi local'
+
 # Le builder s'exécute avec les UID/GID numériques de l'hôte. Il ne doit pas
 # créer un compte nommé dont l'UID peut déjà exister dans ubuntu:24.04.
 BUILDER_DOCKERFILE="$ROOT_DIR/docker/dependency-lab/Dockerfile.builder"
@@ -62,7 +72,8 @@ tar -czf "$FAKE_BUNDLE" -C "$FAKE_PACKAGE" nemo
 # Teste le véritable installateur local dans un HOME temporaire.
 FAKE_HOME="$TEMP_DIR/home"
 mkdir -p "$FAKE_HOME"
-HOME="$FAKE_HOME" XDG_CACHE_HOME="$FAKE_HOME/.cache" \
+env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
+  HOME="$FAKE_HOME" XDG_CACHE_HOME="$FAKE_HOME/.cache" \
   "$ROOT_DIR/docker/dependency-lab/install-local-bundle.sh" "$FAKE_BUNDLE" \
   > "$TEMP_DIR/install-output.txt"
 assert_file "$FAKE_HOME/.local/bin/nemo"
@@ -84,7 +95,8 @@ with tarfile.open(sys.argv[1], "w:gz") as archive:
     entry.size = len(payload)
     archive.addfile(entry, io.BytesIO(payload))
 PYTAR
-if HOME="$FAKE_HOME" XDG_CACHE_HOME="$FAKE_HOME/.cache" \
+if env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
+  HOME="$FAKE_HOME" XDG_CACHE_HOME="$FAKE_HOME/.cache" \
   "$ROOT_DIR/docker/dependency-lab/install-local-bundle.sh" "$EVIL_BUNDLE" \
   > "$TEMP_DIR/evil-output.txt" 2>&1; then
   fail 'une archive contenant un chemin de traversal a été acceptée'

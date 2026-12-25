@@ -44,6 +44,7 @@ fn react(controller: &Controller, ui: &dyn ShutdownUi, sender: &Sender<Signal>, 
             // Le superviseur ne s'arrête qu'avec le processus : un envoi raté est sans objet.
             let _sent = sender.send(signal);
         }
+        Immediate::Ignore => {}
     }
 }
 

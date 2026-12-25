@@ -88,6 +88,41 @@ fn sample_with(
 }
 
 #[test]
+fn withheld_file_requires_feature_11_and_does_not_add_a_blob() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let mut builder = PackageBuilder::new(header());
+    builder.add_record(PackageRecord::new(
+        "course",
+        "c1",
+        serde_json::json!({"name": "Anglais"}),
+    ))?;
+    let mut material =
+        PackageRecord::new("material", "m1", serde_json::json!({"original_removed": true}))
+            .with_ref("course", "course", "c1");
+    material.files.push(builder.add_withheld_file(
+        "original",
+        &"a".repeat(64),
+        12_345,
+        Some("materials/notes.txt"),
+    )?);
+    builder.add_record(material)?;
+    let output = directory.path().join("withheld.nemo-pack");
+    let summary = builder.write(&output, WriteOptions::default(), &mut no_progress())?;
+    assert_eq!(summary.manifest.format_version.minor, 1);
+    assert_eq!(summary.manifest.required_features, vec!["withheld-files"]);
+    assert!(summary.manifest.blobs.is_empty());
+    let package = PackageReader::open(&output)?.verify(&mut |_| true)?;
+    let original = package
+        .records
+        .iter()
+        .find_map(|record| record.files.first())
+        .ok_or("description de l'original retiré absente")?;
+    assert!(original.withheld);
+    assert_eq!(original.size, 12_345);
+    Ok(())
+}
+
+#[test]
 fn a_package_round_trips_through_verify_and_extract() -> TestResult {
     for profile in
         [CompressionProfile::Maximum, CompressionProfile::Balanced, CompressionProfile::Fast]
@@ -138,10 +173,10 @@ fn an_existing_output_is_kept_unless_overwrite_is_requested() -> TestResult {
     let mut builder = PackageBuilder::new(header());
     builder.add_record(PackageRecord::new("course", "c1", serde_json::json!({})))?;
     let mut progress = no_progress();
-    assert!(matches!(
-        builder.write(&path, WriteOptions::default(), &mut progress),
-        Err(PackageError::Invalid(_))
-    ));
+    let refused = builder.write(&path, WriteOptions::default(), &mut progress);
+    assert!(
+        matches!(&refused, Err(PackageError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
+    );
     assert_eq!(fs::read(&path)?, before);
     Ok(())
 }
@@ -172,6 +207,29 @@ fn dangling_references_and_missing_roots_are_refused_before_writing() -> TestRes
 }
 
 #[test]
+fn a_source_removed_before_writing_names_the_source_not_the_output() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("notes.txt");
+    fs::write(&source, b"contenu")?;
+    let mut builder = PackageBuilder::new(header());
+    let mut course = PackageRecord::new("course", "c1", serde_json::json!({}));
+    course.files.push(builder.add_file(&source, "original", None)?);
+    builder.add_record(course)?;
+    fs::remove_file(&source)?;
+    let output = directory.path().join("x.nemo-pack");
+    let result = builder.write(&output, WriteOptions::default(), &mut no_progress());
+    match result {
+        Err(PackageError::Source { path, error }) => {
+            assert_eq!(path, source);
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        }
+        other => return Err(format!("erreur de source attendue : {other:?}").into()),
+    }
+    assert!(!output.exists());
+    Ok(())
+}
+
+#[test]
 fn cancellation_leaves_no_partial_file() -> TestResult {
     let directory = tempfile::tempdir()?;
     let big = directory.path().join("big.bin");
@@ -198,6 +256,28 @@ fn cancellation_leaves_no_partial_file() -> TestResult {
         .filter(|entry| entry.file_name().to_string_lossy().contains("partial"))
         .collect();
     assert!(leftovers.is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_next_export_removes_the_partial_left_by_a_killed_one_and_spares_a_live_one() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let dead = directory.path().join(".nemo-pack-0198aabbccddeeff0011223344556609.partial");
+    fs::write(&dead, vec![1_u8; 4096])?;
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::OpenOptions::new().write(true).open(&dead)?.set_modified(long_ago)?;
+    let live = nemo_fs::scratch::partial::PartialFile::create(directory.path(), "pack")?;
+    fs::OpenOptions::new().write(true).open(live.path())?.set_modified(long_ago)?;
+    let ordinary = directory.path().join("notes.partial");
+    fs::write(&ordinary, b"a moi")?;
+    fs::OpenOptions::new().write(true).open(&ordinary)?.set_modified(long_ago)?;
+
+    let path = sample(directory.path(), CompressionProfile::Fast)?;
+
+    assert!(path.exists());
+    assert!(!dead.exists(), "le partiel d'un export tué est retiré");
+    assert!(live.path().exists(), "le partiel d'un export vivant est gardé");
+    assert!(ordinary.exists(), "un fichier qui n'est pas de Nemo n'est jamais touché");
     Ok(())
 }
 
@@ -465,6 +545,39 @@ fn check_codes_are_short_stable_and_tolerant_when_typed() {
 }
 
 #[test]
+fn a_pasted_check_code_is_accepted_whatever_its_dashes_spaces_and_invisible_marks() {
+    let code =
+        crate::check_code("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+    let groups: Vec<&str> = code.split('-').collect();
+    for dash in ['\u{2010}', '\u{2011}', '\u{2013}', '\u{2014}', '\u{2212}', '\u{ff0d}'] {
+        assert!(crate::check_code_matches(&code, &groups.join(&dash.to_string())), "{dash:?}");
+    }
+    assert!(crate::check_code_matches(&code, &format!("{code}\u{200b}")));
+    assert!(crate::check_code_matches(&code, &groups.join("\u{a0}")));
+    assert!(crate::check_code_matches(&code, &format!("\u{202a}{code}\u{202c}")));
+    assert!(crate::check_code_matches(&code, &format!("{}\u{ad}{}", &code[..4], &code[4..])));
+    let fullwidth: String = code
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                char::from_u32(0xff00 + u32::from(c) - 0x20).unwrap_or(c)
+            } else {
+                c
+            }
+        })
+        .collect();
+    assert!(crate::check_code_matches(&code, &fullwidth), "{fullwidth}");
+    let other =
+        crate::check_code("10112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+    assert!(!crate::check_code_matches(&code, &other.replace('-', "\u{2011}")));
+}
+
+#[test]
+fn a_displayed_code_shows_every_character_outside_ascii() {
+    assert_eq!(crate::displayable_code("AB\u{2011}CD \u{200b}"), "AB\\u{2011}CD \\u{200B}");
+}
+
+#[test]
 fn record_data_must_be_a_flat_object_of_scalars() -> TestResult {
     let parse = |data: &str| {
         serde_json::from_str::<PackageRecord>(&format!(
@@ -552,6 +665,43 @@ fn a_selected_extraction_writes_only_the_chosen_contents_but_verifies_all() -> T
     for blob in &extracted.package.manifest.blobs {
         let file = extracted.blob_path(&blob.sha256).ok_or("blob absent")?;
         assert_eq!(file.exists(), blob.sha256 == kept.sha256, "{}", blob.sha256);
+    }
+    Ok(())
+}
+
+#[test]
+fn unreadable_plain_packages_get_distinct_french_messages() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = sample(directory.path(), CompressionProfile::Balanced)?;
+    let bytes = fs::read(&path)?;
+    let message = |bytes: &[u8]| -> Result<String, Box<dyn std::error::Error>> {
+        let file = directory.path().join("candidat.nemo-pack");
+        fs::write(&file, bytes)?;
+        let error = PackageReader::open(&file)?
+            .verify(&mut no_progress())
+            .err()
+            .ok_or("la vérification aurait dû échouer")?;
+        Ok(error.to_string())
+    };
+
+    let empty = message(b"")?;
+    assert!(empty.contains("vide"), "{empty}");
+    let text = message(b"ceci est un simple texte, pas un package")?;
+    assert!(text.contains("n'est pas un package Nemo"), "{text}");
+    let zip = message(b"PK\x03\x04 pas du tout du zstd")?;
+    assert!(zip.contains("n'est pas un package Nemo"), "{zip}");
+
+    let mut flipped = bytes.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 0x01;
+    let altered = message(&flipped)?;
+    assert!(altered.contains("altéré"), "{altered}");
+
+    let incomplete = message(&bytes[..bytes.len() - 10])?;
+    assert!(incomplete.contains("incomplet") || incomplete.contains("altéré"), "{incomplete}");
+    for text in [&empty, &text, &zip, &altered, &incomplete] {
+        assert!(!text.contains("frame") && !text.contains("checksum"), "{text}");
+        assert!(!text.contains("tronqué ("), "{text}");
     }
     Ok(())
 }

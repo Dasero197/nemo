@@ -1,12 +1,17 @@
 //! Exécution de programmes externes : appel direct avec arguments séparés,
 //! jamais de shell, annulation coopérative et délai borné pour les sondes.
+//!
+//! Une sonde tourne dans son propre groupe de processus, supervisé : délai dépassé,
+//! arrêt demandé ou descendant qui garde le tube ouvert, tout le groupe est terminé.
+//! Une commande d'installation reste au premier plan du terminal (sudo y demande un
+//! mot de passe, et un enfant isolé serait suspendu en lisant le terminal) : Ctrl+C
+//! l'atteint avec tout son groupe, et une annulation programmée termine l'enfant direct.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::cell::RefCell;
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -77,7 +82,7 @@ impl CommandSpec {
 
     /// Ligne lisible de la commande (sans interprétation shell).
     #[must_use]
-    pub fn display(&self) -> String {
+    pub fn rendered(&self) -> String {
         let mut parts = Vec::with_capacity(self.args.len().saturating_add(2));
         if self.elevate {
             parts.push("sudo".to_owned());
@@ -134,6 +139,8 @@ impl SystemRunner {
         if let Some(directory) = &command.cwd {
             process.current_dir(directory);
         }
+        // Les clés d'API de l'utilisateur ne regardent ni sudo ni les gestionnaires.
+        nemo_shutdown::process::scrub_secrets(&mut process);
         for (key, value) in &command.env {
             process.env(key, value);
         }
@@ -156,22 +163,54 @@ impl SystemRunner {
 
 impl CommandRunner for SystemRunner {
     fn probe(&self, command: &CommandSpec) -> Option<ProbeOutput> {
-        let mut child = Self::command(command, false)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let mut stdout = child.stdout.take()?;
-        let reader = std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            // Une sonde n'a pas besoin de plus de 4 Mio de sortie.
-            let _ = (&mut stdout).take(4 * 1024 * 1024).read_to_end(&mut buffer);
-            buffer
-        });
-        let status = wait_with_deadline(&mut child, self.probe_timeout)?;
-        let stdout = reader.join().ok()?;
-        Some(ProbeOutput { success: status.success(), stdout })
+        use nemo_shutdown::process::{
+            CapturePolicy, ReaderLimits, ReaderWait, isolate, spawn_capture, supervise,
+            wait_for_readers,
+        };
+        let mut process = Self::command(command, false);
+        process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        // Groupe propre : un script d'enveloppe qui laisse un descendant derrière lui
+        // (shims asdf, mise, nix...) ne retient ni la sonde ni Ctrl+C.
+        isolate(&mut process);
+        let mut child = spawn(&mut process).ok()?;
+        let guard = supervise("sonde d'un outil externe", &child);
+        let Some(stdout) = child.stdout.take() else {
+            guard.terminate();
+            let _ = child.wait();
+            return None;
+        };
+        // Une sonde n'a pas besoin de plus de 4 Mio de sortie.
+        let reader = spawn_capture(stdout, CapturePolicy::Complete { max: 4 * 1024 * 1024 });
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None)
+                    if started.elapsed() >= self.probe_timeout
+                        || nemo_shutdown::token().is_requested() =>
+                {
+                    guard.terminate();
+                    let _ = child.wait();
+                    wait_for_readers(&guard, || reader.is_finished(), ReaderLimits::standard());
+                    return None;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => {
+                    guard.terminate();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        };
+        // Le programme a fini, mais un descendant peut garder le tube ouvert : après
+        // un délai de grâce le groupe est terminé (le tube se ferme alors), et le
+        // lecteur est abandonné plutôt qu'attendu si le tube reste tenu.
+        let wait = wait_for_readers(&guard, || reader.is_finished(), ReaderLimits::standard());
+        if wait != ReaderWait::Finished {
+            return None;
+        }
+        let capture = reader.join().ok()?.ok()?;
+        Some(ProbeOutput { success: status.success(), stdout: capture.bytes() })
     }
 
     fn run(&self, command: &CommandSpec, cancel: &dyn Cancellation) -> Result<()> {
@@ -196,18 +235,18 @@ impl CommandRunner for SystemRunner {
                     ErrorKind::PermissionDenied,
                     format!(
                         "droits administrateur refusés ; `{}` n'a pas été lancé",
-                        command.display()
+                        command.rendered()
                     ),
                 ));
             }
         }
-        let status = self.wait_for(Self::command(command, sudo), &command.display(), cancel)?;
+        let status = self.wait_for(Self::command(command, sudo), &command.rendered(), cancel)?;
         if status.success() {
             Ok(())
         } else {
             Err(DepsError::new(
                 ErrorKind::ProcessFailed,
-                format!("`{}` a échoué ({status})", command.display()),
+                format!("`{}` a échoué ({status})", command.rendered()),
             ))
         }
     }
@@ -223,12 +262,8 @@ impl SystemRunner {
     ) -> Result<ExitStatus> {
         let program = process.get_program().to_owned();
         let stdout = self.tool_output.map_or_else(Stdio::inherit, |output| output());
-        let mut child = process
-            .stdin(Stdio::inherit())
-            .stdout(stdout)
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| spawn_error(&program, &error))?;
+        process.stdin(Stdio::inherit()).stdout(stdout).stderr(Stdio::inherit());
+        let mut child = spawn(&mut process).map_err(|error| spawn_error(&program, &error))?;
         loop {
             if cancel.is_cancelled() {
                 let _ = child.kill();
@@ -246,6 +281,35 @@ impl SystemRunner {
     }
 }
 
+/// Lance le processus. Un exécutable tout juste écrit peut être encore ouvert en
+/// écriture par un processus qu'un autre fil vient de créer, le temps que ce
+/// dernier s'exécute : le système refuse alors de le lancer (`ETXTBSY`). Seule
+/// cette erreur est réessayée, brièvement.
+fn spawn(process: &mut Command) -> std::io::Result<Child> {
+    let mut retries_remaining = 10;
+    loop {
+        match process.spawn() {
+            Err(error) if is_text_file_busy(&error) && retries_remaining > 0 => {
+                retries_remaining -= 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn is_text_file_busy(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(26) // ETXTBSY sur les systèmes Unix ciblés.
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 fn spawn_error(program: &OsStr, error: &std::io::Error) -> DepsError {
     let name = program.to_string_lossy();
     match error.kind() {
@@ -257,22 +321,6 @@ fn spawn_error(program: &OsStr, error: &std::io::Error) -> DepsError {
             format!("exécution de {name} refusée par le système"),
         ),
         _ => DepsError::io(format!("lancement de {name}"), error),
-    }
-}
-
-fn wait_with_deadline(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if started.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(_) => return None,
-        }
     }
 }
 
@@ -294,15 +342,28 @@ pub fn find_in_path(program: &str) -> Option<PathBuf> {
     } else {
         Vec::new()
     };
-    std::env::split_paths(&path).find_map(|directory| {
-        let direct = directory.join(program);
-        if direct.is_file() {
-            return Some(direct);
-        }
-        extensions.iter().find_map(|extension| {
-            let with_extension = directory.join(format!("{program}{extension}"));
-            with_extension.is_file().then_some(with_extension)
-        })
+    std::env::split_paths(&path)
+        .find_map(|directory| resolve_in_directory(&directory, program, &extensions))
+}
+
+/// Résout `program` dans un dossier. Sans extensions exécutables (hors Windows),
+/// seul le nom exact compte. Avec elles (Windows, `PATHEXT`), un nom qui n'en
+/// porte pas essaie d'abord chaque suffixe : le script sans extension posé à
+/// côté de `code.cmd` (VS Code, shims npm) n'est pas exécutable par
+/// `CreateProcess` et ne doit jamais l'emporter.
+fn resolve_in_directory(directory: &Path, program: &str, extensions: &[String]) -> Option<PathBuf> {
+    let direct = directory.join(program);
+    if extensions.is_empty() {
+        return direct.is_file().then_some(direct);
+    }
+    let lowered = program.to_ascii_lowercase();
+    if extensions.iter().any(|extension| lowered.ends_with(extension.as_str())) && direct.is_file()
+    {
+        return Some(direct);
+    }
+    extensions.iter().find_map(|extension| {
+        let with_extension = directory.join(format!("{program}{extension}"));
+        with_extension.is_file().then_some(with_extension)
     })
 }
 
@@ -400,7 +461,7 @@ impl CommandRunner for ScriptedRunner {
         if cancel.is_cancelled() {
             return Err(DepsError::cancelled());
         }
-        let display = command.display();
+        let display = command.rendered();
         self.log.borrow_mut().push(display.clone());
         let result = self.run_results.borrow_mut().pop_front().unwrap_or(Ok(()));
         if result.is_ok() {
@@ -423,7 +484,7 @@ mod tests {
     #[test]
     fn display_shows_elevation_without_shell_quoting() {
         let command = CommandSpec::new("dnf").args(["install", "-y", "ffmpeg-free"]).elevated();
-        assert_eq!(command.display(), "sudo dnf install -y ffmpeg-free");
+        assert_eq!(command.rendered(), "sudo dnf install -y ffmpeg-free");
     }
 
     #[test]
@@ -457,6 +518,33 @@ mod tests {
         assert_eq!(failed, Some(ErrorKind::ProcessFailed));
     }
 
+    /// Un programme encore ouvert en écriture ne se lance pas (`ETXTBSY`) : la
+    /// sonde attend qu'il soit refermé au lieu de le déclarer muet.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_probe_waits_for_a_program_still_open_for_writing()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir()?;
+        let program = directory.path().join("outil");
+        let mut file = std::fs::File::create(&program)?;
+        file.write_all(b"#!/bin/sh\necho 'outil 1.0'\n")?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        assert!(
+            Command::new(&program).spawn().err().is_some_and(|error| is_text_file_busy(&error)),
+            "le système doit refuser un exécutable ouvert en écriture"
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(file);
+        });
+        let output = SystemRunner::default().probe(&CommandSpec::new(&program).arg("--version"));
+        release.join().map_err(|_| "le fil de fermeture a paniqué")?;
+        assert_eq!(output.map(|output| output.stdout), Some(b"outil 1.0\n".to_vec()));
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn probes_are_killed_after_their_deadline() {
@@ -465,5 +553,100 @@ mod tests {
         let started = Instant::now();
         assert!(runner.probe(&CommandSpec::new("sleep").arg("5")).is_none());
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    /// Écrit un programme factice exécutable dans `directory`.
+    #[cfg(target_os = "linux")]
+    fn fake_program(
+        directory: &Path,
+        name: &str,
+        body: &str,
+    ) -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = directory.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(path)
+    }
+
+    /// Vrai si un processus dont la ligne de commande contient `marker` tourne encore.
+    #[cfg(target_os = "linux")]
+    fn marker_alive(marker: &str) -> bool {
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|entry| {
+            std::fs::read(entry.path().join("cmdline"))
+                .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(marker))
+        })
+    }
+
+    /// Un script d'enveloppe qui laisse un descendant tenir la sortie ne bloque pas la
+    /// sonde : la sortie est rendue et le descendant est terminé.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_descendant_holding_the_pipe_does_not_hang_the_probe()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let marker = format!("301{}", std::process::id());
+        let program = fake_program(
+            directory.path(),
+            "enveloppe",
+            &format!("sleep {marker} &\necho version 1.0"),
+        )?;
+        let started = Instant::now();
+        let output = SystemRunner::default().probe(&CommandSpec::new(&program));
+        assert!(started.elapsed() < Duration::from_secs(10), "la sonde a bloqué");
+        assert_eq!(output.map(|output| output.stdout), Some(b"version 1.0\n".to_vec()));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!marker_alive(&format!("sleep\0{marker}")), "le descendant a survécu");
+        Ok(())
+    }
+
+    /// Un programme qui dépasse le délai est terminé avec ses descendants.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_probe_past_its_deadline_ends_the_whole_group()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let marker = format!("302{}", std::process::id());
+        let program = fake_program(
+            directory.path(),
+            "lent",
+            &format!("sleep {marker} &\nsleep {marker}\necho jamais"),
+        )?;
+        let runner =
+            SystemRunner { probe_timeout: Duration::from_millis(300), ..SystemRunner::default() };
+        let started = Instant::now();
+        assert!(runner.probe(&CommandSpec::new(&program)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!marker_alive(&format!("sleep\0{marker}")), "un descendant a survécu");
+        Ok(())
+    }
+
+    #[test]
+    fn windows_resolution_prefers_the_extension_over_the_bare_script()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        std::fs::write(directory.path().join("ed"), b"#!/bin/sh\n")?;
+        std::fs::write(directory.path().join("ed.cmd"), b"@echo off\n")?;
+        std::fs::write(directory.path().join("seul"), b"x")?;
+        std::fs::write(directory.path().join("prog.exe"), b"x")?;
+        let extensions = vec![".exe".to_owned(), ".cmd".to_owned()];
+        assert_eq!(
+            resolve_in_directory(directory.path(), "ed", &extensions),
+            Some(directory.path().join("ed.cmd"))
+        );
+        // Un nom nu sans suffixe exécutable correspondant n'est pas accepté.
+        assert_eq!(resolve_in_directory(directory.path(), "seul", &extensions), None);
+        // Un nom qui porte déjà une extension de PATHEXT reste pris tel quel.
+        assert_eq!(
+            resolve_in_directory(directory.path(), "prog.exe", &extensions),
+            Some(directory.path().join("prog.exe"))
+        );
+        // Hors Windows (aucune extension) : le nom exact.
+        assert_eq!(
+            resolve_in_directory(directory.path(), "ed", &[]),
+            Some(directory.path().join("ed"))
+        );
+        Ok(())
     }
 }

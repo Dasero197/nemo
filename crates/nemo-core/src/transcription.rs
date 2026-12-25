@@ -1,9 +1,12 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{CoreError, CoreResult, ExecutionProgress, ProgressCallback};
-use nemo_domain::CourseTranscriptionProfile;
+use nemo_domain::{CourseTranscriptionProfile, MAX_LEXICON_TERM_CHARS};
 
 /// Options portables d'une transcription ASR.
 ///
@@ -33,7 +36,6 @@ pub struct TranscriptionOptions {
 
 const MAX_INITIAL_PROMPT_CHARS: usize = 400;
 const MAX_LEXICON_TERMS: usize = 32;
-const MAX_LEXICON_TERM_CHARS: usize = 64;
 
 impl TranscriptionOptions {
     /// Valide et normalise les options avant tout appel à un moteur externe.
@@ -48,7 +50,7 @@ impl TranscriptionOptions {
             validate_language(language)?;
         }
         if !(1..=64).contains(&self.threads) {
-            return Err(CoreError::Conflict(
+            return Err(CoreError::InvalidArgument(
                 "le nombre de threads ASR doit être compris entre 1 et 64".to_owned(),
             ));
         }
@@ -60,7 +62,7 @@ impl TranscriptionOptions {
                     .chars()
                     .any(|character| character.is_control() && !character.is_whitespace())
                 {
-                    return Err(CoreError::Conflict(
+                    return Err(CoreError::InvalidArgument(
                         "le prompt contient un caractère de contrôle interdit".to_owned(),
                     ));
                 }
@@ -72,25 +74,27 @@ impl TranscriptionOptions {
         let mut seen_terms = HashSet::new();
         for term in self.lexicon_terms {
             if term.chars().any(|character| character.is_control() && !character.is_whitespace()) {
-                return Err(CoreError::Conflict(
+                return Err(CoreError::InvalidArgument(
                     "le lexique contient un caractère de contrôle interdit".to_owned(),
                 ));
             }
-            let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
-            if term.is_empty() {
+            // Même nettoyage que la lecture d'un fichier de lexique : invisibles
+            // retirés, termes sans caractère alphanumérique ignorés.
+            let term = nemo_domain::clean_lexicon_term(&term);
+            if !nemo_domain::is_usable_lexicon_term(&term) {
                 continue;
             }
             if term.chars().count() > MAX_LEXICON_TERM_CHARS {
-                return Err(CoreError::Conflict(format!(
+                return Err(CoreError::InvalidArgument(format!(
                     "un terme du lexique dépasse {MAX_LEXICON_TERM_CHARS} caractères"
                 )));
             }
-            if seen_terms.insert(term.to_lowercase()) {
+            if seen_terms.insert(nemo_domain::lexicon_key(&term)) {
                 lexicon_terms.push(term);
             }
         }
         if lexicon_terms.len() > MAX_LEXICON_TERMS {
-            return Err(CoreError::Conflict(format!(
+            return Err(CoreError::InvalidArgument(format!(
                 "le lexique contient plus de {MAX_LEXICON_TERMS} termes distincts"
             )));
         }
@@ -108,7 +112,7 @@ impl TranscriptionOptions {
             .effective_prompt()
             .is_some_and(|prompt| prompt.chars().count() > MAX_INITIAL_PROMPT_CHARS)
         {
-            return Err(CoreError::Conflict(format!(
+            return Err(CoreError::InvalidArgument(format!(
                 "le prompt Whisper dépasse la limite prudente de {MAX_INITIAL_PROMPT_CHARS} caractères ; réduis le prompt ou le nombre de termes du lexique"
             )));
         }
@@ -122,8 +126,10 @@ impl TranscriptionOptions {
     /// seul code de langue. Le prompt et le lexique du cours sont complétés par
     /// défaut, ou remplacés individuellement lorsque l'option correspondante est activée.
     pub fn resolve_for_course(mut self, profile: &CourseTranscriptionProfile) -> CoreResult<Self> {
-        let profile =
-            profile.clone().validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        let profile = profile
+            .clone()
+            .validate()
+            .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         self.language = self.language_override.take().or(profile.language).unwrap_or(self.language);
 
         if !self.replace_initial_prompt {
@@ -164,7 +170,7 @@ fn validate_language(language: &str) -> CoreResult<()> {
         && (!(2..=3).contains(&language.len())
             || !language.bytes().all(|byte| byte.is_ascii_alphabetic()))
     {
-        return Err(CoreError::Conflict(
+        return Err(CoreError::InvalidArgument(
             "la langue doit être `auto` ou un code ISO de deux ou trois lettres".to_owned(),
         ));
     }
@@ -229,6 +235,67 @@ pub struct TranscriptionDiagnostic {
     pub text: Option<String>,
     /// Explication lisible de l'anomalie.
     pub message: String,
+    /// Sort du segment ; absent pour un diagnostic global et dans les
+    /// transcripts antérieurs au nettoyage versionné.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<SegmentDisposition>,
+}
+
+/// Sort d'un segment signalé par un diagnostic : il décide de l'entrée de
+/// quarantaine et de sa décision proposée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SegmentDisposition {
+    /// Segment incohérent en lui-même (texte, horodatage, ordre) : hors du
+    /// transcript, réintégrable une fois corrigé.
+    Isolated,
+    /// Défaut avéré retiré du transcript : son rejet est proposé.
+    RemovedArtifact,
+    /// Défaut probable retiré du transcript : il attend une décision.
+    RemovedPendingReview,
+    /// Répétitions retirées d'un segment conservé : positions, en caractères,
+    /// du texte retiré dans le texte source du segment sans ses espaces de bord.
+    TrimmedRepetition { start_char: usize, end_char: usize },
+    /// Défaut probable laissé dans le transcript, seulement signalé.
+    Flagged,
+}
+
+/// Bilan du nettoyage automatique d'une transcription.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TranscriptCleanupReport {
+    /// Politique appliquée, consignée avec chaque run.
+    pub policy: String,
+    /// Parole transcrite avant nettoyage : somme des durées des segments.
+    pub transcribed_speech_ms: u64,
+    /// Boucles ramenées à une occurrence dans un segment conservé.
+    pub loops_shortened: usize,
+    /// Copies consécutives d'un segment retirées (la première reste).
+    pub copies_removed: usize,
+    /// Segments retirés qui attendent une décision.
+    pub pending_decision: usize,
+    /// Défauts probables laissés dans le transcript et seulement signalés.
+    pub flagged: usize,
+    /// Durée des segments retirés du transcript.
+    pub removed_duration_ms: u64,
+    /// Trop de défauts probables : aucun n'a été retiré.
+    pub suspended: bool,
+    /// La langue retenue paraît fausse : aucun segment n'a été retiré pour
+    /// son écriture.
+    pub suspect_language: bool,
+}
+
+impl TranscriptCleanupReport {
+    /// Vrai quand le nettoyage n'a rien changé ni rien signalé.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.loops_shortened == 0
+            && self.copies_removed == 0
+            && self.pending_decision == 0
+            && self.flagged == 0
+            && !self.suspended
+            && !self.suspect_language
+    }
 }
 
 /// Résultat ASR indépendant du format de sortie de Whisper.cpp.
@@ -327,6 +394,63 @@ pub struct RemoteModelIdentity {
     pub model: String,
 }
 
+/// Fichier épinglé qu'un moteur lit à côté de son modèle Whisper (le modèle VAD
+/// de whisper.cpp), vérifié au préflight puis consigné avec chaque run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuxiliaryFile {
+    /// Identifiant du catalogue ASR (`silero-vad`).
+    pub id: String,
+    pub revision: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub path: PathBuf,
+}
+
+/// Comment le prompt du cours (contexte libre et lexique) atteint le modèle
+/// pendant un run. Consigné avec chaque run : la récupération et la détection
+/// des échos du prompt lisent cette valeur au lieu de la redéduire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptDelivery {
+    /// Le modèle ne le reçoit pas : pas de prompt, moteur distant (qui ne
+    /// reçoit que le lexique, comme vocabulaire), ou whisper.cpp sans contexte
+    /// textuel.
+    NotSent,
+    /// Seule la première fenêtre de 30 secondes de parole le reçoit.
+    FirstWindowOnly,
+    /// Les premières fenêtres le reçoivent, jusqu'à ce que le texte déjà
+    /// transcrit prenne sa place dans le contexte du modèle.
+    UntilDisplaced,
+}
+
+impl PromptDelivery {
+    /// Prompt que le modèle a reçu, seul à pouvoir être recopié par lui.
+    #[must_use]
+    pub fn submitted(self, prompt: Option<&str>) -> Option<&str> {
+        prompt.filter(|_| self != Self::NotSent)
+    }
+
+    /// Libellé court pour l'utilisateur.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotSent => "non transmis au modèle",
+            Self::FirstWindowOnly => "appliqué à la première fenêtre de 30 s",
+            Self::UntilDisplaced => "appliqué aux premières fenêtres",
+        }
+    }
+}
+
+/// Ce qu'un moteur fera de ces options : comment le prompt atteint le modèle
+/// et, pour un moteur en ligne de commande, les arguments exacts, chemins
+/// remplacés par des repères (`<audio>`, `<modèle>`…).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineInvocation {
+    pub prompt_delivery: PromptDelivery,
+    pub arguments: Option<Vec<String>>,
+}
+
 /// Port ASR ; aucun type, chemin de modèle ou format JSON Whisper ne fuit dans le domaine.
 pub trait TranscriptionEngine: Send + Sync {
     /// Version du moteur effectivement exécuté.
@@ -346,6 +470,30 @@ pub trait TranscriptionEngine: Send + Sync {
         let version = self.version()?;
         progress(ExecutionProgress::activity("Version du moteur de transcription ASR vérifiée"));
         Ok(version)
+    }
+
+    /// Vérifie, avant toute transformation audio, ce que les options propres au
+    /// moteur exigent en plus du modèle Whisper (par exemple un modèle VAD
+    /// installé à part), et retourne ces fichiers vérifiés : l'application les
+    /// verrouille, les consigne dans le run et les revérifie après lui. Sans
+    /// exigence de ce type, la liste est vide.
+    fn preflight_engine_options(
+        &self,
+        _engine_options: &serde_json::Value,
+        _progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<Vec<AuxiliaryFile>> {
+        Ok(Vec::new())
+    }
+
+    /// Ce que le moteur fera de ces options, sans rien exécuter ; consigné
+    /// dans le run avant la transcription. Par défaut, aucun prompt n'est
+    /// transmis et aucun argument n'est connu.
+    fn invocation(
+        &self,
+        _options: &TranscriptionOptions,
+        _engine_options: &serde_json::Value,
+    ) -> CoreResult<EngineInvocation> {
+        Ok(EngineInvocation { prompt_delivery: PromptDelivery::NotSent, arguments: None })
     }
 
     /// Transcrit un WAV PCM normalisé et écrit la sortie brute du moteur dans `output_json`.
@@ -374,7 +522,7 @@ pub trait TranscriptionEngine: Send + Sync {
         Ok(result)
     }
 
-    /// Transcrit avec les options propres au moteur, déjà validées par le Transcribe Set.
+    /// Transcrit avec les options propres au moteur, déjà validées par le profil technique.
     ///
     /// Le JSON reste opaque pour le domaine : seul l'adaptateur du moteur sélectionné
     /// interprète ses clés. L'implémentation par défaut préserve les adaptateurs tiers
@@ -434,6 +582,30 @@ mod tests {
                 diagnostics: Vec::new(),
             })
         }
+    }
+
+    #[test]
+    fn lexicon_terms_follow_the_shared_cleaning_rule() -> CoreResult<()> {
+        let options = TranscriptionOptions {
+            lexicon_terms: vec![
+                "\u{feff}Réseau\u{200b} de neurones".to_owned(),
+                "réseau de neurones".to_owned(),
+                "---".to_owned(),
+                "\u{200b}".to_owned(),
+                "terme\u{202e}caché".to_owned(),
+                "NoSQL".to_owned(),
+            ],
+            ..TranscriptionOptions::default()
+        }
+        .validate()?;
+        assert_eq!(options.lexicon_terms, ["Réseau de neurones", "termecaché", "NoSQL"]);
+        let forms = TranscriptionOptions {
+            lexicon_terms: vec!["ﬂux".to_owned(), "Ｆlux".to_owned(), "flux".to_owned()],
+            ..TranscriptionOptions::default()
+        }
+        .validate()?;
+        assert_eq!(forms.lexicon_terms, ["ﬂux"]);
+        Ok(())
     }
 
     #[test]

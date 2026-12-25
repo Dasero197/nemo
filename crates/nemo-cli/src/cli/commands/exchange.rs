@@ -90,6 +90,9 @@ pub(crate) struct ExportArgs {
     /// Remplace le fichier de sortie s'il existe déjà.
     #[arg(long)]
     pub(crate) force: bool,
+    /// Inclut les originaux marqués confidentiels dans le package.
+    #[arg(long)]
+    pub(crate) include_sensitive: bool,
     /// Chiffre le package par phrase secrète (format age), demandée deux fois en saisie masquée.
     #[arg(long)]
     pub(crate) encrypt: bool,
@@ -188,7 +191,7 @@ pub(crate) enum ImportCommand {
     },
     /// Applique un plan enregistré (confirmation demandée, sauf --yes).
     Apply {
-        /// Plan d'import : identifiant complet ou préfixe.
+        /// Plan d'import : référence courte (celle de `nemo import list`), identifiant complet ou préfixe.
         plan: String,
         /// En cas de conflit de fichier, garde la version locale et range la version importée à part.
         #[arg(long)]
@@ -198,7 +201,7 @@ pub(crate) enum ImportCommand {
     List,
     /// Abandonne un plan non appliqué et libère son extraction.
     Abandon {
-        /// Plan d'import : identifiant complet ou préfixe.
+        /// Plan d'import : référence courte (celle de `nemo import list`), identifiant complet ou préfixe.
         plan: String,
     },
 }

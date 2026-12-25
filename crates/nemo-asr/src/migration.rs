@@ -3,10 +3,13 @@
 //! La migration est exécutée avant le chargement des préférences par la CLI et NemoApp.
 //! Elle conserve une copie du fichier source, ne modifie jamais le set intégré `standard`
 //! et publie la nouvelle configuration seulement après avoir préparé le set personnalisé.
+//! Elle ne met pas à niveau les sets existants : c'est le rôle de
+//! [`crate::TranscribeSetStore::open`], réservé aux commandes ASR.
 
+use nemo_fs::ReadablePath;
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -23,7 +26,7 @@ const LEGACY_DEFAULTS_SCHEMA_VERSION: u32 = 1;
 const CURRENT_DEFAULTS_SCHEMA_VERSION: u32 = 2;
 const MAX_DEFAULTS_BYTES: u64 = 1024 * 1024;
 const MAX_DEFAULT_VALUES: usize = 256;
-const LEGACY_THREADS_SET_PREFIX: &str = "legacy-threads-";
+pub(crate) const LEGACY_THREADS_SET_PREFIX: &str = "legacy-threads-";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AsrMigrationReport {
@@ -43,8 +46,10 @@ pub enum AsrMigrationError {
         #[source]
         source: io::Error,
     },
-    #[error("configuration defaults TOML invalide : {0}")]
-    Parse(#[from] toml::de::Error),
+    #[error(
+        "defaults.toml illisible ({0}) ; corrige le fichier, ou repars des valeurs livrées avec `nemo config defaults reset`"
+    )]
+    Parse(String),
     #[error("sérialisation defaults TOML impossible : {0}")]
     Serialize(#[from] toml::ser::Error),
     #[error(transparent)]
@@ -67,20 +72,14 @@ pub fn migrate_legacy_configuration(
     config_directory: &Path,
     defaults_path: &Path,
 ) -> Result<AsrMigrationReport, AsrMigrationError> {
-    let directory_metadata = match fs::symlink_metadata(config_directory) {
-        Ok(metadata) => metadata,
+    match fs::symlink_metadata(config_directory) {
+        Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // Un répertoire de configuration absent ne peut contenir ni fichier source
             // ni swap de reprise : c'est le cas normal d'une première installation.
             return Ok(AsrMigrationReport::default());
         }
         Err(source) => return Err(io_error(config_directory, source)),
-    };
-    if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
-        return Err(AsrMigrationError::Invalid(format!(
-            "le répertoire de configuration doit être un dossier réel, non symbolique : {}",
-            config_directory.display()
-        )));
     }
     if defaults_path.parent() != Some(config_directory)
         || defaults_path.file_name().and_then(|name| name.to_str()) != Some("defaults.toml")
@@ -91,24 +90,53 @@ pub fn migrate_legacy_configuration(
         ));
     }
 
-    let lock_path = config_directory.join(".asr-config-migration.lock");
-    reject_symlink_or_non_file_if_present(&lock_path)?;
-    let mut lock_options = OpenOptions::new();
-    lock_options.create(true).read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        lock_options.mode(0o600);
-    }
-    let lock = lock_options.open(&lock_path).map_err(|source| io_error(&lock_path, source))?;
-    lock.lock_exclusive().map_err(|source| io_error(&lock_path, source))?;
-
+    let lock = lock_configuration(config_directory)?;
     let result = migrate_locked(config_directory, defaults_path);
-    let unlock_result = FileExt::unlock(&lock).map_err(|source| io_error(&lock_path, source));
+    let unlock_result = lock.release();
     result.and_then(|report| {
         unlock_result?;
         Ok(report)
     })
+}
+
+/// Verrou exclusif des migrations du répertoire de configuration : la
+/// migration de `defaults.toml` et la mise à niveau des sets ne
+/// s'entrecroisent jamais, même entre deux processus.
+pub(crate) struct ConfigurationLock {
+    file: fs::File,
+    path: PathBuf,
+}
+
+impl ConfigurationLock {
+    pub(crate) fn release(self) -> Result<(), AsrMigrationError> {
+        FileExt::unlock(&self.file).map_err(|source| io_error(&self.path, source))
+    }
+}
+
+/// Prend [`ConfigurationLock`] ; le répertoire doit être un dossier réel.
+pub(crate) fn lock_configuration(
+    config_directory: &Path,
+) -> Result<ConfigurationLock, AsrMigrationError> {
+    let directory_metadata = fs::symlink_metadata(config_directory)
+        .map_err(|source| io_error(config_directory, source))?;
+    if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
+        return Err(AsrMigrationError::Invalid(format!(
+            "le répertoire de configuration doit être un dossier réel, non symbolique : {}",
+            config_directory.readable()
+        )));
+    }
+    let path = config_directory.join(".asr-config-migration.lock");
+    reject_symlink_or_non_file_if_present(&path)?;
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).map_err(|source| io_error(&path, source))?;
+    file.lock_exclusive().map_err(|source| io_error(&path, source))?;
+    Ok(ConfigurationLock { file, path })
 }
 
 fn migrate_locked(
@@ -126,7 +154,7 @@ fn migrate_locked(
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(AsrMigrationError::Invalid(format!(
             "defaults.toml doit être un fichier régulier non symbolique : {}",
-            defaults_path.display()
+            defaults_path.readable()
         )));
     }
     if metadata.len() > MAX_DEFAULTS_BYTES {
@@ -143,7 +171,9 @@ fn migrate_locked(
     let source = std::str::from_utf8(&raw).map_err(|error| {
         AsrMigrationError::Invalid(format!("defaults.toml n'est pas un fichier UTF-8 : {error}"))
     })?;
-    let mut document: UserDefaultsFile = toml::from_str(source)?;
+    let mut document: UserDefaultsFile = toml::from_str(source).map_err(|error| {
+        AsrMigrationError::Parse(nemo_config::describe_toml_error(source, &error).to_string())
+    })?;
     if document.schema_version == CURRENT_DEFAULTS_SCHEMA_VERSION {
         if document.values.get("asr.default_model").is_some_and(|model| model == "large-v3-turbo") {
             document.values.insert("asr.default_model".to_owned(), "large-v3".to_owned());
@@ -269,7 +299,7 @@ fn migrate_locked(
             // Une sélection ASR écrite par une version récente prime sur l'ancien
             // réglage global des threads, même si celui-ci est désormais obsolète.
             report.migrated_fields.push(
-                "Transcribe Set ASR récent conservé ; ancienne préférence transcription.threads ignorée"
+                "Profil technique ASR récent conservé ; ancienne préférence transcription.threads ignorée"
                     .to_owned(),
             );
         } else {
@@ -287,7 +317,7 @@ fn migrate_locked(
             let store = TranscribeSetStore::new(config_directory.join("transcribe-sets"));
             let base = store.load("standard").map_err(|error| {
                 AsrMigrationError::Invalid(format!(
-                    "impossible de migrer transcription.threads : le Transcribe Set intégré `standard` est invalide ({error})"
+                    "impossible de migrer transcription.threads : le profil technique intégré `standard` est invalide ({error})"
                 ))
             })?;
             if base.common.execution.threads != thread_count {
@@ -298,11 +328,11 @@ fn migrate_locked(
                 }
                 next_values.insert("asr.default_transcribe_set".to_owned(), migrated_id.clone());
                 report.migrated_fields.push(format!(
-                    "transcription.threads → Transcribe Set personnalisé `{migrated_id}`"
+                    "transcription.threads → profil technique personnalisé `{migrated_id}`"
                 ));
             } else {
                 report.migrated_fields.push(
-                    "transcription.threads déjà identique au Transcribe Set standard".to_owned(),
+                    "transcription.threads déjà identique au profil technique standard".to_owned(),
                 );
             }
         }
@@ -335,12 +365,12 @@ fn migrate_locked(
                 .map_err(|error| AsrMigrationError::Invalid(error.to_string()))?;
         }
     }
-    if let Some(engine) = next_values.get("asr.default_engine") {
-        if !matches!(engine.as_str(), "faster-whisper" | "whisper.cpp") {
-            return Err(AsrMigrationError::Invalid(format!(
-                "asr.default_engine historique inconnu : `{engine}`"
-            )));
-        }
+    if let Some(engine) = next_values.get("asr.default_engine")
+        && !matches!(engine.as_str(), "faster-whisper" | "whisper.cpp")
+    {
+        return Err(AsrMigrationError::Invalid(format!(
+            "asr.default_engine historique inconnu : `{engine}`"
+        )));
     }
 
     document.values = next_values;
@@ -358,7 +388,7 @@ fn migrate_locked(
         ));
     }
     create_backup(defaults_path, &raw)?;
-    // Le Transcribe Set n'est créé qu'après validation complète de la nouvelle
+    // Le profil technique n'est créé qu'après validation complète de la nouvelle
     // configuration. Un échec de parsing ne laisse donc pas de profil orphelin.
     if let Some((store, set)) = pending_thread_set {
         store.create(set)?;
@@ -382,17 +412,7 @@ fn prepare_migrated_thread_set(
         )));
     }
 
-    let mut expected = base.clone();
-    expected.id = id.clone();
-    expected.name = truncate_chars(&format!("{} (migré)", base.name), 80);
-    expected.description = truncate_chars(
-        &format!(
-            "Copie de `{}` créée lors de la migration de l'ancienne préférence transcription.threads={threads}.",
-            base.id
-        ),
-        512,
-    );
-    expected.common.execution.threads = threads;
+    let expected = legacy_thread_copy(base, threads);
     expected.validate()?;
 
     let target = store.root().join(format!("{id}.toml"));
@@ -400,14 +420,14 @@ fn prepare_migrated_thread_set(
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(AsrMigrationError::Invalid(format!(
                 "le chemin cible du set migré n'est pas un fichier régulier : {}",
-                target.display()
+                target.readable()
             )));
         }
         Ok(_) => {
             let existing = store.load(&id)?;
             if existing != expected {
                 return Err(AsrMigrationError::Invalid(format!(
-                    "un Transcribe Set `{id}` existe déjà avec un contenu différent ; aucun fichier n'a été écrasé"
+                    "un profil technique `{id}` existe déjà avec un contenu différent ; aucun fichier n'a été écrasé"
                 )));
             }
             return Ok((id, None));
@@ -416,6 +436,22 @@ fn prepare_migrated_thread_set(
         Err(source) => return Err(io_error(&target, source)),
     }
     Ok((id, Some(expected)))
+}
+
+/// Copie de `base` créée pour une ancienne préférence `transcription.threads`.
+pub(crate) fn legacy_thread_copy(base: &TranscribeSet, threads: usize) -> TranscribeSet {
+    let mut copy = base.clone();
+    copy.id = format!("{LEGACY_THREADS_SET_PREFIX}{threads}");
+    copy.name = truncate_chars(&format!("{} (migré)", base.name), 80);
+    copy.description = truncate_chars(
+        &format!(
+            "Copie de `{}` créée lors de la migration de l'ancienne préférence transcription.threads={threads}.",
+            base.id
+        ),
+        512,
+    );
+    copy.common.execution.threads = threads;
+    copy
 }
 
 fn validate_legacy_values(values: &BTreeMap<String, String>) -> Result<(), AsrMigrationError> {
@@ -454,7 +490,7 @@ fn reject_symlink_or_non_file_if_present(path: &Path) -> Result<(), AsrMigration
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             Err(AsrMigrationError::Invalid(format!(
                 "le fichier de verrou doit être régulier et non symbolique : {}",
-                path.display()
+                path.readable()
             )))
         }
         Ok(_) => Ok(()),
@@ -463,13 +499,18 @@ fn reject_symlink_or_non_file_if_present(path: &Path) -> Result<(), AsrMigration
     }
 }
 
-fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigrationError> {
-    let swap = path.with_file_name(".defaults.toml.asr-migrate.swap");
+/// Termine un remplacement interrompu entre ses deux renommages par une version
+/// précédente (Windows), qui passait par un fichier `.swap`.
+pub(crate) fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigrationError> {
+    let file_name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
+        AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.readable()))
+    })?;
+    let swap = path.with_file_name(format!(".{file_name}.asr-migrate.swap"));
     let current_exists = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(AsrMigrationError::Invalid(format!(
-                "defaults.toml doit être un fichier régulier non symbolique : {}",
-                path.display()
+                "{file_name} doit être un fichier régulier non symbolique : {}",
+                path.readable()
             )));
         }
         Ok(_) => true,
@@ -480,7 +521,7 @@ fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigrationError> {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(AsrMigrationError::Invalid(format!(
                 "fichier de récupération de migration invalide : {}",
-                swap.display()
+                swap.readable()
             )));
         }
         Ok(_) if !current_exists => {
@@ -496,12 +537,26 @@ fn recover_interrupted_replace(path: &Path) -> Result<(), AsrMigrationError> {
 }
 
 fn create_backup(path: &Path, original: &[u8]) -> Result<(), AsrMigrationError> {
-    let mut backup = path.with_file_name("defaults.toml.pre-asr-v2.bak");
+    write_backup(path, original, "pre-asr-v2").map(|_| ())
+}
+
+/// Sauvegarde `original` à côté de `path`, sous `<fichier>.<suffixe>.bak`, ou
+/// sous un nom horodaté si une autre sauvegarde occupe déjà ce nom. Retourne
+/// le chemin de la sauvegarde.
+pub(crate) fn write_backup(
+    path: &Path,
+    original: &[u8],
+    suffix: &str,
+) -> Result<PathBuf, AsrMigrationError> {
+    let file_name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
+        AsrMigrationError::Invalid(format!("nom de fichier invalide : {}", path.readable()))
+    })?;
+    let mut backup = path.with_file_name(format!("{file_name}.{suffix}.bak"));
     if let Ok(existing) = fs::symlink_metadata(&backup) {
         if existing.file_type().is_symlink() || !existing.is_file() {
             return Err(AsrMigrationError::Invalid(format!(
                 "la sauvegarde de migration existe mais n'est pas un fichier régulier : {}",
-                backup.display()
+                backup.readable()
             )));
         }
         if fs::read(&backup).map_err(|source| io_error(&backup, source))? != original {
@@ -511,7 +566,7 @@ fn create_backup(path: &Path, original: &[u8]) -> Result<(), AsrMigrationError> 
                     AsrMigrationError::Invalid(format!("horloge système indisponible : {source}"))
                 })?
                 .as_nanos();
-            backup = path.with_file_name(format!("defaults.toml.pre-asr-v2-{nonce}.bak"));
+            backup = path.with_file_name(format!("{file_name}.{suffix}-{nonce}.bak"));
         }
     }
     let mut options = OpenOptions::new();
@@ -529,56 +584,21 @@ fn create_backup(path: &Path, original: &[u8]) -> Result<(), AsrMigrationError> 
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(source) => return Err(io_error(&backup, source)),
     }
-    Ok(())
+    Ok(backup)
 }
 
 fn atomic_replace_defaults(path: &Path, contents: &[u8]) -> Result<(), AsrMigrationError> {
-    let parent = path.parent().ok_or_else(|| {
-        AsrMigrationError::Invalid("répertoire parent de defaults.toml absent".to_owned())
-    })?;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|source| {
-            AsrMigrationError::Invalid(format!("horloge système indisponible : {source}"))
-        })?
-        .as_nanos();
-    let temporary =
-        parent.join(format!(".defaults.toml.asr-migrate-{}-{nonce}.partial", std::process::id()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| -> Result<(), AsrMigrationError> {
-        let mut file = options.open(&temporary).map_err(|source| io_error(&temporary, source))?;
-        file.write_all(contents).map_err(|source| io_error(&temporary, source))?;
-        file.sync_all().map_err(|source| io_error(&temporary, source))?;
+    atomic_replace(path, contents)
+}
 
-        #[cfg(windows)]
-        {
-            let swap = path.with_file_name(".defaults.toml.asr-migrate.swap");
-            fs::rename(path, &swap).map_err(|source| io_error(path, source))?;
-            if let Err(source) = fs::rename(&temporary, path) {
-                let _restore = fs::rename(&swap, path);
-                return Err(io_error(path, source));
-            }
-            fs::remove_file(&swap).map_err(|source| io_error(&swap, source))?;
-        }
-        #[cfg(not(windows))]
-        {
-            fs::rename(&temporary, path).map_err(|source| io_error(path, source))?;
-        }
-        if let Ok(directory) = File::open(parent) {
-            let _sync_directory = directory.sync_all();
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _remove_temporary = fs::remove_file(&temporary);
-    }
-    result
+/// Remplace `path` sans jamais laisser de fichier tronqué : écriture complète
+/// d'un fichier temporaire voisin, puis renommage.
+pub(crate) fn atomic_replace(path: &Path, contents: &[u8]) -> Result<(), AsrMigrationError> {
+    // `rename` remplace aussi un fichier existant sous Windows : plus besoin du
+    // fichier `.swap` des versions précédentes, que `recover_interrupted_replace` sait encore
+    // restaurer après une migration interrompue.
+    nemo_fs::write_atomic(path, contents, nemo_fs::Mode::Private)
+        .map_err(|source| io_error(path, source))
 }
 
 fn truncate_chars(value: &str, maximum: usize) -> String {
@@ -607,6 +627,36 @@ mod tests {
         let path = directory.join("defaults.toml");
         fs::write(&path, format!("schema_version = 1\n\n[values]\n{values}"))?;
         Ok(path)
+    }
+
+    fn write_current_defaults(directory: &Path, set: &str) -> std::io::Result<std::path::PathBuf> {
+        let path = directory.join("defaults.toml");
+        fs::write(
+            &path,
+            format!("schema_version = 2\n\n[values]\n\"asr.default_transcribe_set\" = \"{set}\"\n"),
+        )?;
+        Ok(path)
+    }
+
+    /// Lire `defaults.toml` ne touche jamais aux sets, même à une copie d'un
+    /// ancien `standard` : seule l'ouverture du magasin la met à niveau.
+    #[test]
+    fn reading_the_defaults_never_writes_a_set() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let legacy_path =
+            crate::legacy_sets::tests::write_untouched_legacy_copy(directory.path(), 8)?;
+        let original = fs::read(&legacy_path)?;
+        // Un set qui n'est pas un fichier ne gêne pas non plus.
+        fs::create_dir(legacy_path.with_file_name("legacy-threads-4.toml"))?;
+        let defaults_path = write_current_defaults(directory.path(), "legacy-threads-8")?;
+
+        let report = migrate_legacy_configuration(directory.path(), &defaults_path)?;
+        assert!(!report.migrated);
+        assert_eq!(fs::read(&legacy_path)?, original);
+        assert!(
+            !legacy_path.with_file_name("legacy-threads-8.toml.pre-standard-update.bak").exists()
+        );
+        Ok(())
     }
 
     #[test]
@@ -827,6 +877,22 @@ mod tests {
         let second = migrate_legacy_configuration(directory.path(), &defaults_path)?;
         assert!(!second.migrated);
         assert!(second.migrated_fields.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_defaults_file_is_explained_in_french_with_the_recovery_command()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let defaults_path = directory.path().join("defaults.toml");
+        fs::write(&defaults_path, "schema_version = 2\n[values\n")?;
+        let message = migrate_legacy_configuration(directory.path(), &defaults_path)
+            .err()
+            .ok_or("erreur attendue")?
+            .to_string();
+        assert!(message.contains("defaults.toml illisible (ligne 2"), "{message}");
+        assert!(message.contains("nemo config defaults reset"), "{message}");
+        assert!(!message.contains("TOML parse error") && !message.contains('\n'), "{message}");
         Ok(())
     }
 }

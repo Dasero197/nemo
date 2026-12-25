@@ -35,11 +35,7 @@ impl NemoApp {
         let session_metadata = match fs::symlink_metadata(&session_directory_absolute) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(CoreError::NotFound {
-                    entity: "run digest",
-                    reference: session.id.to_string(),
-                }
-                .into());
+                return Err(no_digest_run_error(session));
             }
             Err(error) => {
                 return Err(CoreError::Persistence(format!(
@@ -145,11 +141,7 @@ impl NemoApp {
 
         successful_runs.sort_by_key(|(created_at, run_id)| (created_at.to_owned(), *run_id));
         let Some((_, latest_run_id)) = successful_runs.pop() else {
-            return Err(CoreError::NotFound {
-                entity: "run digest",
-                reference: session.id.to_string(),
-            }
-            .into());
+            return Err(no_digest_run_error(session));
         };
         self.resolve_digest_run_location(&latest_run_id.to_string())
     }
@@ -293,24 +285,19 @@ impl NemoApp {
         Ok(location)
     }
 
-    pub(super) fn resolve_digest_run_location(
+    /// Dossiers de runs Digest dont l'identifiant correspond à `query`, avec
+    /// leur séance, par parcours du disque : il ne dépend pas du nombre de jobs
+    /// du dépôt et trouve aussi un run arrêté avant d'avoir écrit son manifeste.
+    pub(super) fn scan_digest_run_directories(
         &self,
-        run_reference: &str,
-    ) -> Result<DigestRunLocation, AppError> {
-        let query = run_reference.trim();
-        if query.is_empty() {
-            return Err(CoreError::Conflict("référence de run digest vide".to_owned()).into());
-        }
+        query: &str,
+    ) -> Result<Vec<(RunId, String, PathBuf)>, AppError> {
         let root_relative = PathBuf::from(".nemo/digests/runs");
         let root = self.vault.resolve_relative(&root_relative)?;
         let root_metadata = match fs::symlink_metadata(&root) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(CoreError::NotFound {
-                    entity: "run digest",
-                    reference: query.to_owned(),
-                }
-                .into());
+                return Ok(Vec::new());
             }
             Err(error) => {
                 return Err(CoreError::Persistence(format!(
@@ -383,6 +370,22 @@ impl NemoApp {
                 }
             }
         }
+        Ok(matches)
+    }
+
+    pub(super) fn resolve_digest_run_location(
+        &self,
+        run_reference: &str,
+    ) -> Result<DigestRunLocation, AppError> {
+        let query = run_reference.trim();
+        if query.is_empty() {
+            return Err(CoreError::InvalidArgument(
+                "la référence du run digest est vide ; `nemo digest runs list` montre les existants"
+                    .to_owned(),
+            )
+            .into());
+        }
+        let matches = self.scan_digest_run_directories(query)?;
         let (run_id, session_id, run_directory) = match matches.as_slice() {
             [] => {
                 return Err(CoreError::NotFound {
@@ -406,12 +409,45 @@ impl NemoApp {
         let run_relative = PathBuf::from(run_relative);
         let manifest_relative = run_relative.join("manifest.json");
         let manifest_absolute = self.vault.resolve_relative(&manifest_relative)?;
+        // Un run arrêté avant son manifeste, ou remplacé par une reprise, n'a rien
+        // à relire : on le dit, sans exposer l'erreur système ni un chemin absolu.
+        if matches!(
+            fs::symlink_metadata(&manifest_absolute),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ) {
+            return Err(CoreError::Conflict(format!(
+                "le run {} n'a pas de manifeste : il a été arrêté avant de l'écrire ; `nemo digest runs list` montre les runs reprenables",
+                run_id.short_ref()
+            ))
+            .into());
+        }
         let manifest_bytes =
             read_regular_file_limited(&manifest_absolute, MAX_DIGEST_REVIEW_ARTIFACT_BYTES)?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&manifest_bytes).map_err(|error| {
                 CoreError::Persistence(format!("manifeste du run digest invalide : {error}"))
             })?;
+        let manifest_status = manifest.get("status").and_then(serde_json::Value::as_str);
+        if manifest.get("artifact_kind").and_then(serde_json::Value::as_str)
+            == Some("digest_run_manifest")
+            && manifest.get("run_id").and_then(serde_json::Value::as_str)
+                == Some(run_id.to_string().as_str())
+            && let Some(status) = manifest_status.filter(|status| *status != "needs_review")
+        {
+            return Err(CoreError::Conflict(format!(
+                "le run {} n'est pas un digest en attente de revue (état : {}) ; `nemo digest runs list` montre les runs reprenables",
+                run_id.short_ref(),
+                match status {
+                    "failed" => "échoué",
+                    "interrupted" => "interrompu",
+                    "running" => "en cours",
+                    "completed" => "terminé",
+                    "approved" => "approuvé",
+                    other => other,
+                }
+            ))
+            .into());
+        }
         if manifest.get("artifact_kind").and_then(serde_json::Value::as_str)
             != Some("digest_run_manifest")
             || manifest.get("run_id").and_then(serde_json::Value::as_str)
@@ -428,7 +464,7 @@ impl NemoApp {
         }
         let created_at_text =
             manifest.get("created_at").and_then(serde_json::Value::as_str).ok_or_else(|| {
-                CoreError::Conflict("created_at absent du manifeste digest".to_owned())
+                CoreError::Conflict("le manifeste du run digest est incomplet (date de création absente) ; lance `nemo doctor` pour le diagnostiquer".to_owned())
             })?;
         let created_at = DateTime::parse_from_rfc3339(created_at_text).map_err(|error| {
             CoreError::Conflict(format!("created_at invalide dans le manifeste digest : {error}"))
@@ -456,7 +492,7 @@ impl NemoApp {
             })?;
         if source_id_values.len() > 10_000 {
             return Err(
-                CoreError::Conflict("trop de sources dans le manifeste digest".to_owned()).into()
+                CoreError::Conflict("le manifeste du run digest déclare trop de sources ; lance `nemo doctor` pour le diagnostiquer".to_owned()).into()
             );
         }
         let mut source_ids = Vec::with_capacity(source_id_values.len());
@@ -488,7 +524,7 @@ impl NemoApp {
         let job_id = manifest
             .get("job_id")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| CoreError::Conflict("job_id absent du manifeste digest".to_owned()))?;
+            .ok_or_else(|| CoreError::Conflict("le manifeste du run digest est incomplet (identifiant de tâche absent) ; lance `nemo doctor` pour le diagnostiquer".to_owned()))?;
         let details = self.show_processing_job(job_id)?;
         if details.job.job_type != ProcessingJobType::Digest
             || details.job.target.target_type() != "session"
@@ -574,4 +610,13 @@ impl NemoApp {
             year,
         })
     }
+}
+
+/// Refus quand une séance n'a aucun run digest à relire : la séance est nommée
+/// (pas un identifiant de run) et la commande qui crée le digest est indiquée.
+fn no_digest_run_error(session: &Session) -> AppError {
+    AppError::Refused(format!(
+        "aucun digest à relire pour la séance « {} » ; génère-le avec `nemo digest run`, ou consulte les runs existants avec `nemo digest runs list`",
+        session.title
+    ))
 }

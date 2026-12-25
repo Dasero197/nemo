@@ -7,6 +7,8 @@ use crate::normalize::tokens;
 
 /// Nombre maximal de termes significatifs dans une requête.
 const MAX_TERMS: usize = 16;
+/// Nombre maximal de caractères d'un terme.
+const MAX_TERM_CHARS: usize = 64;
 
 /// Mots vides ignorés quand la requête contient aussi des termes significatifs.
 const STOPWORDS: &[&str] = &[
@@ -26,7 +28,8 @@ impl SearchQuery {
     /// # Errors
     ///
     /// Renvoie [`SearchError::EmptyQuery`] si la requête ne contient aucun mot, et
-    /// [`SearchError::TooManyTerms`] au-delà de seize termes significatifs.
+    /// [`SearchError::TooManyTerms`] au-delà de seize termes distincts, et
+    /// [`SearchError::TermTooLong`] si un terme dépasse 64 caractères.
     pub fn parse(raw: &str) -> Result<Self, SearchError> {
         let all = tokens(raw);
         if all.is_empty() {
@@ -35,7 +38,13 @@ impl SearchQuery {
         let significant: Vec<String> =
             all.iter().filter(|term| !STOPWORDS.contains(&term.as_str())).cloned().collect();
         let mut terms = if significant.is_empty() { all } else { significant };
-        terms.dedup();
+        // Un terme répété ne change pas la recherche : seuls les termes distincts comptent,
+        // même s'ils ne se suivent pas.
+        let mut seen = std::collections::HashSet::new();
+        terms.retain(|term| seen.insert(term.clone()));
+        if terms.iter().any(|term| term.chars().count() > MAX_TERM_CHARS) {
+            return Err(SearchError::TermTooLong { max: MAX_TERM_CHARS });
+        }
         if terms.len() > MAX_TERMS {
             return Err(SearchError::TooManyTerms { max: MAX_TERMS });
         }

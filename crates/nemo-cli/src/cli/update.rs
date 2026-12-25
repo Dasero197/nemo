@@ -1,3 +1,4 @@
+use nemo_fs::ReadablePath;
 use std::{
     fs,
     path::PathBuf,
@@ -92,13 +93,13 @@ fn automatic_check_enabled() -> bool {
     let defaults = match super::load_defaults(&match super::defaults_config_path() {
         Ok(path) => path,
         Err(error) => {
-            tracing::debug!(%error, "lecture des préférences de mise à jour impossible");
+            tracing::warn!(%error, "préférences de mise à jour illisibles ; vérification désactivée");
             return false;
         }
     }) {
         Ok(defaults) => defaults,
         Err(error) => {
-            tracing::debug!(%error, "lecture des préférences de mise à jour impossible");
+            tracing::warn!(error = %crate::cli::support::error_text(&error), "préférences de mise à jour illisibles ; vérification désactivée");
             return false;
         }
     };
@@ -110,7 +111,7 @@ fn configured_check_enabled(value: Option<&str>) -> bool {
         Some("false") => false,
         Some("true") | None => true,
         Some(value) => {
-            tracing::debug!(value, "valeur update.check invalide");
+            tracing::warn!(value, "valeur update.check invalide ; vérification désactivée");
             false
         }
     }
@@ -156,10 +157,10 @@ fn latest_version_from(
     let release = match fetch_latest_release_from(release_url, client) {
         Ok(release) => release,
         Err(error) => {
-            if let Some(path) = cache_path {
-                if let Err(cache_error) = write_cache(path, now, None) {
-                    tracing::debug!(%cache_error, "impossible de mettre en cache l'échec de vérification");
-                }
+            if let Some(path) = cache_path
+                && let Err(cache_error) = write_cache(path, now, None)
+            {
+                tracing::debug!(%cache_error, "impossible de mettre en cache l'échec de vérification");
             }
             return Err(error);
         }
@@ -169,10 +170,10 @@ fn latest_version_from(
         Err(error) => {
             // Un tag non semver est mis en cache comme un échec : pas de requête à chaque
             // commande jusqu'à l'expiration du cache.
-            if let Some(path) = cache_path {
-                if let Err(cache_error) = write_cache(path, now, None) {
-                    tracing::debug!(%cache_error, "impossible de mettre en cache l'échec de vérification");
-                }
+            if let Some(path) = cache_path
+                && let Err(cache_error) = write_cache(path, now, None)
+            {
+                tracing::debug!(%cache_error, "impossible de mettre en cache l'échec de vérification");
             }
             return Err(error)
                 .with_context(|| format!("tag de release Nemo invalide : {}", release.tag_name));
@@ -182,18 +183,18 @@ fn latest_version_from(
     if !release.assets.iter().any(|asset| asset.name == RELEASE_COMPLETE_ASSET) {
         // Release en cours de construction : ne rien annoncer que `nemo upgrade` ne
         // pourrait pas installer. Mis en cache comme un échec, donc revérifié plus tôt.
-        if let Some(path) = cache_path {
-            if let Err(cache_error) = write_cache(path, now, None) {
-                tracing::debug!(%cache_error, "impossible de mettre en cache la vérification");
-            }
+        if let Some(path) = cache_path
+            && let Err(cache_error) = write_cache(path, now, None)
+        {
+            tracing::debug!(%cache_error, "impossible de mettre en cache la vérification");
         }
         return Ok(None);
     }
 
-    if let Some(path) = cache_path {
-        if let Err(error) = write_cache(path, now, Some(&release.tag_name)) {
-            tracing::debug!(%error, "impossible de mettre en cache la vérification des mises à jour");
-        }
+    if let Some(path) = cache_path
+        && let Err(error) = write_cache(path, now, Some(&release.tag_name))
+    {
+        tracing::debug!(%error, "impossible de mettre en cache la vérification des mises à jour");
     }
     Ok(Some(version))
 }
@@ -231,7 +232,7 @@ fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
 
 pub(super) fn upgrade(json: bool) -> Result<ExitCode> {
     if json {
-        bail!("nemo upgrade n'est pas compatible avec --json");
+        bail!("`nemo upgrade` n'est pas compatible avec `--json`");
     }
     let current =
         Version::parse(env!("CARGO_PKG_VERSION")).context("version courante de Nemo invalide")?;
@@ -276,8 +277,8 @@ fn fetch_release_installer(api: &GithubApi, http: &HttpClient) -> Result<Release
         .context("recherche de l'installateur de la dernière release Nemo")?;
     let version = parse_version_tag(&asset.tag)
         .with_context(|| format!("tag de release Nemo invalide : {}", asset.tag))?;
-    let directory =
-        tempfile::tempdir().context("création du répertoire temporaire d'installation")?;
+    let directory = nemo_fs::private_tempdir("nemo-installateur-")
+        .context("création du répertoire temporaire d'installation")?;
     let path = directory.path().join(INSTALLER_NAME);
     http.download(
         &DownloadRequest {
@@ -298,17 +299,31 @@ fn fetch_release_installer(api: &GithubApi, http: &HttpClient) -> Result<Release
 fn run_installer(installer: ReleaseInstaller) -> Result<()> {
     #[cfg(unix)]
     {
-        let status = ProcessCommand::new("bash")
+        use nemo_shutdown::process::ChildOutcome;
+        let mut command = ProcessCommand::new("bash");
+        command
             .arg(&installer.path)
             .arg("--version")
             .arg(&installer.tag)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()
-            .context("lancement de l'installateur Nemo avec bash")?;
-        if !status.success() {
-            bail!("l'installateur Nemo a échoué avec le statut {status}");
+            .stderr(Stdio::inherit());
+        nemo_shutdown::process::scrub_secrets(&mut command);
+        // Au premier plan : Ctrl+C appartient à l'installateur, qui sait se
+        // nettoyer ; Nemo attend sa fin.
+        match nemo_shutdown::process::foreground_child("installateur Nemo", &mut command)
+            .context("lancement de l'installateur Nemo avec bash")?
+        {
+            ChildOutcome::Success => {}
+            ChildOutcome::Interrupted => {
+                crate::nemo_eprintln!(
+                    "Mise à jour interrompue : relance `nemo upgrade` quand tu veux."
+                );
+                return Err(nemo_shutdown::Interrupted.into());
+            }
+            ChildOutcome::Failed(code) => {
+                bail!("l'installateur Nemo a échoué avec le code {code}");
+            }
         }
         drop(installer.directory);
     }
@@ -328,7 +343,9 @@ try {
 "#,
         )
         .context("écriture du lanceur temporaire Windows")?;
-        let child = ProcessCommand::new("powershell.exe")
+        let mut powershell = ProcessCommand::new("powershell.exe");
+        nemo_shutdown::process::scrub_secrets(&mut powershell);
+        let child = powershell
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&wrapper_path)
             .arg("-ParentProcessId")
@@ -363,8 +380,7 @@ try {
 }
 
 fn cache_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "Nemo", "Nemo")
-        .map(|directories| directories.cache_dir().join("update-check.json"))
+    nemo_config::user_cache_directory().ok().map(|directory| directory.join("update-check.json"))
 }
 
 fn read_cache(path: &std::path::Path) -> Option<UpdateCache> {
@@ -372,14 +388,14 @@ fn read_cache(path: &std::path::Path) -> Option<UpdateCache> {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
-            tracing::debug!(%error, path = %path.display(), "lecture du cache des mises à jour impossible");
+            tracing::debug!(%error, path = %path.readable(), "lecture du cache des mises à jour impossible");
             return None;
         }
     };
     match serde_json::from_slice(&contents) {
         Ok(cache) => Some(cache),
         Err(error) => {
-            tracing::debug!(%error, path = %path.display(), "cache des mises à jour invalide");
+            tracing::debug!(%error, path = %path.readable(), "cache des mises à jour invalide");
             None
         }
     }
@@ -391,19 +407,15 @@ fn write_cache(
     latest_version: Option<&str>,
 ) -> Result<()> {
     let parent = path.parent().context("répertoire du cache des mises à jour absent")?;
-    fs::create_dir_all(parent).context("création du répertoire du cache des mises à jour")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)
-        .context("création du fichier temporaire du cache des mises à jour")?;
-    serde_json::to_writer(
-        &mut temporary,
-        &UpdateCache { checked_at, latest_version: latest_version.map(str::to_owned) },
-    )
+    nemo_fs::create_dir_all_private(parent)
+        .context("création du répertoire du cache des mises à jour")?;
+    let bytes = serde_json::to_vec(&UpdateCache {
+        checked_at,
+        latest_version: latest_version.map(str::to_owned),
+    })
     .context("écriture du cache des mises à jour")?;
-    temporary
-        .persist(path)
-        .map_err(|error| error.error)
-        .context("publication du cache des mises à jour")?;
-    Ok(())
+    nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private)
+        .context("publication du cache des mises à jour")
 }
 
 fn parse_version_tag(tag: &str) -> Result<Version> {
@@ -477,6 +489,13 @@ mod tests {
         let prerelease = parse_version_tag("v1.2.3-rc.1")?;
         let stable = parse_version_tag("v1.2.3")?;
         assert!(prerelease < stable);
+        Ok(())
+    }
+
+    #[test]
+    fn update_cache_lives_in_the_nemo_cache_directory() -> Result<(), Box<dyn std::error::Error>> {
+        let expected = nemo_config::user_cache_directory()?.join("update-check.json");
+        assert_eq!(super::cache_path(), Some(expected));
         Ok(())
     }
 

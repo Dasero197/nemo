@@ -15,17 +15,17 @@ Cette liste distingue les éléments déjà présents dans le dépôt de ceux qu
 - [x] Changelog.
 - [x] Schémas versionnés et configuration centrale des defaults.
 - [x] Catalogue typé `nemo-deps` : importance, stratégies de vérification, plateformes, sources et graphe de prérequis.
-- [x] `nemo doctor`, `nemo deps list` et `nemo deps install` raccordés au catalogue commun ; notes de publication 0.2.0 préparées.
+- [x] `nemo doctor`, `nemo deps list` et `nemo deps tools install` raccordés au catalogue commun ; notes de publication 0.2.0 préparées.
 - [x] Licence AGPL-3.0-only choisie et déclarée dans Cargo.
 - [x] `.gitignore` couvrant notamment les vaults, bases, sauvegardes, secrets, modèles et artefacts.
 
 ## À décider/faire avant l'annonce publique
 
 - [ ] Faire vérifier par un juriste les modalités de licence commerciale et les droits sur les contributions avant de proposer des exceptions propriétaires. L'AGPL n'impose pas de redevance automatique sur les usages commerciaux conformes.
-- [ ] Activer GitHub Private Vulnerability Reporting / Security Advisories ou publier une adresse de contact sécurité dédiée dans `SECURITY.md`.
+- [ ] Activer GitHub Private Vulnerability Reporting / Security Advisories sur le dépôt (`SECURITY.md` renvoie à cet onglet, puis à l'adresse de `CODE_OF_CONDUCT.md`).
 - [ ] Définir les responsables/mainteneurs et le processus de revue des pull requests.
 - [ ] Vérifier les notices et obligations de licence des dépendances Rust, des outils externes documentés (FFmpeg, Poppler, Tesseract, Typst, whisper.cpp) et des modèles ASR ; distinguer code, binaires et poids téléchargés. Si le worker faster-whisper est distribué, joindre aussi les licences transitives Python/native, le SBOM et les notices du bundle.
-- [ ] Avant d'activer le téléchargement automatique des modèles ASR, publier des manifestes immuables exhaustifs (révision, taille et SHA-256 de chaque fichier) et valider les opérations de staging, reprise, activation et rollback.
+- [ ] Avant d'annoncer la transcription comme disponible sur les quatre plateformes, qualifier le worker faster-whisper (voir l'élément suivant) et vérifier la licence des poids DeepFilterNet3 téléchargés ; les modèles ASR, Silero VAD et RNNoise sont déjà épinglés (révision, taille et empreinte) et installés de façon atomique.
 - [ ] Avant d'annoncer faster-whisper comme disponible sur les quatre plateformes, qualifier son dépôt de release séparé, ses archives autonomes et sa CI Linux/Windows/macOS Intel/macOS ARM64 ; les tests du dépôt Nemo ne couvrent pas ce worker externe.
 - [ ] Vérifier les contenus de prompts, fixtures et captures d'exemple : aucun cours réel, secret, identifiant privé, chemin utilisateur ou donnée personnelle.
 - [ ] Examiner l'historique Git, pas seulement la dernière version des fichiers : supprimer un fichier dans un commit ultérieur ne retire pas les anciennes copies de l'historique public.
@@ -74,6 +74,9 @@ est disponible), exécute les tests d'installateurs/désinstallateurs, lance
 les principales aides CLI et répète la structure de packaging Unix dans un
 répertoire temporaire. Il vérifie aussi la cohérence de version, les notes de
 release et les éléments attendus dans le workflow GitHub.
+Les avis RustSec et la version minimale de Rust ne font pas partie de
+`verify.sh all` : la CI de la PR vers `main` les vérifie, ou lance
+`./scripts/verify.sh advisories msrv` avant la release.
 
 Pour refuser la fin du préflight tant que le dépôt n'est pas propre :
 

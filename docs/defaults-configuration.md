@@ -1,6 +1,6 @@
 # Valeurs par défaut de l'application
 
-`config/defaults.json` est le fichier de defaults livré avec Nemo. Il centralise les valeurs produit non secrètes qui déterminent le comportement initial : fuseau horaire, options et limites CLI, normalisation audio, transcription, extraction documentaire/OCR, quiz, paramètres du moteur IA (`ai`, et l'ancienne section `llm`), budgets de tokens, retry, traitement des jobs et thème PDF.
+`config/defaults.json` est le fichier de defaults livré avec Nemo. Il centralise les valeurs produit non secrètes qui déterminent le comportement initial : fuseau horaire, options et limites CLI, normalisation audio, transcription, extraction documentaire/OCR, quiz, paramètres du moteur IA (`ai`), budgets de tokens, retry, traitement des jobs et thème PDF.
 
 ## Chargement et priorité des sources
 
@@ -21,6 +21,10 @@ embarquées tant qu'aucun fichier externe n'est présent.
 
 Un chemin explicitement fourni mais introuvable, non régulier, symbolique, trop grand, mal formé ou incompatible avec le schéma fait échouer l'initialisation. Nemo ne remplace pas silencieusement une configuration choisie par un autre fichier. Le fichier est borné à 1 Mio et sa version est indiquée par `schema_version`.
 
+Un fichier installé par une version antérieure reste lisible : les réglages retirés sont ignorés, les anciens noms de clés (`find_limit`, `reduce_output_group_balance_divisor`) sont renommés, une section `llm` seule est migrée vers `ai`, puis la section `llm` est retirée (le fichier livré ne la contient plus ; si `ai` et `llm` coexistent, `ai` fait foi), puis chaque clé absente est prise dans la copie embarquée, à toute profondeur. Une valeur présente n'est jamais remplacée. Le code Rust ne recopie aucune valeur par défaut : le fichier livré est leur seule source, et `schemas/defaults.schema.json` décrit sa structure, ses bornes, les schémas d'URL des fournisseurs, la forme du fuseau horaire et celle de l'empreinte du tokenizer (un test le vérifie) ; l'existence réelle du fuseau IANA et les règles croisées entre clés (encodage requis pour `tiktoken`, fichier de tokenizer pour `hugging_face`) restent contrôlées au chargement, hors schéma.
+
+Les installateurs remplacent le `defaults.json` installé : un profil audio écrit à la main dans `cli.audio_enhancement` ou `audio.normalization.enhancement` est perdu à la mise à jour, et n'est repris que depuis un fichier désigné par `NEMO_DEFAULTS_PATH`. Le réglage durable est `audio.profile` (`nemo config audio set-profile`). Une valeur inconnue (par exemple retirée dans une version ultérieure) n'est pas reprise : l'avertissement revient à chaque commande tant que le fichier n'est pas corrigé, et la valeur corrigée est ensuite reprise une fois.
+
 Les builds non installés conservent une copie compilée dans l'exécutable, de sorte que le développement et les distributions autonomes disposent du même jeu de valeurs.
 
 ## Organisation
@@ -29,7 +33,7 @@ Les builds non installés conservent une copie compilée dans l'exécutable, de 
 |---|---|
 | `app` | Fuseau horaire initial utilisé pour créer un nouveau vault. |
 | `cli` | Limites de listes et valeurs initiales de certaines options CLI. |
-| `user_defaults` | Valeurs livrées pour le mécanisme de préférences `nemo config defaults` (`digest.detail_level`, `digest.enrichment`, `question_generation.max_questions`, `quiz.*`, `asr.*`). |
+| `user_defaults` | Valeurs livrées pour le mécanisme de préférences `nemo config defaults` (`digest.detail_level`, `digest.enrichment`, `question_generation.max_questions`, `quiz.*`, `asr.*`, `workload.*`). |
 | `quiz` | Taille et intervalle de répétition des nouveaux quiz. |
 | `audio` | Délais d'inspection/normalisation et paramètres WAV normalisés. |
 | `transcription` | Anciennes valeurs conservées dans les defaults embarqués pour compatibilité interne ; les préférences utilisateur sont désormais gérées sous `asr.*`. |
@@ -37,7 +41,6 @@ Les builds non installés conservent une copie compilée dans l'exécutable, de 
 | `web_quiz` | Durée de vie initiale du serveur de quiz et du lien de réception de fichiers depuis un appareil. |
 | `processing` | Nombre de tentatives par défaut d'un nouveau job. |
 | `ai` | Defaults du moteur `nemo-ai` appliqués aux profils fournisseurs : endpoints par type, runtime (quotas non présumés, concurrence, cooldown, attente de quota), tokenizer, comptage des requêtes, estimation de sortie, contrat de modèle, retry, génération et budget de jetons (`token_budget`). |
-| `llm` | Ancienne section conservée pendant la migration des consommateurs historiques (génération, endpoints, runtime, tokenizer, budgets). Un fichier installé qui ne déclare pas `ai` est migré à la lecture depuis `llm` (`digest_budget` devient `token_budget`). |
 | `pdf` | Thème de rendu PDF intégré (page, typographie, couleurs et éléments). |
 
 Le contrat de forme est publié dans [`schemas/defaults.schema.json`](../schemas/defaults.schema.json). Le parseur Rust applique aussi des validations sémantiques : enums reconnues, fuseau IANA, valeurs bornées, cohérence des valeurs quiz historiques et invariants de budget.

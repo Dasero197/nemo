@@ -31,6 +31,7 @@ mod build;
 mod executor;
 mod managed;
 mod package;
+mod pinned;
 mod report;
 mod upgrade;
 
@@ -46,6 +47,12 @@ const MAX_FALLBACK_DEPTH: usize = 3;
 /// Intervalle minimal entre deux événements de progression.
 const PROGRESS_STEP: u64 = 1024 * 1024;
 
+/// Contrôle fonctionnel d'une ressource fraîchement publiée : reçoit la ressource
+/// et son exécutable à l'emplacement final, et refuse avec la raison de l'échec.
+/// Il s'exécute pendant que le verrou exclusif de la ressource est tenu : il ne
+/// doit donc pas en reprendre un (ni bail partagé) sur cette ressource.
+pub type PublicationCheck<'a> = &'a dyn Fn(ResourceId, &Path) -> std::result::Result<(), String>;
+
 /// Exécuteur de plans.
 pub struct Installer<'a> {
     inspector: &'a Inspector<'a>,
@@ -54,6 +61,7 @@ pub struct Installer<'a> {
     github: GithubApi,
     retry: RetryPolicy,
     limits: ExtractLimits,
+    publication_check: Option<PublicationCheck<'a>>,
 }
 
 /// État partagé d'une exécution.
@@ -81,6 +89,7 @@ impl<'a> Installer<'a> {
             github: GithubApi::default(),
             retry: RetryPolicy::default(),
             limits: ExtractLimits::default(),
+            publication_check: None,
         }
     }
 
@@ -88,6 +97,21 @@ impl<'a> Installer<'a> {
     pub fn with_github(mut self, github: GithubApi) -> Self {
         self.github = github;
         self
+    }
+
+    /// Ajoute un contrôle fonctionnel de l'exécutable publié, après la sonde de
+    /// version et avant le retrait de la version précédente : s'il refuse,
+    /// l'installation est annulée et la version précédente revient.
+    #[must_use]
+    pub fn with_publication_check(mut self, check: PublicationCheck<'a>) -> Self {
+        self.publication_check = Some(check);
+        self
+    }
+
+    /// Vrai si un contrôle fonctionnel est branché sur la publication.
+    #[must_use]
+    pub fn has_publication_check(&self) -> bool {
+        self.publication_check.is_some()
     }
 
     #[must_use]
@@ -378,6 +402,263 @@ mod tests {
         Ok(())
     }
 
+    /// Asset deep-filter factice servi en HTTP local, et son empreinte.
+    fn deep_filter_source(
+        server: &Server,
+        bytes: &[u8],
+    ) -> Result<Source, Box<dyn std::error::Error>> {
+        let sha256: &'static str = Box::leak(sha256_hex(bytes)?.into_boxed_str());
+        let url: &'static str = Box::leak(format!("{}/dl/deep-filter-0.5.6", server.base).into());
+        Ok(Source::Download(DirectDownload {
+            url,
+            version: "0.5.6",
+            sha256,
+            format: ArchiveFormat::Raw,
+            layout: Layout::Executable { path: "", file_name: "deep-filter" },
+        }))
+    }
+
+    #[test]
+    fn install_pinned_installs_the_managed_copy_over_a_path_binary() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let bytes = b"deep-filter epingle".to_vec();
+        let server = Server::start(
+            vec![("/dl/deep-filter-0.5.6".to_owned(), vec![Canned::ok(bytes.clone())])],
+            1,
+        )?;
+        let store_root = directory.path().join("resources");
+        let env = Environment::bare(Target::new(Os::Linux, Arch::X86_64, Abi::Gnu));
+        let runner = ScriptedRunner::new();
+        // Un deep-filter du système répond déjà : `execute` ne ferait rien.
+        runner.present_under_reporting(&store_root, "deep_filter 0.5.6");
+        runner.present("deep-filter");
+        let store = ResourceStore::new(&store_root);
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let http = HttpClient::allowing_loopback_http()?;
+        let installer = Installer::new(&inspector, &store, &http);
+        let source = deep_filter_source(&server, &bytes)?;
+        let step = installer.install_pinned_source(
+            ResourceId::DeepFilter,
+            Some(source),
+            &mut Recorder::new(true),
+            &NeverCancelled,
+        );
+        assert!(matches!(step.outcome, StepOutcome::Installed { .. }), "{step:?}");
+        let installed =
+            store.current(&resource_key(ResourceId::DeepFilter))?.ok_or("copie non publiée")?;
+        assert_eq!(installed.version, "0.5.6");
+        assert!(matches!(
+            inspector.refresh(ResourceId::DeepFilter),
+            ResourceState::Present { origin: crate::detect::Origin::Managed { .. }, .. }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn install_pinned_replaces_a_tampered_managed_copy() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let bytes = b"deep-filter epingle".to_vec();
+        let server = Server::start(
+            vec![("/dl/deep-filter-0.5.6".to_owned(), vec![Canned::ok(bytes.clone())])],
+            1,
+        )?;
+        let store_root = directory.path().join("resources");
+        let env = Environment::bare(Target::new(Os::Linux, Arch::X86_64, Abi::Gnu));
+        let runner = ScriptedRunner::new();
+        runner.present_under_reporting(&store_root, "deep_filter 0.5.6");
+        let store = ResourceStore::new(&store_root);
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let http = HttpClient::allowing_loopback_http()?;
+        let installer = Installer::new(&inspector, &store, &http);
+        let source = deep_filter_source(&server, &bytes)?;
+        // Copie gérée de la même version, octets remplacés.
+        {
+            let lock = store.lock(&resource_key(ResourceId::DeepFilter))?;
+            let staging = store.staging(&lock)?;
+            std::fs::create_dir(staging.path().join("bin"))?;
+            std::fs::write(staging.path().join("bin/deep-filter"), b"binaire altere")?;
+            let receipt_source = ReceiptSource {
+                kind: "download".to_owned(),
+                location: "x".to_owned(),
+                digest: None,
+            };
+            store.publish(
+                &lock,
+                staging,
+                "0.5.6",
+                "linux",
+                receipt_source,
+                Some("bin/deep-filter"),
+            )?;
+        }
+        let step = installer.install_pinned_source(
+            ResourceId::DeepFilter,
+            Some(source),
+            &mut Recorder::new(true),
+            &NeverCancelled,
+        );
+        assert!(matches!(step.outcome, StepOutcome::Installed { .. }), "{step:?}");
+        let installed =
+            store.current(&resource_key(ResourceId::DeepFilter))?.ok_or("copie non publiée")?;
+        let entry = installed.entry_point.ok_or("point d'entrée absent")?;
+        assert_eq!(std::fs::read(entry)?, bytes);
+        let verified = store.verify(&resource_key(ResourceId::DeepFilter))?.ok_or("aucun reçu")?;
+        assert!(verified.problems.is_empty(), "{:?}", verified.problems);
+        Ok(())
+    }
+
+    /// Publie une ancienne copie gérée `version` de deep-filter.
+    fn publish_old_deep_filter(store: &ResourceStore, version: &str) -> TestResult {
+        let lock = store.lock(&resource_key(ResourceId::DeepFilter))?;
+        let staging = store.staging(&lock)?;
+        std::fs::create_dir(staging.path().join("bin"))?;
+        std::fs::write(staging.path().join("bin/deep-filter"), b"ancienne copie")?;
+        let source =
+            ReceiptSource { kind: "download".to_owned(), location: "x".to_owned(), digest: None };
+        store.publish(&lock, staging, version, "linux", source, Some("bin/deep-filter"))?;
+        Ok(())
+    }
+
+    struct CheckedInstall {
+        outcome: StepOutcome,
+        current: Option<String>,
+        new_kept: bool,
+        old_kept: bool,
+    }
+
+    fn pinned_install_with_check(
+        check: PublicationCheck<'_>,
+        previous: Option<&str>,
+    ) -> std::result::Result<CheckedInstall, Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let bytes = b"deep-filter epingle".to_vec();
+        let server = Server::start(
+            vec![("/dl/deep-filter-0.5.6".to_owned(), vec![Canned::ok(bytes.clone())])],
+            1,
+        )?;
+        let store_root = directory.path().join("resources");
+        let env = Environment::bare(Target::new(Os::Linux, Arch::X86_64, Abi::Gnu));
+        let runner = ScriptedRunner::new();
+        runner.present_under_reporting(&store_root, "deep_filter 0.5.6");
+        let store = ResourceStore::new(&store_root);
+        if let Some(version) = previous {
+            publish_old_deep_filter(&store, version)?;
+        }
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let http = HttpClient::allowing_loopback_http()?;
+        let installer = Installer::new(&inspector, &store, &http).with_publication_check(check);
+        let source = deep_filter_source(&server, &bytes)?;
+        let step = installer.install_pinned_source(
+            ResourceId::DeepFilter,
+            Some(source),
+            &mut Recorder::new(true),
+            &NeverCancelled,
+        );
+        let key = resource_key(ResourceId::DeepFilter);
+        let current = store.current(&key).ok().flatten().map(|installed| installed.version);
+        let kept = |version: &str| store.root().join(key.as_str()).join(version).exists();
+        Ok(CheckedInstall {
+            outcome: step.outcome,
+            current,
+            new_kept: kept("0.5.6"),
+            old_kept: kept("0.5.5"),
+        })
+    }
+
+    #[test]
+    fn a_failing_publication_check_rolls_back_to_the_previous_version() -> TestResult {
+        let check = |_: ResourceId, _: &Path| Err("modèle illisible".to_owned());
+        let CheckedInstall { outcome, current, new_kept, old_kept } =
+            pinned_install_with_check(&check, Some("0.5.5"))?;
+        assert!(old_kept);
+        match outcome {
+            StepOutcome::Failed { kind, message } => {
+                assert_eq!(kind, ErrorKind::VerificationFailed);
+                assert!(message.contains("modèle illisible"), "{message}");
+                assert!(message.contains(ResourceId::DeepFilter.display_name()), "{message}");
+            }
+            other => return Err(format!("échec attendu : {other:?}").into()),
+        }
+        assert_eq!(current.as_deref(), Some("0.5.5"));
+        assert!(!new_kept, "la version refusée est retirée");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failing_publication_check_on_first_install_leaves_nothing_current() -> TestResult {
+        let check = |_: ResourceId, _: &Path| Err("non".to_owned());
+        let CheckedInstall { outcome, current, new_kept, .. } =
+            pinned_install_with_check(&check, None)?;
+        assert!(matches!(outcome, StepOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(current, None);
+        assert!(!new_kept);
+        Ok(())
+    }
+
+    // Le contrôle de publication est aussi appliqué par le parcours d'un plan
+    // (`execute`), pas seulement par l'installation épinglée.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_publication_check_fails_a_plan_step_and_publishes_nothing() -> TestResult {
+        let setup = worker_setup(None)?;
+        let runner = ScriptedRunner::new();
+        runner.present_under(&setup.store_root);
+        let store = ResourceStore::new(&setup.store_root);
+        let inspector = Inspector::new(&setup.env, &runner, Some(&store))
+            .with_health(ResourceId::FasterWhisperWorker, |_| Ok("protocole 1".to_owned()));
+        let plan = plan(&[required(ResourceId::FasterWhisperWorker)], &inspector)?;
+        let http = HttpClient::allowing_loopback_http()?;
+        let check = |_: ResourceId, _: &Path| Err("refusé par le test".to_owned());
+        let installer = Installer::new(&inspector, &store, &http)
+            .with_github(GithubApi { base_url: setup.server.base.clone() })
+            .with_publication_check(&check);
+        let report = installer.execute(&plan, &mut Recorder::new(true), &NeverCancelled);
+        assert!(
+            matches!(outcome(&report, ResourceId::FasterWhisperWorker), Some(StepOutcome::Failed { message, .. }) if message.contains("refusé par le test")),
+            "{report:?}"
+        );
+        assert!(store.current(&resource_key(ResourceId::FasterWhisperWorker))?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_passing_publication_check_still_prunes_old_versions() -> TestResult {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let check = |id: ResourceId, program: &Path| {
+            seen.borrow_mut().push((id, program.to_path_buf()));
+            Ok(())
+        };
+        let CheckedInstall { outcome, current, old_kept, .. } =
+            pinned_install_with_check(&check, Some("0.5.5"))?;
+        assert!(!old_kept, "la version précédente est retirée");
+        assert!(matches!(outcome, StepOutcome::Installed { .. }), "{outcome:?}");
+        assert_eq!(current.as_deref(), Some("0.5.6"));
+        let seen = seen.into_inner();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].1.ends_with(Path::new("0.5.6").join("bin/deep-filter")));
+        Ok(())
+    }
+
+    #[test]
+    fn install_pinned_without_a_pinned_download_fails_with_no_candidate() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let env = Environment::bare(Target::new(Os::Windows, Arch::Aarch64, Abi::Msvc));
+        let runner = ScriptedRunner::new();
+        let store = ResourceStore::new(directory.path());
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let http = HttpClient::new()?;
+        let step = Installer::new(&inspector, &store, &http).install_pinned(
+            ResourceId::DeepFilter,
+            &mut Recorder::new(true),
+            &NeverCancelled,
+        );
+        assert!(
+            matches!(step.outcome, StepOutcome::Failed { kind: ErrorKind::NoCandidate, .. }),
+            "{step:?}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn upgrade_leaves_an_up_to_date_resource_and_system_packages_alone() -> TestResult {
         let setup = worker_setup(None)?;
@@ -402,6 +683,40 @@ mod tests {
             "{report:?}"
         );
         assert!(runner.log.borrow().is_empty(), "aucune commande système");
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_of_a_compiled_tool_names_the_missing_build_prerequisites() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let env = Environment::bare(Target::new(Os::Linux, Arch::X86_64, Abi::Gnu));
+        let runner = ScriptedRunner::new();
+        let store = ResourceStore::new(directory.path());
+        let lock = store.lock(&resource_key(ResourceId::WhisperCli))?;
+        let staging = store.staging(&lock)?;
+        std::fs::write(staging.path().join("marker"), "old")?;
+        let source =
+            ReceiptSource { kind: "test".to_owned(), location: "test".to_owned(), digest: None };
+        store.publish(&lock, staging, "0.0.1", "linux-x86_64-gnu", source, None)?;
+        drop(lock);
+        let inspector = Inspector::new(&env, &runner, Some(&store));
+        let http = HttpClient::new()?;
+        let report = Installer::new(&inspector, &store, &http).upgrade(
+            &[ResourceId::WhisperCli],
+            &mut Recorder::new(true),
+            &NeverCancelled,
+        );
+        assert_eq!(
+            failure_kind(&report, ResourceId::WhisperCli),
+            Some(ErrorKind::MissingPrerequisite)
+        );
+        let Some(StepOutcome::Failed { message, .. }) = outcome(&report, ResourceId::WhisperCli)
+        else {
+            return Err(format!("échec attendu : {report:?}").into());
+        };
+        assert!(message.contains(ResourceId::Cmake.display_name()), "{message}");
+        assert!(message.contains("nemo deps list"), "{message}");
+        assert!(!message.contains("--all"), "{message}");
         Ok(())
     }
 

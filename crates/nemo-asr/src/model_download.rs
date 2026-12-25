@@ -5,6 +5,7 @@
 //! sont contrôlés en SHA-256, les petits blobs Git en SHA-1 Git. Aucun alias
 //! `main`, tag mutable ou fichier non répertorié n'est téléchargé.
 
+use nemo_fs::ReadablePath;
 use std::{
     cell::RefCell,
     fs,
@@ -97,10 +98,7 @@ pub fn download_model_with_progress(
             descriptor.engine, descriptor.model
         )));
         validate_cache_directory(cache_root, &target_directory)?;
-        for file in &manifest.files {
-            verify_file(&target_directory.join(&file.name), file)?;
-        }
-        descriptor.validate_local_structure(cache_root)?;
+        verify_existing_directory(descriptor, cache_root, &target_directory, &manifest)?;
         record_after_verification(descriptor, cache_root, &manifest);
         progress(ExecutionProgress::percentage(
             100,
@@ -123,6 +121,7 @@ pub fn download_model_with_progress(
     ensure_directory_tree(cache_root, &downloads)?;
 
     let download_context = DownloadContext {
+        base_url: HUGGING_FACE,
         http: &http,
         repository,
         revision,
@@ -200,12 +199,7 @@ pub fn verify_model(
     let manifest = resolve_manifest(&http, descriptor)?;
     let directory = target_directory(descriptor, cache_root)?;
     validate_cache_directory(cache_root, &directory)?;
-
-    for file in &manifest.files {
-        let path = directory.join(&file.name);
-        verify_file(&path, file)?;
-    }
-    descriptor.validate_local_structure(cache_root)?;
+    verify_existing_directory(descriptor, cache_root, &directory, &manifest)?;
     let recorded = record_after_verification(descriptor, cache_root, &manifest);
 
     let repository = descriptor.repository.ok_or_else(|| model_error("dépôt du modèle absent"))?;
@@ -221,6 +215,31 @@ pub fn verify_model(
         files: manifest.files.into_iter().map(|file| file.name).collect(),
         integrity_verified: true,
         status: if recorded { "recorded" } else { "verified" },
+    })
+}
+
+/// Vérifie chaque fichier d'un dossier de modèle déjà présent. Un dossier
+/// incomplet, vide ou tronqué n'est jamais remplacé en place : l'erreur dit
+/// comment le retirer puis le télécharger de nouveau.
+fn verify_existing_directory(
+    descriptor: ModelArtifactDescriptor,
+    cache_root: &Path,
+    directory: &Path,
+    manifest: &ResolvedManifest,
+) -> CoreResult<()> {
+    let check = || -> CoreResult<()> {
+        for file in &manifest.files {
+            verify_file(&directory.join(&file.name), file)?;
+        }
+        descriptor.validate_local_structure(cache_root)
+    };
+    check().map_err(|error| {
+        let (model, engine) = (descriptor.model, descriptor.engine);
+        model_error(format!(
+            "{error}. Le dossier du modèle est incomplet ou altéré : retire-le avec \
+             `nemo deps asr-models remove {model} --engine {engine}`, puis télécharge-le de \
+             nouveau avec `nemo deps asr-models download {model} --engine {engine}`"
+        ))
     })
 }
 
@@ -327,7 +346,7 @@ fn validate_catalog_descriptor(descriptor: ModelArtifactDescriptor) -> CoreResul
     Ok(())
 }
 
-fn http_client() -> CoreResult<HttpClient> {
+pub(crate) fn http_client() -> CoreResult<HttpClient> {
     HttpClient::new().map_err(deps_error)
 }
 
@@ -366,8 +385,11 @@ fn publish_model(model: &PublishedModel<'_>) -> CoreResult<()> {
     let descriptor = model.descriptor;
     let staging = model.store.staging(model.lock).map_err(deps_error)?;
     for file in &model.receipt.files {
-        fs::rename(model.downloads.join(&file.name), staging.path().join(&file.name))
-            .map_err(|error| model_error(format!("préparation de {} : {error}", file.name)))?;
+        nemo_fs::rename_retrying(
+            &model.downloads.join(&file.name),
+            &staging.path().join(&file.name),
+        )
+        .map_err(|error| model_error(format!("préparation de {} : {error}", file.name)))?;
     }
     write_receipt(staging.path(), model.receipt)?;
     let (staged_artifact, entry_point) = match descriptor.format {
@@ -380,7 +402,7 @@ fn publish_model(model: &PublishedModel<'_>) -> CoreResult<()> {
     if path_exists_no_follow(model.target_directory)? {
         return Err(model_error(format!(
             "la destination a été créée pendant le téléchargement : {}",
-            model.target_directory.display()
+            model.target_directory.readable()
         )));
     }
     let target =
@@ -419,6 +441,13 @@ pub(crate) fn hugging_face_source(
     }
 }
 
+/// Vrai si le magasin détient une révision de ce modèle (courante ou périmée)
+/// ou un pointeur de version, même quand la révision épinglée actuelle est absente.
+#[must_use]
+pub fn model_is_managed(descriptor: ModelArtifactDescriptor, models_root: &Path) -> bool {
+    model_store(descriptor, models_root).is_ok_and(|(store, key)| store.is_managed(&key))
+}
+
 /// Retire un modèle publié dans le magasin (révision, reçu et téléchargements
 /// interrompus). Renvoie `false` s'il n'y était pas enregistré.
 pub fn remove_model(descriptor: ModelArtifactDescriptor, models_root: &Path) -> CoreResult<bool> {
@@ -426,16 +455,20 @@ pub fn remove_model(descriptor: ModelArtifactDescriptor, models_root: &Path) -> 
     store.remove(&key).map(|removed| removed.is_some()).map_err(deps_error)
 }
 
-struct DownloadContext<'a> {
-    http: &'a HttpClient,
-    repository: &'a str,
-    revision: &'a str,
-    engine: &'a str,
-    model: &'a str,
-    total_size: u64,
+/// Origine des téléchargements ; les tests la remplacent par un serveur local.
+pub(crate) const HUGGING_FACE: &str = "https://huggingface.co";
+
+pub(crate) struct DownloadContext<'a> {
+    pub(crate) base_url: &'a str,
+    pub(crate) http: &'a HttpClient,
+    pub(crate) repository: &'a str,
+    pub(crate) revision: &'a str,
+    pub(crate) engine: &'a str,
+    pub(crate) model: &'a str,
+    pub(crate) total_size: u64,
 }
 
-fn download_one(
+pub(crate) fn download_one(
     context: &DownloadContext<'_>,
     expected: &ManifestFile,
     destination: &Path,
@@ -466,8 +499,8 @@ fn download_one(
     }
 
     let url = format!(
-        "https://huggingface.co/{}/resolve/{}/{}",
-        context.repository, context.revision, expected.name
+        "{}/{}/resolve/{}/{}",
+        context.base_url, context.repository, context.revision, expected.name
     );
     let digest = expected_digest(expected)?;
     let request = DownloadRequest {
@@ -564,19 +597,7 @@ fn progress_percent(completed: u64, total: u64) -> u8 {
 }
 
 fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["o", "Kio", "Mio", "Gio", "Tio"];
-    let mut divisor = 1_u128;
-    let mut unit = 0_usize;
-    while u128::from(bytes) / divisor >= 1024 && unit < UNITS.len() - 1 {
-        divisor *= 1024;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} {}", UNITS[unit])
-    } else {
-        let tenths = (u128::from(bytes) * 10) / divisor;
-        format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])
-    }
+    nemo_core::format_size_bytes(bytes)
 }
 
 fn report_for(
@@ -611,7 +632,9 @@ pub(crate) fn deps_error(error: DepsError) -> CoreError {
 mod tests {
     use std::{fs, path::Path};
 
-    use super::{format_bytes, progress_percent, report_download_progress};
+    use super::{
+        format_bytes, progress_percent, report_download_progress, verify_existing_directory,
+    };
     use crate::{
         model_fs::validate_file_name,
         model_manifest::{DigestKind, ManifestFile, verify_file},
@@ -631,8 +654,8 @@ mod tests {
     #[test]
     fn formats_download_sizes_in_binary_units() {
         assert_eq!(format_bytes(0), "0 o");
-        assert_eq!(format_bytes(1024), "1.0 Kio");
-        assert_eq!(format_bytes(1024 * 1024), "1.0 Mio");
+        assert_eq!(format_bytes(1024), "1 Kio");
+        assert_eq!(format_bytes(1024 * 1024 * 3 / 2), "1,5 Mio");
     }
 
     #[test]
@@ -697,6 +720,44 @@ mod tests {
         assert!(verify_file(&path, &expected).is_err());
         let wrong_size = ManifestFile { size: 8, ..expected };
         assert!(verify_file(&path, &wrong_size).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_incomplete_model_directory_names_the_remove_then_download_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let descriptor = crate::MODEL_ARTIFACTS
+            .iter()
+            .copied()
+            .find(|descriptor| descriptor.revision.is_some())
+            .ok_or("aucun modèle épinglé")?;
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("dossier");
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join("config.json"), b"{}")?;
+        let manifest = crate::model_manifest::ResolvedManifest {
+            files: vec![ManifestFile {
+                name: "config.json".to_owned(),
+                size: 100,
+                digest: "0".repeat(40),
+                digest_kind: DigestKind::GitBlobSha1,
+            }],
+            total_size_bytes: 100,
+            sha256: String::new(),
+        };
+        let error = verify_existing_directory(descriptor, root.path(), &directory, &manifest)
+            .err()
+            .ok_or("le dossier incomplet doit être refusé")?
+            .to_string();
+        let (model, engine) = (descriptor.model, descriptor.engine);
+        assert!(
+            error.contains(&format!("`nemo deps asr-models remove {model} --engine {engine}`")),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("`nemo deps asr-models download {model} --engine {engine}`")),
+            "{error}"
+        );
         Ok(())
     }
 }

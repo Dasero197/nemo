@@ -2,6 +2,7 @@
 
 use super::client::{content_range_start, ensure_success, request_error};
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl HttpClient {
     /// Télécharge un fichier, le vérifie puis le publie à `destination`.
@@ -84,7 +85,7 @@ impl HttpClient {
                 return Err(error);
             }
             file.sync_all().map_err(|error| {
-                DepsError::io(format!("synchronisation de {}", partial.display()), &error)
+                DepsError::io(format!("synchronisation de {}", partial.readable()), &error)
             })?;
         }
 
@@ -92,8 +93,8 @@ impl HttpClient {
             remove_partial(&partial, &meta_path)?;
             return Err(error);
         }
-        std::fs::rename(&partial, request.destination).map_err(|error| {
-            DepsError::io(format!("publication de {}", request.destination.display()), &error)
+        nemo_fs::rename_retrying(&partial, request.destination).map_err(|error| {
+            DepsError::rename(format!("publication de {}", request.destination.readable()), &error)
         })?;
         let _ = std::fs::remove_file(&meta_path);
         Ok(())
@@ -137,13 +138,13 @@ fn stream_body(
             .map_err(|error| DepsError::io("écriture du téléchargement", &error))?;
         progress(TransferProgress { received, total });
     }
-    if let Some(size) = request.size {
-        if received < size {
-            return Err(DepsError::new(
-                ErrorKind::TransientNetwork,
-                format!("transfert de {} incomplet ({received}/{size} octets)", request.url),
-            ));
-        }
+    if let Some(size) = request.size
+        && received < size
+    {
+        return Err(DepsError::new(
+            ErrorKind::TransientNetwork,
+            format!("transfert de {} incomplet ({received}/{size} octets)", request.url),
+        ));
     }
     Ok(())
 }
@@ -158,10 +159,10 @@ fn ensure_absent_or_regular(path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Err(DepsError::new(
             ErrorKind::Conflict,
-            format!("{} existe déjà ; aucun fichier n'est écrasé", path.display()),
+            format!("{} existe déjà ; aucun fichier n'est écrasé", path.readable()),
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(DepsError::io(format!("inspection de {}", path.display()), &error)),
+        Err(error) => Err(DepsError::io(format!("inspection de {}", path.readable()), &error)),
     }
 }
 
@@ -175,7 +176,7 @@ fn resumable_offset(
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
-            return Err(DepsError::io(format!("inspection de {}", partial.display()), &error));
+            return Err(DepsError::io(format!("inspection de {}", partial.readable()), &error));
         }
     };
     let Some(metadata) = partial_metadata else {
@@ -187,7 +188,7 @@ fn resumable_offset(
             ErrorKind::Conflict,
             format!(
                 "{} n'est pas un fichier ordinaire ; supprime-le puis recommence",
-                partial.display()
+                partial.readable()
             ),
         ));
     }
@@ -208,8 +209,8 @@ pub(super) fn write_meta(meta_path: &Path, meta: &PartialMeta) -> Result<()> {
     let bytes = serde_json::to_vec(meta).map_err(|error| {
         DepsError::new(ErrorKind::Io, format!("métadonnées de reprise : {error}"))
     })?;
-    std::fs::write(meta_path, bytes)
-        .map_err(|error| DepsError::io(format!("écriture de {}", meta_path.display()), &error))
+    nemo_fs::write_atomic(meta_path, &bytes, nemo_fs::Mode::Private)
+        .map_err(|error| DepsError::io(format!("écriture de {}", meta_path.readable()), &error))
 }
 
 fn open_partial(partial: &Path, append: bool) -> Result<File> {
@@ -228,7 +229,7 @@ fn open_partial(partial: &Path, append: bool) -> Result<File> {
     }
     options
         .open(partial)
-        .map_err(|error| DepsError::io(format!("ouverture de {}", partial.display()), &error))
+        .map_err(|error| DepsError::io(format!("ouverture de {}", partial.readable()), &error))
 }
 
 fn remove_partial(partial: &Path, meta_path: &Path) -> Result<()> {
@@ -237,7 +238,7 @@ fn remove_partial(partial: &Path, meta_path: &Path) -> Result<()> {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(DepsError::io(format!("suppression de {}", path.display()), &error));
+                return Err(DepsError::io(format!("suppression de {}", path.readable()), &error));
             }
         }
     }

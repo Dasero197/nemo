@@ -30,20 +30,27 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<PdfExtractionOutcome>, AppError> {
         progress(ExecutionProgress::activity("Validation de la ressource PDF"));
-        let outcome = self.extract_pdf_with_page_progress(
-            &input.material_reference,
-            input.ocr,
-            &input.ocr_languages,
-            progress,
-            |source_path, options, on_page_progress| {
-                nemo_docs::PdfExtractor::extract_with_progress(
-                    source_path,
-                    options,
-                    on_page_progress,
-                )
-                .map_err(AppError::from)
-            },
-        )?;
+        let outcome = self
+            .extract_pdf_with_page_progress(
+                &input.material_reference,
+                input.ocr,
+                &input.ocr_languages,
+                progress,
+                |source_path, options, on_page_progress| {
+                    nemo_docs::PdfExtractor::extract_with_progress(
+                        source_path,
+                        options,
+                        on_page_progress,
+                    )
+                    .map_err(AppError::from)
+                },
+            )
+            .map_err(|error| match self.resolve_material(&input.material_reference) {
+                // `nemo extract` : le remède nomme la ressource ; la préparation d'un
+                // digest, qui passe par `extract_pdf`, a le sien (`--exclude`, `doc unlink`).
+                Ok(material) => unusable_pdf_error(&material, error),
+                Err(_) => error,
+            })?;
         progress(ExecutionProgress::activity("Extraction PDF terminée et artefact enregistré"));
         Ok(ApplicationResult::ok(outcome))
     }
@@ -102,7 +109,7 @@ impl NemoApp {
         Ok(PageRanges::union(links.iter().filter_map(|(_, ranges)| ranges.as_ref())))
     }
 
-    fn extract_pdf_with_page_progress<F>(
+    pub(super) fn extract_pdf_with_page_progress<F>(
         &self,
         reference: &str,
         ocr: bool,
@@ -114,21 +121,22 @@ impl NemoApp {
         F: FnOnce(
             &Path,
             nemo_docs::ExtractionOptions<'_>,
-            &mut dyn FnMut(usize, usize),
+            &mut dyn FnMut(usize, usize) -> std::ops::ControlFlow<()>,
         ) -> Result<nemo_docs::ExtractionOutput, AppError>,
     {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _activity = nemo_shutdown::activity("extraction PDF");
         let material = self.resolve_material(reference)?;
         self.ensure_operations_allowed(material.course_id)?;
         if material.media_kind != MediaKind::Pdf {
-            return Err(CoreError::Conflict(format!(
-                "l'extraction PDF exige une ressource PDF (type détecté : {:?})",
-                material.media_kind
+            return Err(CoreError::InvalidArgument(format!(
+                "l'extraction PDF exige une ressource PDF (type détecté : {})",
+                material.media_kind.label()
             ))
             .into());
         }
-        let source_path = self.vault.resolve_relative(&material.stored_path)?;
-        verify_material_fingerprint(&material, &source_path)?;
+        let source_path = self.original_for(&material, OriginalUse::Extraction)?;
+        verify_material_fingerprint(&material, &source_path, OriginalUse::Extraction)?;
 
         let material_directory = Path::new(&material.stored_path).parent().ok_or_else(|| {
             CoreError::Conflict("chemin de stockage de ressource invalide".to_owned())
@@ -143,11 +151,14 @@ impl NemoApp {
         let selected_ranges = selection.as_ref().map(|ranges| {
             ranges.ranges().iter().map(|range| range.start..=range.end).collect::<Vec<_>>()
         });
+        // Rendus de pages de l'OCR : dans la zone de travail du vault, balayée après un arrêt brutal.
+        let ocr_scratch_root = self.vault.scratch_root("ocr");
         let options = nemo_docs::ExtractionOptions {
             ocr,
             ocr_languages,
             tesseract: &tesseract,
             pages: selected_ranges.as_deref(),
+            scratch_root: Some(&ocr_scratch_root),
         };
         let selection_label = selection.as_ref().map(ToString::to_string);
         let run_options = serde_json::json!({
@@ -184,13 +195,13 @@ impl NemoApp {
 
         let processing_result =
             (|| -> Result<(nemo_docs::ExtractionOutput, String, u64), AppError> {
-                self.vault.ensure_directory(&run_directory)?;
                 self.update_processing_progress(&job_reference, ProcessingStage::Extract, 0.10)?;
 
                 progress(ExecutionProgress::activity("Extraction PDF native/OCR en cours"));
                 let mut progress_error = None;
                 let mut extraction = {
                     let mut report_page_progress = |completed_pages: usize, total_pages: usize| {
+                        let mut flow = std::ops::ControlFlow::Continue(());
                         let completed = completed_pages.min(total_pages.max(1));
                         let percent = 10_usize
                             .saturating_add(completed.saturating_mul(75) / total_pages.max(1))
@@ -201,7 +212,10 @@ impl NemoApp {
                             ProcessingStage::Extract,
                             f64::from(percent) / 100.0,
                         ) {
-                            if progress_error.is_none() {
+                            // La mise à jour échoue sur un job annulé : l'extraction s'arrête là.
+                            if self.processing_job_is_cancelled(&job_reference) {
+                                flow = std::ops::ControlFlow::Break(());
+                            } else if progress_error.is_none() {
                                 progress_error = Some(error.to_string());
                             }
                         }
@@ -209,6 +223,7 @@ impl NemoApp {
                             percent,
                             format!("Extraction PDF · page {completed_pages}/{total_pages}"),
                         ));
+                        flow
                     };
                     extractor(&source_path, options, &mut report_page_progress)?
                 };
@@ -224,7 +239,7 @@ impl NemoApp {
                     )
                     .into());
                 }
-                verify_material_fingerprint(&material, &source_path)?;
+                verify_material_fingerprint(&material, &source_path, OriginalUse::Extraction)?;
                 // Ne pas inscrire un chemin absolu de la machine dans un artefact portable.
                 extraction.source_path = material.stored_path.clone();
 
@@ -262,12 +277,7 @@ impl NemoApp {
                     total.saturating_add(page.text.len().saturating_add(1))
                 });
                 let title = format!("Extraction PDF — {}", material.original_name);
-                let mut search_content = format!(
-                    "{}\n{}\n{}\n",
-                    title,
-                    material.source_kind.as_str(),
-                    material.media_kind.as_str(),
-                );
+                let mut search_content = format!("{title}\n");
                 if text_size <= MAX_INDEXED_EXTRACTION_BYTES {
                     for page in &extraction.pages {
                         search_content.push_str("page ");
@@ -279,8 +289,10 @@ impl NemoApp {
                 } else {
                     search_content.push_str("contenu extrait volumineux non indexé intégralement");
                 }
-                self.search_repository.index_document(
+                // Une seule extraction par ressource reste cherchable : la dernière.
+                self.search_repository.replace_run_documents(
                     "extraction",
+                    &material.id.to_string(),
                     &run.id.to_string(),
                     &title,
                     &search_content,
@@ -293,6 +305,10 @@ impl NemoApp {
             Ok(result) => result,
             Err(error) => {
                 let _remove_output = self.vault.remove_file(&output_relative);
+                let _remove_directory = self.vault.remove_empty_directory(&run_directory);
+                if self.processing_job_is_cancelled(&job_reference) {
+                    return Err(Self::cancelled_processing_error());
+                }
                 let failure_message = truncate_failure_message(&error.to_string());
                 if nemo_shutdown::token().is_requested() {
                     self.interrupt_after_shutdown(&job_reference, &failure_message)?;
@@ -331,5 +347,64 @@ impl NemoApp {
             output_size_bytes,
             extraction,
         })
+    }
+}
+
+/// Un PDF protégé, vide ou abîmé ne s'extrait pas : l'erreur dit lequel des trois
+/// et quoi faire du fichier avant de le réimporter (réimporter le même échouerait
+/// de nouveau), avec la référence de la ressource. Les autres échecs gardent leur
+/// message.
+fn unusable_pdf_error(material: &Material, error: AppError) -> AppError {
+    let problem = match &error {
+        AppError::Document(document_error) => document_error.unusable_pdf_problem(),
+        _ => None,
+    };
+    let Some(problem) = problem else { return error };
+    let (name, cause, advice) = (&material.original_name, problem.cause(), problem.file_advice());
+    let reference = material.id.short_ref();
+    CoreError::Conflict(format!(
+        "le PDF `{name}` ne peut pas être extrait : {cause} ; {advice}, puis remplace ce document : retire-le avec `nemo doc remove {reference} --yes` et importe la copie avec `nemo ingest add <fichier> --source <type>`"
+    ))
+    .into()
+}
+
+#[cfg(test)]
+mod unusable_pdf_tests {
+    use super::*;
+
+    #[test]
+    fn the_remedy_depends_on_the_cause_and_names_the_resource()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let material = nemo_domain::Material::new(
+            nemo_domain::CourseId::new(),
+            nemo_domain::SourceKind::PersonalNote,
+            nemo_domain::MediaKind::Pdf,
+            "scan.pdf",
+            "sources/scan.pdf",
+            "a".repeat(64),
+            5,
+            serde_json::json!({}),
+        )?;
+        let reference = material.id.short_ref();
+        let wrapped = |message: &str| {
+            unusable_pdf_error(
+                &material,
+                AppError::Document(nemo_docs::DocumentError::ToolFailed {
+                    tool: "pdftotext",
+                    message: message.to_owned(),
+                }),
+            )
+            .to_string()
+        };
+        let protected = wrapped("Command Line Error: Incorrect password");
+        assert!(protected.contains("sans mot de passe"), "{protected}");
+        assert!(!protected.contains("copie saine"), "{protected}");
+        assert!(protected.contains(&format!("nemo doc remove {reference} --yes")), "{protected}");
+        assert!(!protected.contains("<référence>"), "{protected}");
+        let damaged = wrapped("Syntax Error: boom");
+        assert!(damaged.contains("copie saine"), "{damaged}");
+        let stuck = wrapped("le processus garde sa sortie ouverte");
+        assert!(stuck.contains("garde sa sortie ouverte") && !stuck.contains("nemo doc remove"));
+        Ok(())
     }
 }

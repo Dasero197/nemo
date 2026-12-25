@@ -29,6 +29,7 @@ while IFS= read -r file; do
     crates/nemo-cli/src/cli/dispatch/*.rs|\
     crates/nemo-cli/src/cli/handlers/record.rs|\
     crates/nemo-cli/src/cli/support.rs|\
+    crates/nemo-cli/src/cli/terminal.rs|\
     crates/nemo-cli/src/history.rs)
       ;;
     *)

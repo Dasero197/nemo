@@ -52,12 +52,19 @@ pub(crate) fn emit_documents_export_report(
             report.documents.to_string()
         } else {
             format!(
-                "{} ({} fichiers : un document lié à plusieurs séances figure dans chacune)",
-                report.documents, report.files
+                "{} ({} : un document lié à plusieurs séances figure dans chacune)",
+                report.documents,
+                count_noun(report.files as u64, "fichier", "fichiers")
             )
         },
     )
     .add("Taille", nemo_app::human_bytes(report.total_bytes));
+    if report.withheld_sensitive > 0 {
+        model.add_paragraph(format!(
+            "{} original(aux) confidentiel(s) ont été remplacés par un fichier explicatif. Ajoute `--include-sensitive` pour les inclure.",
+            report.withheld_sensitive
+        ));
+    }
     model.add_key_values(kv);
     for (folder, names) in nemo_app::documents_by_folder(&report.entries) {
         model.add_heading(folder);
@@ -77,6 +84,7 @@ pub(crate) fn emit_export_report(json: bool, report: &nemo_app::ExportPackageRep
         .add("Contenu", format!("{} « {} »", report.scope.label(), report.label))
         .add("Enregistrements", counts_line(&report.records))
         .add("Fichiers", report.files.to_string())
+        .add("Originaux confidentiels retirés", report.withheld_sensitive.to_string())
         .add(
             "Taille",
             format!(
@@ -98,9 +106,15 @@ pub(crate) fn emit_export_report(json: bool, report: &nemo_app::ExportPackageRep
         )
         .add("Code de contrôle", report.check_code.clone());
     model.add_key_values(kv);
+    if report.withheld_sensitive > 0 {
+        model.add_paragraph(format!(
+            "{} original(aux) confidentiel(s) non inclus ; le package marque ces documents comme retirés. Ajoute `--include-sensitive` pour inclure explicitement les originaux.",
+            report.withheld_sensitive
+        ));
+    }
     model.add_paragraph(format!(
-        "Transmets le code de contrôle par un autre canal que le fichier (message, oral) ; le destinataire le vérifie avec `nemo import <package> --expect {}`.",
-        report.check_code
+        "Transmets le code de contrôle par un autre canal que le fichier (message, oral) ; le destinataire le vérifie avec `{}`.",
+        crate::cli::hints::import_expecting(&report.check_code)
     ));
     if report.encrypted {
         model.add_paragraph(
@@ -108,7 +122,15 @@ pub(crate) fn emit_export_report(json: bool, report: &nemo_app::ExportPackageRep
         );
     }
     if !report.exclusions.is_empty() {
-        model.add_paragraph(format!("Non exporté : {}.", report.exclusions.join(", ")));
+        model.add_paragraph(format!(
+            "Non exporté : {}.",
+            report
+                .exclusions
+                .iter()
+                .map(|id| crate::presentation::vocabulary::exclusion_label(id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     emit_presentation(json, &model)
 }
@@ -148,7 +170,10 @@ pub(crate) fn emit_package_inspection(
             inspection.label.clone().unwrap_or_else(|| "sans titre".to_owned())
         ),
     )
-    .add("Créé le", format!("{} par {}", inspection.created_at, inspection.created_by))
+    .add(
+        "Créé le",
+        format!("{} par {}", format_instant_text(&inspection.created_at), inspection.created_by),
+    )
     .add("Format", format!("nemo-package {}", inspection.format_version))
     .add("Enregistrements", counts_line(&inspection.records))
     .add(
@@ -186,7 +211,7 @@ pub(crate) fn emit_package_inspection(
             inspection
                 .previous_imports
                 .first()
-                .map(|import| import.imported_at.clone())
+                .map(|import| format_instant_text(&import.imported_at))
                 .unwrap_or_default()
         ));
     }
@@ -207,7 +232,7 @@ pub(crate) fn emit_import_plan(json: bool, plan: &nemo_app::ImportPlanReport) ->
     };
     let mut model = presentation_from_data("Plan d'import", plan)?.with_badge(badge);
     let mut kv = KeyValueGroup::new();
-    kv.add("Plan", plan.plan_id.clone())
+    kv.add("Plan", short_or_full(&plan.plan_id))
         .add(
             "Package",
             format!(
@@ -291,7 +316,7 @@ pub(crate) fn emit_import_outcome(
     let mut model = presentation_from_data("Import appliqué", outcome)?
         .with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Plan", outcome.plan_id.clone())
+    kv.add("Plan", short_or_full(&outcome.plan_id))
         .add(
             "Lignes",
             format!("{} créée(s) · {} déjà présente(s)", outcome.inserted, outcome.already_present),
@@ -334,7 +359,7 @@ pub(crate) fn emit_import_plans(json: bool, plans: &[nemo_app::ImportPlanReport]
             other => other,
         };
         table.add_row([
-            plan.plan_id.clone(),
+            short_or_full(&plan.plan_id),
             state.to_owned(),
             format!("{} « {} »", plan.scope.label(), plan.label.clone().unwrap_or_default()),
             plan.destination.clone(),
@@ -343,4 +368,10 @@ pub(crate) fn emit_import_plans(json: bool, plans: &[nemo_app::ImportPlanReport]
     }
     model.add_table(table);
     emit_presentation(json, &model)
+}
+
+/// Référence courte d'un identifiant UUID, comme dans le reste de la CLI ; une valeur qui n'est
+/// pas un UUID reste telle quelle.
+pub(crate) fn short_or_full(id: &str) -> String {
+    nemo_domain::short_ref_from_str(id).unwrap_or_else(|| id.to_owned())
 }

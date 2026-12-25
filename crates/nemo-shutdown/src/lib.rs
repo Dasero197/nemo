@@ -28,6 +28,9 @@
 //! - Un **processus enfant** non interactif (Whisper, FFmpeg, Typst) est isolé des
 //!   signaux du terminal avec [`process::isolate`] et supervisé avec
 //!   [`process::supervise`] : Nemo décide seul de l'arrêter, groupe compris.
+//! - Un **processus enfant au premier plan** (installateur, éditeur, sous-commande
+//!   `nemo`) se lance avec [`process::foreground_child`] : il garde le terminal et
+//!   son Ctrl+C, que Nemo lui laisse ; SIGTERM lui est transmis.
 //!
 //! Le binaire appelle [`install`] une fois. Sans installation, les gardes fonctionnent
 //! mais aucun signal n'est intercepté (bibliothèques, tests).
@@ -46,15 +49,19 @@
 //! [`ShutdownUi`], fournie par l'application. SIGKILL et une coupure de courant ne
 //! peuvent pas être interceptés : la reprise de chaque domaine reste le dernier recours.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod controller;
 pub mod process;
 mod signals;
+pub mod task;
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+#[cfg(feature = "test-support")]
+pub use controller::simulated;
 pub use controller::{
     Activity, Controller, Decision, Immediate, Protection, Requested, ShutdownToken, Subscription,
 };
@@ -156,6 +163,24 @@ pub trait ShutdownUi: Send + Sync {
     fn report(&self, notice: &ShutdownNotice);
 }
 
+/// Action interrompue par l'utilisateur (Ctrl+C), ou par une demande d'arrêt.
+/// Le binaire la traduit en code de sortie [`Interrupted::EXIT_CODE`], sans
+/// message d'erreur : ce n'est pas un échec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("interrompu")]
+pub struct Interrupted;
+
+impl Interrupted {
+    /// Code de sortie conventionnel d'une interruption par Ctrl+C.
+    pub const EXIT_CODE: i32 = Signal::Interrupt.exit_code();
+
+    /// `true` si `error` est, ou a pour cause, une interruption.
+    #[must_use]
+    pub fn is_cause_of(error: &(dyn std::error::Error + 'static)) -> bool {
+        std::iter::successors(Some(error), |error| error.source()).any(|error| error.is::<Self>())
+    }
+}
+
 /// Erreur d'installation.
 #[derive(Debug, thiserror::Error)]
 pub enum ShutdownError {
@@ -222,6 +247,23 @@ pub(crate) fn run_exit_hooks() {
     for hook in hooks.iter() {
         hook();
     }
+}
+
+static RESUME_ADVICE_GIVEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Note qu'un travail interrompu vient d'annoncer lui-même comment reprendre (par
+/// exemple une transcription distante qui garde ses morceaux reçus). L'avis générique
+/// de la commande ne doit alors pas dire autre chose.
+pub fn note_resume_advice_given() {
+    RESUME_ADVICE_GIVEN.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Indique, puis oublie, qu'un conseil de reprise propre au travail a été donné
+/// depuis le dernier appel.
+#[must_use]
+pub fn take_resume_advice_given() -> bool {
+    RESUME_ADVICE_GIVEN.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Jeton de la demande d'arrêt du contrôleur global.

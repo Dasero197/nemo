@@ -9,10 +9,10 @@ fn add_short_references(value: &mut serde_json::Value) {
             }
         }
         serde_json::Value::Object(fields) => {
-            if let Some(serde_json::Value::String(id)) = fields.get("id") {
-                if let Some(reference) = short_ref_from_str(id) {
-                    fields.insert("ref".to_owned(), serde_json::Value::String(reference));
-                }
+            if let Some(serde_json::Value::String(id)) = fields.get("id")
+                && let Some(reference) = short_ref_from_str(id)
+            {
+                fields.insert("ref".to_owned(), serde_json::Value::String(reference));
             }
             for child in fields.values_mut() {
                 add_short_references(child);
@@ -45,6 +45,66 @@ pub(crate) fn presentation_from_data<T: Serialize + ?Sized>(
     Ok(nemo_core::PresentationModel::with_title(title).with_data(presentation_data_value(value)?))
 }
 
+/// Résultat d'une commande de configuration : un titre, un badge et une phrase
+/// par fait à retenir, sans table de champs internes. Les données complètes
+/// restent dans le document `--json`.
+pub(crate) fn outcome_model<T: Serialize + ?Sized>(
+    title: impl Into<String>,
+    badge: nemo_core::PresentationBadge,
+    sentences: impl IntoIterator<Item = String>,
+    data: &T,
+) -> Result<nemo_core::PresentationModel> {
+    let mut model = presentation_from_data(title, data)?.with_badge(badge);
+    for sentence in sentences {
+        model.add_paragraph(sentence);
+    }
+    Ok(model)
+}
+
+/// Résultat d'un réglage enregistré : un titre, le badge « ENREGISTRÉ » et une
+/// phrase par fait, le document complet restant dans `--json`.
+pub(crate) fn emit_saved<T: Serialize + ?Sized>(
+    json: bool,
+    title: &str,
+    sentences: Vec<String>,
+    data: &T,
+) -> Result<()> {
+    emit_presentation(
+        json,
+        &outcome_model(
+            title,
+            nemo_core::PresentationBadge::success("ENREGISTRÉ"),
+            sentences,
+            data,
+        )?,
+    )
+}
+
+/// Résultat d'une opération qui n'a rien à montrer d'autre que sa conclusion : un titre,
+/// un badge et des phrases, les données complètes restant dans `--json`.
+pub(crate) fn emit_outcome<T: Serialize + ?Sized>(
+    json: bool,
+    title: &str,
+    badge: nemo_core::PresentationBadge,
+    sentences: Vec<String>,
+    data: &T,
+) -> Result<()> {
+    emit_presentation(json, &outcome_model(title, badge, sentences, data)?)
+}
+
+/// Une remarque en minuscules devient une phrase : majuscule initiale et point final.
+pub(crate) fn capitalized_sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut sentence: String = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => return String::new(),
+    };
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    sentence
+}
+
 /// Émet un modèle via le point de sortie commun, indépendamment du domaine métier.
 pub(crate) fn emit_presentation(json: bool, model: &nemo_core::PresentationModel) -> Result<()> {
     super::output::emit_model(json, model)
@@ -66,4 +126,20 @@ pub(crate) fn emit_table(
     }
     model.add_table(table);
     emit_presentation(json, &model)
+}
+
+/// Signale sur stderr les avertissements d'un cas d'usage réussi (alias retirés par le
+/// plafond, date hors de l'année...), après le résultat : le document `--json` de stdout
+/// reste intact.
+pub(crate) fn emit_warning_notices(json: bool, label: &str, warnings: &[String]) -> Result<()> {
+    for warning in warnings {
+        crate::cli::output::emit_notice_to_stderr(
+            json,
+            crate::cli::output::PresentationEventClass::Warning,
+            warning,
+            label,
+            nemo_core::BadgeTone::Warning,
+        )?;
+    }
+    Ok(())
 }

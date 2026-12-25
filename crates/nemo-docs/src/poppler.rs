@@ -53,9 +53,9 @@ pub(super) fn extract_embedded_images(
     input: &Path,
     page_number: u32,
     entries: &PageImageEntries,
-    temp: &TempDir,
+    temp: &Path,
 ) -> Result<Vec<(u32, PathBuf)>, DocumentError> {
-    let prefix = temp.path().join(format!("page-{page_number}-image"));
+    let prefix = temp.join(format!("page-{page_number}-image"));
     let page = page_number.to_string();
     run_command(
         "pdfimages",
@@ -65,7 +65,7 @@ pub(super) fn extract_embedded_images(
 }
 
 pub(super) fn collect_extracted_images(
-    temp: &TempDir,
+    temp: &Path,
     prefix: &Path,
     entries: &PageImageEntries,
 ) -> Result<Vec<(u32, PathBuf)>, DocumentError> {
@@ -74,11 +74,11 @@ pub(super) fn collect_extracted_images(
         .and_then(OsStr::to_str)
         .ok_or_else(|| DocumentError::InvalidInput(prefix.to_path_buf()))?;
     let mut extracted_by_index = HashMap::<usize, PathBuf>::new();
-    let directory = std::fs::read_dir(temp.path())
-        .map_err(|source| DocumentError::Io { path: temp.path().to_path_buf(), source })?;
+    let directory = std::fs::read_dir(temp)
+        .map_err(|source| DocumentError::Io { path: temp.to_path_buf(), source })?;
     for entry in directory {
-        let entry = entry
-            .map_err(|source| DocumentError::Io { path: temp.path().to_path_buf(), source })?;
+        let entry =
+            entry.map_err(|source| DocumentError::Io { path: temp.to_path_buf(), source })?;
         let file_name = entry.file_name();
         let Some(output_file_index) = extracted_image_file_index(&file_name, prefix_name) else {
             continue;

@@ -35,7 +35,7 @@ pub(crate) enum AiCommand {
     },
     /// Inspecte une opération : état, rapport et unités validées (checkpoints).
     Show {
-        /// Identifiant exact de l'opération (voir `nemo ai list`)
+        /// Identifiant complet ou référence courte de l'opération (voir `nemo ai list`)
         operation_id: String,
     },
     /// Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement.
@@ -91,7 +91,9 @@ pub(crate) struct AiUsageArgs {
     /// Modèle.
     #[arg(long)]
     pub(crate) model: Option<String>,
-    /// Regroupe les totaux par profil, type de fournisseur, modèle, capacité, opération ou jour.
+    /// Regroupe les totaux par profil, type de fournisseur, modèle, capacité, type d'opération
+    /// (digest, question_drafts...) ou jour UTC (le jour d'un appel se compte à minuit UTC, pas
+    /// à l'heure du coffre).
     #[arg(long, value_enum)]
     pub(crate) by: Option<AiUsageBy>,
 }
@@ -236,7 +238,7 @@ pub(crate) struct DigestRunArgs {
     /// Abandonne les runs incomplets de la séance, puis recalcule sur les entrées actuelles.
     #[arg(long, conflicts_with = "resume")]
     pub(crate) abandon: bool,
-    /// Reprend ce run incomplet avec ses entrées, son profil et son modèle d'origine.
+    /// Reprend ce run incomplet avec ses entrées, son profil et son modèle d'origine ; si les limites du modèle ont changé, aucune étape validée n'est réutilisable et tout est rejoué.
     #[arg(
         long,
         value_name = "RUN",

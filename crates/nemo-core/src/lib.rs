@@ -5,6 +5,7 @@ mod application;
 mod asr;
 mod audio;
 mod audio_capture;
+mod audio_preferences;
 mod error;
 mod exchange;
 pub mod logging;
@@ -23,18 +24,24 @@ pub use application::{
 };
 pub use asr::{
     AsrEngineId, AsrEngineRequest, AsrIdentifierError, AsrModelId, AsrPreferences,
-    ModelArtifactFormat, REMOTE_SEGMENT_SECONDS_RANGE, ResolvedModelArtifact, validate_language,
-    validate_profile_id,
+    ModelArtifactFormat, REMOTE_SEGMENT_SECONDS_RANGE, ResolvedModelArtifact,
+    validate_existing_profile_id, validate_language, validate_profile_id,
 };
 pub use audio::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,
-    AudioNormalizationResult, AudioStreamInfo, AudioToolchainVersion,
+    AudioNormalizationResult, AudioStreamInfo, AudioToolchainVersion, DeepFilterSettings,
+    RnnoiseModel, RnnoiseSettings, VoiceEnhancement, VoiceEnhancementMethod, VoiceEnhancementTool,
 };
 pub use audio_capture::{
     AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,
     AudioInputConfiguration, AudioInputDevice,
 };
-pub use error::{CoreError, CoreResult};
+pub use audio_preferences::{
+    AUDIO_DEEP_FILTER_ATTENUATION_KEY, AUDIO_DEEP_FILTER_POST_FILTER_KEY, AUDIO_PROFILE_KEY,
+    AUDIO_RNNOISE_MIX_PERCENT_KEY, AUDIO_RNNOISE_MODEL_KEY, AUDIO_VOICE_ENHANCEMENT_KEY,
+    AudioPreferences, audio_profile_name, parse_audio_profile, voice_enhancement_name,
+};
+pub use error::{CURRENT_COURSE_REFERENCE, CURRENT_SESSION_REFERENCE, CoreError, CoreResult};
 pub use exchange::{
     EntityOrigin, ExchangeApplied, ExchangeBatch, ExchangeRepository, ExchangeRow, ExchangeTable,
     ImportedPackage, exchange_row_key,
@@ -49,11 +56,13 @@ pub use ports::{
 pub use presentation::{
     BadgeTone, JsonRenderer, KeyValueGroup, KeyValuePair, PresentationBadge, PresentationList,
     PresentationModel, PresentationPanel, PresentationRenderer, PresentationSection,
-    PresentationTable, PresentationTree, PrettyRenderer, TreeNode,
+    PresentationTable, PresentationTree, PrettyRenderer, TreeNode, count_noun, format_count,
+    format_instant, format_size_bytes,
 };
 pub use progress::{ExecutionProgress, ExecutionProgressKind, ProgressCallback};
 pub use publish::publish_file_new;
 pub use transcription::{
-    RemoteModelIdentity, TranscriptionDiagnostic, TranscriptionEngine, TranscriptionOptions,
+    AuxiliaryFile, EngineInvocation, PromptDelivery, RemoteModelIdentity, SegmentDisposition,
+    TranscriptCleanupReport, TranscriptionDiagnostic, TranscriptionEngine, TranscriptionOptions,
     TranscriptionOutput, TranscriptionSegment,
 };

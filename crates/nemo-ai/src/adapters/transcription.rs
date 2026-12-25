@@ -16,13 +16,14 @@
 
 use std::collections::BTreeMap;
 
-use reqwest::header::CONTENT_TYPE;
+use reqwest::{blocking::RequestBuilder, header::CONTENT_TYPE};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    ProviderAdapter,
+    ProviderAdapter, RawExchange,
     base64::{base64_encode, base64_encoded_len},
+    http::map_transport_error,
 };
 use crate::{
     AudioTranscriber, AudioTranscriptionRequest, AudioTranscriptionResponse, LlmError,
@@ -97,10 +98,35 @@ impl AudioTranscriber for ProviderAdapter {
 }
 
 impl ProviderAdapter {
+    /// Envoie la requête de transcription telle que Nemo l'envoie et rend le statut,
+    /// les en-têtes et un corps borné, sans interpréter l'erreur. Réservé au sondage.
+    pub(crate) fn raw_transcription_exchange(
+        &self,
+        request: &AudioTranscriptionRequest,
+    ) -> Result<RawExchange, LlmError> {
+        if self.profile.kind != ProviderKind::Gemini {
+            return Err(LlmError::Unsupported(
+                "transcription audio non prise en charge par ce protocole".to_owned(),
+            ));
+        }
+        request.validate()?;
+        let response =
+            self.gemini_transcription_builder(request)?.send().map_err(map_transport_error)?;
+        RawExchange::read(response)
+    }
+
     fn gemini_transcribe(
         &self,
         request: &AudioTranscriptionRequest,
     ) -> Result<AudioTranscriptionResponse, LlmError> {
+        let (_raw, value) = Self::execute(self.gemini_transcription_builder(request)?)?;
+        parse_interaction(&self.profile.id, request, &value)
+    }
+
+    fn gemini_transcription_builder(
+        &self,
+        request: &AudioTranscriptionRequest,
+    ) -> Result<RequestBuilder, LlmError> {
         if request.vocabulary.len() > GEMINI_MAX_VOCABULARY_TERMS {
             return Err(LlmError::InvalidRequest(format!(
                 "vocabulaire trop long : {GEMINI_MAX_VOCABULARY_TERMS} termes au plus pour Gemini"
@@ -120,8 +146,7 @@ impl ProviderAdapter {
         drop(audio);
         let url = format!("{}/interactions", self.profile.effective_base_url());
         let builder = self.authorized_post(&url)?.header(CONTENT_TYPE, "application/json");
-        let (_raw, value) = Self::execute(builder.body(body))?;
-        parse_interaction(&self.profile.id, request, &value)
+        Ok(builder.body(body))
     }
 }
 

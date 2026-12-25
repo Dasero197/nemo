@@ -16,7 +16,8 @@ impl NemoApp {
             self.load_transcription_edit_draft(&draft.job_reference, &draft.run_reference)?;
         ensure_transcription_edit_draft_is_current(draft, &current)?;
 
-        if quarantine.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1)
+        let schema_version = quarantine.get("schema_version").and_then(serde_json::Value::as_u64);
+        if !matches!(schema_version, Some(1 | 2))
             || quarantine.get("artifact_kind").and_then(serde_json::Value::as_str)
                 != Some("transcription_quarantine")
         {
@@ -52,15 +53,33 @@ impl NemoApp {
             .into());
         }
         let source_entries = std::mem::take(entries);
+        // Une décision inconnue arrête tout avant le moindre changement.
+        let actions = source_entries
+            .iter()
+            .map(|entry| quarantine_action(schema_version == Some(2), entry))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let mut accepted = main_segments;
         let mut remaining = Vec::with_capacity(source_entries.len());
         let mut imported_count = 0_usize;
         let mut discarded_count = 0_usize;
+        let mut pending_decision_count = 0_usize;
         let mut automatic_repairs = Vec::new();
 
-        for mut entry in source_entries {
-            if entry.get("decision").and_then(serde_json::Value::as_str) == Some("discard") {
+        for (mut entry, action) in source_entries.into_iter().zip(actions) {
+            if action == QuarantineAction::Pending {
+                // En attente : l'entrée reste en quarantaine, hors du transcript.
+                pending_decision_count = pending_decision_count.saturating_add(1);
+                if let Some(object) = entry.as_object_mut() {
+                    object.insert(
+                        "status".to_owned(),
+                        serde_json::Value::String("pending_decision".to_owned()),
+                    );
+                }
+                remaining.push(entry);
+                continue;
+            }
+            if action == QuarantineAction::Discard {
                 discarded_count = discarded_count.saturating_add(1);
                 let mut record = entry;
                 if let Some(object) = record.as_object_mut() {
@@ -76,7 +95,11 @@ impl NemoApp {
             let candidate = entry
                 .get("correction")
                 .cloned()
-                .ok_or_else(|| CoreError::Conflict("correction absente".to_owned()))
+                .ok_or_else(|| {
+                    CoreError::Conflict(
+                        "l'entrée de quarantaine ne contient aucune correction".to_owned(),
+                    )
+                })
                 .and_then(|value| {
                     serde_json::from_value::<crate::TranscriptionSegmentEdit>(value).map_err(
                         |error| CoreError::Conflict(format!("correction invalide : {error}")),
@@ -220,6 +243,7 @@ impl NemoApp {
             quarantine,
             imported_count,
             discarded_count,
+            pending_decision_count,
             remaining_count,
             automatic_repairs,
         })
@@ -238,5 +262,39 @@ impl NemoApp {
             input.quarantine.clone(),
         )
         .map(ApplicationResult::ok)
+    }
+}
+
+/// Ce que `reconcile` fait d'une entrée de quarantaine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuarantineAction {
+    Reintegrate,
+    Discard,
+    Pending,
+}
+
+/// Lit la décision d'une entrée. En v1, `null` réintègre la correction ; en
+/// v2, `null` laisse l'entrée en attente de décision.
+fn quarantine_action(
+    version_2: bool,
+    entry: &serde_json::Value,
+) -> Result<QuarantineAction, AppError> {
+    match (version_2, entry.get("decision")) {
+        (_, Some(serde_json::Value::String(decision))) if decision == "discard" => {
+            Ok(QuarantineAction::Discard)
+        }
+        (true, Some(serde_json::Value::String(decision))) if decision == "reintegrate" => {
+            Ok(QuarantineAction::Reintegrate)
+        }
+        (true, None | Some(serde_json::Value::Null)) => Ok(QuarantineAction::Pending),
+        (false, _) => Ok(QuarantineAction::Reintegrate),
+        (true, Some(_)) => Err(CoreError::Conflict(format!(
+            "décision invalide pour l'entrée `{}` : `reintegrate`, `discard` ou `null` attendu",
+            entry
+                .get("quarantine_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("sans identifiant")
+        ))
+        .into()),
     }
 }

@@ -10,9 +10,7 @@ pub(super) fn validate_digest_user_instructions(
     };
     if instructions.trim().is_empty()
         || instructions.len() > crate::MAX_DIGEST_USER_INSTRUCTIONS_BYTES
-        || instructions
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        || nemo_domain::has_disallowed_text_char(instructions, true)
     {
         return Err(nemo_ai::LlmError::InvalidRequest(format!(
             "la consigne Digest doit être non vide, textuelle et limitée à {} octets UTF-8",
@@ -23,17 +21,19 @@ pub(super) fn validate_digest_user_instructions(
     Ok(())
 }
 
-/// Forme de comparaison d'un énoncé : minuscules, sans blancs ni ponctuation
-/// de phrase (guillemets, apostrophes, `? ! . , ; :`). Les opérateurs, signes
-/// et parenthèses restent : « 2+3 » et « 2×3 » ne se confondent pas.
+/// Forme de comparaison d'un énoncé : repli commun de Nemo ([`crate::resource_lifecycle::fold_statement`] :
+/// ligatures, lettres pleine chasse, accents, casse et caractères invisibles), puis sans
+/// blancs ni ponctuation de phrase (guillemets, apostrophes, `? ! . , ; :`). Les
+/// opérateurs, signes et parenthèses restent : « 2+3 » et « 2×3 » ne se confondent pas.
+/// Un énoncé extrait d'un PDF (« déﬁnition », trait d'union conditionnel de fin de
+/// ligne) est donc le même que le même énoncé en texte propre.
 pub(super) fn normalize_question_prompt(value: &str) -> String {
     const SENTENCE_PUNCTUATION: &[char] = &[
         '\'', '\u{2019}', '\u{2018}', '"', '\u{AB}', '\u{BB}', '\u{201C}', '\u{201D}', '?', '.',
         ',', ';', ':', '!', '\u{2026}', '\u{BF}', '\u{A1}',
     ];
-    value
+    crate::resource_lifecycle::fold_statement(value)
         .chars()
-        .flat_map(char::to_lowercase)
         .filter(|character| {
             !character.is_whitespace()
                 && !character.is_control()
@@ -219,4 +219,30 @@ pub(super) fn split_transcription_context(
 
 pub(super) fn json_string_option(value: &serde_json::Value, key: &str) -> String {
     value.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_question_prompt;
+
+    #[test]
+    fn a_statement_has_one_fingerprint_whatever_its_ligatures_and_invisible_characters() {
+        let plain = normalize_question_prompt("Quelle est la définition formelle ?");
+        for variant in [
+            "Quelle est la déﬁnition formelle ?",
+            "Quelle est la défi\u{ad}nition formelle ?",
+            "Quelle est la défi\u{200b}nition formelle ?",
+            "Ｑuelle est la définition formelle ？",
+            "quelle est la definition formelle",
+        ] {
+            assert_eq!(normalize_question_prompt(variant), plain, "{variant}");
+        }
+    }
+
+    #[test]
+    fn signs_still_tell_two_statements_apart() {
+        assert_ne!(normalize_question_prompt("x ≠ 0"), normalize_question_prompt("x = 0"));
+        assert_ne!(normalize_question_prompt("2+3"), normalize_question_prompt("2×3"));
+        assert_ne!(normalize_question_prompt("x²"), normalize_question_prompt("x2"));
+    }
 }

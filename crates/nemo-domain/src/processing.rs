@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::text::{non_empty, non_empty_multiline, non_empty_name};
 use crate::{DomainError, JobId, MaterialId, RunId, SessionId};
 
 /// Cible métier sur laquelle porte un traitement.
@@ -70,6 +71,20 @@ impl ProcessingJobType {
             Self::Export => "export",
         }
     }
+
+    /// Libellé français du type de traitement.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AudioCapture => "capture audio",
+            Self::Transcription => "transcription",
+            Self::Extraction => "extraction",
+            Self::Digest => "digest",
+            Self::Denoising => "débruitage",
+            Self::Pipeline => "chaîne de traitement",
+            Self::Export => "export",
+        }
+    }
 }
 
 impl fmt::Display for ProcessingJobType {
@@ -129,6 +144,25 @@ impl ProcessingStage {
             Self::Generate => "generate",
             Self::Validate => "validate",
             Self::Review => "review",
+            Self::Export => "export",
+        }
+    }
+
+    /// Libellé français de l'étape.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Capture => "capture",
+            Self::Inspect => "inspection",
+            Self::Normalize => "normalisation",
+            Self::Denoise => "débruitage",
+            Self::Vad => "détection de la parole",
+            Self::Transcribe => "transcription",
+            Self::Extract => "extraction",
+            Self::Prepare => "préparation",
+            Self::Generate => "génération",
+            Self::Validate => "validation",
+            Self::Review => "revue",
             Self::Export => "export",
         }
     }
@@ -267,7 +301,11 @@ impl ProcessingFailure {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Result<Self, DomainError> {
         Ok(Self {
             code: non_empty("processing_failure.code", code.into(), 64)?,
-            message: non_empty("processing_failure.message", message.into(), 2048)?,
+            message: non_empty_multiline(
+                "processing_failure.message",
+                sanitize_system_message(&message.into()),
+                2048,
+            )?,
         })
     }
 }
@@ -316,7 +354,7 @@ impl RunMetadata {
                 prompt_version,
                 128,
             )?,
-            input_manifest_path: non_empty(
+            input_manifest_path: non_empty_name(
                 "processing_run.input_manifest_path",
                 input_manifest_path.into(),
                 2048,
@@ -342,7 +380,17 @@ pub struct ProcessingRun {
     pub options: Value,
     pub prompt_version: Option<String>,
     pub input_manifest_path: String,
+    /// Empreinte persistée du manifeste d'entrée au moment de la réussite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_manifest_size_bytes: Option<u64>,
     pub output_path: Option<String>,
+    /// Empreinte persistée de la sortie au moment de la réussite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_size_bytes: Option<u64>,
     pub schema_version: Option<String>,
     pub validation_state: RunValidationState,
     pub state: ProcessingRunState,
@@ -363,7 +411,11 @@ impl ProcessingRun {
             options: metadata.options,
             prompt_version: metadata.prompt_version,
             input_manifest_path: metadata.input_manifest_path,
+            input_manifest_sha256: None,
+            input_manifest_size_bytes: None,
             output_path: None,
+            output_sha256: None,
+            output_size_bytes: None,
             schema_version: metadata.schema_version,
             validation_state: RunValidationState::Pending,
             state: ProcessingRunState::Running,
@@ -387,7 +439,7 @@ impl ProcessingRun {
             ));
         }
         self.output_path = output_path
-            .map(|path| non_empty("processing_run.output_path", path, 2048))
+            .map(|path| non_empty_name("processing_run.output_path", path, 2048))
             .transpose()?;
         self.validation_state = validation_state;
         self.state = ProcessingRunState::Succeeded;
@@ -630,15 +682,19 @@ impl ProcessingJob {
     }
 }
 
-fn non_empty(field: &'static str, value: String, max_chars: usize) -> Result<String, DomainError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(DomainError::invalid_field(field, "ne peut pas être vide"));
-    }
-    if trimmed.chars().count() > max_chars {
-        return Err(DomainError::invalid_field(field, format!("dépasse {max_chars} caractères")));
-    }
-    Ok(trimmed.to_owned())
+/// Un message d'échec vient d'un outil ou du système, pas de l'utilisateur : ses
+/// caractères de contrôle et invisibles sont remplacés plutôt que de faire perdre l'échec.
+fn sanitize_system_message(message: &str) -> String {
+    message
+        .chars()
+        .map(|character| {
+            if crate::has_disallowed_text_char(&character.to_string(), true) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
 }
 
 fn optional_non_empty(

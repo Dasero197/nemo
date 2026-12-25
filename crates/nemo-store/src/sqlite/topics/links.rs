@@ -61,6 +61,35 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub(super) fn delete_topic_relation_impl(
+        &self,
+        source: TopicId,
+        target: TopicId,
+        kind: TopicRelationKind,
+    ) -> CoreResult<()> {
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
+        // Comme le retrait d'une association, c'est un nettoyage : permis même dans un
+        // cours archivé.
+        let removed = transaction
+            .execute(
+                "DELETE FROM topic_relations
+                 WHERE source_topic_id=?1 AND target_topic_id=?2 AND relation_kind=?3",
+                params![source.to_string(), target.to_string(), kind.as_str()],
+            )
+            .map_err(map_sql_error)?;
+        if removed == 0 {
+            return Err(CoreError::NotFound {
+                entity: "relation de notions",
+                reference: format!("{source} → {target} ({kind})"),
+            });
+        }
+        transaction.commit().map_err(map_sql_error)?;
+        Ok(())
+    }
+
     pub(super) fn list_topic_relations_impl(
         &self,
         topic_id: TopicId,

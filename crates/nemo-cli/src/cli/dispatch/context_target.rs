@@ -31,17 +31,25 @@ fn digest_run(reference: &str) -> ContextTarget {
     ContextTarget::DigestRun(reference.to_owned())
 }
 
+/// Référence réellement saisie : une option à valeur facultative (`--session` seul)
+/// arrive vide et désigne le contexte courant, pas un objet à sélectionner.
+fn given(reference: Option<&String>) -> Option<&String> {
+    reference.filter(|value| !value.trim().is_empty())
+}
+
 /// Séance, sinon cours.
 fn session_or_course(
     session_ref: Option<&String>,
     course_ref: Option<&String>,
 ) -> Option<ContextTarget> {
-    session_ref.map(|value| session(value)).or_else(|| course_ref.map(|value| course(value)))
+    given(session_ref)
+        .map(|value| session(value))
+        .or_else(|| given(course_ref).map(|value| course(value)))
 }
 
 /// Séance, sinon run Digest unique (plusieurs runs : pas de choix arbitraire).
 fn session_or_single_run(session_ref: Option<&String>, runs: &[String]) -> Option<ContextTarget> {
-    session_ref.map(|value| session(value)).or(match runs {
+    given(session_ref).map(|value| session(value)).or(match runs {
         [only] => Some(digest_run(only)),
         _ => None,
     })
@@ -94,15 +102,24 @@ pub(super) fn explicit_context_targets(command: &Command) -> Vec<ContextTarget> 
 
 fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
     match command {
+        Command::Config {
+            command:
+                ConfigCommand::Asr {
+                    command:
+                        AsrConfigCommand::CourseProfile {
+                            command:
+                                CourseProfileCommand::Set { reference, .. }
+                                | CourseProfileCommand::Reset { reference },
+                        },
+                },
+        } => reference.as_deref().map(course),
         Command::Course { command } => match command {
             CourseCommand::Show { reference } | CourseCommand::Rename { reference, .. } => {
                 Some(course(reference))
             }
-            CourseCommand::TranscriptionProfileSet { reference, .. }
-            | CourseCommand::TranscriptionProfileReset { reference, .. } => {
-                reference.as_deref().map(course)
-            }
             CourseCommand::New { .. }
+            | CourseCommand::TranscriptionProfileSet(_)
+            | CourseCommand::TranscriptionProfileReset(_)
             | CourseCommand::List { .. }
             | CourseCommand::End { .. }
             | CourseCommand::Reopen { .. }
@@ -129,7 +146,11 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             DocCommand::Unlink { .. }
             | DocCommand::Add(_)
             | DocCommand::Link { .. }
-            | DocCommand::Remove { .. } => None,
+            | DocCommand::Refresh { .. }
+            | DocCommand::Remove { .. }
+            | DocCommand::Mark { .. }
+            | DocCommand::Unmark { .. }
+            | DocCommand::Withhold { .. } => None,
         },
         Command::Audio { command } => match command {
             AudioCommand::List { session: session_ref, course: course_ref, .. } => {
@@ -192,10 +213,16 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             | TopicsCommand::Rename { course: course_ref, .. }
             | TopicsCommand::Merge { course: course_ref, .. }
             | TopicsCommand::Relate { course: course_ref, .. }
+            | TopicsCommand::Unrelate { course: course_ref, .. }
             | TopicsCommand::Relations { course: course_ref, .. }
             | TopicsCommand::Suggestions { course: course_ref, .. } => {
                 course_ref.as_deref().map(course)
             }
+            TopicsCommand::Alias {
+                command:
+                    TopicAliasCommand::Add { course: course_ref, .. }
+                    | TopicAliasCommand::Remove { course: course_ref, .. },
+            } => course_ref.as_deref().map(course),
             TopicsCommand::New(args) => args.course.as_deref().map(course),
             TopicsCommand::Accumulate { session: session_ref, runs, .. } => {
                 session_or_single_run(session_ref.as_ref(), runs)
@@ -247,5 +274,28 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             Some(ContextTarget::ProcessingJob(reference.clone()))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_session_or_course_reference_selects_nothing() {
+        let empty = String::new();
+        let named = "cours-1".to_owned();
+        assert!(session_or_course(Some(&empty), None).is_none());
+        assert!(session_or_course(None, Some(&empty)).is_none());
+        assert!(session_or_course(Some(&empty), Some(&empty)).is_none());
+        assert!(matches!(
+            session_or_course(Some(&empty), Some(&named)),
+            Some(ContextTarget::Course(reference)) if reference == "cours-1"
+        ));
+        assert!(matches!(
+            session_or_course(Some(&named), None),
+            Some(ContextTarget::Session(reference)) if reference == "cours-1"
+        ));
+        assert!(session_or_single_run(Some(&empty), &[]).is_none());
     }
 }

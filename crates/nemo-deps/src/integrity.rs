@@ -1,5 +1,6 @@
 //! Empreintes cryptographiques et vérification de fichiers.
 
+use nemo_fs::ReadablePath;
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
@@ -115,17 +116,17 @@ impl Hasher {
 /// Empreinte d'un fichier existant.
 pub fn hash_file(path: &Path, algorithm: DigestAlgorithm) -> Result<String> {
     let mut file = File::open(path)
-        .map_err(|error| DepsError::io(format!("ouverture de {}", path.display()), &error))?;
+        .map_err(|error| DepsError::io(format!("ouverture de {}", path.readable()), &error))?;
     let size = file
         .metadata()
-        .map_err(|error| DepsError::io(format!("lecture de {}", path.display()), &error))?
+        .map_err(|error| DepsError::io(format!("lecture de {}", path.readable()), &error))?
         .len();
     let mut hasher = Hasher::new(algorithm, Some(size))?;
     let mut buffer = vec![0_u8; 1024 * 1024];
     loop {
         let read = file
             .read(&mut buffer)
-            .map_err(|error| DepsError::io(format!("lecture de {}", path.display()), &error))?;
+            .map_err(|error| DepsError::io(format!("lecture de {}", path.readable()), &error))?;
         if read == 0 {
             break;
         }
@@ -138,12 +139,12 @@ pub fn hash_file(path: &Path, algorithm: DigestAlgorithm) -> Result<String> {
 pub fn verify_file(path: &Path, expected: &Digest, expected_size: Option<u64>) -> Result<()> {
     if let Some(size) = expected_size {
         let actual = std::fs::symlink_metadata(path)
-            .map_err(|error| DepsError::io(format!("lecture de {}", path.display()), &error))?
+            .map_err(|error| DepsError::io(format!("lecture de {}", path.readable()), &error))?
             .len();
         if actual != size {
             return Err(DepsError::new(
                 ErrorKind::IntegrityMismatch,
-                format!("{} : taille {actual} au lieu de {size} octets", path.display()),
+                format!("{} : taille {actual} au lieu de {size} octets", path.readable()),
             ));
         }
     }
@@ -151,7 +152,7 @@ pub fn verify_file(path: &Path, expected: &Digest, expected_size: Option<u64>) -
     if actual != expected.hex {
         return Err(DepsError::new(
             ErrorKind::IntegrityMismatch,
-            format!("{} : empreinte inattendue (attendue {expected})", path.display()),
+            format!("{} : empreinte inattendue (attendue {expected})", path.readable()),
         ));
     }
     Ok(())

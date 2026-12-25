@@ -700,6 +700,204 @@ fn reduce_replans_groups_after_output_escalation_is_exhausted()
     Ok(())
 }
 
+/// Fournisseur adaptatif qui tombe en panne sur les groupes acceptés tant que
+/// `outage` est vrai : l'opération échoue juste après la troncature persistante.
+struct OutageAfterShrinkProvider {
+    inner: AdaptiveReduceProvider,
+    outage: std::sync::atomic::AtomicBool,
+}
+
+impl LlmProvider for OutageAfterShrinkProvider {
+    fn id(&self) -> &'static str {
+        self.inner.id()
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn generate_structured(
+        &self,
+        request: &StructuredRequest,
+    ) -> Result<StructuredResponse, LlmError> {
+        let response = self.inner.generate_structured(request);
+        if request.prompt_version == "reduce-v1"
+            && response.is_ok()
+            && self.outage.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(LlmError::InvalidRequest("panne simulée".to_owned()));
+        }
+        response
+    }
+}
+
+#[test]
+fn a_resume_keeps_the_reduce_fan_in_shrunk_by_a_persistent_truncation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+    let mut profile = ProviderProfile::new(
+        "adaptive-reduce-profile".to_owned(),
+        crate::ProviderKind::Ollama,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens = Some(400_000);
+    profile.max_input_tokens = Some(400_000);
+    profile.max_supported_output_tokens = Some(65_536);
+    profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+    profile.model_contract.output_estimation.expected_output_percent_of_input = 5;
+    profile.model_contract.output_estimation.output_escalation_multiplier = 2;
+    profile.model_contract.output_estimation.reduce_group_shrink_percent = 25;
+    profile.validate()?;
+    let strategy = AdaptiveReduceStrategy;
+    let input = serde_json::json!({"source": "large"});
+    let operation_id = Uuid::now_v7().to_string();
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let provider = OutageAfterShrinkProvider {
+        inner: AdaptiveReduceProvider { observed_reduce_group_sizes: Mutex::new(Vec::new()) },
+        outage: std::sync::atomic::AtomicBool::new(true),
+    };
+    let events = CollectingEventSink::default();
+    let execute = || {
+        engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &events,
+            cancellation: None,
+            run: AiRunOptions::default(),
+        })
+    };
+    assert!(execute().is_err(), "la panne interrompt l'opération après la troncature");
+    let sizes = || {
+        provider
+            .inner
+            .observed_reduce_group_sizes
+            .lock()
+            .map(|sizes| sizes.clone())
+            .map_err(|_| std::io::Error::other("test mutex poisoned"))
+    };
+    assert!(sizes()?.iter().any(|size| *size > 4), "la première exécution tronque");
+    let before_resume = sizes()?.len();
+
+    provider.outage.store(false, std::sync::atomic::Ordering::SeqCst);
+    execute()?;
+    let resumed = sizes()?.split_off(before_resume);
+    assert!(!resumed.is_empty());
+    assert!(
+        resumed.iter().all(|size| *size <= 4),
+        "la reprise ne renvoie pas le groupe déjà tronqué : {resumed:?}"
+    );
+    Ok(())
+}
+
+/// Enveloppe d'`AdaptiveReduceProvider` : une fois armée, le premier appel
+/// Reduce d'un groupe accepté (au plus 4 enfants) est interrompu en plein appel.
+struct CancelAfterShrinkProvider {
+    inner: AdaptiveReduceProvider,
+    cancellation: Mutex<AiCancellation>,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl LlmProvider for CancelAfterShrinkProvider {
+    fn id(&self) -> &'static str {
+        self.inner.id()
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn generate_structured(
+        &self,
+        request: &StructuredRequest,
+    ) -> Result<StructuredResponse, LlmError> {
+        if request.prompt_version == "reduce-v1" {
+            let payload: Value = serde_json::from_str(&request.user_prompt)
+                .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
+            let children = payload["children"].as_array().map_or(0, Vec::len);
+            if children <= 4 && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                self.cancellation
+                    .lock()
+                    .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?
+                    .cancel();
+                return Err(LlmError::Cancelled);
+            }
+        }
+        self.inner.generate_structured(request)
+    }
+
+    fn manages_retry_policy(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn an_interrupt_after_a_reduce_replan_resumes_with_the_shrunk_groups_and_no_replayed_truncation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+    let mut profile = ProviderProfile::new(
+        "adaptive-reduce-profile".to_owned(),
+        crate::ProviderKind::Ollama,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens = Some(400_000);
+    profile.max_input_tokens = Some(400_000);
+    profile.max_supported_output_tokens = Some(65_536);
+    profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+    profile.model_contract.output_estimation.expected_output_percent_of_input = 5;
+    profile.model_contract.output_estimation.output_escalation_multiplier = 2;
+    profile.model_contract.output_estimation.reduce_group_shrink_percent = 25;
+    profile.validate()?;
+    let strategy = AdaptiveReduceStrategy;
+    let input = serde_json::json!({"source": "large"});
+    let operation_id = Uuid::now_v7().to_string();
+    let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+    let provider = CancelAfterShrinkProvider {
+        inner: AdaptiveReduceProvider { observed_reduce_group_sizes: Mutex::new(Vec::new()) },
+        cancellation: Mutex::new(AiCancellation::new()),
+        armed: std::sync::atomic::AtomicBool::new(true),
+    };
+    let execute = || {
+        let cancellation = AiCancellation::new();
+        if let Ok(mut current) = provider.cancellation.lock() {
+            *current = cancellation.clone();
+        }
+        engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &crate::NoopAiEventSink,
+            cancellation: Some(&cancellation),
+            run: AiRunOptions::default(),
+        })
+    };
+    let sizes = || {
+        provider
+            .inner
+            .observed_reduce_group_sizes
+            .lock()
+            .map(|sizes| sizes.clone())
+            .map_err(|_| std::io::Error::other("test mutex poisoned"))
+    };
+    assert!(matches!(execute(), Err(AiError::Cancelled)));
+    assert!(sizes()?.iter().any(|size| *size > 4), "la première exécution tronque d'abord");
+    let before_resume = sizes()?.len();
+
+    let (result, _) = execute()?;
+    let resumed = sizes()?.split_off(before_resume);
+    assert_eq!(resumed, vec![4, 2, 2], "groupes réduits, aucune troncature rejouée");
+    assert_eq!(result["children"].as_u64(), Some(2));
+    Ok(())
+}
+
 struct MapFailsOnceProvider {
     map_calls: Mutex<u32>,
     reduce_calls: Mutex<u32>,

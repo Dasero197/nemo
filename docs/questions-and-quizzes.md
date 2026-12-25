@@ -52,7 +52,7 @@ Exemple (remplacer les UUID par ceux renvoyés par `nemo topics list` et `nemo d
 }
 ```
 
-`correct_option_ids` ne fait volontairement pas partie du fichier d'entrée : Nemo le calcule depuis `options[].is_correct`, puis revalide les règles métier. Une preuve doit désigner soit une page PDF (`page_number`), soit un intervalle audio (`start_ms` + `end_ms`). Les identifiants dans le JSON sont des UUID complets afin d'éviter toute ambiguïté ; `--course` accepte une référence courte ou complète.
+`correct_option_ids` ne fait volontairement pas partie du fichier d'entrée : Nemo le calcule depuis `options[].is_correct`, puis revalide les règles métier. Une preuve doit désigner soit une page PDF (`page_number`), soit un intervalle audio (`start_ms` + `end_ms`, la fin après le début), jamais les deux ; `quote_or_excerpt` complète cette position. Seules les questions extraites d'une source peuvent porter un extrait sans position. Les identifiants dans le JSON sont des UUID complets afin d'éviter toute ambiguïté ; `--course` accepte une référence courte ou complète.
 
 Pour afficher des modèles complets sans créer de ressource, utilise
 `nemo questions new --example` ou `nemo questions revise --example`. Les deux
@@ -96,6 +96,8 @@ nemo questions compare --course <course-ref>
 # issues de plusieurs générations d'une séance (lecture seule)
 nemo questions accumulate --session <session-ref> [--run <generation-ou-digest-run>]...
 ```
+
+`nemo questions list` et `nemo questions compare` n'affichent jamais en silence une liste tronquée : quand la banque dépasse `--limit` (500 au plus pour `list`, 2000 pour `compare`), un avertissement donne le nombre affiché, le total et le `--limit` à utiliser.
 
 Les commandes de lecture et d'écriture utilisent le cours explicite ou le cours courant. Elles ne changent pas le contexte de navigation. `--json` fournit des objets structurés pour les scripts. L'archivage exige une confirmation interactive ou `--yes` ; il conserve les versions et leurs dates d'approbation, mais retire la question du pool utilisable.
 

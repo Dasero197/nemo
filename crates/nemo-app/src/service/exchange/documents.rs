@@ -4,6 +4,7 @@
 //! Rien d'autre n'est exporté (ni transcription, ni extraction, ni digest) : le
 //! résultat sert à récupérer ses fichiers, pas à transférer un cours entre vaults.
 
+use nemo_fs::ReadablePath;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -40,6 +41,9 @@ pub struct ExportDocumentsInput {
     /// Remplace une archive ou des fichiers déjà présents.
     #[serde(default)]
     pub overwrite: bool,
+    /// Inclut explicitement les originaux marqués confidentiels.
+    #[serde(default)]
+    pub include_sensitive: bool,
 }
 
 /// Bilan d'un export de documents.
@@ -53,6 +57,8 @@ pub struct ExportDocumentsReport {
     pub files: usize,
     /// Documents distincts exportés.
     pub documents: usize,
+    /// Originaux confidentiels remplacés par un marqueur explicatif.
+    pub withheld_sensitive: usize,
     pub total_bytes: u64,
     /// Chemins relatifs écrits, dans l'ordre.
     pub entries: Vec<String>,
@@ -62,6 +68,7 @@ pub struct ExportDocumentsReport {
 struct PlannedFile {
     relative: String,
     material: Material,
+    marker: Option<String>,
 }
 
 impl NemoApp {
@@ -72,6 +79,7 @@ impl NemoApp {
         input: &ExportDocumentsInput,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ExportDocumentsReport, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _activity = nemo_shutdown::activity("export des documents");
         progress(ExecutionProgress::activity("Inventaire des documents"));
         let (label, planned) = self.plan_documents_export(input.scope, &input.reference)?;
@@ -83,17 +91,55 @@ impl NemoApp {
         }
         // Les originaux sont vérifiés avant d'écrire quoi que ce soit, une fois par
         // document même s'il figure dans plusieurs séances.
+        let withheld_sensitive = planned
+            .iter()
+            .filter(|file| {
+                file.material.original_removed
+                    || (file.material.sensitive && !input.include_sensitive)
+            })
+            .map(|file| file.material.id)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let mut planned = planned.into_iter().flat_map(|file| {
+            if file.material.original_removed
+                || (file.material.sensitive && !input.include_sensitive)
+            {
+                let relative = format!("{}.nemo-retire.txt", file.relative);
+                let message = if file.material.original_removed {
+                    "Original déjà retiré du vault ; aucun fichier source n'est disponible pour cet export.\n".to_owned()
+                } else {
+                    "Original confidentiel omis de cet export. Pour inclure explicitement les originaux confidentiels, relance `nemo export` avec `--include-sensitive`.\n".to_owned()
+                };
+                vec![PlannedFile {
+                    relative,
+                    material: file.material,
+                    marker: Some(message),
+                }]
+            } else {
+                vec![PlannedFile { marker: None, ..file }]
+            }
+        }).collect::<Vec<_>>();
+        make_planned_paths_unique(&mut planned);
         let mut verified = BTreeSet::new();
         let mut sources = Vec::with_capacity(planned.len());
         for file in &planned {
-            let source = self.vault.resolve_relative(&file.material.stored_path)?;
-            if verified.insert(file.material.id) {
-                verify_material_fingerprint(&file.material, &source)?;
+            if file.marker.is_some() {
+                sources.push(None);
+                continue;
             }
-            sources.push(source);
+            let source = self.original_for(&file.material, OriginalUse::Open)?;
+            if verified.insert(file.material.id) {
+                verify_export_original(&file.material, &source)?;
+            }
+            sources.push(Some(source));
         }
         let documents = planned.iter().map(|file| file.material.id).collect::<BTreeSet<_>>().len();
-        let total_bytes = planned.iter().map(|file| file.material.size_bytes).sum();
+        let total_bytes = planned
+            .iter()
+            .map(|file| {
+                file.marker.as_ref().map_or(file.material.size_bytes, |marker| marker.len() as u64)
+            })
+            .sum();
         let path = match input.format {
             DocumentsExportFormat::Zip => {
                 let archive = zip_destination(&input.output, &label)?;
@@ -106,12 +152,13 @@ impl NemoApp {
             }
         };
         Ok(ExportDocumentsReport {
-            path: path.display().to_string(),
+            path: path.readable(),
             format: input.format,
             scope: input.scope,
             label,
             files: planned.len(),
             documents,
+            withheld_sensitive,
             total_bytes,
             entries: planned.into_iter().map(|file| file.relative).collect(),
         })
@@ -170,6 +217,7 @@ impl NemoApp {
                                 None => name.clone(),
                             },
                             material: file.material,
+                            marker: None,
                         },
                     ),
                 );
@@ -248,12 +296,24 @@ fn plan_files(folder: &str, mut materials: Vec<Material>, planned: &mut Vec<Plan
     let mut names = UniqueNames::default();
     for material in materials {
         let name = names.claim(&portable_segment(&material.original_name));
-        planned.push(PlannedFile { relative: format!("{folder}/{name}"), material });
+        planned.push(PlannedFile { relative: format!("{folder}/{name}"), material, marker: None });
+    }
+}
+
+/// Les marqueurs ajoutent un suffixe après le premier classement des noms. Recalcule donc
+/// l'unicité sur les chemins finaux afin qu'un marqueur ne puisse remplacer un document exporté.
+fn make_planned_paths_unique(planned: &mut [PlannedFile]) {
+    let mut names_by_folder = BTreeMap::<String, UniqueNames>::new();
+    for file in planned {
+        let (folder, name) = file.relative.rsplit_once('/').unwrap_or(("", &file.relative));
+        let unique = names_by_folder.entry(folder.to_owned()).or_default().claim(name);
+        file.relative = if folder.is_empty() { unique } else { format!("{folder}/{unique}") };
     }
 }
 
 /// Noms déjà pris dans un dossier ; un doublon reçoit ` (2)`, ` (3)`… avant
-/// son extension. La comparaison ignore la casse (systèmes de fichiers macOS/Windows).
+/// son extension. La comparaison ignore la casse et la forme de normalisation Unicode
+/// (systèmes de fichiers macOS/Windows : `é` composé et décomposé sont le même nom).
 #[derive(Default)]
 struct UniqueNames(BTreeSet<String>);
 
@@ -265,7 +325,7 @@ impl UniqueNames {
         };
         let mut candidate = name.to_owned();
         let mut counter = 2_u32;
-        while !self.0.insert(candidate.to_lowercase()) {
+        while !self.0.insert(super::portable::collision_key(&candidate)) {
             candidate = format!("{stem} ({counter}){extension}");
             counter += 1;
         }
@@ -281,7 +341,9 @@ pub(super) fn portable_segment(value: &str) -> String {
         .chars()
         .map(|character| match character {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            character if character.is_control() || is_invisible_format(character) => '_',
+            character if character.is_control() || nemo_search::is_invisible_format(character) => {
+                '_'
+            }
             character => character,
         })
         .collect::<String>();
@@ -301,12 +363,8 @@ pub(super) fn portable_segment(value: &str) -> String {
         }
         segment = portable_trim(&format!("{}{extension}", stem.trim_end_matches(['.', ' '])));
     }
-    let stem = segment.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    if reserved {
+    let stem = segment.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    if is_reserved_windows_stem(&stem) {
         segment.insert(0, '_');
     }
     segment
@@ -314,27 +372,26 @@ pub(super) fn portable_segment(value: &str) -> String {
 
 const MAX_SEGMENT_BYTES: usize = 200;
 
+/// Nom (sans extension, en majuscules) qu'un périphérique Windows réserve : `CON`, `PRN`,
+/// `AUX`, `NUL`, `COM` et `LPT` suivis d'un chiffre, y compris les exposants `¹ ² ³`.
+fn is_reserved_windows_stem(stem: &str) -> bool {
+    if matches!(stem, "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let Some(digit) = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")) else {
+        return false;
+    };
+    let mut characters = digit.chars();
+    matches!(
+        (characters.next(), characters.next()),
+        (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+    )
+}
+
 /// Retire espaces et points de tête et de fin (refusés en fin de nom par Windows).
 fn portable_trim(value: &str) -> String {
     let trimmed = value.trim().trim_end_matches(['.', ' ']).trim_start_matches(['.', ' ']);
     if trimmed.is_empty() { "sans nom".to_owned() } else { trimmed.to_owned() }
-}
-
-/// Caractères invisibles de mise en forme (catégorie Unicode Cf usuelle) : ils
-/// permettent de maquiller une extension (`U+202E`) sans rien afficher.
-fn is_invisible_format(character: char) -> bool {
-    matches!(
-        character,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-    )
 }
 
 /// Archive cible : le chemin `.zip` donné, ou `<dossier>/<élément>.zip`.
@@ -345,7 +402,7 @@ fn zip_destination(output: &Path, label: &str) -> Result<PathBuf, AppError> {
         if output.is_dir() {
             return Err(CoreError::Conflict(format!(
                 "{} est un dossier : donne un autre nom d'archive, ou un dossier sans extension .zip",
-                output.display()
+                output.readable()
             ))
             .into());
         }
@@ -357,14 +414,14 @@ fn zip_destination(output: &Path, label: &str) -> Result<PathBuf, AppError> {
         name.push(".zip");
         PathBuf::from(name)
     };
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        if !parent.is_dir() {
-            return Err(CoreError::NotFound {
-                entity: "dossier de destination",
-                reference: parent.display().to_string(),
-            }
-            .into());
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+        && !parent.is_dir()
+    {
+        return Err(CoreError::NotFound {
+            entity: "dossier de destination",
+            reference: parent.readable(),
         }
+        .into());
     }
     Ok(path)
 }
@@ -372,48 +429,64 @@ fn zip_destination(output: &Path, label: &str) -> Result<PathBuf, AppError> {
 fn write_zip(
     archive: &Path,
     planned: &[PlannedFile],
-    sources: &[PathBuf],
+    sources: &[Option<PathBuf>],
     overwrite: bool,
     progress: &mut ProgressCallback<'_>,
 ) -> Result<(), AppError> {
     if archive.is_dir() {
-        return Err(CoreError::Conflict(format!("{} est un dossier", archive.display())).into());
+        return Err(CoreError::Conflict(format!("{} est un dossier", archive.readable())).into());
     }
     if archive.exists() && !overwrite {
         return Err(CoreError::Conflict(format!(
             "{} existe déjà ; ajoute --force pour le remplacer",
-            archive.display()
+            archive.readable()
         ))
         .into());
     }
-    let mut partial = archive.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    let result = (|| -> Result<(), AppError> {
-        let file = create_partial(&partial)?;
+    let directory = archive
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // Un arrêt brutal laisse un partiel reconnaissable (`.nemo-export-<id>.partial`), que le
+    // prochain export dans ce dossier retire si son auteur est mort.
+    let _swept = nemo_fs::scratch::partial::sweep_kind(directory, "export");
+    let staged = nemo_fs::scratch::partial::PartialFile::create(directory, "export")
+        .map_err(|error| io_error(directory, &error))?;
+    let partial = staged.path().to_path_buf();
+    {
+        let file = staged.try_clone_file().map_err(|error| io_error(&partial, &error))?;
         let mut writer = zip::ZipWriter::new(io::BufWriter::new(file));
         let shutdown = nemo_shutdown::token();
         for (index, (file, source)) in planned.iter().zip(sources).enumerate() {
             if shutdown.is_requested() {
-                return Err(CoreError::Conflict("export interrompu".to_owned()).into());
+                return Err(CoreError::Conflict(
+                    "export interrompu ; relance la commande pour le terminer".to_owned(),
+                )
+                .into());
             }
             // Audio, images et PDF sont déjà compressés : ils sont stockés tels quels.
-            let method = match file.material.media_kind {
-                MediaKind::Text | MediaKind::Document | MediaKind::Other => {
+            let method = match (file.marker.is_some(), file.material.media_kind) {
+                (true, _) => zip::CompressionMethod::Deflated,
+                (_, MediaKind::Text | MediaKind::Document | MediaKind::Other) => {
                     zip::CompressionMethod::Deflated
                 }
                 _ => zip::CompressionMethod::Stored,
             };
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(method)
-                .large_file(file.material.size_bytes >= u64::from(u32::MAX));
+            let options =
+                zip::write::SimpleFileOptions::default().compression_method(method).large_file(
+                    file.marker.is_none() && file.material.size_bytes >= u64::from(u32::MAX),
+                );
             writer
                 .start_file(file.relative.as_str(), options)
                 .map_err(|error| CoreError::Persistence(format!("archive ZIP : {error}")))?;
-            let mut input = File::open(source).map_err(|error| io_error(source, &error))?;
-            let copied =
-                io::copy(&mut input, &mut writer).map_err(|error| io_error(source, &error))?;
-            ensure_complete_copy(source, copied, file.material.size_bytes)?;
+            if let Some(marker) = &file.marker {
+                writer.write_all(marker.as_bytes()).map_err(|error| io_error(archive, &error))?;
+            } else if let Some(source) = source {
+                let mut input = File::open(source).map_err(|error| io_error(source, &error))?;
+                let copied =
+                    io::copy(&mut input, &mut writer).map_err(|error| io_error(source, &error))?;
+                ensure_complete_copy(source, copied, file.material.size_bytes)?;
+            }
             report_file(progress, index, planned.len(), &file.relative);
         }
         let mut inner = writer
@@ -425,19 +498,14 @@ fn write_zip(
             .map_err(|error| io_error(&partial, error.error()))?
             .sync_all()
             .map_err(|error| io_error(&partial, &error))?;
-        fs::rename(&partial, archive).map_err(|error| io_error(archive, &error))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&partial);
     }
-    result
+    staged.publish_replacing(archive).map_err(|error| publish_error(archive, &error))
 }
 
 fn write_folder(
     root: &Path,
     planned: &[PlannedFile],
-    sources: &[PathBuf],
+    sources: &[Option<PathBuf>],
     overwrite: bool,
     progress: &mut ProgressCallback<'_>,
 ) -> Result<(), AppError> {
@@ -447,7 +515,7 @@ fn write_folder(
             .iter()
             .map(|file| root.join(&file.relative))
             .filter(|path| path.exists())
-            .map(|path| path.display().to_string())
+            .map(|path| path.readable())
             .collect::<Vec<_>>();
         if let Some(first) = existing.first() {
             return Err(CoreError::Conflict(format!(
@@ -457,56 +525,106 @@ fn write_folder(
             .into());
         }
     }
+    // Les partiels d'un export précédent tué (`.nemo-export-<id>.partial`) sont retirés, mais
+    // seulement dans les dossiers où cet export écrit : le dossier choisi peut être une
+    // grande arborescence existante (clé USB, dossier personnel) que Nemo ne parcourt pas.
+    let folders = planned
+        .iter()
+        .filter_map(|file| root.join(&file.relative).parent().map(Path::to_path_buf))
+        .collect::<std::collections::BTreeSet<_>>();
+    for folder in &folders {
+        let _swept = nemo_fs::scratch::partial::sweep_kind(folder, "export");
+    }
     let shutdown = nemo_shutdown::token();
     for (index, (file, source)) in planned.iter().zip(sources).enumerate() {
         if shutdown.is_requested() {
-            return Err(CoreError::Conflict("export interrompu".to_owned()).into());
+            return Err(CoreError::Conflict(
+                "export interrompu ; relance la commande pour le terminer".to_owned(),
+            )
+            .into());
         }
         let target = root.join(&file.relative);
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|error| io_error(parent, &error))?;
+            nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, &error))?;
         }
-        let mut partial = target.as_os_str().to_owned();
-        partial.push(".partial");
-        let partial = PathBuf::from(partial);
-        let copied = copy_document(source, &partial, file.material.size_bytes).and_then(|()| {
-            fs::rename(&partial, &target).map_err(|error| io_error(&target, &error))
-        });
-        if copied.is_err() {
-            let _ = fs::remove_file(&partial);
+        let directory = target.parent().unwrap_or(root);
+        let mut staged = nemo_fs::scratch::partial::PartialFile::create(directory, "export")
+            .map_err(|error| io_error(directory, &error))?;
+        if let Some(marker) = &file.marker {
+            staged
+                .file_mut()
+                .write_all(marker.as_bytes())
+                .map_err(|error| io_error(staged.path(), &error))?;
+            staged.sync().map_err(|error| io_error(staged.path(), &error))?;
+        } else if let Some(source) = source {
+            copy_document(source, &mut staged, file.material.size_bytes)?;
         }
-        copied?;
+        staged.publish_replacing(&target).map_err(|error| publish_error(&target, &error))?;
         report_file(progress, index, planned.len(), &file.relative);
     }
     Ok(())
 }
 
-/// Crée un fichier `.partial` neuf : un fichier ou un lien symbolique laissé à ce
-/// chemin est d'abord retiré (le lien, pas sa cible), puis la création est exclusive.
-fn create_partial(partial: &Path) -> Result<File, AppError> {
-    match fs::remove_file(partial) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error(partial, &error)),
-    }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(partial)
-        .map_err(|error| io_error(partial, &error))
+/// Copie un document du vault ; les permissions du vault ne sont pas reprises.
+fn copy_document(
+    source: &Path,
+    staged: &mut nemo_fs::scratch::partial::PartialFile,
+    expected: u64,
+) -> Result<(), AppError> {
+    let partial = staged.path().to_path_buf();
+    let mut input = File::open(source).map_err(|error| io_error(source, &error))?;
+    let mut output = io::BufWriter::new(staged.file_mut());
+    let copied = io::copy(&mut input, &mut output).map_err(|error| io_error(&partial, &error))?;
+    ensure_complete_copy(source, copied, expected)?;
+    output.flush().map_err(|error| io_error(&partial, &error))?;
+    drop(output);
+    staged.sync().map_err(|error| io_error(&partial, &error))
 }
 
-/// Copie un document du vault ; les permissions du vault ne sont pas reprises.
-fn copy_document(source: &Path, partial: &Path, expected: u64) -> Result<(), AppError> {
-    let mut input = File::open(source).map_err(|error| io_error(source, &error))?;
-    let mut output = io::BufWriter::new(create_partial(partial)?);
-    let copied = io::copy(&mut input, &mut output).map_err(|error| io_error(partial, &error))?;
-    ensure_complete_copy(source, copied, expected)?;
-    output
-        .into_inner()
-        .map_err(|error| io_error(partial, error.error()))?
-        .sync_all()
-        .map_err(|error| io_error(partial, &error))
+/// Vérifie l'original d'un document avant l'export : absent, illisible ou modifié,
+/// il est refusé avec un message qui nomme le document et le correctif, sans les
+/// préfixes « conflit : » ou « erreur de persistance : » réservés aux autres cas.
+fn verify_export_original(material: &Material, source: &Path) -> Result<(), AppError> {
+    let unusable = |detail: String| {
+        AppError::Refused(format!(
+            "l'original de « {} » est absent ou illisible dans le vault ({detail}) ; restaure-le depuis une sauvegarde ou retire ce document, puis relance l'export (`nemo doctor` vérifie le vault)",
+            material.original_name
+        ))
+    };
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|error| unusable(format!("{} : {error}", source.readable())))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(unusable(format!("{} n'est plus un fichier régulier", source.readable())));
+    }
+    verify_original_content(
+        &material.original_name,
+        source,
+        &material.sha256,
+        Some(material.size_bytes),
+    )
+}
+
+/// Contrôle que l'original d'un document a toujours l'empreinte et la taille de sa fiche.
+/// Un original modifié à la main ferait produire un export que l'import refuserait.
+pub(super) fn verify_original_content(
+    name: &str,
+    source: &Path,
+    sha256: &str,
+    size_bytes: Option<u64>,
+) -> Result<(), AppError> {
+    let fingerprint = Vault::fingerprint_file(source).map_err(|error| {
+        AppError::Refused(format!(
+            "l'original de « {name} » est absent ou illisible dans le vault ({} : {error}) ; restaure-le depuis une sauvegarde ou retire ce document, puis relance l'export (`nemo doctor` vérifie le vault)",
+            source.readable()
+        ))
+    })?;
+    if fingerprint.sha256 != sha256 || size_bytes.is_some_and(|size| fingerprint.size_bytes != size)
+    {
+        return Err(AppError::Refused(format!(
+            "l'original de « {name} » a changé dans le vault depuis son import ; si tu l'as modifié volontairement, `nemo doc refresh <doc>` enregistre son contenu actuel ; sinon restaure-le depuis une sauvegarde (`nemo backup list`, puis `nemo restore <sauvegarde> --to <dossier>`) ; relance ensuite l'export"
+        )));
+    }
+    Ok(())
 }
 
 /// Un original modifié entre sa vérification et sa copie n'est pas exporté.
@@ -516,7 +634,7 @@ fn ensure_complete_copy(source: &Path, copied: u64, expected: u64) -> Result<(),
     }
     Err(CoreError::Conflict(format!(
         "{} a changé pendant l'export ({copied} octets lus, {expected} attendus) ; relance l'export",
-        source.display()
+        source.readable()
     ))
     .into())
 }
@@ -528,7 +646,30 @@ fn report_file(progress: &mut ProgressCallback<'_>, index: usize, total: usize, 
 }
 
 fn io_error(path: &Path, error: &io::Error) -> AppError {
-    CoreError::Persistence(format!("{} : {error}", path.display())).into()
+    CoreError::Persistence(format!("{} : {error}", path.readable())).into()
+}
+
+/// Vrai si l'erreur dit qu'un autre programme tient le fichier ouvert. Les codes 32 et 33 ne
+/// veulent dire cela que sous Windows (ailleurs : tube cassé, hors domaine).
+fn is_held_open(windows: bool, error: &io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    windows
+        && (matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
+            || error.kind() == io::ErrorKind::PermissionDenied)
+}
+
+/// Erreur de publication d'un fichier exporté. Sous Windows, un fichier tenu ouvert par un autre
+/// programme refuse le remplacement : le message le dit et indique quoi faire.
+fn publish_error(path: &Path, error: &io::Error) -> AppError {
+    if is_held_open(cfg!(windows), error) {
+        return CoreError::Persistence(format!(
+            "{} : {error} ; le fichier est sans doute ouvert dans un autre programme (explorateur, visionneuse, antivirus) : ferme-le, puis relance la commande",
+            path.readable()
+        ))
+        .into();
+    }
+    io_error(path, error)
 }
 
 /// Regroupe les chemins par dossier (affichage).
@@ -553,6 +694,46 @@ mod tests {
         assert_eq!(portable_segment("  ..caché. "), "caché");
         assert_eq!(portable_segment("CON.txt"), "_CON.txt");
         assert_eq!(portable_segment(""), "sans nom");
+    }
+
+    #[test]
+    fn superscript_digits_make_reserved_device_names_too() {
+        for name in ["COM\u{b9}.pdf", "com\u{b2}", "LPT\u{b3}.txt", "COM1", "lpt9.log", "Aux"] {
+            assert!(portable_segment(name).starts_with('_'), "{name}");
+        }
+        for name in ["COM10", "COM", "COMA.txt", "LPT\u{b9}\u{b9}", "console.txt"] {
+            assert!(!portable_segment(name).starts_with('_'), "{name}");
+        }
+    }
+
+    #[test]
+    fn exported_names_that_differ_only_by_unicode_form_get_a_suffix() {
+        let mut names = UniqueNames::default();
+        assert_eq!(names.claim("\u{e9}.txt"), "\u{e9}.txt");
+        assert_eq!(names.claim("e\u{301}.txt"), "e\u{301} (2).txt");
+        assert_eq!(names.claim("\u{c9}.TXT"), "\u{c9} (3).TXT");
+    }
+
+    #[test]
+    fn a_file_held_open_gets_a_message_naming_the_fix() {
+        for code in [32, 33] {
+            let held = io::Error::from_raw_os_error(code);
+            assert!(is_held_open(true, &held), "{code}");
+            assert!(!is_held_open(false, &held), "{code}");
+        }
+        assert!(!is_held_open(true, &io::Error::from(io::ErrorKind::NotFound)));
+        if cfg!(windows) {
+            let held = io::Error::from_raw_os_error(32);
+            let message = publish_error(Path::new("sortie.zip"), &held).to_string();
+            assert!(
+                message.contains("ouvert dans un autre programme") && message.contains("relance"),
+                "{message}"
+            );
+        }
+        let other =
+            publish_error(Path::new("sortie.zip"), &io::Error::from(io::ErrorKind::NotFound))
+                .to_string();
+        assert!(!other.contains("ouvert dans un autre programme"), "{other}");
     }
 
     #[test]
@@ -591,6 +772,7 @@ mod tests {
             output: folder.clone(),
             format: DocumentsExportFormat::Folder,
             overwrite: false,
+            include_sensitive: false,
         };
         let report = app.export_documents(&input, &mut |_| {})?;
         let base = "2026-2027/Réseaux _ bases";
@@ -625,6 +807,7 @@ mod tests {
             output: directory.path().to_path_buf(),
             format: DocumentsExportFormat::Zip,
             overwrite: false,
+            include_sensitive: false,
         };
         let zipped = app.export_documents(&zip_input, &mut |_| {})?;
         assert!(zipped.path.ends_with("TCP.zip"), "{}", zipped.path);
@@ -634,6 +817,158 @@ mod tests {
         let mut content = String::new();
         std::io::Read::read_to_string(&mut entry, &mut content)?;
         assert_eq!(content, "Support commun.");
+        // Une seule règle pour toutes les sorties : tout ce que Nemo écrit est privé.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| {
+                std::fs::metadata(path).map(|metadata| metadata.permissions().mode() & 0o777)
+            };
+            assert_eq!(mode(Path::new(&zipped.path))?, 0o600);
+            assert_eq!(mode(&folder)?, 0o700);
+            assert_eq!(mode(&folder.join("2026-2027"))?, 0o700);
+            assert_eq!(
+                mode(&folder.join(format!("{base}/Documents du cours/lexique.txt")))?,
+                0o600
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn folder_and_zip_exports_keep_sensitive_markers_distinct_from_source_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Notes", None)?;
+        let source = directory.path().join("cours.pdf");
+        std::fs::write(&source, "contenu privé")?;
+        let sensitive =
+            app.ingest_add(&source, "personal_note", Some(&course.id.short_ref()), None)?;
+        app.set_material_sensitive(&sensitive.material.id.short_ref(), true)?;
+        let colliding_source = directory.path().join("cours.pdf.nemo-retire.txt");
+        std::fs::write(&colliding_source, "document public")?;
+        app.ingest_add(&colliding_source, "personal_note", Some(&course.id.short_ref()), None)?;
+        let output = directory.path().join("export");
+        let report = app.export_documents(
+            &ExportDocumentsInput {
+                scope: ExchangeScope::Course,
+                reference: course.id.short_ref(),
+                output: output.clone(),
+                format: DocumentsExportFormat::Folder,
+                overwrite: false,
+                include_sensitive: false,
+            },
+            &mut |_| {},
+        )?;
+        assert_eq!(report.withheld_sensitive, 1);
+        assert_eq!(report.entries.len(), 2);
+        assert_ne!(report.entries[0], report.entries[1]);
+        let marker_path = report
+            .entries
+            .iter()
+            .find(|entry| {
+                std::fs::read_to_string(output.join(entry))
+                    .is_ok_and(|text| text.contains("--include-sensitive"))
+            })
+            .ok_or("marqueur de retrait absent")?;
+        let marker = std::fs::read_to_string(output.join(marker_path))?;
+        assert!(marker.contains("--include-sensitive"));
+        let public_path = report
+            .entries
+            .iter()
+            .find(|entry| {
+                std::fs::read_to_string(output.join(entry))
+                    .is_ok_and(|text| text == "document public")
+            })
+            .ok_or("document public absent")?;
+        assert_eq!(std::fs::read_to_string(output.join(public_path))?, "document public");
+
+        let zipped = app.export_documents(
+            &ExportDocumentsInput {
+                scope: ExchangeScope::Course,
+                reference: course.id.short_ref(),
+                output: directory.path().join("export.zip"),
+                format: DocumentsExportFormat::Zip,
+                overwrite: false,
+                include_sensitive: false,
+            },
+            &mut |_| {},
+        )?;
+        let mut archive = zip::ZipArchive::new(File::open(&zipped.path)?)?;
+        assert_eq!(archive.len(), 2);
+        let names = (0..archive.len())
+            .map(|index| {
+                archive.by_index(index).and_then(|file| file.name().map(|name| name.into_owned()))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(names.len(), 2);
+        let marker_name = names
+            .iter()
+            .find(|name| {
+                archive.by_name(name).is_ok_and(|mut file| {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut file, &mut text).is_ok()
+                        && text.contains("--include-sensitive")
+                })
+            })
+            .ok_or("marqueur absent du ZIP")?;
+        assert!(archive.by_name(marker_name).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_export_sweeps_only_its_own_partials_in_the_folders_it_writes_to()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Chimie", None)?;
+        let source = directory.path().join("notes.txt");
+        std::fs::write(&source, "Notes.")?;
+        app.ingest_add(&source, "external_reference", Some(&course.id.short_ref()), None)?;
+        let folder = directory.path().join("export");
+        let input = ExportDocumentsInput {
+            scope: ExchangeScope::Course,
+            reference: course.id.short_ref(),
+            output: folder.clone(),
+            format: DocumentsExportFormat::Folder,
+            overwrite: true,
+            include_sensitive: false,
+        };
+        let first = app.export_documents(&input, &mut |_| {})?;
+        let written = folder.join(&first.entries[0]);
+        let planned_folder = written.parent().ok_or("dossier")?.to_path_buf();
+
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(300);
+        let plant = |directory: &Path, name: &str| -> std::io::Result<PathBuf> {
+            std::fs::create_dir_all(directory)?;
+            let path = directory.join(name);
+            std::fs::write(&path, b"x")?;
+            File::options().write(true).open(&path)?.set_modified(old)?;
+            Ok(path)
+        };
+        let export_name = ".nemo-export-0198aabbccddeeff0011223344556601.partial";
+        let other_kind = ".nemo-pack-0198aabbccddeeff0011223344556602.partial";
+        let legacy = ".notes.4242.01a2a31c76697293ac75281c8c1ade0f.partial";
+        let previous = plant(&planned_folder, export_name)?;
+        let unrelated_deep = folder.join("autre/profond/encore");
+        let deep_export = plant(&unrelated_deep, export_name)?;
+        let deep_legacy = plant(&unrelated_deep, legacy)?;
+        let beside_legacy = plant(&planned_folder, legacy)?;
+        let beside_other = plant(&planned_folder, other_kind)?;
+
+        app.export_documents(&input, &mut |_| {})?;
+
+        assert!(!previous.exists(), "le partiel d'un export précédent est retiré");
+        for kept in [&deep_export, &deep_legacy, &beside_legacy, &beside_other] {
+            assert!(kept.exists(), "{} n'est pas à Nemo dans ce dossier", kept.display());
+        }
         Ok(())
     }
 
@@ -674,6 +1009,7 @@ mod tests {
             output: output.clone(),
             format: DocumentsExportFormat::Folder,
             overwrite: false,
+            include_sensitive: false,
         };
         let empty =
             app.export_documents(&input(ExchangeScope::Course, course.id.short_ref()), &mut |_| {});
@@ -707,7 +1043,39 @@ mod tests {
             &ExportDocumentsInput { overwrite: true, ..input(ExchangeScope::Session, session_ref) },
             &mut |_| {},
         );
-        assert!(tampered.is_err());
+        let message = tampered.err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(message.contains("notes.txt") && message.contains("a changé"), "{message}");
+        assert!(!message.contains("conflit :") && !message.contains("erreur de persistance"));
+
+        // Un original absent est nommé, sans préfixe de conflit ni de persistance.
+        std::fs::remove_file(&stored)?;
+        let missing = app.export_documents(
+            &input(ExchangeScope::Document, second.material.id.short_ref()),
+            &mut |_| {},
+        );
+        let message = missing.err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(message.contains("notes.txt") && message.contains("est absent du vault"));
+        assert!(!message.contains("conflit :") && !message.contains("erreur de persistance"));
+
+        // Un original retiré reste omis même si l'export autorise les originaux
+        // confidentiels : l'option ne peut pas recréer les octets supprimés.
+        app.set_material_sensitive(&second.material.id.short_ref(), true)?;
+        app.withhold_material_original(&second.material.id.short_ref())?;
+        let withheld_output = directory.path().join("export-withheld");
+        let withheld = app.export_documents(
+            &ExportDocumentsInput {
+                output: withheld_output.clone(),
+                include_sensitive: true,
+                ..input(ExchangeScope::Document, second.material.id.short_ref())
+            },
+            &mut |_| {},
+        )?;
+        assert_eq!(withheld.withheld_sensitive, 1);
+        assert!(withheld.entries[0].ends_with(".nemo-retire.txt"));
+        assert!(
+            std::fs::read_to_string(withheld_output.join(&withheld.entries[0]))?
+                .contains("déjà retiré")
+        );
         Ok(())
     }
 

@@ -13,6 +13,17 @@ pub enum SourceKind {
     Other,
 }
 impl SourceKind {
+    /// Toutes les provenances, dans l'ordre de déclaration.
+    pub const ALL: [Self; 7] = [
+        Self::ProfessorLecture,
+        Self::ProfessorMaterial,
+        Self::Exercise,
+        Self::LabReport,
+        Self::PersonalNote,
+        Self::ExternalReference,
+        Self::Other,
+    ];
+
     /// Valeur stable de persistance.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -24,6 +35,20 @@ impl SourceKind {
             Self::PersonalNote => "personal_note",
             Self::ExternalReference => "external_reference",
             Self::Other => "other",
+        }
+    }
+
+    /// Libellé français de la provenance.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ProfessorLecture => "cours du professeur",
+            Self::ProfessorMaterial => "support du professeur",
+            Self::Exercise => "exercice",
+            Self::LabReport => "compte rendu de TP",
+            Self::PersonalNote => "note personnelle",
+            Self::ExternalReference => "référence externe",
+            Self::Other => "autre",
         }
     }
 }
@@ -72,6 +97,19 @@ impl MediaKind {
             Self::Other => "other",
         }
     }
+
+    /// Libellé français du type de média.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Audio => "audio",
+            Self::Pdf => "PDF",
+            Self::Image => "image",
+            Self::Document => "document",
+            Self::Text => "texte",
+            Self::Other => "autre",
+        }
+    }
 }
 impl fmt::Display for MediaKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -105,6 +143,12 @@ pub struct Material {
     pub sha256: String,
     pub size_bytes: u64,
     pub metadata: Value,
+    /// Marque explicite de confidentialité, distincte de la provenance.
+    #[serde(default)]
+    pub sensitive: bool,
+    /// L'original a été retiré tandis que les données dérivées restent disponibles.
+    #[serde(default)]
+    pub original_removed: bool,
     pub created_at: DateTime<Utc>,
     /// Date de retrait du catalogue actif ; les preuves et runs historiques sont conservés.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,8 +194,8 @@ impl Material {
         size_bytes: u64,
         metadata: Value,
     ) -> Result<Self, DomainError> {
-        let original_name = non_empty("material.original_name", original_name.into(), 1024)?;
-        let stored_path = non_empty("material.stored_path", stored_path.into(), 2048)?;
+        let original_name = non_empty_name("material.original_name", original_name.into(), 1024)?;
+        let stored_path = non_empty_name("material.stored_path", stored_path.into(), 2048)?;
         if stored_path.starts_with('/')
             || stored_path.contains('\\')
             || stored_path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
@@ -191,6 +235,8 @@ impl Material {
             sha256,
             size_bytes,
             metadata,
+            sensitive: false,
+            original_removed: false,
             created_at: Utc::now(),
             archived_at: None,
         })

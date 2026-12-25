@@ -1,5 +1,6 @@
 //! Dispatch des commandes quiz de Nemo.
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Quiz : `quiz web` remet l'application au serveur, d'où le passage par valeur.
 pub(super) fn dispatch(
@@ -9,15 +10,26 @@ pub(super) fn dispatch(
 ) -> Result<Option<Command>> {
     match command {
         Command::Quiz(args) => {
+            // --answer ne sert qu'à répondre : au démarrage d'un quiz et à sa reprise. Une
+            // sous-commande qui l'ignorerait en silence (web, show, sessions…) le refuse.
+            if !args.answers.is_empty()
+                && !matches!(args.action, None | Some(QuizCommand::Resume { .. }))
+            {
+                let browser = if matches!(args.action, Some(QuizCommand::Web { .. })) {
+                    " ; avec `quiz web`, les réponses se donnent dans le navigateur"
+                } else {
+                    ""
+                };
+                bail!(
+                    "--answer ne s'utilise que pour répondre à un quiz (`nemo quiz --answer <réponse>` ou `nemo quiz resume <session> --answer <réponse>`){browser}"
+                );
+            }
             match args.action {
                 None => {
                     let defaults = load_defaults(&defaults_config_path()?)?;
                     let (count, repeat_after_days) = resolve_quiz_settings(&args, &defaults)?;
                     let _mode = args.mode;
-                    let interactive = !cli.json
-                        && !cli.no_interactive
-                        && io::stdin().is_terminal()
-                        && io::stdout().is_terminal();
+                    let interactive = can_ask(cli.json, cli.no_interactive);
                     if !interactive && args.answers.is_empty() && cli.no_interactive {
                         bail!(
                             "`nemo quiz --no-interactive` exige au moins un --answer ; sinon lance la commande dans un terminal"
@@ -33,6 +45,7 @@ pub(super) fn dispatch(
                         })?
                         .data;
                     select_deduced_quiz_course(&app);
+                    check_new_session_answers(&app, &details, &args.answers)?;
                     run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
                 }
                 Some(QuizCommand::Web { lan, ttl }) => {
@@ -40,8 +53,12 @@ pub(super) fn dispatch(
                     let (count, repeat_after_days) = resolve_quiz_settings(&args, &defaults)?;
                     if !(1..=nemo_web::MAX_WEB_TTL_MINUTES).contains(&ttl) {
                         bail!(
-                            "--ttl doit être compris entre 1 et {} minutes",
-                            nemo_web::MAX_WEB_TTL_MINUTES
+                            "--ttl doit être compris entre 1 et {}",
+                            crate::cli::handlers::count_noun(
+                                nemo_web::MAX_WEB_TTL_MINUTES,
+                                "minute",
+                                "minutes"
+                            )
                         );
                     }
                     let details = app
@@ -57,6 +74,10 @@ pub(super) fn dispatch(
                     let session_reference = details.session.id.short_ref();
                     let vault_root = app.vault().root().to_path_buf();
                     let server_ready = std::cell::Cell::new(false);
+                    // L'activité couvre toute la commande, message de fin compris : sans
+                    // elle, un Ctrl+C confirmé terminerait le processus dès l'arrêt du
+                    // serveur, avant que « quiz non terminé » ne soit affiché.
+                    let web_quiz_activity = nemo_shutdown::activity("quiz web");
                     let served = nemo_web::run_quiz_web(
                         app,
                         &session_reference,
@@ -92,15 +113,20 @@ pub(super) fn dispatch(
                                 .map_err(|error| error.to_string())
                         },
                     );
-                    finish_web_quiz(
+                    let finished = finish_web_quiz(
                         &vault_root,
                         &session_reference,
                         server_ready.get(),
                         served,
                         cli.json,
-                    )?;
+                    );
+                    drop(web_quiz_activity);
+                    finished?;
                 }
-                Some(QuizCommand::Resume { reference }) => {
+                Some(QuizCommand::Resume { reference, answers }) => {
+                    // `--answer` placé avant ou après `resume` compte de la même façon.
+                    let answers: Vec<String> =
+                        args.answers.iter().chain(answers.iter()).cloned().collect();
                     if !args.resources.is_empty() {
                         bail!("--resource ne s'utilise qu'au démarrage d'un quiz");
                     }
@@ -109,12 +135,9 @@ pub(super) fn dispatch(
                             session_reference: reference.clone(),
                         })?
                         .data;
-                    let interactive = !cli.json
-                        && !cli.no_interactive
-                        && io::stdin().is_terminal()
-                        && io::stdout().is_terminal();
+                    let interactive = can_ask(cli.json, cli.no_interactive);
                     if !interactive
-                        && args.answers.is_empty()
+                        && answers.is_empty()
                         && details.session.state == nemo_app::QuizSessionState::InProgress
                     {
                         let mut model = presentation_from_data(
@@ -127,7 +150,7 @@ pub(super) fn dispatch(
                         ));
                         emit_presentation(cli.json, &model)?;
                     } else {
-                        run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
+                        run_quiz_flow(&app, details, &answers, interactive, cli.json)?;
                     }
                 }
                 Some(QuizCommand::Abandon { references }) => {
@@ -239,11 +262,7 @@ pub(super) fn dispatch_stats_and_iterations(
                     if iteration.state == nemo_app::ReviewIterationState::Suspended {
                         iteration = app.resume_review_iteration_use_case()?.data;
                     }
-                    if cli.json
-                        || cli.no_interactive
-                        || !io::stdin().is_terminal()
-                        || !io::stdout().is_terminal()
-                    {
+                    if !can_ask(cli.json, cli.no_interactive) {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
                         run_review_iteration_interactive(app)?;
@@ -292,11 +311,7 @@ pub(super) fn dispatch_stats_and_iterations(
                             "adaptateur de revue inconnu `{kind}` ; disponibles : topics, questions, digest"
                         ),
                     };
-                    if cli.json
-                        || cli.no_interactive
-                        || !io::stdin().is_terminal()
-                        || !io::stdout().is_terminal()
-                    {
+                    if !can_ask(cli.json, cli.no_interactive) {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
                         run_review_iteration_interactive(app)?;
@@ -327,11 +342,7 @@ pub(super) fn dispatch_stats_and_iterations(
                     } else {
                         current
                     };
-                    if cli.json
-                        || cli.no_interactive
-                        || !io::stdin().is_terminal()
-                        || !io::stdout().is_terminal()
-                    {
+                    if !can_ask(cli.json, cli.no_interactive) {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
                         run_review_iteration_interactive(app)?;
@@ -395,7 +406,7 @@ pub(super) fn dispatch_stats_and_iterations(
                     emit_review_iteration(cli.json, &iteration)?;
                 }
                 Some(IterCommand::Confirm) => {
-                    if !cli.yes && (cli.json || cli.no_interactive || !io::stdin().is_terminal()) {
+                    if !cli.yes && !can_ask(cli.json, cli.no_interactive) {
                         anyhow::bail!("la confirmation non interactive exige --yes");
                     }
                     let iteration = if cli.yes {
@@ -410,9 +421,13 @@ pub(super) fn dispatch_stats_and_iterations(
                         let mut model = presentation_from_data("Revue confirmée", &iteration)?
                             .with_badge(PresentationBadge::success("CONFIRMÉE"));
                         model.add_paragraph(format!(
-                            "Revue confirmée : {} · {} éléments traités.",
+                            "Revue confirmée : {} · {}.",
                             iteration.id.short_ref(),
-                            iteration.items.len()
+                            crate::cli::handlers::count_noun(
+                                iteration.items.len() as u64,
+                                "élément traité",
+                                "éléments traités"
+                            )
                         ));
                         emit_presentation(cli.json, &model)?;
                     } else {
@@ -450,7 +465,7 @@ fn finish_web_quiz(
     json: bool,
 ) -> Result<()> {
     let app = NemoApp::open(vault_root)
-        .with_context(|| format!("réouverture du vault {}", vault_root.display()))?;
+        .with_context(|| format!("réouverture du vault {}", vault_root.readable()))?;
     if !server_ready {
         let abandoned = app.abandon_quiz_use_case(&nemo_app::AbandonQuizInput {
             session_reference: session_reference.to_owned(),
@@ -464,7 +479,9 @@ fn finish_web_quiz(
                 "le serveur de quiz web n'a pas démarré ; la session {session_reference} a été abandonnée"
             )),
             Err(abandon_error) => error.context(format!(
-                "le serveur de quiz web n'a pas démarré ; la session {session_reference} reste ouverte ({abandon_error:#}) : `nemo quiz abandon {session_reference}`"
+                "le serveur de quiz web n'a pas démarré ; la session {session_reference} reste ouverte ({}) : `{}`",
+                crate::cli::support::typed_error_text(&abandon_error),
+                crate::cli::hints::quiz_abandon(session_reference)
             )),
         });
     }
@@ -480,14 +497,18 @@ fn finish_web_quiz(
         ));
         match details.session.grade.as_ref() {
             Some(grade) => model.add_paragraph(format!(
-                "Score : {}/{} ({:.2}%).",
+                "Score : {}/{} ({}).",
                 grade.correct_count,
                 grade.total_count,
-                grade.percentage()
+                format_percent(grade.percentage())
             )),
-            None if completed => model.add_paragraph("Session close."),
+            None if details.session.state == nemo_app::QuizSessionState::Abandoned => {
+                model.add_paragraph("Session abandonnée.")
+            }
+            None if completed => model.add_paragraph("Session terminée sans note."),
             None => model.add_paragraph(format!(
-                "Quiz non terminé : reprends-le avec `nemo quiz resume {session_reference}`."
+                "Quiz non terminé : reprends-le avec `{}`.",
+                crate::cli::hints::quiz_resume(session_reference)
             )),
         };
         crate::cli::output::emit_model_to_stderr(false, &model)?;

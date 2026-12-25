@@ -2,6 +2,26 @@ use super::*;
 
 pub(crate) fn run_quiz_flow(
     app: &NemoApp,
+    details: nemo_app::QuizSessionDetails,
+    scripted_answers: &[String],
+    interactive: bool,
+    json: bool,
+) -> Result<()> {
+    escape_pauses_quiz(quiz_flow(app, details, scripted_answers, interactive, json))
+}
+
+/// Échap devant une question est une pause voulue : l'avis « Quiz interrompu » (avec les
+/// commandes de reprise) a déjà été donné, la commande se termine donc normalement, sans la
+/// ligne d'erreur « sélection annulée ». Ctrl+C et les vraies erreurs gardent leur code.
+fn escape_pauses_quiz(result: Result<()>) -> Result<()> {
+    match result {
+        Err(error) if crate::cli::interactions::is_cancelled(&error) => Ok(()),
+        other => other,
+    }
+}
+
+fn quiz_flow(
+    app: &NemoApp,
     mut details: nemo_app::QuizSessionDetails,
     scripted_answers: &[String],
     interactive: bool,
@@ -18,22 +38,19 @@ pub(crate) fn run_quiz_flow(
         );
     }
 
-    let unanswered_count = details
-        .plan
-        .ordered_questions
-        .iter()
-        .filter(|planned| {
-            !details.answers.iter().any(|answer| answer.question_id == planned.question_id)
-        })
-        .count();
-    if scripted_answers.len() > unanswered_count {
+    if let Some(problem) = scripted_answers_problem(&details, scripted_answers) {
+        let reference = details.session.id.short_ref();
         bail!(
-            "{} réponses fournies pour seulement {} question(s) sans réponse",
-            scripted_answers.len(),
-            unanswered_count
+            "{problem}. La session {reference} est conservée : reprends-la avec `{}` ou abandonne-la avec `{}`.",
+            crate::cli::hints::quiz_resume(&reference),
+            crate::cli::hints::quiz_abandon(&reference),
         );
     }
     let mut script_index = 0_usize;
+    // En mode ligne, Ctrl+C est un signal : l'avis passe par le hook de sortie.
+    let _advice = crate::cli::interactions::advise_on_interrupt(quiz_interrupted_notice(
+        &details.session.id.short_ref(),
+    ));
     for (index, planned) in details.plan.ordered_questions.iter().enumerate() {
         if details.answers.iter().any(|answer| answer.question_id == planned.question_id) {
             continue;
@@ -47,7 +64,7 @@ pub(crate) fn run_quiz_flow(
                 "\nQuestion {} / {} · {} · v{}",
                 index + 1,
                 details.plan.question_count(),
-                planned.payload.question_type,
+                planned.payload.question_type.label(),
                 planned.version_no
             );
             crate::nemo_println!("{}", planned.payload.prompt);
@@ -58,9 +75,18 @@ pub(crate) fn run_quiz_flow(
         let started = Instant::now();
         let raw_answer = match scripted {
             Some(value) => value.clone(),
-            None if planned.payload.question_type == QuestionType::MultiSelect => prompt_line(
-                "Réponse multiple (clés séparées par des virgules, vide pour passer) > ",
-            )?,
+            None if planned.payload.question_type == QuestionType::MultiSelect => {
+                let place =
+                    format!("la question {} / {}", index + 1, details.plan.question_count());
+                crate::cli::interactions::prompt_text(
+                    "Réponse multiple (clés séparées par des virgules, vide pour passer) > ",
+                    |typed| match answer_problem(&planned.payload, typed, &place) {
+                        Some(problem) => Err(problem),
+                        None => Ok(typed.to_owned()),
+                    },
+                )
+                .map_err(|error| interrupted_quiz(error, &details.session.id.short_ref()))?
+            }
             None => {
                 let mut choices = planned
                     .payload
@@ -73,7 +99,8 @@ pub(crate) fn run_quiz_flow(
                 let selected = prompt_function_key_choice(
                     &format!("Question {} — sélectionne une réponse", index + 1),
                     &choices,
-                )?;
+                )
+                .map_err(|error| interrupted_quiz(error, &details.session.id.short_ref()))?;
                 if selected == pass_index {
                     "-".to_owned()
                 } else {
@@ -89,13 +116,21 @@ pub(crate) fn run_quiz_flow(
         let selected_option_ids = parse_quiz_answer(&raw_answer);
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let session_reference = details.session.id.short_ref();
+        // La session existe déjà : un échec ici la laisse ouverte, et la commande le dit.
         let graded = app
             .answer_quiz_use_case(&AnswerQuizInput {
-                session_reference,
+                session_reference: session_reference.clone(),
                 question_id: planned.question_id.to_string(),
                 version_id: planned.version_id.to_string(),
                 selected_option_ids,
                 elapsed_ms: Some(elapsed_ms),
+            })
+            .map_err(|error| {
+                if scripted.is_some() {
+                    anyhow::Error::from(error)
+                } else {
+                    interrupted_quiz(anyhow::Error::from(error), &session_reference)
+                }
             })?
             .data;
         if !json {
@@ -132,9 +167,103 @@ pub(crate) fn run_quiz_flow(
             details.session.id.short_ref(),
             remaining
         );
-        crate::nemo_println!("Reprise : nemo quiz resume {}", details.session.id.short_ref());
+        crate::nemo_println!(
+            "Reprise : `{}`",
+            crate::cli::hints::quiz_resume(&details.session.id.short_ref())
+        );
     }
     Ok(())
+}
+
+/// Saisie interrompue (Ctrl+C, Ctrl+D, Échap) : la session reste ouverte, ce que l'on dit avant
+/// de rendre l'erreur d'origine intacte (le code de sortie ne change pas).
+fn interrupted_quiz(error: anyhow::Error, reference: &str) -> anyhow::Error {
+    let lead = crate::cli::interactions::line_break_after_prompt(&error);
+    crate::nemo_eprintln!("{lead}{}", quiz_interrupted_notice(reference));
+    error
+}
+
+fn quiz_interrupted_notice(reference: &str) -> String {
+    format!(
+        "Quiz interrompu : la session {reference} reste en cours ; reprends-la avec `{}` ou abandonne-la avec `{}`.",
+        crate::cli::hints::quiz_resume(reference),
+        crate::cli::hints::quiz_abandon(reference),
+    )
+}
+
+/// Session qui vient d'être créée par `nemo quiz` : si les réponses de `--answer` sont
+/// refusées avant la première, la session, qui ne contient encore rien, est abandonnée au lieu
+/// de rester ouverte sans que personne ne l'ait voulu.
+pub(crate) fn check_new_session_answers(
+    app: &NemoApp,
+    details: &nemo_app::QuizSessionDetails,
+    scripted_answers: &[String],
+) -> Result<()> {
+    let Some(problem) = scripted_answers_problem(details, scripted_answers) else {
+        return Ok(());
+    };
+    let reference = details.session.id.short_ref();
+    match app
+        .abandon_quiz_use_case(&nemo_app::AbandonQuizInput { session_reference: reference.clone() })
+    {
+        Ok(_) => bail!("{problem}. La session {reference} créée a été abandonnée."),
+        Err(error) => bail!(
+            "{problem}. La session {reference} reste ouverte ({}) : abandonne-la avec `{}`.",
+            crate::cli::support::typed_error_text(&error),
+            crate::cli::hints::quiz_abandon(&reference),
+        ),
+    }
+}
+
+/// Vérifie les réponses fournies par `--answer` (nombre, clés connues, règles de sélection
+/// du type de question) avant d'en enregistrer une : une réponse refusée ne laisse pas une
+/// session à moitié répondue. Renvoie la phrase du premier problème.
+fn scripted_answers_problem(
+    details: &nemo_app::QuizSessionDetails,
+    scripted_answers: &[String],
+) -> Option<String> {
+    let unanswered: Vec<_> = details
+        .plan
+        .ordered_questions
+        .iter()
+        .enumerate()
+        .filter(|(_, planned)| {
+            !details.answers.iter().any(|answer| answer.question_id == planned.question_id)
+        })
+        .collect();
+    if scripted_answers.len() > unanswered.len() {
+        return Some(format!(
+            "{} pour seulement {} sans réponse",
+            count_noun(scripted_answers.len() as u64, "réponse fournie", "réponses fournies"),
+            count_noun(unanswered.len() as u64, "question", "questions")
+        ));
+    }
+    for ((index, planned), raw) in unanswered.into_iter().zip(scripted_answers) {
+        let place = format!("la question {} / {}", index + 1, details.plan.question_count());
+        if let Some(problem) = answer_problem(&planned.payload, raw, &place) {
+            return Some(problem);
+        }
+    }
+    None
+}
+
+/// Ce qui empêche d'enregistrer `raw` comme réponse à `planned` : clé inconnue ou règle de
+/// sélection du type de question. `None` si la réponse est acceptable.
+fn answer_problem(payload: &nemo_app::QuestionPayload, raw: &str, place: &str) -> Option<String> {
+    let keys: Vec<&str> = payload.options.iter().map(|option| option.key.as_str()).collect();
+    let given = parse_quiz_answer(raw);
+    if let Some(unknown) = given.iter().find(|given| !keys.contains(&given.as_str())) {
+        return Some(format!(
+            "réponse `{unknown}` inconnue pour {place} ; clés acceptées : {} (`-` pour passer)",
+            keys.join(", "),
+        ));
+    }
+    nemo_app::selection_rule_problem(payload, &given).map(|rule| {
+        format!(
+            "réponse `{raw}` refusée pour {place} : {rule} ; clés acceptées : {} (`-` pour passer)",
+            keys.join(", "),
+        )
+    })
 }
 
 pub(crate) fn parse_quiz_answer(value: &str) -> Vec<String> {
@@ -152,7 +281,7 @@ pub(crate) fn parse_quiz_answer(value: &str) -> Vec<String> {
 
 pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetails) -> Result<()> {
     let mut model = presentation_from_data(
-        format!("Quiz {} · {}", details.session.id.short_ref(), details.session.state.as_str()),
+        format!("Quiz {} · {}", details.session.id.short_ref(), details.session.state.label()),
         details,
     )?;
     let mut summary = presentation::KeyValueGroup::with_title("Session");
@@ -163,10 +292,10 @@ pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetai
         summary.add(
             "Résultat",
             format!(
-                "{}/{} · {:.2}% · durée {} ms",
+                "{}/{} · {} · durée {} ms",
                 grade.correct_count,
                 grade.total_count,
-                grade.percentage(),
+                format_percent(grade.percentage()),
                 grade.elapsed_total_ms
             ),
         );
@@ -188,12 +317,17 @@ pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetai
         model.add_table(answers);
     } else if details.session.state == nemo_app::QuizSessionState::InProgress {
         model.add_paragraph(format!(
-            "Session en cours ; reprise avec `nemo quiz resume {}`.",
-            details.session.id.short_ref()
+            "Session en cours ; reprise avec `{}`.",
+            crate::cli::hints::quiz_resume(&details.session.id.short_ref())
         ));
     }
 
     emit_presentation(json, &model)
+}
+
+/// Date lisible, comme les autres tableaux de la ligne de commande.
+fn format_session_instant(instant: &chrono::DateTime<chrono::Utc>) -> String {
+    crate::cli::format_instant(instant)
 }
 
 pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession]) -> Result<()> {
@@ -232,23 +366,28 @@ pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession])
     ])
     .with_status_columns([1]);
     for session in sessions {
+        let (state_label, missing_grade) = match session.state {
+            nemo_app::QuizSessionState::InProgress => ("en cours", "pas encore terminée"),
+            nemo_app::QuizSessionState::Completed => ("terminée", "—"),
+            nemo_app::QuizSessionState::Abandoned => ("abandonnée", "—"),
+        };
         let score = session.grade.as_ref().map_or_else(
-            || "pas encore terminée".to_owned(),
+            || missing_grade.to_owned(),
             |grade| {
                 format!(
-                    "{} / {} · {:.2}%",
+                    "{} / {} · {}",
                     grade.correct_count,
                     grade.total_count,
-                    grade.percentage()
+                    format_percent(grade.percentage())
                 )
             },
         );
         table.add_row([
             session.id.short_ref(),
-            session.state.as_str().to_owned(),
+            state_label.to_owned(),
             score,
-            session.started_at.to_rfc3339(),
-            session.finished_at.as_ref().map_or_else(|| "—".to_owned(), |value| value.to_rfc3339()),
+            format_session_instant(&session.started_at),
+            session.finished_at.as_ref().map_or_else(|| "—".to_owned(), format_session_instant),
         ]);
     }
     model.add_table(table);
@@ -272,8 +411,8 @@ pub(crate) fn emit_quiz_statistics(
         summary.add(
             "Réponses correctes",
             format!(
-                "{total_correct}/{total_attempts} · {:.2}%",
-                f64::from(total_correct) * 100.0 / f64::from(total_attempts)
+                "{total_correct}/{total_attempts} · {}",
+                format_percent(f64::from(total_correct) * 100.0 / f64::from(total_attempts))
             ),
         );
         model.add_key_values(summary);
@@ -293,10 +432,9 @@ pub(crate) fn emit_quiz_statistics(
                 .iter()
                 .find(|topic| topic.id == performance.topic_id)
                 .map_or_else(|| performance.topic_id.short_ref(), |topic| topic.name.clone());
-            let accuracy = performance.accuracy_basis_points().map_or_else(
-                || "—".to_owned(),
-                |value| format!("{:.2}%", f64::from(value) / 100.0),
-            );
+            let accuracy = performance
+                .accuracy_basis_points()
+                .map_or_else(|| "—".to_owned(), |value| format_percent(f64::from(value) / 100.0));
             table.add_row([
                 name,
                 format!("{}/{}", performance.correct_answers, performance.attempts),
@@ -315,13 +453,12 @@ pub(crate) fn emit_quiz_statistics(
         let mut table =
             presentation::PresentationTable::new(["Question", "Bonnes / tentatives", "Exactitude"]);
         for question in question_performances {
-            let accuracy = question.accuracy_basis_points().map_or_else(
-                || "—".to_owned(),
-                |value| format!("{:.2}%", f64::from(value) / 100.0),
-            );
+            let accuracy = question
+                .accuracy_basis_points()
+                .map_or_else(|| "—".to_owned(), |value| format_percent(f64::from(value) / 100.0));
             table.add_row([
                 format!(
-                    "{} · v{}",
+                    "{} · version {}",
                     question.question_id.short_ref(),
                     question.version_id.short_ref()
                 ),
@@ -344,14 +481,14 @@ pub(crate) fn emit_quiz_statistics(
                     || "—".to_owned(),
                     |grade| {
                         format!(
-                            "{}/{} ({:.2}%)",
+                            "{}/{} ({})",
                             grade.correct_count,
                             grade.total_count,
-                            grade.percentage()
+                            format_percent(grade.percentage())
                         )
                     },
                 );
-                table.add_row([session.id.short_ref(), session.state.as_str().to_owned(), score]);
+                table.add_row([session.id.short_ref(), session.state.label().to_owned(), score]);
             }
             model.add_table(table);
         }
@@ -391,5 +528,56 @@ pub(crate) fn anki_tsv_field(value: &str) -> String {
     match escaped.strip_prefix('#') {
         Some(rest) => format!("&#35;{rest}"),
         None => escaped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_pauses_quiz;
+    use crate::cli::interactions::SelectionCancelled;
+
+    #[test]
+    fn escape_ends_the_quiz_normally_but_other_errors_keep_their_outcome() {
+        assert!(escape_pauses_quiz(Err(SelectionCancelled.into())).is_ok());
+        assert!(
+            escape_pauses_quiz(Err(anyhow::Error::from(SelectionCancelled).context("x"))).is_ok()
+        );
+        assert!(escape_pauses_quiz(Ok(())).is_ok());
+        assert!(escape_pauses_quiz(Err(nemo_shutdown::Interrupted.into())).is_err());
+        assert!(escape_pauses_quiz(Err(anyhow::anyhow!("boom"))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod answer_problem_tests {
+    use super::answer_problem;
+
+    fn payload(question_type: &str) -> Result<nemo_app::QuestionPayload, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "prompt": "Quelles réponses ?",
+            "question_type": question_type,
+            "options": [
+                {"key": "a", "text": "Un"},
+                {"key": "b", "text": "Deux"},
+                {"key": "c", "text": "Trois"}
+            ],
+            "correct_option_ids": ["a", "b"],
+            "explanation": "Parce que.",
+            "topic_ids": [],
+            "evidence": []
+        }))
+    }
+
+    #[test]
+    fn a_typo_on_a_multiple_answer_is_explained_instead_of_ending_the_quiz()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let payload = payload("multi_select")?;
+        let problem = answer_problem(&payload, "z", "la question 1 / 2").ok_or("un refus")?;
+        assert!(problem.contains("réponse `z` inconnue pour la question 1 / 2"), "{problem}");
+        assert!(problem.contains("clés acceptées : a, b, c"), "{problem}");
+        // Échap tapé dans la ligne n'arrive plus ici : la saisie le refuse avant.
+        assert!(answer_problem(&payload, "a, b", "la question 1 / 2").is_none());
+        assert!(answer_problem(&payload, "", "la question 1 / 2").is_none());
+        Ok(())
     }
 }

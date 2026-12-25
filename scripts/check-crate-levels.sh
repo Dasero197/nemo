@@ -21,11 +21,12 @@ LEVELS = {
     # 0 — primitives : aucune connaissance du métier.
     "nemo-config": 0, "nemo-redact": 0, "nemo-search": 0, "nemo-shutdown": 0,
     "nemo-notify": 0, "nemo-package": 0, "nemo-vault": 0, "nemo-deps": 0,
+    "nemo-fs": 0,
     # 1 — modèle métier.
     "nemo-domain": 1, "nemo-quiz": 1,
     # 2 — ports et moteurs.
     "nemo-core": 2, "nemo-ai": 2, "nemo-media": 2, "nemo-asr": 2, "nemo-docs": 2,
-    "nemo-export": 2, "nemo-store": 2,
+    "nemo-export": 2, "nemo-store": 2, "nemo-onboarding": 2,
     # 3 — adaptateurs d’entrée.
     "nemo-app": 3, "nemo-cli": 3, "nemo-web": 3,
 }

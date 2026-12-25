@@ -2,8 +2,9 @@
 
 > **Assistant académique local-first** : organise tes cours, transcrit tes
 > enregistrements, extrait tes PDF, génère des résumés relus par toi, puis
-> t'entraîne avec des quiz. Tout reste sur ta machine ; l'IA distante est
-> optionnelle.
+> t'entraîne avec des quiz. Tes cours restent sur ta machine tant que
+> tu n'actives pas de fonction distante : seules l'IA et la transcription à
+> distance envoient du texte ou de l'audio à ton fournisseur.
 
 ![Dernière release](https://img.shields.io/github/v/release/Dasero197/nemo?style=for-the-badge&logo=github)
 ![GitHub Repo stars](https://img.shields.io/github/stars/Dasero197/nemo?style=for-the-badge&color=ffd700&logo=github)
@@ -39,16 +40,23 @@ irm https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.ps1 | 
 
 Ouvre ensuite un nouveau terminal. Téléchargement manuel, compilation,
 bibliothèques Linux requises, mise à jour (`nemo upgrade`) et désinstallation :
-voir [Installation](./docs/installation.md).
+voir [Installation](./docs/installation.md). Les licences des polices intégrées
+aux PDF (Inter, DejaVu) sont copiées dans le dossier `font-licenses`, à côté de
+`defaults.json` (chemins dans [Installation](./docs/installation.md#licences-des-polices)).
 
 ## Les premières minutes
 
-Chaque commande affiche une « Étape suivante » : tu peux simplement la suivre.
+Au premier lancement, Nemo propose son accueil (`nemo onboarding`) : un guide
+court, la configuration de chaque fonction, puis une seule commande qui fait les
+téléchargements. Chaque commande affiche ensuite une « Étape suivante » : tu peux
+simplement la suivre.
 
 ```bash
-nemo doctor                    # ce qui manque sur ta machine (aucun vault requis)
-nemo deps install --needed     # installe les outils requis, après confirmation
-nemo setup                     # crée ton vault, règle le fuseau et (facultatif) une IA
+nemo onboarding                    # guide, configuration pas à pas, téléchargements
+nemo guide                         # seulement le guide ; nemo guide aide : dans le doute
+nemo setup                         # vault, IA, transcription, audio, documents, premier cours
+nemo doctor                        # ce qui manque sur ta machine (aucun vault requis)
+nemo deps tools install --needed   # installe les outils requis, après confirmation
 
 nemo year new "2025-2026"      # chaque création devient le contexte courant…
 nemo course new "Algorithmique"
@@ -70,8 +78,8 @@ Ensuite, selon ce que tu as :
 | Transcrire un audio | `nemo transcribe <ref>` puis `nemo transcript validate <ref>` | Il faut un moteur : faster-whisper, whisper.cpp (locaux) ou un service distant (`--engine remote`). Voir [ASR](./docs/asr.md). |
 | Résumer la séance | `nemo digest prepare` puis `nemo digest run` | Nécessite un fournisseur IA (`nemo config providers add`, voir [Fournisseurs IA](./docs/llm-providers.md)). |
 | Relire le résumé | `nemo iter start digest --run <run>` | Seuls les éléments approuvés servent ensuite. |
-| Réviser | `nemo questions generate --run <run>`, `nemo iter start questions`, `nemo quiz` | `nemo quiz web` ouvre le quiz dans le navigateur. |
-| Un support PDF | `nemo build --profile understanding --open` | Requiert Typst (`nemo deps install --all`). |
+| Réviser | `nemo questions generate --run <run>`, `nemo iter start questions`, `nemo quiz` | `nemo quiz web` affiche une adresse (et un QR code) à ouvrir dans le navigateur. |
+| Un support PDF | `nemo build --profile understanding --open` | Requiert Typst (`nemo deps tools install typst`). |
 
 Sans IA ni audio, Nemo reste utile : organisation, import, extraction PDF,
 recherche (`nemo search`), questions écrites à la main et quiz.

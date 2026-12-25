@@ -29,12 +29,16 @@
       )
     ],
   )
+  set document(title: doc.metadata.title)
   set text(
+    lang: "fr",
     font: (theme.typography.body_font, "DejaVu Sans"),
     size: theme.typography.body_size,
     fill: rgb(theme.colors.text),
   )
   show raw: set text(font: ("DejaVu Sans Mono", "DejaVu Sans"))
+  show raw: set text(lang: "zxx")
+  show regex("[^\\s/\\-]{30,}"): it => context { if text.lang == "zxx" { it } else { it.text.clusters().join(sym.zws) } }
   set heading(numbering: none)
   show heading: set text(
     font: (theme.typography.heading_font, theme.typography.body_font, "DejaVu Sans"),

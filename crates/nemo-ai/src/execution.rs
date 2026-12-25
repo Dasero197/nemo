@@ -2,7 +2,7 @@
 //! sémantique ; budgets, segmentation, choix du mode, appels et checkpoints
 //! restent de la responsabilité de cette crate.
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -32,7 +32,7 @@ mod reduce;
 mod strategy;
 mod telemetry;
 
-pub use error::AiError;
+pub use error::{AiError, failure_code_label};
 pub use planning::{
     AiExecutionPlan, AiPlanDecision, AiPlannedMapUnit, AiPlannedReduce, AiPlannedRequest,
 };
@@ -131,7 +131,39 @@ pub struct AiRouteOperation<'a> {
     pub run: AiRunOptions<'a>,
 }
 
+/// Empreinte des entrées d'une opération sur une route : type, version
+/// sémantique, entrées et signature de la route.
+fn input_fingerprint(
+    profile: &ProviderProfile,
+    provider: &dyn LlmProvider,
+    strategy: &dyn AiOperationStrategy,
+    input: &Value,
+) -> Result<String, AiError> {
+    let route = provider
+        .routing_signature()
+        .unwrap_or_else(|| format!("{}:{}:{}", profile.kind.as_str(), profile.id, profile.model));
+    Ok(fingerprint(&(strategy.operation_type(), strategy.semantic_version(), input, route))?)
+}
+
 impl AiRoute<'_> {
+    /// Vrai si une opération déjà terminée aux mêmes entrées serait servie telle
+    /// quelle par `execute` avec la politique de réutilisation : aucun appel
+    /// fournisseur ne serait fait.
+    pub fn has_completed_result(
+        &self,
+        vault: &Vault,
+        strategy: &dyn AiOperationStrategy,
+        input: &Value,
+    ) -> Result<bool, AiError> {
+        let fingerprint = input_fingerprint(self.profile, self.provider, strategy, input)?;
+        let runs = AiRunStore::open(vault);
+        Ok(runs.find_latest(strategy.operation_type(), None, &fingerprint)?.is_some_and(|record| {
+            record.state == AiRunState::Completed
+                && record.report.is_some()
+                && runs.result(&record.operation_id).ok().flatten().is_some()
+        }))
+    }
+
     /// Exécute une opération métier sur cette route.
     pub fn execute(
         &self,
@@ -264,11 +296,7 @@ impl AiExecutionEngine {
         let started = Instant::now();
         validate_request(profile, provider, strategy)?;
         let runs = AiRunStore::open(vault);
-        let route = provider.routing_signature().unwrap_or_else(|| {
-            format!("{}:{}:{}", profile.kind.as_str(), profile.id, profile.model)
-        });
-        let input_fingerprint =
-            fingerprint(&(strategy.operation_type(), strategy.semantic_version(), input, route))?;
+        let input_fingerprint = input_fingerprint(profile, provider, strategy, input)?;
         // Réservation de l'identité avant de choisir l'identifiant : un second
         // lancement simultané des mêmes entrées attend son tour au lieu de payer
         // une seconde opération.
@@ -283,13 +311,21 @@ impl AiExecutionEngine {
             return Err(AiError::OperationInProgress(strategy.operation_type().to_owned()));
         };
         let operation_id = match (operation_id, run_options.policy) {
-            (Some(_), AiRunPolicy::Recompute) => {
+            (Some(_), AiRunPolicy::Recompute | AiRunPolicy::RecomputeOrResume) => {
                 return Err(AiError::Configuration(
                     "un recalcul complet crée une nouvelle opération : aucun identifiant ne doit être fourni".to_owned(),
                 ));
             }
             (Some(id), AiRunPolicy::ReuseOrResume) => id.to_owned(),
             (None, AiRunPolicy::Recompute) => Uuid::now_v7().to_string(),
+            (None, AiRunPolicy::RecomputeOrResume) => runs
+                .find_latest(
+                    strategy.operation_type(),
+                    run_options.business_key,
+                    &input_fingerprint,
+                )?
+                .filter(|record| record.state != AiRunState::Completed)
+                .map_or_else(|| Uuid::now_v7().to_string(), |record| record.operation_id),
             (None, AiRunPolicy::ReuseOrResume) => runs
                 .find_latest(
                     strategy.operation_type(),

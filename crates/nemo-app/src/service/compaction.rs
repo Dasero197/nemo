@@ -16,10 +16,38 @@ mod run;
 mod select;
 mod strategy;
 
+pub(crate) use normalisation::shipped_hesitation_words as shipped_spoken_hesitations;
+
 pub use checks::CompactionChecks;
 pub use mode::{CompactionMode, CompactionSelection};
 pub use record::{ChunkCompaction, CompactionRecord};
 pub use run::{
     CompactionRejection, SourceCompactionEntry, SourceCompactionOutcome, SourceCompactionStatus,
 };
+pub use select::UnusableCompaction;
 pub(crate) use select::apply_compaction;
+
+impl NemoApp {
+    /// Règle les hésitations retirées des transcriptions d'oral : la valeur de
+    /// `transcript.hesitations`, mots séparés par des virgules. Une valeur invalide est
+    /// ignorée (la liste précédente reste) ; la CLI ne transmet que des valeurs validées.
+    pub fn set_spoken_hesitations(&self, setting: &str) {
+        if nemo_config::parse_word_list(
+            setting,
+            nemo_config::MAX_WORD_LIST_WORDS,
+            nemo_config::MAX_WORD_LIST_WORD_CHARS,
+        )
+        .is_err()
+        {
+            return;
+        }
+        if let Ok(mut slot) = self.spoken_hesitations.write() {
+            *slot = normalisation::hesitation_words(setting);
+        }
+    }
+
+    /// Hésitations retirées des transcriptions d'oral à la normalisation.
+    pub(crate) fn spoken_hesitations(&self) -> Vec<String> {
+        self.spoken_hesitations.read().map(|words| words.clone()).unwrap_or_default()
+    }
+}

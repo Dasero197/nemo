@@ -3,6 +3,7 @@
 //! Le worker ne télécharge ni modèle ni dépendance. Il reçoit un chemin de
 //! modèle CTranslate2 géré par Nemo et écrit le JSON Whisper au chemin demandé.
 
+use nemo_fs::ReadablePath;
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -21,6 +22,7 @@ use nemo_core::{
     CoreError, CoreResult, ExecutionProgress, ProgressCallback, TranscriptionEngine,
     TranscriptionOptions, TranscriptionOutput,
 };
+use nemo_shutdown::process::{CapturePolicy, HeadTailCapture, failure_message};
 use serde_json::Value;
 
 use crate::progress_supervisor::{HEARTBEAT_INTERVAL, ProgressHeartbeat};
@@ -29,7 +31,6 @@ use crate::worker_protocol::{
     WorkerProtocolEvent, WorkerRequestV1, validate_result_protocol,
 };
 
-const MAX_WORKER_STDERR_BYTES: usize = 32 * 1024;
 const MAX_WORKER_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_TRANSCRIPTION_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -131,17 +132,22 @@ impl FasterWhisperEngine {
             Ok(run) => run,
             Err(error) => {
                 // La sortie peut contenir un préfixe JSON exploitable ; Nemo décide
-                // de la récupérer ou non. L'adaptateur préserve donc l'artefact.
+                // de la récupérer ou non. L'adaptateur préserve donc l'artefact,
+                // en le rendant privé.
+                let _ = nemo_fs::restrict_existing_file(output_json);
                 return Err(error);
             }
         };
 
+        nemo_fs::restrict_existing_file(output_json).map_err(|error| {
+            external_error("read_output", format!("droits de {} : {error}", output_json.readable()))
+        })?;
         let metadata = fs::symlink_metadata(output_json).map_err(|error| {
             external_error(
                 "read_output",
                 format!(
                     "le worker n'a pas créé le JSON attendu {} : {error}",
-                    output_json.display()
+                    output_json.readable()
                 ),
             )
         })?;
@@ -169,7 +175,9 @@ impl FasterWhisperEngine {
         if let Some(completed) = run.completed_payload.as_ref() {
             validate_completed_payload(completed, output_json, &bytes, run.observed_segment_count)?;
         }
-        let output = crate::parse_whisper_json_for_recovery(&bytes)?;
+        // Le nettoyage des défauts de décodage revient à `nemo-app`, qui relit
+        // ce JSON brut.
+        let output = crate::parse_whisper_json(&bytes)?.output;
         if let Some(callback) = progress.as_mut() {
             callback(ExecutionProgress::activity("Transcription faster-whisper validée"));
         }
@@ -247,31 +255,49 @@ impl FasterWhisperEngine {
         command.args(arguments);
         let output =
             crate::run_command(command, self.timeout.min(Duration::from_secs(15)), operation)?;
-        if output.stdout.truncated {
+        if !output.stdout.is_complete() {
             return Err(external_error(
                 operation,
                 "la réponse JSON du worker dépasse la limite de sortie",
             ));
         }
-        serde_json::from_slice(&output.stdout.bytes).map_err(|error| {
+        serde_json::from_slice(&output.stdout.bytes()).map_err(|error| {
             external_error(operation, format!("réponse JSON du worker invalide : {error}"))
         })
     }
 }
 
 impl TranscriptionEngine for FasterWhisperEngine {
+    /// Le worker reçoit une requête JSON, pas d'arguments : seul le sort du
+    /// prompt est consigné.
+    fn invocation(
+        &self,
+        options: &TranscriptionOptions,
+        engine_options: &Value,
+    ) -> CoreResult<nemo_core::EngineInvocation> {
+        let prompt = options.effective_prompt();
+        Ok(nemo_core::EngineInvocation {
+            prompt_delivery: crate::prompt_delivery(
+                nemo_core::AsrEngineId::FasterWhisper,
+                engine_options,
+                prompt.as_deref(),
+            ),
+            arguments: None,
+        })
+    }
+
     fn version(&self) -> CoreResult<String> {
         let mut command = Command::new(&self.program);
         command.arg("--version");
         let output =
             crate::run_command(command, self.timeout.min(Duration::from_secs(15)), "version")?;
-        if output.stdout.truncated {
+        if !output.stdout.is_complete() {
             return Err(external_error(
                 "version",
                 "la réponse --version du worker est trop volumineuse",
             ));
         }
-        let version = String::from_utf8_lossy(&output.stdout.bytes)
+        let version = String::from_utf8_lossy(&output.stdout.bytes())
             .lines()
             .next()
             .unwrap_or_default()
@@ -415,12 +441,12 @@ fn new_request_id() -> String {
 
 fn validate_regular_file(path: &Path, label: &str) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        external_error("validate_input", format!("accès au {label} {} : {error}", path.display()))
+        external_error("validate_input", format!("accès au {label} {} : {error}", path.readable()))
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
         return Err(external_error(
             "validate_input",
-            format!("le {label} doit être un fichier régulier non vide : {}", path.display()),
+            format!("le {label} doit être un fichier régulier non vide : {}", path.readable()),
         ));
     }
     Ok(())
@@ -428,7 +454,7 @@ fn validate_regular_file(path: &Path, label: &str) -> CoreResult<()> {
 
 fn validate_model_directory(path: &Path) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        external_error("validate_model", format!("accès au modèle {} : {error}", path.display()))
+        external_error("validate_model", format!("accès au modèle {} : {error}", path.readable()))
     })?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(external_error(
@@ -486,7 +512,7 @@ enum ReaderMessage {
     RequestDone(Option<String>),
     StdoutLine(Vec<u8>),
     StdoutDone,
-    StderrDone(Vec<u8>, bool),
+    StderrDone(HeadTailCapture),
     ReaderError(String),
 }
 
@@ -511,6 +537,7 @@ fn run_worker_process(
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Ctrl+C n'atteint pas le worker directement : Nemo décide de l'arrêter.
     nemo_shutdown::process::isolate(&mut command);
+    nemo_shutdown::process::scrub_secrets(&mut command);
     // Même garde que les autres lancements de nemo-asr : `ETXTBSY` est transitoire
     // quand l'exécutable vient d'être écrit ; toute autre erreur reste immédiate.
     let mut retries_remaining = 10;
@@ -533,17 +560,17 @@ fn run_worker_process(
     let guard = nemo_shutdown::process::supervise("worker faster-whisper", &child);
     let shutdown = nemo_shutdown::token();
     let Some(stdin) = child.stdin.take() else {
-        terminate_worker_tree(&mut child);
+        terminate_worker_tree(&mut child, &guard);
         let _ = child.wait();
         return Err(external_error("spawn", "stdin worker indisponible"));
     };
     let Some(stdout) = child.stdout.take() else {
-        terminate_worker_tree(&mut child);
+        terminate_worker_tree(&mut child, &guard);
         let _ = child.wait();
         return Err(external_error("spawn", "stdout worker indisponible"));
     };
     let Some(stderr) = child.stderr.take() else {
-        terminate_worker_tree(&mut child);
+        terminate_worker_tree(&mut child, &guard);
         let _ = child.wait();
         return Err(external_error("spawn", "stderr worker indisponible"));
     };
@@ -563,8 +590,7 @@ fn run_worker_process(
     let mut request_write_error = None;
     let mut stdout_done = false;
     let mut stderr_done = false;
-    let mut stderr_bytes = Vec::new();
-    let mut stderr_truncated = false;
+    let mut stderr_capture = HeadTailCapture::new(CapturePolicy::Diagnostic);
     let mut protocol = WorkerEventValidator::new(request_id);
     let mut completed_payload = None;
     let mut protocol_error = None;
@@ -595,7 +621,7 @@ fn run_worker_process(
                             Ok(None) => {}
                             Err(error) => {
                                 protocol_error = Some(error.to_string());
-                                terminate_worker_tree(&mut child);
+                                terminate_worker_tree(&mut child, &guard);
                             }
                         }
                     } else {
@@ -603,19 +629,18 @@ fn run_worker_process(
                             "stdout non vide alors que les événements de progression sont désactivés"
                                 .to_owned(),
                         );
-                        terminate_worker_tree(&mut child);
+                        terminate_worker_tree(&mut child, &guard);
                     }
                 }
             }
             Ok(ReaderMessage::StdoutDone) => stdout_done = true,
-            Ok(ReaderMessage::StderrDone(bytes, truncated)) => {
-                stderr_bytes = bytes;
-                stderr_truncated = truncated;
+            Ok(ReaderMessage::StderrDone(capture)) => {
+                stderr_capture = capture;
                 stderr_done = true;
             }
             Ok(ReaderMessage::ReaderError(message)) => {
                 protocol_error = Some(message);
-                terminate_worker_tree(&mut child);
+                terminate_worker_tree(&mut child, &guard);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => receive_timed_out = true,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -636,12 +661,12 @@ fn run_worker_process(
                 Ok(Some(exit_status)) => status = Some(exit_status),
                 Ok(None) => {}
                 Err(error) => {
-                    terminate_worker_tree(&mut child);
+                    terminate_worker_tree(&mut child, &guard);
                     let _ = child.wait();
                     drop(receiver);
-                    let _ = request_thread.join();
-                    let _ = stdout_thread.join();
-                    let _ = stderr_thread.join();
+                    join_abandoning(request_thread);
+                    join_abandoning(stdout_thread);
+                    join_abandoning(stderr_thread);
                     return Err(external_error(
                         "wait",
                         format!("surveillance du worker : {error}"),
@@ -668,16 +693,22 @@ fn run_worker_process(
             }
         }
 
-        if shutdown.is_requested() && status.is_none() {
+        // Arrêt du processus Nemo, ou annulation du job par `nemo jobs cancel`.
+        let job_cancelled = nemo_shutdown::task::is_cancelled();
+        if (shutdown.is_requested() || job_cancelled) && status.is_none() {
             guard.terminate();
             let _ = child.wait();
             drop(receiver);
-            let _ = request_thread.join();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
+            join_abandoning(request_thread);
+            join_abandoning(stdout_thread);
+            join_abandoning(stderr_thread);
             return Err(external_error(
                 "interrupted",
-                "arrêt demandé : worker faster-whisper interrompu",
+                if job_cancelled && !shutdown.is_requested() {
+                    "traitement annulé : worker faster-whisper interrompu"
+                } else {
+                    "arrêt demandé : worker faster-whisper interrompu"
+                },
             ));
         }
 
@@ -686,23 +717,23 @@ fn run_worker_process(
         if Instant::now() >= deadline
             && (status.is_none() || !request_done || !stdout_done || !stderr_done)
         {
-            terminate_worker_tree(&mut child);
+            terminate_worker_tree(&mut child, &guard);
             let _ = child.wait();
             drop(receiver);
-            let _ = request_thread.join();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
+            join_abandoning(request_thread);
+            join_abandoning(stdout_thread);
+            join_abandoning(stderr_thread);
             return Err(external_error(
                 "timeout",
                 format!(
-                    "le worker faster-whisper a dépassé le délai de {:.1} secondes",
-                    timeout.as_secs_f64()
+                    "le worker faster-whisper a dépassé le délai de {} secondes",
+                    format!("{:.1}", timeout.as_secs_f64()).replace('.', ",")
                 ),
             ));
         }
 
         if protocol_error.is_some() && status.is_none() {
-            terminate_worker_tree(&mut child);
+            terminate_worker_tree(&mut child, &guard);
         }
     }
 
@@ -721,7 +752,8 @@ fn run_worker_process(
     let status = status.ok_or_else(|| external_error("wait", "statut final du worker absent"))?;
     if !status.success() {
         let exit_code = status.code().unwrap_or(-1);
-        let unsupported_protocol = is_unsupported_worker_protocol(exit_code, &stderr_bytes);
+        let unsupported_protocol =
+            is_unsupported_worker_protocol(exit_code, &stderr_capture.bytes());
         if unsupported_protocol {
             return Err(external_error(
                 "worker_protocol_unsupported",
@@ -730,13 +762,9 @@ fn run_worker_process(
                 ),
             ));
         }
-        let suffix = if stderr_truncated { " (stderr tronqué)" } else { "" };
         return Err(external_error(
             "transcribe",
-            format!(
-                "worker terminé avec le code {exit_code} : {}{suffix}",
-                bounded_stderr(&stderr_bytes)
-            ),
+            failure_message("le worker", status, &stderr_capture),
         ));
     }
     if let Some(error) = request_write_error {
@@ -749,6 +777,12 @@ fn run_worker_process(
         ));
     }
     Ok(WorkerRun { completed_payload, observed_segment_count: protocol.segment_count() })
+}
+
+/// Joint un fil après l'arrêt du worker, sans jamais attendre un descendant qui
+/// garderait les tubes ouverts : le fil est abandonné après quelques secondes.
+fn join_abandoning<T>(handle: JoinHandle<T>) {
+    let _ = nemo_shutdown::process::join_within(handle, Duration::from_secs(2));
 }
 
 fn spawn_request_writer<W: Write + Send + 'static>(
@@ -771,9 +805,13 @@ fn format_elapsed(duration: Duration) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn terminate_worker_tree(child: &mut std::process::Child) {
+fn terminate_worker_tree(
+    child: &mut std::process::Child,
+    guard: &nemo_shutdown::process::ChildGuard,
+) {
     #[cfg(windows)]
     {
+        let _ = guard;
         let process_id = child.id().to_string();
         let _ = Command::new("taskkill")
             .args(["/PID", process_id.as_str(), "/T", "/F"])
@@ -783,7 +821,9 @@ fn terminate_worker_tree(child: &mut std::process::Child) {
     }
     #[cfg(not(windows))]
     {
-        let _ = child.kill();
+        // Tout le groupe, pas seulement le worker : ses sous-processus ne survivent pas.
+        let _ = child;
+        guard.terminate();
     }
 }
 
@@ -829,18 +869,13 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(
     sender: SyncSender<ReaderMessage>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let mut captured = Vec::with_capacity(MAX_WORKER_STDERR_BYTES);
-        let mut truncated = false;
+        // Début et fin : le worker Python écrit sa trace d'erreur en dernier.
+        let mut captured = HeadTailCapture::new(CapturePolicy::Diagnostic);
         let mut buffer = [0_u8; 4096];
         loop {
             match stderr.read(&mut buffer) {
                 Ok(0) => break,
-                Ok(count) => {
-                    let remaining = MAX_WORKER_STDERR_BYTES.saturating_sub(captured.len());
-                    let keep = remaining.min(count);
-                    captured.extend_from_slice(&buffer[..keep]);
-                    truncated |= keep < count;
-                }
+                Ok(count) => captured.push(&buffer[..count]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => {
                     let _ = sender.send(ReaderMessage::ReaderError(format!(
@@ -850,7 +885,7 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(
                 }
             }
         }
-        let _ = sender.send(ReaderMessage::StderrDone(captured, truncated));
+        let _ = sender.send(ReaderMessage::StderrDone(captured));
     })
 }
 
@@ -864,7 +899,7 @@ fn emit_worker_progress(callback: &mut ProgressCallback<'_>, event: &WorkerProto
         "model_loaded" => {
             event.payload.get("model_load_seconds").and_then(Value::as_f64).map_or_else(
                 || "Modèle faster-whisper chargé".to_owned(),
-                |seconds| format!("Modèle chargé en {seconds:.1} s"),
+                |seconds| format!("Modèle chargé en {seconds:.1} s").replace('.', ","),
             )
         }
         "transcription_started" => "Transcription faster-whisper en cours".to_owned(),
@@ -926,7 +961,8 @@ fn validate_completed_payload(
         return Err(external_error(
             "worker_protocol",
             format!(
-                "completed annonce {reported_count} segments, mais le flux JSONL en confirme {observed_segment_count}"
+                "completed annonce {}, mais le flux JSONL en confirme {observed_segment_count}",
+                nemo_core::count_noun(reported_count, "segment", "segments")
             ),
         ));
     }
@@ -941,7 +977,8 @@ fn validate_completed_payload(
         return Err(external_error(
             "worker_protocol",
             format!(
-                "completed annonce {reported_count} segments, mais le JSON en contient {actual_count}"
+                "completed annonce {}, mais le JSON en contient {actual_count}",
+                nemo_core::count_noun(reported_count, "segment", "segments")
             ),
         ));
     }
@@ -955,20 +992,16 @@ fn is_unsupported_worker_protocol(exit_code: i32, stderr: &[u8]) -> bool {
             && String::from_utf8_lossy(stderr).contains("--protocol-version"))
 }
 
-fn bounded_stderr(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr).trim().to_owned()
-}
-
 fn external_error(operation: &'static str, message: impl Into<String>) -> CoreError {
     CoreError::External { component: "faster-whisper worker", operation, message: message.into() }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        FasterWhisperEngine, is_unsupported_worker_protocol, new_request_id, path_to_utf8,
-        validate_completed_payload,
-    };
+    #[cfg(unix)]
+    use super::{FasterWhisperEngine, path_to_utf8};
+    use super::{is_unsupported_worker_protocol, new_request_id, validate_completed_payload};
+    #[cfg(unix)]
     use nemo_core::TranscriptionEngine;
     use serde_json::json;
     use std::path::Path;
@@ -1044,6 +1077,7 @@ mod tests {
     fn preserves_partial_json_when_worker_exits_with_an_error()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::fs;
+        use std::os::unix::fs::PermissionsExt;
         use std::time::Duration;
 
         let directory = tempfile::tempdir()?;
@@ -1056,7 +1090,7 @@ mod tests {
         fs::write(model.join("model.bin"), b"model")?;
         let output_path = output.display().to_string();
         let body = format!(
-            "cat >/dev/null\nprintf '%s' '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":1000}},\"text\":\"Bonjour\"}},{{' > '{output_path}'\nexit 17"
+            "cat >/dev/null\numask 022\nprintf '%s' '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":1000}},\"text\":\"Bonjour\"}},{{' > '{output_path}'\nexit 17"
         );
         let (_worker_directory, worker) = executable_script(&body)?;
         let engine =
@@ -1066,6 +1100,8 @@ mod tests {
             engine.transcribe(&input, &model, &output, nemo_core::TranscriptionOptions::default());
 
         assert!(result.is_err());
+        // Le worker écrit sous l'umask 022 : le JSON gardé devient tout de même privé.
+        assert_eq!(fs::metadata(&output)?.permissions().mode() & 0o077, 0);
         let preserved = fs::read_to_string(output)?;
         assert!(preserved.contains("Bonjour"));
         assert!(preserved.ends_with("{"));
@@ -1123,6 +1159,10 @@ mod tests {
         assert_eq!(run.observed_segment_count, 1);
         assert!(run.completed_payload.is_some());
         assert!(received.iter().any(|event| event.percent == Some(50)));
+        assert!(
+            received.iter().any(|event| event.message == "Modèle chargé en 0,1 s"),
+            "{received:?}"
+        );
         Ok(())
     }
 

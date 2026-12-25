@@ -382,6 +382,37 @@ fn grades_single_choice_and_true_false_exactly() -> Result<(), Box<dyn std::erro
 }
 
 #[test]
+fn score_is_rounded_to_the_nearest_basis_point() -> Result<(), Box<dyn std::error::Error>> {
+    let course = course_id();
+    let topic = topic_id();
+    let pool = (0..3)
+        .map(|_| candidate(course, vec![topic], &["b"], QuestionType::SingleChoice))
+        .collect::<Result<Vec<_>, _>>()?;
+    let plan = build_deterministic_plan(
+        &request(course, 3, vec![])?,
+        &pool,
+        &QuizHistorySnapshot::default(),
+        Utc::now(),
+    )?;
+    let answers = plan
+        .ordered_questions
+        .iter()
+        .enumerate()
+        .map(|(index, question)| QuizAnswer {
+            question_id: question.question_id,
+            version_id: question.version_id,
+            selected_option_ids: vec![if index < 2 { "b" } else { "a" }.to_owned()],
+            elapsed_ms: Some(1),
+            answered_at: Utc::now(),
+        })
+        .collect::<Vec<_>>();
+    let grade = grade_quiz(&plan, &answers)?;
+    assert_eq!(grade.correct_count, 2);
+    assert_eq!(grade.score_basis_points, 6_667);
+    Ok(())
+}
+
+#[test]
 fn multi_select_requires_an_exact_set_without_partial_credit()
 -> Result<(), Box<dyn std::error::Error>> {
     let course = course_id();
@@ -475,7 +506,8 @@ fn skips_are_recorded_as_incorrect_and_missing_answers_are_rejected()
     )?;
     assert_eq!(skipped.correct_count, 0);
     assert!(!skipped.answers[0].is_correct);
-    assert!(grade_quiz(&plan, &[]).is_err());
+    let missing = grade_quiz(&plan, &[]).err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(missing.contains("0 réponse reçue pour 1 question du plan"), "{missing}");
     let empty_plan = build_deterministic_plan(
         &request(course, 1, vec![])?,
         &[],
@@ -565,5 +597,23 @@ fn rejects_invalid_history_and_invalid_request_bounds() -> Result<(), Box<dyn st
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn selection_rule_problem_names_the_rule_without_internal_identifiers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let single = candidate(course_id(), vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
+    let multi = candidate(course_id(), vec![topic_id()], &["a", "b"], QuestionType::MultiSelect)?;
+    let pick = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    let payload = &single.version.payload;
+    assert!(selection_rule_problem(payload, &pick(&["a"])).is_none());
+    assert!(selection_rule_problem(payload, &[]).is_none());
+    let too_many = selection_rule_problem(payload, &pick(&["a", "b"])).ok_or("règle attendue")?;
+    assert!(too_many.contains("une seule option"), "{too_many}");
+    let repeated = selection_rule_problem(&multi.version.payload, &pick(&["a", "a"]))
+        .ok_or("règle attendue")?;
+    assert!(repeated.contains("répétée"), "{repeated}");
+    assert!(selection_rule_problem(&multi.version.payload, &pick(&["a", "b"])).is_none());
     Ok(())
 }

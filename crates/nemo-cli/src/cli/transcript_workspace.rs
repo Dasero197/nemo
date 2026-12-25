@@ -1,5 +1,6 @@
 //! Espace de travail des documents de transcription édités : chemins, documents JSON et lectures bornées.
 
+use nemo_fs::ReadablePath;
 use std::io::Read;
 
 use super::*;
@@ -20,9 +21,9 @@ pub(super) fn read_bounded_transcript_edit_file_with_limit(
     max_bytes: u64,
 ) -> Result<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("inspection du document édité {}", path.display()))?;
+        .with_context(|| format!("inspection du document édité {}", path.readable()))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        bail!("le document édité doit être un fichier régulier : {}", path.display());
+        bail!("le document édité doit être un fichier régulier : {}", path.readable());
     }
     if metadata.len() > max_bytes {
         bail!("le document édité dépasse la limite autorisée de {max_bytes} octets");
@@ -31,10 +32,10 @@ pub(super) fn read_bounded_transcript_edit_file_with_limit(
     let file = OpenOptions::new()
         .read(true)
         .open(path)
-        .with_context(|| format!("lecture du document édité {}", path.display()))?;
+        .with_context(|| format!("lecture du document édité {}", path.readable()))?;
     let opened_metadata = file
         .metadata()
-        .with_context(|| format!("inspection du document ouvert {}", path.display()))?;
+        .with_context(|| format!("inspection du document ouvert {}", path.readable()))?;
     if !opened_metadata.is_file() || opened_metadata.len() > max_bytes {
         bail!("le document édité n'est plus un fichier régulier de taille autorisée");
     }
@@ -44,13 +45,13 @@ pub(super) fn read_bounded_transcript_edit_file_with_limit(
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .with_context(|| format!("lecture du document édité {}", path.display()))?;
+        .with_context(|| format!("lecture du document édité {}", path.readable()))?;
     let actual_size =
         u64::try_from(bytes.len()).context("taille du document édité non représentable")?;
     let metadata_after_read =
         metadata_handle.metadata().context("réinspection du document édité")?;
     let path_metadata_after_read = fs::symlink_metadata(path)
-        .with_context(|| format!("réinspection du chemin édité {}", path.display()))?;
+        .with_context(|| format!("réinspection du chemin édité {}", path.readable()))?;
     if actual_size > max_bytes
         || metadata_after_read.len() != actual_size
         || !path_metadata_after_read.is_file()
@@ -139,6 +140,7 @@ pub(super) fn transcript_edit_document_value(
 pub(super) fn verify_transcript_edit_document_source(
     document: &serde_json::Value,
     draft: &nemo_app::TranscriptionEditDraft,
+    path: &Path,
 ) -> Result<()> {
     if document.get("document_schema_version").and_then(serde_json::Value::as_u64) != Some(1) {
         bail!("version du document de travail absente ou non prise en charge");
@@ -160,7 +162,9 @@ pub(super) fn verify_transcript_edit_document_source(
             != draft.parent_revision_id.as_deref()
     {
         bail!(
-            "le document de travail est obsolète ou provient d'un autre run ; crée un nouveau document avec `nemo transcript path`"
+            "le document de travail {} est obsolète ou provient d'un autre run ; `nemo transcript path` renverrait le même fichier : supprime-le, puis relance `{}`",
+            path.readable(),
+            crate::cli::hints::transcript_path(&draft.material_id),
         );
     }
     Ok(())
@@ -173,7 +177,7 @@ pub(super) fn read_transcript_edit_document(
     let bytes = read_bounded_transcript_edit_file(path)?;
     let document: serde_json::Value = serde_json::from_slice(&bytes)
         .context("le document de travail doit être un JSON valide")?;
-    verify_transcript_edit_document_source(&document, draft)?;
+    verify_transcript_edit_document_source(&document, draft, path)?;
     serde_json::from_value(
         document
             .get("segments")
@@ -201,24 +205,22 @@ pub(super) fn write_json_atomically_with_limit(
     max_bytes: u64,
 ) -> Result<()> {
     ensure_json_document_size(value, max_bytes)?;
-    let parent = path.parent().context("document JSON sans dossier parent")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)
-        .with_context(|| format!("création d'un fichier temporaire dans {}", parent.display()))?;
-    serde_json::to_writer_pretty(temporary.as_file_mut(), value)?;
-    temporary.as_file_mut().write_all(b"\n")?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist(path)
-        .map_err(|error| error.error)
-        .with_context(|| format!("remplacement atomique du document {}", path.display()))?;
-    Ok(())
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private)
+        .with_context(|| format!("remplacement atomique du document {}", path.readable()))
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use super::{read_bounded_transcript_edit_file, read_bounded_transcript_edit_file_with_limit};
+    use std::path::Path;
+
+    use super::{
+        read_bounded_transcript_edit_file, read_bounded_transcript_edit_file_with_limit,
+        transcript_edit_document_value, verify_transcript_edit_document_source,
+    };
 
     #[test]
     fn reads_a_regular_editor_document_within_the_limit() -> Result<(), Box<dyn std::error::Error>>
@@ -265,5 +267,38 @@ mod tests {
         symlink(&target, &link)?;
         assert!(read_bounded_transcript_edit_file(&link).is_err());
         Ok(())
+    }
+
+    fn draft() -> nemo_app::TranscriptionEditDraft {
+        nemo_app::TranscriptionEditDraft {
+            job_reference: "job-ref".to_owned(),
+            run_reference: "run-ref".to_owned(),
+            run_id: "run-id".to_owned(),
+            material_id: "01a2c86517db905d".to_owned(),
+            transcript_path: "derived/transcripts/run/transcript.json".to_owned(),
+            transcript_sha256: "a".repeat(64),
+            parent_revision_id: None,
+            detected_language: None,
+            audio_duration_ms: None,
+            diagnostics: Vec::new(),
+            segments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn stale_document_error_names_the_file_to_delete_and_the_command_to_rerun() {
+        let draft = draft();
+        let mut document = transcript_edit_document_value(&draft);
+        let path = Path::new("/vault/derived/transcripts/run/edit.json");
+        assert!(verify_transcript_edit_document_source(&document, &draft, path).is_ok());
+
+        document["source"]["transcript_sha256"] = serde_json::json!("b".repeat(64));
+        let message = verify_transcript_edit_document_source(&document, &draft, path)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("/vault/derived/transcripts/run/edit.json"), "{message}");
+        assert!(message.contains("supprime-le"), "{message}");
+        assert!(message.contains("nemo transcript path 01a2c86517db905d"), "{message}");
     }
 }

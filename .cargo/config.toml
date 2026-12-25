@@ -5,3 +5,9 @@ jobs = 4
 [target.x86_64-pc-windows-msvc]
 # L'arbre de commandes Clap dépasse la pile de démarrage Windows par défaut.
 rustflags = ["-C", "link-arg=/STACK:8388608"]
+
+[env]
+# Les tests et `cargo run` lisent les valeurs par défaut du dépôt, jamais le
+# defaults.json installé sur la machine par une autre version de Nemo. Une
+# valeur déjà présente dans l'environnement reste prioritaire.
+NEMO_DEFAULTS_PATH = { value = "config/defaults.json", relative = true }

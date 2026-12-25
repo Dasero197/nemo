@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Marche à suivre quand l'état d'un élément a changé hors de l'itération en cours.
+const DIGEST_ITERATION_WAY_OUT: &str = "reporte-le avec `nemo iter revise` puis `nemo iter choose <élément> defer`, ou abandonne la revue avec `nemo iter cancel`";
+
 impl NemoApp {
     /// Cas d'usage typé de démarrage d'une itération de revue pour les éléments d'un Digest.
     #[tracing::instrument(skip_all, fields(operation = "topics.start_digest_review_iteration"))]
@@ -19,10 +22,7 @@ impl NemoApp {
         run_reference: &str,
     ) -> Result<ReviewIteration, AppError> {
         if let Some(current) = self.repository.current_review_iteration()? {
-            return Err(CoreError::Conflict(format!(
-                "une itération {} est déjà {} ; reprenez-la ou terminez-la avant d'en démarrer une autre",
-                current.id.short_ref(), current.state
-            )).into());
+            return Err(super::review_iterations::review_iteration_already_open(&current).into());
         }
         self.resolve_digest_run_location_for_write(run_reference)?;
         let review = self.load_digest_review(run_reference)?;
@@ -42,7 +42,8 @@ impl NemoApp {
             let kind = serde_json::to_value(reviewed.item.kind).map_err(|error| {
                 CoreError::Persistence(format!("sérialisation du type de digest : {error}"))
             })?;
-            let kind_label = kind.as_str().unwrap_or("élément");
+            let kind_label =
+                super::digest_review_support::digest_item_kind_label(reviewed.item.kind);
             let origin_type = reviewed.item.effective_origin_type();
             let origin_label = super::digest_origin_label(origin_type);
             let derived_from_item_ids = reviewed
@@ -51,7 +52,15 @@ impl NemoApp {
                 .as_ref()
                 .map(|origin| origin.derived_from_item_ids.as_slice())
                 .unwrap_or_default();
-            let excerpt = reviewed.item.content.chars().take(220).collect::<String>();
+            let excerpt = reviewed
+                .item
+                .content
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(220)
+                .collect::<String>();
             let summary = format!(
                 "{} · {} · {} preuve(s) · {}",
                 kind_label,
@@ -163,7 +172,7 @@ impl NemoApp {
                     }
                     if state.review_state == "rejected" {
                         return Err(CoreError::Conflict(format!(
-                            "l'élément `{}` a déjà été rejeté hors de cette itération",
+                            "l'élément `{}` a déjà été rejeté hors de cette itération ; {DIGEST_ITERATION_WAY_OUT}",
                             digest_item.id
                         ))
                         .into());
@@ -178,7 +187,7 @@ impl NemoApp {
                     }
                     if state.review_state == "approved" {
                         return Err(CoreError::Conflict(format!(
-                            "l'élément `{}` a déjà été approuvé hors de cette itération",
+                            "l'élément `{}` a déjà été approuvé hors de cette itération ; {DIGEST_ITERATION_WAY_OUT}",
                             digest_item.id
                         ))
                         .into());
@@ -219,14 +228,14 @@ impl NemoApp {
                             continue;
                         }
                         return Err(CoreError::Conflict(format!(
-                            "l'élément `{}` a déjà été corrigé et approuvé avec un autre contenu",
+                            "l'élément `{}` a déjà été corrigé et approuvé avec un autre contenu ; {DIGEST_ITERATION_WAY_OUT}",
                             digest_item.id
                         ))
                         .into());
                     }
                     if state.review_state == "rejected" {
                         return Err(CoreError::Conflict(format!(
-                            "l'élément `{}` a déjà été rejeté ; rouvrez sa revue avant correction",
+                            "l'élément `{}` a déjà été rejeté hors de cette itération et ne peut plus être corrigé ; {DIGEST_ITERATION_WAY_OUT}",
                             digest_item.id
                         ))
                         .into());

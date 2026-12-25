@@ -33,7 +33,7 @@ import re
 import sys
 
 path = Path(sys.argv[1])
-allowed_workspace_crates = {"nemo-ai", "nemo-config", "nemo-redact", "nemo-vault"}
+allowed_workspace_crates = {"nemo-ai", "nemo-config", "nemo-fs", "nemo-redact", "nemo-vault"}
 workspace_crates: set[str] = set()
 for line in path.read_text(encoding="utf-8").splitlines():
     fields = line.split()
@@ -49,7 +49,7 @@ if forbidden_packages:
     )
     raise SystemExit(1)
 
-print("Graphe Cargo autonome : seules nemo-config, nemo-redact et nemo-vault sont utilisées côté Nemo.")
+print("Graphe Cargo autonome : seules nemo-config, nemo-fs, nemo-redact et nemo-vault sont utilisées côté Nemo.")
 
 forbidden_modules = {name.replace("-", "_") for name in forbidden_packages}
 # Garde explicite pour les noms architecturaux interdits, même si un import

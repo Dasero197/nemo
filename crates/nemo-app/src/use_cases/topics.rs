@@ -100,6 +100,34 @@ pub struct RelateTopicsInput {
     pub course_reference: Option<String>,
 }
 
+/// Entrée de retrait d'une relation entre deux notions du même cours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnrelateTopicsInput {
+    pub source_reference: String,
+    pub target_reference: String,
+    pub relation_kind: TopicRelationKind,
+    pub course_reference: Option<String>,
+}
+
+/// Entrée d'ajout d'un alias à une notion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddTopicAliasInput {
+    pub topic_reference: String,
+    pub alias: String,
+    pub course_reference: Option<String>,
+}
+
+/// Entrée de retrait d'un alias d'une notion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveTopicAliasInput {
+    pub topic_reference: String,
+    pub alias: String,
+    pub course_reference: Option<String>,
+}
+
 /// Entrée d'association manuelle d'une notion à une séance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -55,6 +55,48 @@ impl From<AudioEnhancementArg> for AudioEnhancementPreset {
     }
 }
 
+/// Débruiteur vocal neuronal : ressources à installer dans `nemo deps`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum VoiceEnhancementArg {
+    /// RNNoise, par le filtre arnndn de FFmpeg.
+    Rnnoise,
+    /// DeepFilterNet3, par l'exécutable deep-filter.
+    DeepFilter,
+}
+
+impl From<VoiceEnhancementArg> for nemo_core::VoiceEnhancementMethod {
+    fn from(value: VoiceEnhancementArg) -> Self {
+        match value {
+            VoiceEnhancementArg::Rnnoise => Self::Rnnoise,
+            VoiceEnhancementArg::DeepFilter => Self::DeepFilter,
+        }
+    }
+}
+
+/// Débruitage vocal d'une normalisation : `none` l'écarte, même s'il est
+/// configuré par défaut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum VoiceEnhancementChoice {
+    /// Aucun débruiteur neuronal : réduction de bruit du profil audio.
+    None,
+    /// RNNoise, par le filtre arnndn de FFmpeg.
+    Rnnoise,
+    /// DeepFilterNet3, par l'exécutable deep-filter.
+    DeepFilter,
+}
+
+impl From<VoiceEnhancementChoice> for Option<nemo_core::VoiceEnhancementMethod> {
+    fn from(value: VoiceEnhancementChoice) -> Self {
+        match value {
+            VoiceEnhancementChoice::None => None,
+            VoiceEnhancementChoice::Rnnoise => Some(nemo_core::VoiceEnhancementMethod::Rnnoise),
+            VoiceEnhancementChoice::DeepFilter => {
+                Some(nemo_core::VoiceEnhancementMethod::DeepFilter)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum AudioCommand {
     /// Liste les périphériques d'entrée audio locaux.
@@ -104,15 +146,20 @@ pub(crate) enum AudioCommand {
         /// Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
         #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
         references: Vec<String>,
-        /// Chaîne déterministe appliquée avant la conversion mono 16 kHz.
-        #[arg(long, value_enum, default_value = nemo_config::defaults().cli.audio_enhancement.as_str())]
-        enhance: AudioEnhancementArg,
+        /// Chaîne déterministe appliquée avant la conversion mono 16 kHz ;
+        /// à défaut, profil de `nemo config audio`.
+        #[arg(long, value_enum)]
+        enhance: Option<AudioEnhancementArg>,
         /// Ouvre la dérivation produite avec l'application système.
         #[arg(long)]
         open: bool,
         /// Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes).
         #[arg(long, value_name = "SECONDS", value_parser = parse_audio_noise_sample_seconds)]
         noise_sample_seconds: Option<u64>,
+        /// Débruitage vocal neuronal, à la place de la réduction de bruit du profil :
+        /// none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio`.
+        #[arg(long, value_enum, value_name = "METHOD")]
+        voice_enhancement: Option<VoiceEnhancementChoice>,
     },
 }
 
@@ -121,6 +168,9 @@ pub(crate) struct TranscribeArgs {
     /// Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre.
     #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
     pub(crate) references: Vec<String>,
+    /// Autorise ponctuellement l'envoi au moteur distant d'un original confidentiel.
+    #[arg(long)]
+    pub(crate) allow_sensitive_remote: bool,
     /// Moteur ASR pour cette commande seulement, sans changer la configuration :
     /// local (moteur local préféré), remote, faster-whisper ou whisper.cpp.
     #[arg(long, value_enum, value_name = "ENGINE")]
@@ -128,24 +178,31 @@ pub(crate) struct TranscribeArgs {
     /// ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré.
     #[arg(long, value_name = "MODEL_ID")]
     pub(crate) model: Option<String>,
-    /// Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du Transcribe Set.
+    /// Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du profil technique.
     #[arg(long)]
     pub(crate) threads: Option<usize>,
     /// Langue prioritaire de cette exécution ; remplace celle du cours.
     #[arg(long)]
     pub(crate) language: Option<String>,
-    /// Contexte additionnel transmis au moteur ASR (400 caractères max après composition).
+    /// Contexte additionnel du prompt Whisper (400 caractères max après
+    /// composition). Avec le set `standard`, faster-whisper ne l'applique
+    /// qu'aux 30 premières secondes de parole et whisper.cpp ne le reçoit pas ;
+    /// le résultat indique ce qu'il en a été.
     #[arg(long)]
     pub(crate) prompt: Option<String>,
     /// Fichier UTF-8 contenant un terme du lexique par ligne.
     #[arg(long)]
     pub(crate) lexicon: Option<PathBuf>,
-    /// Profil audio préparé avant l'ASR ; par défaut speech.
-    #[arg(long, value_enum, default_value = nemo_config::defaults().audio.normalization.enhancement.as_str())]
-    pub(crate) enhance: AudioEnhancementArg,
+    /// Profil audio préparé avant l'ASR ; à défaut, profil de `nemo config audio`.
+    #[arg(long, value_enum)]
+    pub(crate) enhance: Option<AudioEnhancementArg>,
     /// Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes).
     #[arg(long, value_name = "SECONDS", value_parser = parse_audio_noise_sample_seconds)]
     pub(crate) noise_sample_seconds: Option<u64>,
+    /// Débruitage vocal neuronal, à la place de la réduction de bruit du profil :
+    /// none, rnnoise ou deep-filter ; à défaut, celui de `nemo config audio`.
+    #[arg(long, value_enum, value_name = "METHOD")]
+    pub(crate) voice_enhancement: Option<VoiceEnhancementChoice>,
     /// Remplace le prompt permanent du cours au lieu de le compléter.
     #[arg(long)]
     pub(crate) replace_prompt: bool,

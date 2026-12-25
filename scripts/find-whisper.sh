@@ -81,7 +81,9 @@ else
     /usr/local/share/whisper
   )
 fi
-SEARCH_DIRS+=("${EXTRA_SEARCH_DIRS[@]}")
+if ((${#EXTRA_SEARCH_DIRS[@]} > 0)); then
+  SEARCH_DIRS+=("${EXTRA_SEARCH_DIRS[@]}")
+fi
 
 PATH_BINARY=""
 if command -v whisper-cli >/dev/null 2>&1; then
@@ -109,7 +111,7 @@ for search_dir in "${SEARCH_DIRS[@]}"; do
     search_dir="$PWD/$search_dir"
   fi
   already_searched=false
-  for previous_dir in "${SEARCHED_DIRS[@]}"; do
+  for previous_dir in ${SEARCHED_DIRS[@]+"${SEARCHED_DIRS[@]}"}; do
     if [[ "$previous_dir" == "$search_dir" ]]; then
       already_searched=true
       break
@@ -146,11 +148,11 @@ absolute_path() {
 }
 
 FOUND_BINARIES=()
-for candidate in "${BINARY_CANDIDATES[@]}"; do
+for candidate in ${BINARY_CANDIDATES[@]+"${BINARY_CANDIDATES[@]}"}; do
   [[ -f "$candidate" && -x "$candidate" ]] || continue
   candidate="$(absolute_path "$candidate")"
   already_found=false
-  for previous in "${FOUND_BINARIES[@]}"; do
+  for previous in ${FOUND_BINARIES[@]+"${FOUND_BINARIES[@]}"}; do
     if [[ "$previous" == "$candidate" ]]; then
       already_found=true
       break
@@ -160,11 +162,11 @@ for candidate in "${BINARY_CANDIDATES[@]}"; do
 done
 
 FOUND_MODELS=()
-for candidate in "${MODEL_CANDIDATES[@]}"; do
+for candidate in ${MODEL_CANDIDATES[@]+"${MODEL_CANDIDATES[@]}"}; do
   [[ -f "$candidate" && ! -L "$candidate" && -s "$candidate" ]] || continue
   candidate="$(absolute_path "$candidate")"
   already_found=false
-  for previous in "${FOUND_MODELS[@]}"; do
+  for previous in ${FOUND_MODELS[@]+"${FOUND_MODELS[@]}"}; do
     if [[ "$previous" == "$candidate" ]]; then
       already_found=true
       break
@@ -182,7 +184,7 @@ else
       printf '  %q (déjà dans PATH)\n' "$binary"
     else
       printf '  %q\n' "$binary"
-      printf '  Pour le rendre accessible à Nemo : export PATH=%q:"$PATH"\n' "${binary%/*}"
+      printf '  Pour le déclarer à Nemo : nemo config asr local set-whisper-cpp-program %q\n' "$binary"
     fi
   done
 fi
@@ -193,13 +195,12 @@ if ((${#FOUND_MODELS[@]} == 0)); then
 else
   for model in "${FOUND_MODELS[@]}"; do
     printf '  %q\n' "$model"
-    printf '  Configuration Nemo : nemo config defaults set transcription.model '
-    printf '%q\n' "$model"
   done
+  printf '  Nemo ne prend pas de chemin de modèle : ses modèles se gèrent avec nemo deps asr-models.\n'
 fi
 
-if ((${#FOUND_BINARIES[@]} == 0 || ${#FOUND_MODELS[@]} == 0)); then
-  printf '\nÉtat incomplet : Nemo a besoin de whisper-cli dans PATH et d’un fichier modèle.\n' >&2
+if ((${#FOUND_BINARIES[@]} == 0)); then
+  printf '\nÉtat incomplet : aucun exécutable whisper-cli trouvé. Installe-le avec `nemo deps tools install whisper_cli`, ou déclare le tien avec `nemo config asr local set-whisper-cpp-program <chemin>`.\n' >&2
   if [[ "$SEARCH_HOME" == false ]]; then
     printf 'Pour élargir la recherche : scripts/find-whisper.sh --search-home\n' >&2
   fi

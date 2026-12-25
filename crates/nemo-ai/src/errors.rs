@@ -11,7 +11,7 @@ use thiserror::Error;
 pub enum AiStorageError {
     #[error("{entity} IA introuvable : {reference}")]
     NotFound { entity: &'static str, reference: String },
-    #[error("conflit IA : {0}")]
+    #[error("{0}")]
     Conflict(String),
     #[error("erreur de persistance IA : {0}")]
     Persistence(String),

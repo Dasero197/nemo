@@ -90,12 +90,12 @@ impl QuizSelectionRequest {
                 "une ressource ne peut apparaître qu'une fois dans le filtre".to_owned(),
             ));
         }
-        if let Some(intent) = &self.intent {
-            if intent.trim().is_empty() || intent.trim().len() > 500 {
-                return Err(QuizError::InvalidRequest(
-                    "l'intention doit contenir de 1 à 500 caractères".to_owned(),
-                ));
-            }
+        if let Some(intent) = &self.intent
+            && (intent.trim().is_empty() || intent.trim().len() > 500)
+        {
+            return Err(QuizError::InvalidRequest(
+                "l'intention doit contenir de 1 à 500 caractères".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -300,6 +300,16 @@ impl QuizSessionState {
             Self::InProgress => "in_progress",
             Self::Completed => "completed",
             Self::Abandoned => "abandoned",
+        }
+    }
+
+    /// Libellé français de l'état, pour les vues destinées à l'utilisateur.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::InProgress => "en cours",
+            Self::Completed => "terminée",
+            Self::Abandoned => "abandonnée",
         }
     }
 }

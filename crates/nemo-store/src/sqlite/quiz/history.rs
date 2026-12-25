@@ -26,6 +26,7 @@ impl SqliteStore {
                 ))
             })
             .map_err(map_sql_error)?;
+        let redirects = load_topic_redirects(&connection)?;
         let mut questions: BTreeMap<(QuestionId, QuestionVersionId), (u32, u32, DateTime<Utc>)> =
             BTreeMap::new();
         let mut topics: BTreeMap<TopicId, (u32, u32, DateTime<Utc>)> = BTreeMap::new();
@@ -47,12 +48,13 @@ impl SqliteStore {
                     CoreError::Persistence(format!("date de réponse invalide : {error}"))
                 })?
                 .with_timezone(&Utc);
-            let payload: QuestionPayload =
+            let mut payload: QuestionPayload =
                 serde_json::from_str(&payload_json).map_err(|error| {
                     CoreError::Persistence(format!(
                         "payload de question invalide dans l'historique : {error}"
                     ))
                 })?;
+            redirect_payload_topics(&redirects, &mut payload);
             payload.validate()?;
             let question_entry =
                 questions.entry((question_id, version_id)).or_insert((0, 0, answered_at));

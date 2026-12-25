@@ -94,23 +94,32 @@ pub(super) fn request_payload(
             "stream": false,
             "response_format": chat_response_format(output_mode, schema)
         }),
-        ProviderKind::Ollama => json!({
-            "model": request.model,
-            "messages": [
-                {"role": "system", "content": system_prompt(request, output_mode)},
-                {"role": "user", "content": request.user_prompt}
-            ],
-            "format": match output_mode {
-                ProviderStructuredOutputMode::JsonSchema => schema.clone(),
-                ProviderStructuredOutputMode::JsonObject => Value::String("json".to_owned()),
-                ProviderStructuredOutputMode::ProtocolDefault => schema.clone(),
-            },
-            "stream": false,
-            "options": {
+        ProviderKind::Ollama => {
+            let mut options = json!({
                 "temperature": request.temperature,
                 "num_predict": request.max_output_tokens
+            });
+            // Sans `num_ctx`, Ollama applique le contexte par défaut de son serveur, souvent
+            // bien plus petit que celui du modèle, et tronque l'entrée sans erreur. La fenêtre
+            // déclarée du profil est celle sur laquelle Nemo planifie ses budgets.
+            if let Some(context) = profile.max_context_tokens {
+                options["num_ctx"] = json!(context);
             }
-        }),
+            json!({
+                "model": request.model,
+                "messages": [
+                    {"role": "system", "content": system_prompt(request, output_mode)},
+                    {"role": "user", "content": request.user_prompt}
+                ],
+                "format": match output_mode {
+                    ProviderStructuredOutputMode::JsonSchema => schema.clone(),
+                    ProviderStructuredOutputMode::JsonObject => Value::String("json".to_owned()),
+                    ProviderStructuredOutputMode::ProtocolDefault => schema.clone(),
+                },
+                "stream": false,
+                "options": options
+            })
+        }
     }
 }
 

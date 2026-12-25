@@ -42,7 +42,7 @@ voir [Revue humaine interactive](./review-iterations.md),
 | `digest plan` | Pour savoir si le run sera One-Shot ou Map-Reduce, combien d'unités Map seront envoyées et avec quels budgets (`--explain` détaille chaque unité). | non |
 | `digest estimate` | Pour estimer les jetons d'entrée et de sortie avant de lancer un run payant. | non |
 | `digest run` | Pour générer, réutiliser ou reprendre le digest de la séance. | oui, sauf réutilisation |
-| `digest resume` | Pour reprendre un run échoué ou interrompu avec ses entrées, son profil et son modèle d'origine. | oui, pour les étapes non validées |
+| `digest resume` | Pour reprendre un run échoué ou interrompu avec ses entrées, son profil et son modèle d'origine ; si les limites du profil ont changé depuis, aucune étape validée n'est réutilisable et tout est rejoué (annoncé « étapes rejouées »). | oui, pour les étapes non validées |
 | `digest runs list` / `show` / `select` | Lister les runs reprenables ou à vérifier, diagnostiquer un run (étapes, budgets, usage enregistré, opération nemo-ai ; `--budget` pour le seul rapport de budget), sélectionner le run de travail d'une séance. | non |
 
 `plan`, `estimate` et `run` acceptent les mêmes options de profil
@@ -168,6 +168,15 @@ l'enrichissement du run source ; le run source n'est pas modifié. Aucune
 limite métier de tentatives ne s'applique ; le nombre d'exécutions reste
 visible. `--no-fallback` limite la reprise au profil principal.
 
+Quand le modèle ne renvoie aucun élément pour toutes les sources, le run échoue
+avec le code `digest_empty` : le reprendre rejouerait le même résultat vide.
+`nemo digest runs list` l'annonce, `nemo digest resume` le refuse et nomme la
+sortie : vérifier les sources (`nemo doc list`), préciser au besoin
+`--instructions`, puis `nemo digest run <session-ref> --abandon`. De même,
+`nemo jobs retry` ne remet aucun job en file : pour un digest, il nomme
+`nemo digest resume <run-ref>`, sauf pour un digest vide, où il ne propose
+que l'abandon (`nemo digest run <session-ref> --abandon`).
+
 ## Mécanismes de budget
 
 ### Profils provider
@@ -278,9 +287,119 @@ Contournements :
 - `nemo compact` sur la séance : des sources condensées, donc moins d'éléments ;
 - découper le contenu : plages de pages, ou plusieurs séances.
 
-Les corrections prévues (fusion déterministe en dernier recours, avertissement
-avant le run, mode de digest `plan`) sont décrites dans le
+Les corrections prévues (fusion déterministe en dernier recours, mode de digest
+`plan`) sont décrites dans le
 [plan d'évolution](./evolution-plan.md#51-digest--échec-cannot_reduce-sur-une-séance-volumineuse).
+
+### Charge d'un digest
+
+Un digest n'est pas un seul appel : chaque unité Map est un appel, la
+consolidation par le modèle en ajoute, et `digest run` extrait aussi les
+questions des sources avec le même découpage. Sur une petite fenêtre, chaque
+appel renvoie les instructions fixes (environ 3 800 jetons) : le digest envoie
+plusieurs fois la taille des sources, en centaines d'appels. `nemo digest plan`,
+`nemo digest estimate`, `nemo digest run` et `nemo digest resume` mesurent cette
+charge avant tout appel.
+
+- **Appels** : une requête fournisseur planifiée. Digest One-Shot : 1 ; Map :
+  une par unité ; Reduce par le modèle : au minimum la somme des groupes de
+  chaque niveau (17 unités avec un fan-in de 4 : 5 + 2 + 1 = 8) ; questions des
+  sources : leur propre plan (1 appel en One-Shot, sinon une par unité Map).
+  Le total est une borne basse : les nouvelles tentatives et les profils de
+  secours ne sont pas comptés, ni l'enrichissement (`--enrich`), dont les
+  éléments n'existent qu'après le digest (la ligne « Charge » le dit).
+- **Rapport aux sources** : jetons d'entrée planifiés (bornes hautes de tous les
+  appels, digest et questions des sources) divisés par la taille des sources en
+  jetons. Il est stocké en dixièmes (`amplification_tenths`) : aucun calcul
+  flottant dans les comparaisons.
+- **Seuils** (`nemo config defaults`, `workload.*`, `0` désactive un seuil) :
+  avertissement à `workload.warn_calls` appels ou `workload.warn_amplification` ×,
+  accord demandé à `workload.confirm_calls` appels ou
+  `workload.confirm_amplification` ×. Les deux dimensions sont indépendantes ;
+  le rapport ne compte qu'à partir de 8 appels (un plan de trois appels n'est pas
+  « gros ») et un plan One-Shot n'est jamais gros. Un seuil d'accord non nul ne
+  peut pas être inférieur à son seuil d'avertissement.
+
+Valeurs livrées : **40 appels / 8 ×** pour l'avertissement, **500 appels / 20 ×**
+pour l'accord. Elles viennent de la mesure ci-dessous (test
+`digest_workload_calibration`, ignoré par défaut, avec les ratios de budget par
+défaut, des sorties de 4 096 jetons à 16 384 selon la fenêtre, et un fournisseur
+qui ne fait aucun appel) :
+
+| Cours (jetons) | Fenêtre | Mode | Map | Reduce | Questions | Appels | Rapport | Niveau |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 17 000 | 16 384 | refus (fenêtre trop petite, voir la lecture ci-dessous) | | | | | | |
+| 32 549 | 24 576 | Map-Reduce | 254 | 37 | 172 | 463 | 51,7 × | accord |
+| 32 549 | 32 768 | Map-Reduce | 126 | 19 | 109 | 254 | 29,5 × | accord |
+| 32 549 | 65 536 | Map-Reduce | 32 | 5 | 42 | 79 | 10,9 × | avertissement |
+| 32 549 | 131 072 | Map-Reduce | 16 | 3 | 18 | 37 | 6,5 × | rien |
+| 32 549 | 200 000 | Map-Reduce | 16 | 3 | 18 | 37 | 6,5 × | rien |
+| 94 755 | 24 576 | Map-Reduce | 762 | 111 | 595 | 1 468 | 56,6 × | accord |
+| 94 755 | 32 768 | Map-Reduce | 378 | 55 | 390 | 823 | 32,8 × | accord |
+| 94 755 | 65 536 | Map-Reduce | 96 | 15 | 129 | 240 | 12,0 × | avertissement |
+| 94 755 | 131 072 | Map-Reduce | 48 | 7 | 54 | 109 | 6,9 × | avertissement |
+| 94 755 | 200 000 | Map-Reduce | 48 | 7 | 54 | 109 | 6,9 × | avertissement |
+| 275 649 | 24 576 | Map-Reduce | 2 284 | 328 | 1 873 | 4 485 | 59,5 × | accord |
+| 275 649 | 32 768 | Map-Reduce | 1 132 | 164 | 1 273 | 2 569 | 35,5 × | accord |
+| 275 649 | 65 536 | Map-Reduce | 384 | 55 | 444 | 883 | 14,6 × | accord |
+| 275 649 | 131 072 | Map-Reduce | 180 | 27 | 192 | 399 | 8,5 × | avertissement |
+| 275 649 | 200 000 | Map-Reduce | 180 | 27 | 192 | 399 | 8,5 × | avertissement |
+
+Lecture :
+
+- Les fenêtres de 64 k jetons et plus sur un cours jusqu'à environ 100 000 jetons
+  (les configurations qui fonctionnaient en 0.5.2) restent à l'avertissement au
+  plus ; seule la fenêtre de 64 k sur 276 000 jetons demande l'accord.
+- À 32 k jetons et moins, un cours de 30 000 jetons demande déjà l'accord (254
+  appels, 29,5 ×) ; un cours de 276 000 jetons y envoie 2 569 appels.
+- Une fenêtre de 16 k jetons ou moins est refusée ou planifiée selon la
+  disposition et la taille des unités des sources : le refus (voir « fenêtre
+  trop petite » dans `docs/nemo-ai-engine.md`) tombe quand la place utile par
+  unité manque, ce qui n'est pas une fonction de la taille du cours seule (la
+  ligne 16 384 jetons ci-dessus est un cas de refus, pas une règle générale).
+  Quand le plan existe, par exemple sur un cours de 30 000 jetons (plus de
+  10 000 appels), c'est le niveau d'accord qui protège l'utilisateur. Le test
+  `small_windows_are_refused_or_need_consent_with_the_real_digest_envelope`
+  vérifie 8 k, 12 k et 16 k sur un petit cours avec l'enveloppe réelle du digest,
+  et que 24 k est planifiable mais demande l'accord.
+- Le seuil de place utile par unité (`max(128, budget Map / 4)`) reste inchangé :
+  il écarte les fenêtres inutilisables, la charge mesurée ci-dessus encadre le
+  reste. À 24 k, le plan existe mais envoie 50 à 60 fois les sources : c'est
+  l'accord, pas un refus, qui protège l'utilisateur.
+
+Ce que fait la commande selon le niveau :
+
+- **Avertissement** : un avis sur la sortie d'erreur (masqué par `--quiet`), le
+  digest se lance, avec ou sans terminal.
+- **Accord requis** : dans un terminal, l'avis puis une question dont la réponse
+  par défaut est « non » (un « non » annule sans rien envoyer, code 0). Sans
+  terminal, avec `--json` ou `--no-interactive`, `digest run` s'arrête avec le
+  code 2 tant que `--yes` manque ; rien n'est créé ni envoyé.
+- **Reprise** : une reprise dont l'accord est consigné dans le run (`workload` du
+  manifeste, affiché par `nemo digest runs show`) et dont le plan n'a pas grandi ne
+  redemande rien ; elle mesure seulement ce qui reste (étapes non validées).
+  Elle redemande l'accord si le run n'en a pas consigné (run de 0.5.2, ou lancé
+  sous le seuil) ou si le plan a grandi, par exemple quand les limites du profil
+  ont changé et que tout est rejoué.
+- Un run terminé réutilisé n'envoie rien : aucune garde.
+- `nemo topics suggest` et `nemo questions generate` suivent la même règle avec
+  leur propre plan (un seul plan, sans questions des sources) ; un résultat déjà
+  calculé aux mêmes entrées n'est pas gardé.
+
+L'avis nomme les moyens de réduire la charge : moins de documents
+(`nemo digest prepare --exclude`), des sources condensées
+(`nemo compact run --mode condensation` puis `--compaction auto`), un profil à plus
+grande fenêtre (`--provider`), la vraie fenêtre déclarée
+(`set-model-limits`, et `set-context-limit` pour Ollama). Il rappelle que les
+petits modèles locaux conviennent mieux à la compaction et à la transcription
+qu'au digest, qui relit toutes les sources. Quand les consignes fixes occupent
+plus de la moitié de la plus grande requête Map, `digest plan` le dit.
+
+Ne sont pas gardés : `nemo compact run` (environ un appel par 300 jetons de
+source avec une grande fenêtre, davantage avec une petite), la transcription,
+`questions accumulate` et le quiz. `digest.timeout_seconds` (1 à 600) reste le
+délai d'**une** requête ; il n'a aucun rapport avec le nombre d'appels d'un
+digest ni avec le délai des transcriptions.
 
 ### Usage et calibration
 

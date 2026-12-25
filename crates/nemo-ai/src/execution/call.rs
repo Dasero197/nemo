@@ -464,7 +464,8 @@ impl AiExecutionEngine {
                 persist_raw_call_response(&mut operation_store, &call_id, &response)?;
                 let reason = response.finish_reason.as_deref().unwrap_or("unknown");
                 let error = LlmError::InvalidResponse(format!(
-                    "réponse tronquée par le fournisseur (finish reason `{reason}` ; max_output_tokens demandé : {}). Augmenter max_output_tokens dans les limites du modèle ou réduire la taille des unités Map/Reduce",
+                    "{} (finish reason `{reason}` ; jetons de sortie demandés : {}). Augmente la capacité de sortie déclarée du profil, dans les limites du modèle, ou réduis la taille des unités",
+                    crate::contracts::TRUNCATED_RESPONSE_PREFIX,
                     request.max_output_tokens
                 ));
                 operation_store.record_error(

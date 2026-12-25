@@ -1,4 +1,5 @@
 //! Accès disque du magasin d'opérations : chemins, garde-fous et écritures atomiques.
+use nemo_fs::ReadablePath;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -99,9 +100,12 @@ pub(super) fn read_optional_json(
             maximum_bytes
         )));
     }
-    let bytes = fs::read(&canonical_artifact).map_err(|error| {
-        AiStorageError::Persistence(format!("lecture JSON d'un artefact d'opération IA: {error}"))
-    })?;
+    let bytes =
+        nemo_fs::read_bounded_required(&canonical_artifact, maximum_bytes).map_err(|error| {
+            AiStorageError::Persistence(format!(
+                "lecture JSON d'un artefact d'opération IA: {error}"
+            ))
+        })?;
     let value = serde_json::from_slice(&bytes).map_err(|error| {
         AiStorageError::Persistence(format!(
             "désérialisation JSON d'un artefact d'opération IA: {error}"
@@ -196,37 +200,19 @@ impl AiOperationStore {
         bytes: &[u8],
     ) -> Result<(), AiStorageError> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| {
+            nemo_fs::create_dir_all_private(parent).map_err(|error| {
                 AiStorageError::Persistence(format!(
                     "création du dossier opération IA {}: {error}",
-                    parent.display()
+                    parent.readable()
                 ))
             })?;
         }
-        let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact.bin");
-        let temporary_path = path.with_file_name(format!(".{file_name}.{}.tmp", Uuid::now_v7()));
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file =
-                fs::OpenOptions::new().write(true).create_new(true).open(&temporary_path)?;
-            std::io::Write::write_all(&mut file, bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temporary_path, path)?;
-            if let Some(parent) = path.parent()
-                && let Ok(directory) = fs::File::open(parent)
-            {
-                directory.sync_all()?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = write_result {
-            let _remove_temporary = fs::remove_file(&temporary_path);
-            return Err(AiStorageError::Persistence(format!(
+        nemo_fs::write_atomic(path, bytes, nemo_fs::Mode::Private).map_err(|error| {
+            AiStorageError::Persistence(format!(
                 "écriture atomique opération IA {}: {error}",
-                path.display()
-            )));
-        }
-        Ok(())
+                path.readable()
+            ))
+        })
     }
 
     pub(super) fn write_bytes_immutable(
@@ -246,10 +232,11 @@ impl AiOperationStore {
                         "artefact IA immuable existant trop volumineux".to_owned(),
                     ));
                 }
-                let existing = fs::read(path).map_err(|error| {
+                let existing = nemo_fs::read_bounded_required(path, MAX_OPERATION_ARTIFACT_BYTES)
+                    .map_err(|error| {
                     AiStorageError::Persistence(format!(
                         "lecture de l'artefact IA immuable {} : {error}",
-                        path.display()
+                        path.readable()
                     ))
                 })?;
                 if existing != bytes {
@@ -264,7 +251,7 @@ impl AiOperationStore {
             }
             Err(error) => Err(AiStorageError::Persistence(format!(
                 "inspection de l'artefact IA immuable {} : {error}",
-                path.display()
+                path.readable()
             ))),
         }
     }

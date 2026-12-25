@@ -1,13 +1,28 @@
 //! Normalisation audio d'une ressource : job, run, artefact normalisé et reprise d'un résultat existant.
 
 use super::*;
+use nemo_core::{VoiceEnhancement, VoiceEnhancementTool};
 
 /// Version de la chaîne de normalisation (filtres, préréglages, format de sortie).
 /// À incrémenter dès qu'elle change : une normalisation d'une autre version n'est
 /// jamais réutilisée.
-const NORMALIZATION_PIPELINE_VERSION: &str = "audio-normalization-v1";
+const NORMALIZATION_PIPELINE_VERSION: &str = "audio-normalization-v2";
 
 impl NemoApp {
+    /// Retire les restes de travail audio des versions sans verrou (WAV partiels
+    /// de la 0.5.2 dans `derived/audio/run-*`). Meilleur effort, journalisé et
+    /// jamais affiché : un reste qui résiste n'empêche pas de normaliser.
+    fn sweep_legacy_audio_scratch(&self) {
+        let report = self.vault.sweep_legacy_audio_scratch(super::legacy_scratch_min_age());
+        if report.removed > 0 {
+            tracing::info!(
+                removed = report.removed,
+                bytes = report.bytes,
+                "restes de travail audio anciens retirés"
+            );
+        }
+    }
+
     /// Cas d'usage typé de normalisation audio avec progression.
     #[tracing::instrument(skip_all, fields(operation = "audio.normalize"))]
     pub fn normalize_audio_use_case(
@@ -64,23 +79,20 @@ impl NemoApp {
         options: AudioNormalizationOptions,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<AudioNormalizationOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _activity = nemo_shutdown::activity("normalisation audio");
         progress(ExecutionProgress::activity("Préparation de la normalisation audio"));
         let material = self.resolve_audio_material(reference)?;
         self.ensure_operations_allowed(material.course_id)?;
-        let source_path = self.vault.resolve_relative(&material.stored_path)?;
-        let input_fingerprint = Vault::fingerprint_file(&source_path)?;
-        if input_fingerprint.sha256 != material.sha256
-            || input_fingerprint.size_bytes != material.size_bytes
-        {
-            return Err(CoreError::Conflict(
-                "l'original audio ne correspond plus à l'empreinte enregistrée".to_owned(),
-            )
-            .into());
-        }
+        self.sweep_legacy_audio_scratch();
+        let source_path = self.original_for(&material, OriginalUse::AudioNormalization)?;
+        verify_material_fingerprint(&material, &source_path, OriginalUse::AudioNormalization)?;
 
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
         let options = effective_normalization_options(&material, options)?;
+        // Le débruitage vocal demandé doit être exécutable avant le job : outil
+        // présent, modèle intègre. L'outil vérifié entre dans la trace du run.
+        let voice_tool = self.check_voice_enhancement(options, progress)?;
         let material_directory = Path::new(&material.stored_path)
             .parent()
             .ok_or_else(|| CoreError::Conflict("chemin de ressource audio invalide".to_owned()))?;
@@ -93,16 +105,12 @@ impl NemoApp {
             .into());
         }
         let input_manifest_path = input_manifest.to_string_lossy().replace('\\', "/");
-        let run_options = serde_json::json!({
-            "output_container": "wav",
-            "output_codec": "pcm_s16le",
-            "sample_rate_hz": options.sample_rate_hz,
-            "channels": options.channels,
-            "enhancement": options.enhancement,
-            "noise_sample_duration_ms": options.noise_sample_duration_ms,
-            "source_sha256": material.sha256.clone(),
-            "ffprobe_version": versions.ffprobe.clone(),
-        });
+        let run_options = normalization_run_options(
+            options,
+            &material.sha256,
+            &versions.ffprobe,
+            voice_tool.as_ref(),
+        );
         let metadata = RunMetadata::new(
             "ffmpeg",
             Some(versions.ffmpeg.clone()),
@@ -119,6 +127,8 @@ impl NemoApp {
         )?;
         let job_reference = job.id.short_ref();
         let run = self.start_processing_attempt(&job_reference, metadata)?;
+        // `nemo jobs cancel` arrête FFmpeg au lieu de le laisser finir.
+        let _cancel_watch = self.watch_job_cancellation(&job_reference)?;
         super::processing::report_processing_run_started(&run, progress);
         let run_directory = material_directory
             .join("derived")
@@ -132,8 +142,10 @@ impl NemoApp {
             (|| -> Result<(AudioNormalizationResult, String, u64), AppError> {
                 self.vault.ensure_directory(&run_directory)?;
                 self.update_processing_progress(&job_reference, ProcessingStage::Inspect, 0.05)?;
-                let source_inspection =
-                    self.audio_engine.inspect_with_progress(&source_path, progress)?;
+                let source_inspection = self
+                    .audio_engine
+                    .inspect_with_progress(&source_path, progress)
+                    .map_err(|error| super::inspect::unreadable_audio_error(&material, error))?;
                 if source_inspection.audio_streams.is_empty() {
                     return Err(CoreError::Conflict(
                         "aucun flux audio exploitable dans la ressource".to_owned(),
@@ -146,20 +158,19 @@ impl NemoApp {
                 let mut last_percent = 0_u8;
                 let normalized = {
                     let mut report_audio_progress = |event: ExecutionProgress| {
-                        if let Some(percent) = event.percent {
-                            if percent > last_percent {
-                                let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
-                                if let Err(error) = self.update_processing_progress(
-                                    &job_reference,
-                                    ProcessingStage::Normalize,
-                                    mapped.min(0.90),
-                                ) {
-                                    if progress_error.is_none() {
-                                        progress_error = Some(error.to_string());
-                                    }
-                                }
-                                last_percent = percent;
+                        if let Some(percent) = event.percent
+                            && percent > last_percent
+                        {
+                            let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
+                            if let Err(error) = self.update_processing_progress(
+                                &job_reference,
+                                ProcessingStage::Normalize,
+                                mapped.min(0.90),
+                            ) && progress_error.is_none()
+                            {
+                                progress_error = Some(error.to_string());
                             }
+                            last_percent = percent;
                         }
                         progress(event);
                     };
@@ -170,6 +181,12 @@ impl NemoApp {
                         &mut report_audio_progress,
                     )?
                 };
+                // L'outil exécuté doit être celui vérifié avant le job ; sinon la
+                // dérivation est retirée par la branche d'échec ci-dessous.
+                ensure_same_voice_tool(
+                    voice_tool.as_ref(),
+                    normalized.voice_enhancement_tool.as_ref(),
+                )?;
                 if let Some(error) = progress_error {
                     progress(ExecutionProgress::activity(format!(
                         "Attention : progression FFmpeg non enregistrée en base ({}) ; le traitement continue",
@@ -191,7 +208,7 @@ impl NemoApp {
                 }
 
                 let fingerprint = Vault::fingerprint_file(&output_path)?;
-                let manifest = serde_json::json!({
+                let mut manifest = serde_json::json!({
                     "schema_version": 1,
                     "artifact_kind": "normalized_audio",
                     "job_id": job.id,
@@ -215,6 +232,9 @@ impl NemoApp {
                         "channels": normalized.channels,
                     },
                 });
+                if let (Some(tool), Some(map)) = (&voice_tool, manifest.as_object_mut()) {
+                    map.insert("voice_enhancement_tool".to_owned(), serde_json::json!(tool));
+                }
                 let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| {
                     CoreError::Persistence(format!("sérialisation du manifeste audio : {error}"))
                 })?;
@@ -227,6 +247,10 @@ impl NemoApp {
             Err(error) => {
                 let _remove_audio = self.vault.remove_file(&output_relative);
                 let _remove_manifest = self.vault.remove_file(&output_manifest_relative);
+                let _remove_directory = self.vault.remove_empty_directory(&run_directory);
+                if self.processing_job_is_cancelled(&job_reference) {
+                    return Err(Self::cancelled_processing_error());
+                }
                 let failure_message = truncate_failure_message(&error.to_string());
                 if nemo_shutdown::token().is_requested() {
                     self.interrupt_after_shutdown(&job_reference, &failure_message)?;
@@ -275,22 +299,20 @@ impl NemoApp {
         options: AudioNormalizationOptions,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<Option<AudioNormalizationOutcome>, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let material = self.resolve_audio_material(reference)?;
         // L'original doit être celui que la base décrit, comme pour une normalisation.
-        let source = self.vault.resolve_relative(&material.stored_path)?;
-        verify_material_fingerprint(&material, &source)?;
+        let source = self.original_for(&material, OriginalUse::AudioNormalization)?;
+        verify_material_fingerprint(&material, &source, OriginalUse::AudioNormalization)?;
         let options = effective_normalization_options(&material, options)?;
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
-        let expected = serde_json::json!({
-            "output_container": "wav",
-            "output_codec": "pcm_s16le",
-            "sample_rate_hz": options.sample_rate_hz,
-            "channels": options.channels,
-            "enhancement": options.enhancement,
-            "noise_sample_duration_ms": options.noise_sample_duration_ms,
-            "source_sha256": material.sha256.clone(),
-            "ffprobe_version": versions.ffprobe.clone(),
-        });
+        let voice_tool = self.check_voice_enhancement(options, progress)?;
+        let expected = normalization_run_options(
+            options,
+            &material.sha256,
+            &versions.ffprobe,
+            voice_tool.as_ref(),
+        );
         let jobs = self.repository.list_processing_jobs_for_target(
             ProcessingTarget::Material(material.id),
             ProcessingJobType::Transcription,
@@ -380,7 +402,8 @@ impl NemoApp {
             .ok_or_else(|| CoreError::Conflict("chemin de normalisation invalide".to_owned()))?
             .join("normalization.json");
         let manifest_absolute = self.vault.resolve_relative(&manifest_relative)?;
-        let manifest_bytes = fs::read(&manifest_absolute).map_err(|error| {
+        let manifest_bytes = nemo_fs::read_bounded_required(&manifest_absolute, 16 * 1024 * 1024)
+            .map_err(|error| {
             CoreError::Persistence(format!(
                 "lecture du manifeste de normalisation impossible : {error}"
             ))
@@ -454,6 +477,9 @@ impl NemoApp {
             .map_err(|error| {
                 CoreError::Persistence(format!("nombre de canaux invalide : {error}"))
             })?,
+            voice_enhancement_tool: manifest
+                .get("voice_enhancement_tool")
+                .and_then(|tool| serde_json::from_value(tool.clone()).ok()),
         };
         let output_path = output_path.to_owned();
         Ok(AudioNormalizationOutcome {
@@ -468,13 +494,81 @@ impl NemoApp {
     }
 }
 
+/// L'outil de débruitage exécuté est celui vérifié avant le job.
+fn ensure_same_voice_tool(
+    expected: Option<&VoiceEnhancementTool>,
+    executed: Option<&VoiceEnhancementTool>,
+) -> Result<(), AppError> {
+    if expected == executed {
+        return Ok(());
+    }
+    let name = expected.or(executed).map_or("l'outil de débruitage", |tool| tool.name.as_str());
+    Err(CoreError::Conflict(format!(
+        "{name} a changé entre la vérification et l'exécution ; relance la commande"
+    ))
+    .into())
+}
+
+/// Options consignées dans le run d'une normalisation, et comparées pour la
+/// réutiliser. Le débruitage vocal n'y apparaît que s'il est demandé : les
+/// normalisations faites sans lui gardent exactement leurs options.
+fn normalization_run_options(
+    options: AudioNormalizationOptions,
+    source_sha256: &str,
+    ffprobe_version: &str,
+    voice_tool: Option<&VoiceEnhancementTool>,
+) -> serde_json::Value {
+    let mut run_options = serde_json::json!({
+        "output_container": "wav",
+        "output_codec": "pcm_s16le",
+        "sample_rate_hz": options.sample_rate_hz,
+        "channels": options.channels,
+        "enhancement": options.enhancement,
+        "noise_sample_duration_ms": options.noise_sample_duration_ms,
+        "source_sha256": source_sha256,
+        "ffprobe_version": ffprobe_version,
+    });
+    if let (Some(enhancement), Some(map)) = (options.voice_enhancement, run_options.as_object_mut())
+    {
+        map.insert("voice_enhancement".to_owned(), serde_json::json!(enhancement));
+        map.insert("voice_enhancement_tool".to_owned(), serde_json::json!(voice_tool));
+    }
+    run_options
+}
+
+impl NemoApp {
+    /// Vérifie qu'un débruitage vocal est exécutable (outil présent, modèle
+    /// intègre) avant toute normalisation, et retourne l'outil qui l'exécutera.
+    pub fn preflight_voice_enhancement(
+        &self,
+        enhancement: VoiceEnhancement,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<VoiceEnhancementTool, AppError> {
+        Ok(self.audio_engine.check_voice_enhancement(enhancement, progress)?)
+    }
+
+    fn check_voice_enhancement(
+        &self,
+        options: AudioNormalizationOptions,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<Option<VoiceEnhancementTool>, AppError> {
+        options
+            .voice_enhancement
+            .map(|enhancement| self.preflight_voice_enhancement(enhancement, progress))
+            .transpose()
+    }
+}
+
 /// Réglages réellement appliqués : le préambule de bruit hérite de la ressource
-/// quand l'appel n'en précise pas.
+/// quand l'appel n'en précise pas. Avec un débruitage vocal, qui remplace la
+/// réduction de bruit qu'il règle, il n'est pas hérité.
 fn effective_normalization_options(
     material: &Material,
     options: AudioNormalizationOptions,
 ) -> Result<AudioNormalizationOptions, AppError> {
-    let options = if options.noise_sample_duration_ms.is_none() {
+    let options = if options.noise_sample_duration_ms.is_none()
+        && options.voice_enhancement.is_none()
+    {
         let inherited_sample =
             material.metadata.get("noise_sample_duration_ms").and_then(serde_json::Value::as_u64);
         AudioNormalizationOptions { noise_sample_duration_ms: inherited_sample, ..options }

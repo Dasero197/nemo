@@ -2,6 +2,7 @@
 name = "nemo-core"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
@@ -9,6 +10,7 @@ rust-version.workspace = true
 nemo-redact.workspace = true
 chrono.workspace = true
 nemo-config.workspace = true
+nemo-fs.workspace = true
 nemo-domain = { path = "../nemo-domain" }
 nemo-quiz = { path = "../nemo-quiz" }
 serde.workspace = true

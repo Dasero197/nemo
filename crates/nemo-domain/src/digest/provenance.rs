@@ -7,6 +7,17 @@ use serde::{Deserialize, Serialize};
 use super::DigestValidationError;
 
 const MAX_EVIDENCE_QUOTE_CHARS: usize = 4_000;
+/// Longueur maximale d'un identifiant fourni par le modèle cité dans un message d'erreur.
+const MAX_QUOTED_IDENTIFIER_CHARS: usize = 80;
+
+/// Identifiant coupé à une longueur raisonnable pour un message : un identifiant inventé par un
+/// modèle peut être arbitrairement long.
+fn shorten_identifier(identifier: &str) -> String {
+    match identifier.char_indices().nth(MAX_QUOTED_IDENTIFIER_CHARS) {
+        Some((end, _)) => format!("{}…", &identifier[..end]),
+        None => identifier.to_owned(),
+    }
+}
 
 /// Intervalle réel couvert par un extrait de transcription.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,13 +82,13 @@ impl<'a> DigestSourceMap<'a> {
                     source.resource_id
                 )));
             }
-            if let Some(existing) = result.insert(source.resource_id.as_str(), source) {
-                if existing != source {
-                    return Err(DigestValidationError::new(format!(
-                        "les bornes de provenance de `{}` sont incohérentes",
-                        source.resource_id
-                    )));
-                }
+            if let Some(existing) = result.insert(source.resource_id.as_str(), source)
+                && existing != source
+            {
+                return Err(DigestValidationError::new(format!(
+                    "les bornes de provenance de `{}` sont incohérentes",
+                    source.resource_id
+                )));
             }
         }
         Ok(Self { sources: result })
@@ -92,7 +103,7 @@ impl<'a> DigestSourceMap<'a> {
         let source = self.sources.get(evidence.resource_id.as_str()).ok_or_else(|| {
             DigestValidationError::new(format!(
                 "l'élément `{item_id}` référence une ressource absente : `{}`",
-                evidence.resource_id
+                shorten_identifier(&evidence.resource_id)
             ))
         })?;
         if evidence
@@ -135,7 +146,7 @@ impl<'a> DigestSourceMap<'a> {
             ))),
             (Some(page), None, None) => Err(DigestValidationError::new(format!(
                 "page {page} absente de la ressource `{}`",
-                evidence.resource_id
+                shorten_identifier(&evidence.resource_id)
             ))),
             (None, Some(start), Some(end)) if start >= end => Err(DigestValidationError::new(
                 format!("intervalle temporel invalide dans la preuve de `{item_id}`"),
@@ -152,8 +163,21 @@ impl<'a> DigestSourceMap<'a> {
             {
                 Ok(())
             }
+            (None, None, None) => Err(DigestValidationError::new(
+                match evidence.quote_or_excerpt.as_deref().map(str::trim) {
+                    None | Some("") => format!(
+                        "la preuve de `{item_id}` ne contient ni page, ni intervalle temporel, ni extrait"
+                    ),
+                    Some(_) if !source.allow_resource_only => format!(
+                        "la preuve de `{item_id}` cite un extrait, mais cette source exige une page ou un intervalle temporel"
+                    ),
+                    Some(_) => format!(
+                        "l'extrait cité dans la preuve de `{item_id}` ne figure pas tel quel dans la source (casse, espaces et ponctuation comprises)"
+                    ),
+                },
+            )),
             _ => Err(DigestValidationError::new(format!(
-                "la preuve de `{item_id}` doit contenir une page, un intervalle temporel ou un extrait d'une source texte non paginée"
+                "la preuve de `{item_id}` mélange une page et un intervalle temporel, ou donne un intervalle incomplet"
             ))),
         }
     }

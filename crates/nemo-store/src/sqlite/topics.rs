@@ -36,6 +36,15 @@ impl TopicRepository for SqliteStore {
         self.list_topic_relations_impl(topic_id)
     }
 
+    fn delete_topic_relation(
+        &self,
+        source: TopicId,
+        target: TopicId,
+        kind: TopicRelationKind,
+    ) -> CoreResult<()> {
+        self.delete_topic_relation_impl(source, target, kind)
+    }
+
     fn attach_topic_to_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()> {
         self.attach_topic_to_session_impl(topic_id, session_id)
     }
@@ -81,7 +90,6 @@ impl TopicRepository for SqliteStore {
             || input_manifest_path.trim().is_empty()
             || created_at.trim().is_empty()
             || !matches!(validation_state, "valid" | "invalid" | "failed")
-            || (validation_state == "valid" && suggestions.is_empty())
             || (validation_state != "valid" && !suggestions.is_empty())
         {
             return Err(CoreError::Conflict(
@@ -144,7 +152,7 @@ impl TopicRepository for SqliteStore {
             };
             if course_status == "archived" {
                 return Err(CoreError::Conflict(
-                    "les suggestions sont interdites dans un cours archivé".to_owned(),
+                    "le cours est archivé : les suggestions y sont interdites ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
                 ));
             }
             let target_session_id = suggestion.target_session_id.to_string();
@@ -284,11 +292,6 @@ fn validate_topic_terms_unique(
     candidate: &Topic,
     ignored_ids: &[TopicId],
 ) -> CoreResult<()> {
-    let candidate_terms = std::iter::once(candidate.name.as_str())
-        .chain(std::iter::once(candidate.slug.as_str()))
-        .chain(candidate.aliases.iter().map(String::as_str))
-        .map(str::to_lowercase)
-        .collect::<HashSet<_>>();
     let mut statement = connection
         .prepare(
             "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
@@ -304,13 +307,9 @@ fn validate_topic_terms_unique(
         if ignored_ids.contains(&existing.id) {
             continue;
         }
-        let mut terms = std::iter::once(existing.name.as_str())
-            .chain(std::iter::once(existing.slug.as_str()))
-            .chain(existing.aliases.iter().map(String::as_str));
-        if terms.any(|term| candidate_terms.contains(&term.to_lowercase())) {
+        if let Some(collision) = candidate.term_collision(&existing) {
             return Err(CoreError::Conflict(format!(
-                "le nom, le slug ou un alias du topic entre en collision avec `{}`",
-                existing.name,
+                "{collision} ; choisis un autre nom ou un autre alias (`nemo topics list` montre les notions)"
             )));
         }
     }
@@ -333,9 +332,12 @@ pub(super) fn validate_topic_course_active(
         // Un cours terminé fige ses sources, pas sa taxonomie ni ses questions.
         Some("active" | "ended") => Ok(()),
         Some("archived") => Err(CoreError::Conflict(
-            "le cours est archivé ; sa taxonomie est en lecture seule".to_owned(),
+            "le cours est archivé : sa taxonomie est en lecture seule ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
         )),
-        Some(_) => Err(CoreError::Conflict("état du cours non reconnu".to_owned())),
+        Some(_) => Err(CoreError::Conflict(
+            "l'état enregistré du cours n'est pas reconnu ; vérifie le vault avec `nemo doctor`"
+                .to_owned(),
+        )),
         None => {
             Err(CoreError::NotFound { entity: "cours du topic", reference: course_id.to_string() })
         }

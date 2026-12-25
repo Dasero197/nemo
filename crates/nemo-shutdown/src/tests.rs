@@ -156,6 +156,34 @@ fn second_interrupt_forces_only_while_confirming_or_draining() {
 }
 
 #[test]
+fn a_second_interrupt_during_the_drain_forces_the_exit_and_a_first_one_does_not() {
+    let controller = Controller::new();
+    let protection = controller.protect("commit");
+    let slow = ShutdownPolicy {
+        confirm_interrupt: false,
+        protection_timeout: Duration::from_secs(30),
+        activity_grace: Duration::from_secs(30),
+    };
+    // Le premier Ctrl+C est transmis au superviseur, qui entre dans l'attente.
+    assert_eq!(controller.on_signal(Signal::Interrupt), Immediate::Forward);
+    let supervisor = {
+        let controller = Arc::clone(&controller);
+        std::thread::spawn(move || controller.handle(Signal::Interrupt, &slow, &FakeUi::new(false)))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !controller.is_requested() {
+        assert!(Instant::now() < deadline, "le superviseur n'est pas entré dans l'attente");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!supervisor.is_finished(), "un seul Ctrl+C n'abandonne pas la protection");
+    // Le second Ctrl+C pendant l'attente force la sortie, sans attendre la protection.
+    assert_eq!(controller.on_signal(Signal::Interrupt), Immediate::Force(130));
+    drop(protection);
+    assert_eq!(supervisor.join().ok(), Some(Decision::Exit(130)));
+}
+
+#[test]
 fn subscriptions_are_removed_when_dropped_and_late_ones_fire_immediately() {
     let controller = Controller::new();
     let token = controller.token();
@@ -260,4 +288,108 @@ fn supervised_child_counts_as_activity_and_its_group_is_terminated()
     drop(guard);
     assert!(controller.in_progress().is_empty());
     Ok(())
+}
+
+#[cfg(unix)]
+fn shell(script: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", script]).stdin(std::process::Stdio::null());
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn foreground_child_outcomes_follow_the_exit_status() -> Result<(), Box<dyn std::error::Error>> {
+    use process::ChildOutcome;
+    let controller = Controller::new();
+    assert_eq!(controller.foreground_child("ok", &mut shell("exit 0"))?, ChildOutcome::Success);
+    assert_eq!(
+        controller.foreground_child("échec", &mut shell("exit 3"))?,
+        ChildOutcome::Failed(3)
+    );
+    // Tué par SIGINT, ou sorti avec le code 130 : interrompu.
+    assert_eq!(
+        controller.foreground_child("ctrl-c", &mut shell("kill -INT $$"))?,
+        ChildOutcome::Interrupted
+    );
+    assert_eq!(
+        controller.foreground_child("130", &mut shell("exit 130"))?,
+        ChildOutcome::Interrupted
+    );
+    assert!(controller.in_progress().is_empty());
+    Ok(())
+}
+
+/// Ctrl+C pendant un enfant au premier plan : Nemo ne réagit pas (ni question,
+/// ni sortie) et l'enfant, qui l'a reçu du terminal, décide. S'il intercepte le
+/// signal et sort avec un autre code, l'issue reste une interruption.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_during_a_foreground_child_is_left_to_the_child() -> Result<(), Box<dyn std::error::Error>>
+{
+    use process::ChildOutcome;
+    let controller = Controller::new();
+    let signals = Arc::clone(&controller);
+    let observer = std::thread::spawn(move || {
+        // Attend que l'enfant soit au premier plan, puis simule Ctrl+C.
+        let started = Instant::now();
+        while signals.in_progress().is_empty() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        signals.on_signal(Signal::Interrupt)
+    });
+    let outcome = controller.foreground_child("installateur", &mut shell("sleep 0.3; exit 1"))?;
+    let immediate = observer.join().map_err(|_| "observateur interrompu")?;
+    assert_eq!(immediate, Immediate::Ignore);
+    assert_eq!(outcome, ChildOutcome::Interrupted);
+    // Sans enfant au premier plan, Ctrl+C reprend son traitement habituel.
+    assert_eq!(controller.on_signal(Signal::Interrupt), Immediate::Forward);
+    Ok(())
+}
+
+/// Une demande d'arrêt (SIGTERM, fermeture du terminal) est transmise à l'enfant,
+/// et plus rien n'est lancé ensuite.
+#[cfg(unix)]
+#[test]
+fn a_shutdown_request_is_forwarded_to_the_foreground_child()
+-> Result<(), Box<dyn std::error::Error>> {
+    use process::ChildOutcome;
+    let controller = Controller::new();
+    let requester = Arc::clone(&controller);
+    let request = std::thread::spawn(move || {
+        let started = Instant::now();
+        while requester.in_progress().is_empty() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        requester.request();
+    });
+    let started = Instant::now();
+    let outcome = controller.foreground_child("long", &mut shell("exec sleep 30"))?;
+    request.join().map_err(|_| "demandeur interrompu")?;
+    assert_eq!(outcome, ChildOutcome::Interrupted);
+    assert!(started.elapsed() < Duration::from_secs(10), "SIGTERM non transmis");
+    assert_eq!(
+        controller.foreground_child("suivant", &mut shell("exit 0"))?,
+        ChildOutcome::Interrupted
+    );
+    Ok(())
+}
+
+#[test]
+fn an_interruption_is_found_through_its_causes() {
+    #[derive(Debug, thiserror::Error)]
+    #[error("téléchargement")]
+    struct Wrapper(#[source] Interrupted);
+    assert!(Interrupted::is_cause_of(&Wrapper(Interrupted)));
+    assert!(!Interrupted::is_cause_of(&ShutdownError::AlreadyInstalled));
+    assert_eq!(Interrupted::EXIT_CODE, 130);
+}
+
+#[test]
+fn resume_advice_is_reported_once_then_forgotten() {
+    let _ = take_resume_advice_given();
+    assert!(!take_resume_advice_given());
+    note_resume_advice_given();
+    assert!(take_resume_advice_given());
+    assert!(!take_resume_advice_given());
 }

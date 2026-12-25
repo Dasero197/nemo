@@ -30,16 +30,19 @@ pub(crate) struct QuizArgs {
     #[arg(long)]
     pub(crate) repeat_after_days: Option<u32>,
     /// Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable.
-    #[arg(long = "answer", action = clap::ArgAction::Append, global = true)]
+    #[arg(long = "answer", action = clap::ArgAction::Append)]
     pub(crate) answers: Vec<String>,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum QuizCommand {
-    /// Reprend une session in_progress par référence complète ou courte.
+    /// Reprend une session en cours par référence complète ou courte.
     Resume {
         /// Session de quiz : identifiant complet ou court
         reference: String,
+        /// Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable.
+        #[arg(long = "answer", action = clap::ArgAction::Append)]
+        answers: Vec<String>,
     },
     /// Abandonne explicitement une ou plusieurs sessions en cours.
     Abandon {

@@ -1,5 +1,6 @@
 //! Politique de versionnement : chemins et fichiers texte autorisés dans l'historique.
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(super) const MAX_VERSIONED_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -61,7 +62,7 @@ pub(super) fn is_text_file_candidate(vault_root: &Path, relative: &str) -> Resul
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => {
-                return Err(error).with_context(|| format!("inspection de {}", path.display()));
+                return Err(error).with_context(|| format!("inspection de {}", path.readable()));
             }
         }
     }
@@ -69,7 +70,7 @@ pub(super) fn is_text_file_candidate(vault_root: &Path, relative: &str) -> Resul
     if !metadata.is_file() || metadata.len() > MAX_VERSIONED_FILE_BYTES {
         return Ok(false);
     }
-    let bytes = fs::read(&path).with_context(|| format!("lecture de {}", path.display()))?;
+    let bytes = fs::read(&path).with_context(|| format!("lecture de {}", path.readable()))?;
     Ok(bytes.len() as u64 <= MAX_VERSIONED_FILE_BYTES
         && !bytes.contains(&0)
         && std::str::from_utf8(&bytes).is_ok())

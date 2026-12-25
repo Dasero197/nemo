@@ -1,5 +1,39 @@
 use super::*;
 
+/// Les décisions de revue d'un run, chacune en commande complète.
+pub(crate) fn review_actions(run_reference: &str) -> String {
+    use crate::cli::hints::{ReviewStep, review};
+    format!(
+        "Revue humaine : `{}`, `{}` (motif avec `--reason`), `{}` (avec `--content`, `--latex` ou `--explanation`) ; `{}` adopte ensuite les éléments approuvés.",
+        review(run_reference, ReviewStep::Approve),
+        review(run_reference, ReviewStep::Reject),
+        review(run_reference, ReviewStep::Edit),
+        review(run_reference, ReviewStep::Adopt)
+    )
+}
+
+/// Libellé français du type d'une itération de revue (la valeur technique reste dans le JSON).
+fn iteration_kind_label(kind: &str) -> String {
+    match kind {
+        "topic_suggestions" => "suggestions de thèmes",
+        "digest_items" => "éléments de digest",
+        "question_versions" => "versions de questions",
+        other => other,
+    }
+    .to_owned()
+}
+
+/// Libellé français de l'état d'une itération de revue.
+const fn iteration_state_label(state: nemo_app::ReviewIterationState) -> &'static str {
+    match state {
+        nemo_app::ReviewIterationState::InProgress => "en cours",
+        nemo_app::ReviewIterationState::Suspended => "suspendue",
+        nemo_app::ReviewIterationState::AwaitingConfirmation => "en attente de confirmation",
+        nemo_app::ReviewIterationState::Completed => "terminée",
+        nemo_app::ReviewIterationState::Cancelled => "annulée",
+    }
+}
+
 pub(crate) fn emit_review_iteration_history(
     json: bool,
     iterations: &[nemo_app::ReviewIteration],
@@ -16,8 +50,8 @@ pub(crate) fn emit_review_iteration_history(
     for iteration in iterations {
         table.add_row([
             iteration.id.short_ref(),
-            iteration.kind.clone(),
-            iteration.state.to_string(),
+            iteration_kind_label(&iteration.kind),
+            iteration_state_label(iteration.state).to_owned(),
             format!("{}/{}", iteration.decided_count(), iteration.items.len()),
             iteration.title.clone(),
         ]);
@@ -56,8 +90,8 @@ pub(crate) fn emit_review_iteration(
     let mut summary = presentation::KeyValueGroup::with_title("Itération");
     summary
         .add("Référence", iteration.id.short_ref())
-        .add("Type", iteration.kind.clone())
-        .add("État", iteration.state.to_string())
+        .add("Type", iteration_kind_label(&iteration.kind))
+        .add("État", iteration_state_label(iteration.state))
         .add(
             "Progression",
             format!(
@@ -73,11 +107,7 @@ pub(crate) fn emit_review_iteration(
         model.add_heading("Récapitulatif des décisions");
         let mut table = presentation::PresentationTable::new(["Élément", "Choix", "Résumé"]);
         for item in &iteration.items {
-            table.add_row([
-                item.title.clone(),
-                item.selected_option.as_deref().unwrap_or("sans choix").to_owned(),
-                item.summary.clone(),
-            ]);
+            table.add_row([item.title.clone(), selected_option_label(item), item.summary.clone()]);
         }
         model.add_table(table);
         for item in &iteration.items {
@@ -99,15 +129,18 @@ pub(crate) fn emit_review_iteration(
             item.title
         ));
         model.add_paragraph(item.summary.clone());
-        let details = presentation::presentation_model(&item.details);
+        let details = review_item_details(item);
         for section in details.sections {
             model.sections.push(section);
         }
-        if let Some(selected) = item.selected_option.as_deref() {
+        if item.selected_option.is_some() {
             let mut selected_group = presentation::KeyValueGroup::new();
             selected_group.add(
                 "Dernier choix",
-                format!("{selected} (conservation disponible dans le panneau)"),
+                format!(
+                    "{} (conservation disponible dans le panneau)",
+                    selected_option_label(item)
+                ),
             );
             model.add_key_values(selected_group);
         }
@@ -128,9 +161,28 @@ pub(crate) fn emit_review_iteration(
     emit_presentation(json, &model)
 }
 
-fn emit_review_item_details(details: &serde_json::Value) -> Result<()> {
-    let model = presentation::presentation_model(details);
-    emit_presentation(false, &model)
+/// Contenu d'un élément à relire : la vue dédiée de son type, à défaut le rendu générique.
+fn review_item_details(item: &nemo_app::ReviewIterationItem) -> presentation::PresentationModel {
+    if item.item_type == "question_version" {
+        question_review_details(&item.details)
+    } else {
+        presentation::presentation_model(&item.details)
+    }
+}
+
+/// Libellé du choix enregistré sur un élément : le libellé français de l'option, jamais sa clé.
+fn selected_option_label(item: &nemo_app::ReviewIterationItem) -> String {
+    let Some(key) = item.selected_option.as_deref() else {
+        return "sans choix".to_owned();
+    };
+    item.options
+        .iter()
+        .find(|option| option.key == key)
+        .map_or_else(|| key.to_owned(), |option| option.label.clone())
+}
+
+fn emit_review_item_details(item: &nemo_app::ReviewIterationItem) -> Result<()> {
+    emit_presentation(false, &review_item_details(item))
 }
 
 fn review_selection_summary(payload: Option<&serde_json::Value>) -> String {
@@ -166,7 +218,33 @@ fn add_review_selection_details(
     }
 }
 
+/// Boucle interactive de revue. Échap laisse la question sans réponse : l'itération reste
+/// ouverte telle quelle, et le message le dit avec la commande de reprise au lieu du seul
+/// « sélection annulée ».
 pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
+    // En mode ligne, Ctrl+C est un signal : l'avis passe par le hook de sortie.
+    let _advice = crate::cli::interactions::advise_on_interrupt(REVIEW_INTERRUPTED);
+    match review_iteration_loop(app) {
+        Err(error) if crate::cli::interactions::is_cancelled(&error) => {
+            crate::nemo_println!("{REVIEW_INTERRUPTED}");
+            Ok(())
+        }
+        // Ctrl+C sur un choix à touches, Ctrl+D sur une saisie : même avis, même code.
+        Err(error)
+            if crate::cli::shutdown::interruption_exit_code(&error).is_some()
+                || crate::cli::interactions::is_input_ended(&error) =>
+        {
+            let lead = crate::cli::interactions::line_break_after_prompt(&error);
+            crate::nemo_eprintln!("{lead}{REVIEW_INTERRUPTED}");
+            Err(error)
+        }
+        other => other,
+    }
+}
+
+const REVIEW_INTERRUPTED: &str = "Revue interrompue : l'itération reste ouverte, rien n'est perdu. Reprends-la avec `nemo iter` ou suspends-la avec `nemo iter pause`.";
+
+fn review_iteration_loop(app: &NemoApp) -> Result<()> {
     loop {
         let Some(iteration) =
             app.current_review_iteration_use_case(&CurrentReviewIterationInput {})?.data
@@ -196,8 +274,12 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                             })?;
                         if let Some(completed) = completed {
                             crate::nemo_println!(
-                                "Revue confirmée : {} éléments traités.",
-                                completed.items.len()
+                                "Revue confirmée : {}.",
+                                crate::cli::handlers::count_noun(
+                                    completed.items.len() as u64,
+                                    "élément traité",
+                                    "éléments traités"
+                                )
                             );
                             return Ok(());
                         }
@@ -227,7 +309,7 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                             "approve"
                         } else {
                             anyhow::bail!(
-                                "aucune action positive commune ; utilisez `nemo iter all <option>`"
+                                "aucune action positive commune ; utilise `nemo iter all <option>`"
                             );
                         };
                         let _iteration = app
@@ -264,10 +346,11 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                     item.title
                 );
                 crate::nemo_println!("{}", item.summary);
-                emit_review_item_details(&item.details)?;
-                if let Some(selected) = item.selected_option.as_deref() {
+                emit_review_item_details(item)?;
+                if item.selected_option.is_some() {
                     crate::nemo_println!(
-                        "Dernier choix : {selected} · le panneau propose de le conserver avec une touche dédiée."
+                        "Dernier choix : {} · le panneau propose de le conserver avec une touche dédiée.",
+                        selected_option_label(item)
                     );
                 }
                 if let Some(payload) = item.selection_payload.as_ref() {
@@ -317,7 +400,7 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 let pause_index = choices.len();
                 choices.push("Suspendre l'itération".to_owned());
                 let selected_index = prompt_function_key_choice(
-                    &format!("{} · choisissez une action", item.title),
+                    &format!("{} · choisis une action", item.title),
                     &choices,
                 )?;
                 if selected_index == pause_index {
@@ -331,7 +414,7 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 let reuse_previous = keep_previous_index == Some(selected_index);
                 let selected = if reuse_previous {
                     item.selected_option.clone().ok_or_else(|| {
-                        anyhow::anyhow!("aucun choix précédent ; sélectionnez une option")
+                        anyhow::anyhow!("aucun choix précédent ; sélectionne une option")
                     })?
                 } else {
                     item.options
@@ -344,45 +427,40 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 } else {
                     match selected.as_str() {
                         "respond" => {
-                            let response = prompt_line("Votre avis / réponse > ")?;
-                            if response.trim().is_empty() {
-                                anyhow::bail!("la réponse ne peut pas être vide");
-                            }
+                            let response =
+                                prompt_required("Ton avis / ta réponse > ", "la réponse")?;
                             Some(serde_json::json!({"text": response}))
                         }
                         "correct" => {
-                            let content = prompt_line("Contenu corrigé (vide pour conserver) > ")?;
-                            let latex = prompt_line("LaTeX corrigé (vide pour conserver) > ")?;
-                            let explanation =
-                                prompt_line("Explication corrigée (vide pour conserver) > ")?;
                             let mut fields = serde_json::Map::new();
-                            if !content.trim().is_empty() {
-                                fields.insert(
-                                    "content".to_owned(),
-                                    serde_json::Value::String(content),
-                                );
-                            }
-                            if !latex.trim().is_empty() {
-                                fields.insert("latex".to_owned(), serde_json::Value::String(latex));
-                            }
-                            if !explanation.trim().is_empty() {
-                                fields.insert(
-                                    "explanation".to_owned(),
-                                    serde_json::Value::String(explanation),
-                                );
-                            }
-                            if fields.is_empty() {
-                                anyhow::bail!(
-                                    "aucun champ corrigé ; le choix n'a pas été enregistré"
-                                );
+                            // Au moins un champ : sans cela la question revient en entier.
+                            while fields.is_empty() {
+                                for (key, prompt) in [
+                                    ("content", "Contenu corrigé (vide pour conserver) > "),
+                                    ("latex", "LaTeX corrigé (vide pour conserver) > "),
+                                    (
+                                        "explanation",
+                                        "Explication corrigée (vide pour conserver) > ",
+                                    ),
+                                ] {
+                                    let typed = prompt_line(prompt)?;
+                                    if !typed.trim().is_empty() {
+                                        fields.insert(
+                                            key.to_owned(),
+                                            serde_json::Value::String(typed),
+                                        );
+                                    }
+                                }
+                                if fields.is_empty() {
+                                    crate::nemo_eprintln!(
+                                        "Aucun champ corrigé : remplis-en au moins un, ou Échap pour arrêter."
+                                    );
+                                }
                             }
                             Some(serde_json::Value::Object(fields))
                         }
                         "reject" if iteration.kind == "digest_items" => {
-                            let reason = prompt_line("Motif du rejet > ")?;
-                            if reason.trim().is_empty() {
-                                anyhow::bail!("le motif de rejet ne peut pas être vide");
-                            }
+                            let reason = prompt_required("Motif du rejet > ", "le motif de rejet")?;
                             Some(serde_json::json!({"reason": reason}))
                         }
                         "reject" if iteration.kind == "question_versions" => {
@@ -407,6 +485,41 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 crate::nemo_println!("Cette itération est déjà terminée.");
                 return Ok(());
             }
+        }
+    }
+}
+
+/// Question dont la réponse ne peut pas rester vide : la question revient avec la raison.
+fn prompt_required(prompt: &str, subject: &str) -> Result<String> {
+    crate::cli::interactions::prompt_text(prompt, |typed| {
+        if typed.trim().is_empty() {
+            Err(format!("{subject} ne peut pas être vide"))
+        } else {
+            Ok(typed.to_owned())
+        }
+    })
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn iteration_header_labels_are_french() {
+        for state in [
+            nemo_app::ReviewIterationState::InProgress,
+            nemo_app::ReviewIterationState::Suspended,
+            nemo_app::ReviewIterationState::AwaitingConfirmation,
+            nemo_app::ReviewIterationState::Completed,
+            nemo_app::ReviewIterationState::Cancelled,
+        ] {
+            let label = iteration_state_label(state);
+            assert!(!label.contains('_'), "{label}");
+            assert_ne!(label, state.as_str());
+        }
+        for kind in ["topic_suggestions", "digest_items", "question_versions"] {
+            let label = iteration_kind_label(kind);
+            assert!(!label.contains('_'), "{label}");
         }
     }
 }

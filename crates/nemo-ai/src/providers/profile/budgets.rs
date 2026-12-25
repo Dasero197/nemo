@@ -2,6 +2,41 @@
 use super::*;
 
 impl ProviderProfile {
+    /// Conseil de la commande qui déclare les limites manquantes, selon le type : `refresh` ne
+    /// sert que là où le fournisseur publie ses limites, et Ollama déclare sa fenêtre à part.
+    ///
+    /// Les commandes citées portent l'identifiant de ce profil : elles se copient telles quelles.
+    #[must_use]
+    pub fn declare_limits_advice(&self) -> String {
+        const DECLARE: &str = "`nemo config providers set-model-limits <profil> --max-context-tokens <n> --max-output-capacity-tokens <n>`";
+        let advice = if self.kind.publishes_refreshable_limits() {
+            format!(
+                "lis-le avec `nemo config providers refresh --profile <profil> --no-probe` ou déclare-le avec {DECLARE}"
+            )
+        } else if self.kind == ProviderKind::Ollama {
+            format!(
+                "déclare la fenêtre de contexte avec `nemo config providers set-context-limit <profil> --tokens <n>` et les autres limites avec {DECLARE}"
+            )
+        } else {
+            format!("déclare-le avec {DECLARE}")
+        };
+        // Un identifiant sûr pour un shell se copie tel quel ; sinon le conseil garde son
+        // emplacement `<profil>` plutôt que de citer une commande mal formée.
+        let safe = !self.id.is_empty()
+            && self.id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte));
+        if safe { advice.replace("<profil>", &self.id) } else { advice }
+    }
+
+    /// Erreur d'une limite que le profil ne déclare pas (`max_context_tokens`…), avec la
+    /// commande qui la déclare.
+    pub(crate) fn missing_limit_error(&self, field: &str) -> String {
+        format!(
+            "le profil `{}` doit déclarer {field} pour utiliser le moteur IA ; {}",
+            self.id,
+            self.declare_limits_advice()
+        )
+    }
+
     #[must_use]
     pub fn tokenizer_id(&self) -> String {
         let tokenizer = &self.model_contract.tokenizer;
@@ -22,22 +57,28 @@ impl ProviderProfile {
         }
     }
 
+    /// Les limites en cause dans un refus de budget, chacune avec l'option qui la règle.
+    fn limits_summary(&self, context: u32, output: u32) -> String {
+        let contract = &self.model_contract;
+        format!(
+            "--max-context-tokens {context}, --max-output-capacity-tokens {output}, --context-utilization-percent {}, --output-utilization-percent {}, --context-safety-reserve-tokens {}, --output-safety-reserve-tokens {}",
+            contract.context_utilization_percent,
+            contract.output_utilization_percent,
+            contract.context_safety_reserve_tokens,
+            contract.output_safety_reserve_tokens
+        )
+    }
+
     /// Calcule les budgets de tous les modes depuis les capacités et ratios du profil.
     /// La même fonction est utilisée quel que soit le fournisseur ou protocole.
     pub fn token_budgets(&self) -> Result<ProviderTokenBudgets, ProviderConfigError> {
         self.token_budget_ratios.validate()?;
         self.model_contract.validate()?;
         let context = self.max_context_tokens.ok_or_else(|| {
-            ProviderConfigError::Invalid(format!(
-                "le profil `{}` doit déclarer max_context_tokens pour utiliser le moteur IA",
-                self.id
-            ))
+            ProviderConfigError::Invalid(self.missing_limit_error("max_context_tokens"))
         })?;
         let output = self.max_supported_output_tokens.ok_or_else(|| {
-            ProviderConfigError::Invalid(format!(
-                "le profil `{}` doit déclarer max_supported_output_tokens pour utiliser le moteur IA",
-                self.id
-            ))
+            ProviderConfigError::Invalid(self.missing_limit_error("max_supported_output_tokens"))
         })?;
         let ratios = &self.token_budget_ratios;
         let contract = &self.model_contract;
@@ -95,8 +136,9 @@ impl ProviderProfile {
             .any(|budget| budget == 0)
         {
             return Err(ProviderConfigError::Invalid(format!(
-                "les capacités, pourcentages et ratios de tokens du profil `{}` produisent un budget nul ; ajuste le contrat du modèle ou les ratios du profil",
-                self.id
+                "les limites du profil `{}` produisent un budget nul ({}) ; augmente --max-context-tokens ou --max-output-capacity-tokens, ou baisse les réserves et les ratios, avec `nemo config providers set-model-limits` ou `nemo config providers set-budget-ratios`",
+                self.id,
+                self.limits_summary(context, output)
             )));
         }
 
@@ -119,8 +161,9 @@ impl ProviderProfile {
             || reduce_output > reduce_output_retry_cap
         {
             return Err(ProviderConfigError::Invalid(format!(
-                "les capacités du profil `{}` ne permettent pas de respecter les budgets d'entrée et de sortie configurés",
-                self.id
+                "les limites du profil `{}` ne permettent pas de respecter les budgets d'entrée et de sortie configurés ({}) ; augmente --max-output-capacity-tokens ou --max-context-tokens, ou baisse les réserves, avec `nemo config providers set-model-limits`",
+                self.id,
+                self.limits_summary(context, output)
             )));
         }
         // Le fan-in théorique compare la profondeur d'entrée Reduce à celle de

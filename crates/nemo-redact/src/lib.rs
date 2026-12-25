@@ -2,8 +2,15 @@
 //!
 //! Crate primitive sans dépendance : `nemo-core` (journaux, événements applicatifs) et
 //! `nemo-ai` (événements et erreurs fournisseur) partagent ainsi une seule règle de
-//! masquage, corrigée en un seul endroit.
+//! masquage, corrigée en un seul endroit. Elle porte aussi la table unique des caractères
+//! invisibles : un texte affiché ou comparé ne doit pas cacher de caractère sans rendu, et
+//! `nemo-ai`, qui n'a le droit de s'appuyer que sur des primitives précises, la partage ainsi
+//! avec `nemo-search`.
 #![forbid(unsafe_code)]
+
+mod invisible;
+
+pub use invisible::{is_invisible_format, is_joiner_or_selector, is_without_glyph};
 
 use std::fmt;
 
@@ -53,6 +60,10 @@ const SENSITIVE_KEYS: &[&str] = &[
     "secret",
     "token",
 ];
+
+/// Valeur d'exemple d'un conseil (`export OPENAI_API_KEY="…"`) : la place où
+/// coller le secret, pas un secret ; elle reste lisible.
+const PLACEHOLDER: &str = "…";
 
 /// Nombre minimal de caractères pour laisser voir les extrémités d'un secret masqué.
 const MIN_CHARS_FOR_VISIBLE_ENDS: usize = 16;
@@ -121,10 +132,11 @@ fn find_sensitive_assignment(input: &str, from: usize) -> Option<(usize, usize)>
         if !is_sensitive_name(&input[name_start..name_end]) {
             continue;
         }
-        if let Some((value_start, value_end)) = assignment_value(input, name_end) {
-            if value_start < value_end {
-                return Some((value_start, value_end));
-            }
+        if let Some((value_start, value_end)) = assignment_value(input, name_end)
+            && value_start < value_end
+            && &input[value_start..value_end] != PLACEHOLDER
+        {
+            return Some((value_start, value_end));
         }
     }
 
@@ -183,12 +195,11 @@ fn assignment_value(input: &str, name_end: usize) -> Option<(usize, usize)> {
     if scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic") {
         let mut credential_start = end;
         skip_whitespace(input, &mut credential_start);
-        if credential_start > end {
-            if let Some((credential, credential_end, _)) = value_span(input, credential_start) {
-                if credential < credential_end {
-                    return Some((credential, credential_end));
-                }
-            }
+        if credential_start > end
+            && let Some((credential, credential_end, _)) = value_span(input, credential_start)
+            && credential < credential_end
+        {
+            return Some((credential, credential_end));
         }
     }
     Some((start, end))
@@ -467,6 +478,22 @@ mod tests {
         assert!(!redacted.contains("second-secret-value-456"));
         assert!(redacted.contains("\"api_key\":\"fir***123\""));
         assert!(redacted.contains("\"password\":\"sec***456\""));
+    }
+
+    #[test]
+    fn a_placeholder_value_stays_readable_and_a_real_one_is_masked() {
+        for advice in [
+            r#"définis-la (`export OPENAI_API_KEY="…"`)"#,
+            r#"définis-la (`$env:OPENAI_API_KEY = "…"`)"#,
+            r#"définis-la (`set "OPENAI_API_KEY=…"`)"#,
+        ] {
+            assert_eq!(redact_secrets(advice), advice);
+        }
+        assert_eq!(redact_secrets("OPENAI_API_KEY=…x"), "OPENAI_API_KEY=***");
+        assert_eq!(
+            redact_secrets(r#"export OPENAI_API_KEY="sk…""#),
+            r#"export OPENAI_API_KEY="***""#
+        );
     }
 
     #[test]

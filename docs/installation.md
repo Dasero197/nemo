@@ -71,6 +71,16 @@ curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install
 ```
 Sur Windows, relance la commande PowerShell de l'option A pour installer la dernière version.
 
+### Licences des polices
+
+Le binaire embarque les polices Inter (SIL OFL 1.1) et DejaVu (licence
+Bitstream Vera) utilisées par les PDF. L'installateur copie leurs textes de
+licence dans le dossier `font-licenses`, à côté de `defaults.json` :
+`~/.local/share/nemo/font-licenses` sous Linux,
+`~/Library/Application Support/org.Nemo.Nemo/font-licenses` sous macOS,
+`%APPDATA%\Nemo\Nemo\data\font-licenses` sous Windows. La désinstallation
+les retire avec `defaults.json`.
+
 ### Désinstallation complète (vaults préservés)
 
 Linux et macOS :
@@ -85,7 +95,15 @@ Windows PowerShell :
 irm https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/uninstall.ps1 | iex
 ```
 
-Le désinstalleur retire le binaire, les préférences, les profils fournisseurs, les identifiants des profils fournisseurs configurés dans le trousseau système, les logs hors vault, les caches Nemo et les ajouts Nemo au `PATH`. Il préserve le vault par défaut ainsi que tout vault situé ailleurs. Les dépendances système partagées (FFmpeg, Poppler, Tesseract, Typst, Ollama, etc.) ne sont pas désinstallées. Les emplacements personnalisés définis par `NEMO_LOG_DIR`, `NEMO_WHISPER_CPP_SOURCE` ou `NEMO_WHISPER_CLI_BIN` en dehors des répertoires Nemo standard ne sont pas supprimés automatiquement. Si tu utilises des chemins XDG personnalisés sous Linux ou macOS, relance le désinstalleur avec les mêmes variables `XDG_CONFIG_HOME`, `XDG_DATA_HOME` et `XDG_CACHE_HOME` qu'à l'installation. Si le registre fournisseurs existe mais que le binaire Nemo est absent ou que le nettoyage du trousseau échoue, le désinstalleur s'arrête avant de supprimer les données afin de ne pas laisser silencieusement des identifiants orphelins. Sur Linux/macOS, `--dry-run` permet de prévisualiser les suppressions et `--yes` évite la confirmation interactive ; sous Windows, utilise `-DryRun` et `-Yes`.
+Le désinstalleur retire le binaire, les préférences, les profils fournisseurs et leurs clés du trousseau système, les jeux de transcription, l'état de l'accueil, les logs hors vault, les données IA hors vault (suivi d'usage, état des exécutions), les caches Nemo et les ajouts Nemo au `PATH`. Il préserve le vault par défaut ainsi que tout vault situé ailleurs, y compris le dossier `ai` d'un vault. Les dépendances système partagées (FFmpeg, Poppler, Tesseract, Typst, Ollama, etc.) ne sont pas désinstallées. Les emplacements personnalisés définis par `NEMO_LOG_DIR`, `NEMO_WHISPER_CPP_SOURCE` ou `NEMO_WHISPER_CLI_BIN` en dehors des répertoires Nemo standard ne sont pas supprimés automatiquement. Si tu utilises des chemins XDG personnalisés (sous Linux, macOS ou Windows), relance le désinstalleur avec les mêmes variables `XDG_CONFIG_HOME`, `XDG_DATA_HOME` et `XDG_CACHE_HOME` qu'à l'installation. Les clés fournisseurs que Nemo a rangées dans le trousseau système sont listées puis retirées avant toute suppression. Si le binaire Nemo manque ou si une clé ne peut pas être retirée (trousseau verrouillé, par exemple), le désinstalleur s'arrête sans rien supprimer : une fois Nemo parti, plus rien ne pourrait retirer ces clés. Pour les laisser dans le trousseau, passe `--keep-credentials` (`-KeepCredentials` sous Windows) : le désinstalleur les liste et rappelle à la fin qu'elles y restent. Sur Linux/macOS, `--dry-run` prévisualise les suppressions et les clés concernées, et `--yes` évite la confirmation interactive ; sous Windows, utilise `-DryRun` et `-Yes`. Pour passer une option au script lancé par `curl`, écris `… | bash -s -- --dry-run`.
+
+Sous Windows, `irm … | iex` ne transmet aucune option au script. Pour en passer, exécute le script comme un bloc :
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/uninstall.ps1))) -KeepCredentials -DryRun
+```
+
+ou télécharge `uninstall.ps1`, lis-le, puis lance `.\uninstall.ps1 -KeepCredentials -DryRun`.
 
 ---
 
@@ -95,20 +113,22 @@ Le désinstalleur retire le binaire, les préférences, les profils fournisseurs
 |-----------|------|------------|
 | Système | Linux x86_64, macOS x86_64/Apple Silicon, Windows x86_64 pour les releases officielles | Cibles publiées |
 | [FFmpeg](https://ffmpeg.org/) et FFprobe | Inspection, lecture, normalisation et traitements audio | Requis pour les fonctions audio concernées |
-| Worker faster-whisper ou `whisper-cli` | Moteur ASR local sélectionné | Requis selon `asr.default_engine` ; faster-whisper est actuellement fourni manuellement |
+| Worker faster-whisper ou `whisper-cli` | Moteur ASR local sélectionné | Requis selon `asr.default_engine` ; faster-whisper s'installe avec `nemo deps tools install` (`NEMO_FASTER_WHISPER_WORKER_BIN` permet de désigner un autre binaire) |
 | Modèle ASR (`tiny` à `large-v3`) | Poids locaux du moteur | Téléchargés depuis des révisions Hugging Face épinglées, puis vérifiés avant installation |
 | [Poppler](https://poppler.freedesktop.org/) | Extraction PDF (`pdftotext`, `pdfimages`, `pdftoppm`) | Requis pour l'extraction PDF |
 | [Tesseract](https://github.com/tesseract-ocr/tesseract) | OCR complémentaire des PDF image | Optionnel |
 | [Typst](https://typst.app/) | Compilation des supports PDF | Optionnel |
 | Ollama / llama.cpp | Fournisseurs LLM locaux | Optionnels ; configuration séparée |
-| ALSA et D-Bus (Linux) | Bibliothèques natives nécessaires au chargement du binaire Linux ; audio CPAL et trousseau Secret Service | Requises au runtime ; contrôlées avant installation, distinctes des outils externes `nemo-deps` |
+| ALSA (Linux) | Bibliothèque native (`libasound.so.2`) nécessaire au chargement du binaire Linux, pour l'audio CPAL | Requise au runtime ; contrôlée avant installation, distincte des outils externes `nemo-deps`. Le trousseau passe par le service de secrets de la session D-Bus (GNOME Keyring, KWallet), sans bibliothèque système |
 | Clé API LLM | Fournisseur distant | Optionnelle |
 
 Après l'installation de Nemo, lance `nemo doctor` pour inspecter le vault et les
 outils externes. Le catalogue intégré permet d'afficher les sources connues
 (`nemo deps list`) et de préparer l'installation des composants automatisables.
-Le worker faster-whisper est actuellement une dépendance fournie par l'utilisateur
-et les modèles ASR peuvent être téléchargés par Nemo depuis les révisions Hugging
+Le worker faster-whisper est installé par `nemo deps tools install` (dernière
+release, vérifiée avec `SHA256SUMS.txt` et son manifeste de capacités) ;
+`NEMO_FASTER_WHISPER_WORKER_BIN` permet de désigner un autre binaire. Les
+modèles ASR peuvent être téléchargés par Nemo depuis les révisions Hugging
 Face épinglées dans son catalogue, avec vérification cryptographique avant leur
 publication dans le cache. Consulte le [guide ASR](./asr.md) avant de préparer
 une installation de transcription.
@@ -118,50 +138,49 @@ pour les limites par plateforme et les prérequis de compilation.
 
 ### Bibliothèques natives requises sous Linux
 
-Les archives Linux de Nemo sont des binaires liés dynamiquement. Deux bibliothèques
-runtime doivent donc être disponibles pour que le chargeur Linux puisse démarrer
+Les archives Linux de Nemo sont des binaires liés dynamiquement. Une bibliothèque
+runtime doit donc être disponible pour que le chargeur Linux puisse démarrer
 Nemo :
 
-- `libasound.so.2` : backend ALSA de CPAL, utilisé par les fonctions de capture audio ;
-- `libdbus-1.so.3` : bibliothèque cliente D-Bus liée au backend Secret Service du trousseau système (`keyring`).
+- `libasound.so.2` : backend ALSA de CPAL, utilisé par les fonctions de capture audio.
 
-Ces bibliothèques sont fréquemment déjà installées sur une édition de bureau
-Ubuntu/Fedora/Arch, car elles font partie des piles audio et desktop courantes.
-Elles ne sont toutefois pas garanties sur une installation serveur/minimale ou
-dans un conteneur. L'installateur Linux vérifie les dépendances ELF du binaire
-avant de le copier dans `~/.local/bin` et indique les bibliothèques absentes.
+Cette bibliothèque est fréquemment déjà installée sur une édition de bureau
+Ubuntu/Fedora/Arch, car elle fait partie de la pile audio courante. Elle n'est
+toutefois pas garantie sur une installation serveur/minimale ou dans un
+conteneur. L'installateur Linux vérifie les dépendances ELF du binaire avant de
+le copier dans `~/.local/bin` et indique les bibliothèques absentes.
 
-La bibliothèque cliente D-Bus ne signifie pas que le démon D-Bus ou un
-trousseau Secret Service est déjà actif : elle permet au binaire de se charger ;
-l'accès effectif au trousseau nécessite ensuite une session et un fournisseur
-Secret Service disponibles.
+Le trousseau système ne demande aucune bibliothèque : Nemo parle directement au
+service de secrets par D-Bus. L'accès effectif aux clés nécessite une session
+D-Bus et un service de secrets actif (GNOME Keyring, KWallet) ; sans lui, garde
+la clé dans une variable d'environnement (`--api-key-env`).
 
-Installe les paquets runtime correspondant à ta distribution :
+Installe le paquet runtime correspondant à ta distribution :
 
 **Ubuntu 24.04 LTS :**
 
 ```bash
 sudo apt update
-sudo apt install -y libasound2t64 libdbus-1-3
+sudo apt install -y libasound2t64
 ```
 
 Sur Ubuntu 22.04 et les versions antérieures qui ne proposent pas le paquet
 `t64`, utilise `libasound2` à la place de `libasound2t64` :
 
 ```bash
-sudo apt install -y libasound2 libdbus-1-3
+sudo apt install -y libasound2
 ```
 
 **Fedora :**
 
 ```bash
-sudo dnf install -y alsa-lib dbus-libs
+sudo dnf install -y alsa-lib
 ```
 
 **Arch Linux :**
 
 ```bash
-sudo pacman -Syu --needed alsa-lib dbus
+sudo pacman -Syu --needed alsa-lib
 ```
 
 Les paquets `-dev` / `-devel` ne sont pas nécessaires pour utiliser une release

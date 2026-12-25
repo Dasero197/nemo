@@ -133,18 +133,16 @@ impl NemoApp {
         reference: &str,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<AudioInspectOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         progress(ExecutionProgress::activity("Préparation de l'inspection audio"));
         let material = self.resolve_audio_material(reference)?;
-        let source_path = self.vault.resolve_relative(&material.stored_path)?;
-        let fingerprint = Vault::fingerprint_file(&source_path)?;
-        if fingerprint.sha256 != material.sha256 || fingerprint.size_bytes != material.size_bytes {
-            return Err(CoreError::Conflict(
-                "l'original audio ne correspond plus à l'empreinte enregistrée".to_owned(),
-            )
-            .into());
-        }
+        let source_path = self.original_for(&material, OriginalUse::AudioInspection)?;
+        verify_material_fingerprint(&material, &source_path, OriginalUse::AudioInspection)?;
         progress(ExecutionProgress::activity("Vérification de la ressource audio"));
-        let inspection = self.audio_engine.inspect_with_progress(&source_path, progress)?;
+        let inspection = self
+            .audio_engine
+            .inspect_with_progress(&source_path, progress)
+            .map_err(|error| unreadable_audio_error(&material, error))?;
         Ok(AudioInspectOutcome {
             material_id: material.id,
             original_name: material.original_name,
@@ -158,9 +156,10 @@ impl NemoApp {
         reference: &str,
         normalized: bool,
     ) -> Result<PathBuf, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let material = self.resolve_audio_material(reference)?;
         if !normalized {
-            return Ok(self.vault.resolve_relative(&material.stored_path)?);
+            return self.original_for(&material, OriginalUse::AudioPlayback);
         }
 
         let jobs = self.repository.list_processing_jobs_for_target(
@@ -201,4 +200,30 @@ impl NemoApp {
         }
         Ok(material)
     }
+}
+
+/// ffprobe qui refuse le fichier (en-tête tronqué, données aléatoires, aucun flux) :
+/// le message nomme la ressource et la sortie, sans l'erreur brute de l'outil ni le
+/// chemin interne du vault, qui restent dans le journal. Les autres erreurs (outil
+/// absent, délai, arrêt) gardent leur message.
+pub(super) fn unreadable_audio_error(material: &Material, error: CoreError) -> CoreError {
+    let CoreError::External { component: "ffprobe", operation, message } = &error else {
+        return error;
+    };
+    let rejected = match *operation {
+        "parse_output" => true,
+        "inspect" => message.contains(" a terminé avec le code "),
+        _ => false,
+    };
+    if !rejected {
+        return error;
+    }
+    tracing::warn!(material = %material.id, detail = %message, "audio illisible pour ffprobe");
+    CoreError::Conflict(format!(
+        "`{name}` n'est pas un audio lisible : ffprobe n'y trouve aucun flux audio exploitable ; \
+         retire-le avec `nemo doc remove {material_ref} --yes`, puis réimporte un fichier valide \
+         avec `nemo ingest add <fichier> --source <type>`",
+        name = material.original_name,
+        material_ref = material.id.short_ref(),
+    ))
 }

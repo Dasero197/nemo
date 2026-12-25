@@ -112,6 +112,11 @@ pub(super) fn validate_review_item_ids(
     Ok(())
 }
 
+/// Actions que `last_action` d'un snapshot de revue peut porter ; l'énumération du schéma
+/// `digest-review-snapshot.schema.json` doit rester identique (un test le vérifie).
+pub(super) const REVIEW_LAST_ACTIONS: [&str; 4] =
+    ["approve", "reject", "edit", "correct_and_approve"];
+
 pub(super) fn validate_stored_review_items(
     items: &[StoredDigestReviewItem],
 ) -> Result<(), AppError> {
@@ -121,10 +126,7 @@ pub(super) fn validate_stored_review_items(
             || item.item_id.chars().count() > 128
             || !seen.insert(item.item_id.as_str())
             || !matches!(item.review_state.as_str(), "needs_review" | "approved" | "rejected")
-            || !matches!(
-                item.last_action.as_str(),
-                "approve" | "reject" | "edit" | "correct_and_approve"
-            )
+            || !REVIEW_LAST_ACTIONS.contains(&item.last_action.as_str())
             || (item.review_state == "approved"
                 && !matches!(item.last_action.as_str(), "approve" | "correct_and_approve"))
             || (item.review_state == "rejected"
@@ -182,10 +184,10 @@ pub(super) fn validate_stored_review_items(
 pub(super) fn validate_digest_review_reason(reason: &str) -> Result<(), AppError> {
     if reason.trim().is_empty()
         || reason.chars().count() > MAX_DIGEST_REVIEW_REASON_CHARS
-        || reason.chars().any(char::is_control)
+        || nemo_domain::has_disallowed_text_char(reason, false)
     {
         return Err(CoreError::Conflict(format!(
-            "le motif de rejet doit contenir entre 1 et {MAX_DIGEST_REVIEW_REASON_CHARS} caractères sans caractères de contrôle"
+            "le motif de rejet doit contenir entre 1 et {MAX_DIGEST_REVIEW_REASON_CHARS} caractères sans caractères de contrôle ni invisibles"
         )).into());
     }
     Ok(())
@@ -214,12 +216,10 @@ pub(super) fn validate_digest_correction_fields(
         if value.is_some_and(|value| {
             value.is_empty()
                 || value.chars().count() > maximum
-                || value.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
+                || nemo_domain::has_disallowed_text_char(value, true)
         }) {
             return Err(CoreError::Conflict(format!(
-                "{label} doit contenir entre 1 et {maximum} caractères sans caractères de contrôle"
+                "{label} doit contenir entre 1 et {maximum} caractères sans caractères de contrôle ni invisibles"
             ))
             .into());
         }
@@ -228,43 +228,7 @@ pub(super) fn validate_digest_correction_fields(
 }
 
 pub(super) fn digest_item_kind_label(kind: nemo_domain::digest::DigestItemKind) -> &'static str {
-    match kind {
-        nemo_domain::digest::DigestItemKind::CourseOutline => "Plan du cours",
-        nemo_domain::digest::DigestItemKind::Section => "Section",
-        nemo_domain::digest::DigestItemKind::Summary => "Résumé",
-        nemo_domain::digest::DigestItemKind::Definition => "Définition",
-        nemo_domain::digest::DigestItemKind::Formula => "Formule",
-        nemo_domain::digest::DigestItemKind::Example => "Exemple",
-        nemo_domain::digest::DigestItemKind::Exercise => "Exercice",
-        nemo_domain::digest::DigestItemKind::ProfessorEmphasis => {
-            "Point souligné par le professeur"
-        }
-        nemo_domain::digest::DigestItemKind::Uncertainty => "Point à clarifier",
-        nemo_domain::digest::DigestItemKind::GlossaryEntry => "Entrée de glossaire",
-        nemo_domain::digest::DigestItemKind::FlashcardDraft => "Carte mémoire proposée",
-        nemo_domain::digest::DigestItemKind::QuestionDraft => "Question proposée",
-        nemo_domain::digest::DigestItemKind::EssentialPoint => "Point essentiel",
-        nemo_domain::digest::DigestItemKind::ComprehensionQuestion => "Question de compréhension",
-        nemo_domain::digest::DigestItemKind::Application => "Application pratique",
-        nemo_domain::digest::DigestItemKind::KeyCommand => "Commande clé",
-        nemo_domain::digest::DigestItemKind::Comparison => "Comparaison",
-        nemo_domain::digest::DigestItemKind::ExamGuidance => "Préparation à l'évaluation",
-        nemo_domain::digest::DigestItemKind::RevisionChecklist => "Liste de révision",
-        nemo_domain::digest::DigestItemKind::Principle => "Principe",
-        nemo_domain::digest::DigestItemKind::Prerequisite => "Prérequis",
-        nemo_domain::digest::DigestItemKind::TheoremOrLaw => "Théorème ou loi",
-        nemo_domain::digest::DigestItemKind::Assumption => "Hypothèse",
-        nemo_domain::digest::DigestItemKind::ProofOutline => "Ébauche de démonstration",
-        nemo_domain::digest::DigestItemKind::Algorithm => "Algorithme",
-        nemo_domain::digest::DigestItemKind::Procedure => "Procédure",
-        nemo_domain::digest::DigestItemKind::WorkflowStep => "Étape de workflow",
-        nemo_domain::digest::DigestItemKind::CaseStudy => "Étude de cas",
-        nemo_domain::digest::DigestItemKind::Counterexample => "Contre-exemple",
-        nemo_domain::digest::DigestItemKind::Analogy => "Analogie",
-        nemo_domain::digest::DigestItemKind::Limitation => "Limite",
-        nemo_domain::digest::DigestItemKind::TradeOff => "Compromis",
-        nemo_domain::digest::DigestItemKind::CommonPitfall => "Piège courant",
-    }
+    kind.label()
 }
 
 pub(super) fn digest_origin_label(origin: nemo_domain::digest::DigestOriginType) -> &'static str {
@@ -276,6 +240,79 @@ pub(super) fn digest_origin_label(origin: nemo_domain::digest::DigestOriginType)
         }
         nemo_domain::digest::DigestOriginType::LegacyUnknown => "Provenance historique inconnue",
     }
+}
+
+/// Fins de ligne que Markdown ou un lecteur de texte peuvent traiter comme un saut de ligne.
+fn is_line_break(character: char) -> bool {
+    matches!(character, '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
+/// Texte venu du modèle, sur une seule ligne : tout saut de ligne devient une espace.
+fn markdown_single_line(text: &str) -> String {
+    let mut single = String::with_capacity(text.len());
+    for character in text.trim().chars() {
+        single.push(if character == '\n' || is_line_break(character) { ' ' } else { character });
+    }
+    escape_markdown_line(&single, false)
+}
+
+/// Texte venu du modèle, sur plusieurs lignes : les débuts de ligne qui changeraient la structure
+/// de la note (titre, bloc de code, HTML, soulignement de titre) sont neutralisés, et un
+/// commentaire HTML ouvert en cours de ligne ne peut plus avaler la suite. Quand
+/// `first_line_follows_label` est vrai, la première ligne suit un libellé sur la même ligne : elle
+/// n'est pas un début de ligne.
+fn markdown_multiline(text: &str, first_line_follows_label: bool) -> String {
+    let normalized =
+        text.trim().replace("\r\n", "\n").replace(|character: char| is_line_break(character), "\n");
+    normalized
+        .split('\n')
+        .enumerate()
+        .map(|(index, line)| escape_markdown_line(line, !(index == 0 && first_line_follows_label)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn escape_markdown_line(line: &str, at_line_start: bool) -> String {
+    let line = line.replace("<!--", "&lt;!--");
+    if !at_line_start {
+        return line;
+    }
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    let rest = &line[indent..];
+    let structural = rest.starts_with('#')
+        || rest.starts_with("```")
+        || rest.starts_with("~~~")
+        || rest.starts_with('<')
+        || rest.starts_with("$$")
+        || rest.starts_with("---")
+        || rest.starts_with("===");
+    if structural { format!("{}\\{rest}", &line[..indent]) } else { line }
+}
+
+/// Formule LaTeX affichée entre `$$` : une ligne `$$` du modèle fermerait le bloc trop tôt, et
+/// une ligne de clôture de code ouvrirait un bloc de code qui avalerait la suite de la note.
+fn markdown_latex(latex: &str) -> String {
+    let mut latex = latex
+        .trim()
+        .replace("\r\n", "\n")
+        .replace(|character: char| is_line_break(character), "\n");
+    // Une série de trois dollars ou plus resterait fermante après un seul remplacement.
+    while latex.contains("$$") {
+        latex = latex.replace("$$", "$ $");
+    }
+    latex
+        .replace("<!--", "&lt;!--")
+        .split('\n')
+        .map(|line| {
+            let rest = line.trim_start_matches(' ');
+            if rest.starts_with("```") || rest.starts_with("~~~") {
+                format!("{}\\{rest}", &line[..line.len() - rest.len()])
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub(super) fn render_approved_digest_markdown(
@@ -310,7 +347,7 @@ pub(super) fn render_approved_digest_markdown(
             digest_origin_label(item.effective_origin_type())
         );
         if let Some(subtype) = item.subtype.as_deref() {
-            let _ = writeln!(markdown, "**Sous-type :** {subtype}");
+            let _ = writeln!(markdown, "**Sous-type :** {}", markdown_single_line(subtype));
         }
         if item.effective_origin_type() == nemo_domain::digest::DigestOriginType::AiEnriched
             && let Some(origin) = item.origin.as_ref()
@@ -323,7 +360,7 @@ pub(super) fn render_approved_digest_markdown(
             );
         }
         let _ = writeln!(markdown);
-        let _ = writeln!(markdown, "{}", item.content.trim());
+        let _ = writeln!(markdown, "{}", markdown_multiline(&item.content, false));
         if let Some(importance) = item.importance {
             let label = match importance {
                 nemo_domain::digest::DigestImportance::Essential => "essentielle",
@@ -349,21 +386,30 @@ pub(super) fn render_approved_digest_markdown(
         }
         if let Some(presentation) = item.presentation.as_ref() {
             if let Some(compact) = presentation.compact.as_deref() {
-                let _ = writeln!(markdown, "\n**Version compacte :** {compact}");
+                let _ = writeln!(
+                    markdown,
+                    "\n**Version compacte :** {}",
+                    markdown_multiline(compact, true)
+                );
             }
             if let Some(detailed) = presentation.detailed.as_deref() {
-                let _ = writeln!(markdown, "\n**Version développée :** {detailed}");
+                let _ = writeln!(
+                    markdown,
+                    "\n**Version développée :** {}",
+                    markdown_multiline(detailed, true)
+                );
             }
         }
         if let Some(latex) = item.latex.as_deref() {
             let _ = writeln!(markdown);
             let _ = writeln!(markdown, "$$");
-            let _ = writeln!(markdown, "{latex}");
+            let _ = writeln!(markdown, "{}", markdown_latex(latex));
             let _ = writeln!(markdown, "$$");
         }
         if let Some(explanation) = item.explanation.as_deref() {
             let _ = writeln!(markdown);
-            let _ = writeln!(markdown, "**Explication :** {explanation}");
+            let _ =
+                writeln!(markdown, "**Explication :** {}", markdown_multiline(explanation, true));
         }
         if !item.topic_ids.is_empty() {
             let _ = writeln!(markdown);
@@ -389,7 +435,7 @@ pub(super) fn render_approved_digest_markdown(
                 }
                 let _ = writeln!(markdown, "- {reference}");
                 if let Some(quote) = evidence.quote_or_excerpt.as_deref() {
-                    let _ = writeln!(markdown, "  > {}", quote.replace('\n', " "));
+                    let _ = writeln!(markdown, "  > {}", markdown_single_line(quote));
                 }
             }
         }
@@ -399,7 +445,22 @@ pub(super) fn render_approved_digest_markdown(
 }
 
 pub(super) fn validate_digest_topics(draft: &DigestDraft) -> Result<(), nemo_ai::LlmError> {
-    if draft.items.iter().any(|item| !item.topic_ids.is_empty()) {
+    ensure_no_digest_topics(draft.items.iter().map(|item| item.topic_ids.as_slice()))
+}
+
+/// Même règle sur les éléments d'un fragment Map : refusée à l'unité, avant le checkpoint.
+/// Le run échoue dès cette unité (le moteur ne la retente pas) ; `nemo digest resume` ne rejoue
+/// que cette unité, au lieu de payer tous les appels puis d'échouer à la fin.
+pub(super) fn validate_fragment_topics(
+    fragment: &crate::ai_contracts::DigestFragment,
+) -> Result<(), nemo_ai::LlmError> {
+    ensure_no_digest_topics(fragment.items.iter().map(|item| item.topic_ids.as_slice()))
+}
+
+fn ensure_no_digest_topics<'a>(
+    mut topic_lists: impl Iterator<Item = &'a [String]>,
+) -> Result<(), nemo_ai::LlmError> {
+    if topic_lists.any(|topic_ids| !topic_ids.is_empty()) {
         return Err(nemo_ai::LlmError::InvalidResult(
             "le paquet courant ne fournit aucun identifiant de topic approuvé ; topic_ids doit rester vide".to_owned(),
         ));
@@ -615,4 +676,88 @@ pub(super) fn diff_digest_source_coverage(
         no_longer_cited_source_ids,
         evidence_count_deltas,
     })
+}
+
+#[cfg(test)]
+mod markdown_note_tests {
+    use super::{markdown_latex, markdown_multiline, markdown_single_line};
+
+    #[test]
+    fn model_text_cannot_open_a_code_block_a_title_or_a_comment() {
+        let hostile = "avant ```\n# Titre\n<!-- caché\n---\nfin";
+        let rendered = markdown_multiline(hostile, false);
+        for line in rendered.lines() {
+            assert!(
+                !line.starts_with("```")
+                    && !line.starts_with('#')
+                    && !line.starts_with("<!--")
+                    && !line.starts_with("---"),
+                "{rendered}"
+            );
+        }
+        assert!(!rendered.contains("<!--"), "{rendered}");
+        let fence_at_start = markdown_multiline("```\nx", false);
+        assert!(fence_at_start.starts_with("\\```"), "{fence_at_start}");
+        // Après un libellé, la première ligne n'est pas un début de ligne.
+        assert_eq!(markdown_multiline("# idée", true), "# idée");
+    }
+
+    #[test]
+    fn every_kind_of_line_break_is_normalised() {
+        let text = "a\r\n# b\r# c\u{2028}# d\u{2029}# e\u{0085}# f";
+        let rendered = markdown_multiline(text, false);
+        assert_eq!(rendered.lines().count(), 6, "{rendered}");
+        assert!(rendered.lines().skip(1).all(|line| line.starts_with("\\#")), "{rendered}");
+        assert_eq!(markdown_single_line("a\r\nb\u{2028}c\nd"), "a  b c d");
+    }
+
+    #[test]
+    fn a_formula_cannot_close_its_own_math_block() {
+        let latex = markdown_latex("x\n$$\n# y");
+        assert!(!latex.contains("$$"), "{latex}");
+    }
+
+    #[test]
+    fn long_dollar_runs_cannot_close_the_math_block() {
+        for raw in ["a$$$", "$$$", "x$$$$y", "$$$$$"] {
+            let latex = markdown_latex(raw);
+            assert!(!latex.contains("$$"), "{raw} -> {latex}");
+        }
+    }
+
+    #[test]
+    fn a_formula_cannot_open_a_code_block() {
+        let latex = markdown_latex("x\n```\ny\n  ~~~\nz");
+        assert!(latex.lines().all(|line| !line.trim_start().starts_with("```")), "{latex}");
+        assert!(latex.lines().all(|line| !line.trim_start().starts_with("~~~")), "{latex}");
+    }
+
+    #[test]
+    fn a_text_line_cannot_open_a_math_block() {
+        let rendered = markdown_multiline("Texte ```\n# Titre\n<!-- cache\n$$ fin", false);
+        assert!(rendered.lines().all(|line| !line.starts_with("$$")), "{rendered}");
+        assert!(rendered.lines().last().is_some_and(|line| line.starts_with("\\$$")), "{rendered}");
+    }
+}
+
+#[cfg(test)]
+mod typed_text_tests {
+    use super::{validate_digest_correction_fields, validate_digest_review_reason};
+    use crate::service::digest_prompt::validate_digest_user_instructions;
+
+    #[test]
+    fn typed_digest_text_refuses_bidirectional_and_invisible_characters() {
+        assert!(validate_digest_review_reason("Motif clair").is_ok());
+        assert!(validate_digest_review_reason("Motif \u{202e}inversé").is_err());
+        assert!(
+            validate_digest_correction_fields(Some("Texte\nsur deux lignes"), None, None).is_ok()
+        );
+        for hostile in ["a\u{202e}b", "a\u{200b}b", "a\u{feff}b", "a\u{2066}b"] {
+            assert!(validate_digest_correction_fields(Some(hostile), None, None).is_err());
+            assert!(validate_digest_correction_fields(None, Some(hostile), None).is_err());
+            assert!(validate_digest_correction_fields(None, None, Some(hostile)).is_err());
+            assert!(validate_digest_user_instructions(Some(hostile)).is_err());
+        }
+        assert!(validate_digest_user_instructions(Some("Insiste sur é\u{200d}f")).is_ok());
+    }
 }

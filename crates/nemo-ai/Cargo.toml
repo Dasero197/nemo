@@ -2,18 +2,21 @@
 name = "nemo-ai"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
 nemo-redact.workspace = true
 nemo-config.workspace = true
+nemo-fs.workspace = true
 nemo-vault = { path = "../nemo-vault" }
 chrono.workspace = true
 chrono-tz.workspace = true
 fs2.workspace = true
 hex.workspace = true
 keyring.workspace = true
+keyring-core.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
@@ -27,6 +30,11 @@ tiktoken-rs.workspace = true
 sentencepiece-rs.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[features]
+# Coffre de secrets en mémoire (`MemorySecretStore`) pour les tests des crates
+# qui dépendent de nemo-ai. Jamais activé dans le binaire livré.
+test-support = []
 
 [dev-dependencies]
 tempfile.workspace = true

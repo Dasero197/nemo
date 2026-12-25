@@ -134,8 +134,17 @@ try {
     $dataDirectory = Join-Path $env:APPDATA "Nemo\Nemo\data"
     New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
     Copy-Item -LiteralPath $stagedDefaults -Destination (Join-Path $dataDirectory "defaults.json") -Force
+    # Licences des polices intégrées au binaire (Inter, DejaVu), à côté de defaults.json.
+    $stagedLicenses = Join-Path $tempDirectory "nemo\licenses\fonts"
+    if (Test-Path -LiteralPath $stagedLicenses -PathType Container) {
+        $licensesDirectory = Join-Path $dataDirectory "font-licenses"
+        New-Item -ItemType Directory -Path $licensesDirectory -Force | Out-Null
+        Get-ChildItem -LiteralPath $stagedLicenses -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $licensesDirectory $_.Name) -Force
+        }
+    }
     # Les versions antérieures copiaient des scripts d'installation de dépendances ;
-    # Nemo installe désormais ses dépendances lui-même (`nemo deps install`).
+    # Nemo installe désormais ses dépendances lui-même (`nemo deps tools install`).
     $legacyScripts = Join-Path $dataDirectory "dependency-scripts"
     if (Test-Path -LiteralPath $legacyScripts -PathType Container) {
         $legacyItem = Get-Item -LiteralPath $legacyScripts -Force

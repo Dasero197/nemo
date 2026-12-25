@@ -101,6 +101,13 @@ une commande via un shell. Les chemins contenant des espaces doivent être
 protégés par des guillemets. Pour les éditeurs graphiques qui rendent la main
 avant la fin de l'édition, configure leur option d'attente (`--wait` lorsqu'elle
 est disponible) ; dans tous les cas la validation reste une commande séparée.
+Entre guillemets doubles, seul `\"` est un échappement : les autres antislashs
+restent tels quels, si bien qu'un chemin Windows ou réseau
+(`"\\serveur\partage\editeur.exe"`) s'écrit sans les doubler.
+
+Nemo cherche l'éditeur dans le `PATH` avant de le lancer, avec les suffixes de
+`PATHEXT` sous Windows : `code` y trouve `code.cmd`. Un éditeur introuvable
+donne une erreur qui nomme `NEMO_EDITOR`, `VISUAL` et `EDITOR`.
 
 `--editor` accepte le chemin de l'exécutable, tandis que chaque
 `--editor-arg` ajoute un argument. L'option peut être répétée. Exemple Windows
@@ -283,13 +290,34 @@ nemo transcript edit <RESOURCE> --quarantine
 Chaque entrée contient le bloc source, ses diagnostics et un objet `correction`
 modifiable (`start_ms`, `end_ms`, `text`, `speaker_label`, `confidence`). Les
 champs d'identité, l'objet `original` et les motifs `issues` restent en lecture
-seule : Nemo les compare au sidecar canonique. Seules les valeurs de `correction`,
-la décision `discard` ou la suppression d'une entrée peuvent être modifiées.
-L'utilisateur peut corriger ces valeurs, indiquer `"decision": "discard"`, ou
-supprimer une entrée du tableau `entries` pour ne pas la proposer à la
-réintégration. Les suppressions sont transformées en décisions `discard` et
-conservées dans l'historique `resolved_entries`. Nemo ne considère pas la
+seule, comme `repetition` et `proposal` : Nemo les compare au sidecar canonique.
+Seules les valeurs de `correction`, la décision ou la suppression d'une entrée
+peuvent être modifiées. Le document est en version 2 (`schema_version`) ;
+`decision` y prend trois valeurs :
+
+- `"reintegrate"` : la correction rejoint le document principal à sa place ;
+- `"discard"` : le segment est retiré pour de bon ;
+- `null` : en attente de décision ; l'entrée reste en quarantaine.
+
+Supprimer une entrée du tableau `entries` revient à la décision `discard`, et
+ces décisions sont conservées dans l'historique `resolved_entries`. Dans un
+document de version 1, produit par une version antérieure de Nemo, `null`
+garde son ancien sens et réintègre la correction. Nemo ne considère pas la
 sauvegarde de ce JSON comme une réconciliation.
+
+Un segment isolé pour une anomalie de structure arrive avec `"reintegrate"` :
+il suffit de corriger son texte ou ses horodatages. Le nettoyage automatique
+prérenseigne ses propres retraits :
+
+- une copie d'un segment (`repeated_segment_sequence`) arrive avec `"discard"` ;
+- la partie retirée d'une boucle (`repeated_phrase_in_segment`) a sa propre
+  entrée, `source-segment-<n>-repetition-<k>` : le champ `repetition` donne sa
+  position dans le texte brut du segment, `correction.text` le texte retiré, et
+  la décision vaut `"discard"`. La passer à `"reintegrate"` remet ce texte en
+  bloc distinct juste après le segment conservé, avec le même horodatage ;
+- un défaut probable (`prompt_echo`, `unexpected_script`) arrive avec
+  `"decision": null` et la proposition du détecteur dans `proposal` : rien
+  n'est retiré pour de bon tant que l'utilisateur n'a pas choisi.
 
 Après l'édition, demander explicitement :
 
@@ -299,15 +327,18 @@ nemo transcript reconcile <RESOURCE>
 
 Nemo revalide chaque correction indépendamment. Les entrées valides sont
 réintégrées au document principal dans l'ordre temporel ; les entrées encore
-invalides restent dans la quarantaine avec `validation_issues`. Les décisions
-de réintégration et de suppression sont conservées dans `resolved_entries`.
-Cette commande ne crée pas de révision approuvée. Il faut ensuite examiner le
-document principal et lancer `nemo transcript validate <RESOURCE>`. La
-réconciliation peut être répétée tant qu'il reste des entrées à corriger.
+invalides restent dans la quarantaine avec `validation_issues`, et les entrées
+sans décision y restent en attente. Les décisions de réintégration et de
+suppression sont conservées dans `resolved_entries`. Cette commande ne crée pas
+de révision approuvée. Il faut ensuite examiner le document principal et lancer
+`nemo transcript validate <RESOURCE>`. La réconciliation peut être répétée tant
+qu'il reste des entrées à corriger ou à décider.
 
 L'utilisateur peut aussi valider le transcript principal sans traiter la
 quarantaine : les segments exclus restent exclus de la révision approuvée, et
-les artefacts source restent disponibles.
+les artefacts source restent disponibles. Quand des retraits automatiques
+attendent encore une décision, `validate` le signale et demande confirmation
+(`--yes` hors terminal) avant de les laisser de côté.
 
 ## Récupérer une sortie Whisper échouée
 
@@ -327,8 +358,12 @@ un nouveau job/run `nemo-asr-recovery`; elle ne modifie pas le job échoué.
 Les segments ayant des offsets absents, une durée nulle ou négative, un ordre
 invalide, un texte absent/non textuel ou un caractère de contrôle interdit sont
 isolés dans les diagnostics lorsque les voisins restent exploitables. Leur texte
-est préservé lorsqu'il était une chaîne. Les segments répétés sont signalés,
-mais jamais supprimés automatiquement. Si le JSON est tronqué dans le tableau
+est préservé lorsqu'il était une chaîne. Le nettoyage automatique est celui
+d'une transcription, avec le prompt et sa transmission consignés par le run source :
+copies retirées, boucles raccourcies, défauts probables en attente de décision,
+tout texte retiré restant en quarantaine (voir
+[transcription-quality-pipeline.md](transcription-quality-pipeline.md)). Si le
+JSON est tronqué dans le tableau
 `transcription`, Nemo peut récupérer les objets de segments complets situés avant
 la coupure. Le dernier objet incomplet est entièrement abandonné ; Nemo n'invente
 ni champ ni texte pour le fermer. Il ajoute seulement les fermetures `]}` requises

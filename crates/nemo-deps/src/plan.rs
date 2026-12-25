@@ -231,17 +231,17 @@ impl Resolver<'_, '_> {
             }
             if let (Source::Package { manager, .. }, Some(expected)) =
                 (candidate.source, distribution)
+                && manager != expected
+                && manager.os() == self.target.os
             {
-                if manager != expected && manager.os() == self.target.os {
-                    report.status = CandidateStatus::NotApplicable {
-                        reason: format!(
-                            "{} n'est pas le gestionnaire de cette distribution",
-                            manager.display_name()
-                        ),
-                    };
-                    reports.push(report);
-                    continue;
-                }
+                report.status = CandidateStatus::NotApplicable {
+                    reason: format!(
+                        "{} n'est pas le gestionnaire de cette distribution",
+                        manager.display_name()
+                    ),
+                };
+                reports.push(report);
+                continue;
             }
             let mut missing = Vec::new();
             for prerequisite in &prerequisites {

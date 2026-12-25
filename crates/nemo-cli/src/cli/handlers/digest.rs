@@ -8,14 +8,14 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
 
     let mut summary = presentation::KeyValueGroup::with_title("Revue");
     summary
-        .add("Séance", review.session_id.clone())
+        .add("Séance", short_or_full(&review.session_id))
         .add(
             "Révision",
             format!(
-                "{} · {} approuvés · {} rejetés · {} en attente",
+                "{} · {} · {} · {} en attente",
                 review.review_revision,
-                review.approved_count,
-                review.rejected_count,
+                count_noun(review.approved_count as u64, "approuvé", "approuvés"),
+                count_noun(review.rejected_count as u64, "rejeté", "rejetés"),
                 review.pending_count,
             ),
         )
@@ -29,7 +29,12 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
             "unsupported" => ("SANS SUPPORT", presentation::BadgeTone::Warning),
             _ => ("À RELIRE", presentation::BadgeTone::Info),
         };
-        model.add_heading(format!("{}. {:?} · {}", index + 1, entry.item.kind, entry.item.id));
+        model.add_heading(format!(
+            "{}. {} · {}",
+            index + 1,
+            entry.item.kind.label(),
+            entry.item.id
+        ));
         let mut metadata = presentation::KeyValueGroup::new();
         metadata.add_pair(
             presentation::KeyValuePair::new("État", label.0)
@@ -140,10 +145,7 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
         }
     }
 
-    model.add_paragraph(format!(
-        "Actions : nemo review {} approve <item-id> | reject <item-id> [--reason TEXT] | edit <item-id> [--content TEXT] [--latex TEX] [--explanation TEXT] | adopt",
-        review.run_reference
-    ));
+    model.add_paragraph(review_actions(&review.run_reference));
     emit_presentation(json, &model)
 }
 
@@ -167,7 +169,7 @@ fn digest_run_diff_presentation(
         format!(
             "{} · {} · {} · {} / {}",
             diff.previous_run.run_reference,
-            diff.previous_run.created_at,
+            crate::cli::handlers::format_instant_text(&diff.previous_run.created_at),
             diff.previous_run.provider_profile_id,
             diff.previous_run.provider_kind,
             diff.previous_run.model,
@@ -178,7 +180,7 @@ fn digest_run_diff_presentation(
         format!(
             "{} · {} · {} · {} / {}",
             diff.current_run.run_reference,
-            diff.current_run.created_at,
+            crate::cli::handlers::format_instant_text(&diff.current_run.created_at),
             diff.current_run.provider_profile_id,
             diff.current_run.provider_kind,
             diff.current_run.model,
@@ -187,11 +189,11 @@ fn digest_run_diff_presentation(
     runs.add(
         "Éléments",
         format!(
-            "+{} ajoutés · -{} supprimés · ~{} modifiés · ={} inchangés",
-            diff.added_items.len(),
-            diff.removed_items.len(),
-            diff.changed_items.len(),
-            diff.unchanged_items,
+            "+{} · -{} · ~{} · ={}",
+            count_noun(diff.added_items.len() as u64, "ajouté", "ajoutés"),
+            count_noun(diff.removed_items.len() as u64, "supprimé", "supprimés"),
+            count_noun(diff.changed_items.len() as u64, "modifié", "modifiés"),
+            count_noun(diff.unchanged_items as u64, "inchangé", "inchangés"),
         ),
     );
     model.add_key_values(runs);
@@ -200,7 +202,7 @@ fn digest_run_diff_presentation(
         model.add_heading("Éléments ajoutés");
         let mut table = presentation::PresentationTable::new(["Type", "Identifiant", "Contenu"]);
         for item in &diff.added_items {
-            table.add_row([format!("{:?}", item.kind), item.id.clone(), item.content.clone()]);
+            table.add_row([item.kind.label().to_owned(), item.id.clone(), item.content.clone()]);
         }
         model.add_table(table);
     }
@@ -208,14 +210,14 @@ fn digest_run_diff_presentation(
         model.add_heading("Éléments supprimés");
         let mut table = presentation::PresentationTable::new(["Type", "Identifiant", "Contenu"]);
         for item in &diff.removed_items {
-            table.add_row([format!("{:?}", item.kind), item.id.clone(), item.content.clone()]);
+            table.add_row([item.kind.label().to_owned(), item.id.clone(), item.content.clone()]);
         }
         model.add_table(table);
     }
     if !diff.changed_items.is_empty() {
         model.add_heading("Éléments modifiés");
         for item in &diff.changed_items {
-            model.add_heading(format!("{} · {:?}", item.item_id, item.after.kind));
+            model.add_heading(format!("{} · {}", item.item_id, item.after.kind.label()));
             let mut table = presentation::PresentationTable::new(["Champ", "Avant", "Après"]);
             for field in &item.changed_fields {
                 table.add_row([
@@ -243,19 +245,29 @@ fn digest_run_diff_presentation(
     sources.add(
         "Base",
         format!(
-            "{}/{} sources citées ({before_percent}) · {} preuves",
+            "{}/{} {} ({before_percent}) · {}",
             coverage.before.cited_source_ids.len(),
             coverage.before.available_source_ids.len(),
-            coverage.before.evidence_reference_count,
+            if coverage.before.available_source_ids.len() <= 1 {
+                "source citée"
+            } else {
+                "sources citées"
+            },
+            count_noun(coverage.before.evidence_reference_count as u64, "preuve", "preuves"),
         ),
     );
     sources.add(
         "Cible",
         format!(
-            "{}/{} sources citées ({after_percent}) · {} preuves",
+            "{}/{} {} ({after_percent}) · {}",
             coverage.after.cited_source_ids.len(),
             coverage.after.available_source_ids.len(),
-            coverage.after.evidence_reference_count,
+            if coverage.after.available_source_ids.len() <= 1 {
+                "source citée"
+            } else {
+                "sources citées"
+            },
+            count_noun(coverage.after.evidence_reference_count as u64, "preuve", "preuves"),
         ),
     );
     if !coverage.newly_cited_source_ids.is_empty() {
@@ -317,7 +329,7 @@ fn digest_item_field_label(field: &str) -> &str {
 
 fn digest_item_field_value(item: &nemo_domain::digest::DigestItem, field: &str) -> String {
     match field {
-        "kind" => format!("{:?}", item.kind),
+        "kind" => item.kind.label().to_owned(),
         "content" => item.content.clone(),
         "latex" => item.latex.clone().unwrap_or_else(|| "—".to_owned()),
         "explanation" => item.explanation.clone().unwrap_or_else(|| "—".to_owned()),
@@ -434,7 +446,7 @@ mod tests {
     fn digest_item_diff_values_cover_all_semantic_fields() -> Result<(), Box<dyn std::error::Error>>
     {
         let item = digest_item("contenu cible", "needs_review", "citation cible")?;
-        assert_eq!(digest_item_field_value(&item, "kind"), "Definition");
+        assert_eq!(digest_item_field_value(&item, "kind"), "Définition");
         assert_eq!(digest_item_field_value(&item, "content"), "contenu cible");
         assert_eq!(digest_item_field_value(&item, "latex"), "\\text{contenu cible}");
         assert_eq!(digest_item_field_value(&item, "explanation"), "Explication contenu cible");

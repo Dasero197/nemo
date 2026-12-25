@@ -1,14 +1,21 @@
 //! Helpers partagés par les serveurs web de quiz et de transfert.
 
 use std::{
+    future::Future,
     io,
     net::{Ipv4Addr, UdpSocket},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use tokio::sync::watch;
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 
 use axum::{
+    Router,
     body::Body,
     http::{HeaderValue, Response, header},
 };
@@ -66,18 +73,96 @@ pub(super) async fn wait_for_shutdown(
     }
 }
 
-pub(super) fn detect_lan_ipv4() -> io::Result<Ipv4Addr> {
+/// Adresse IPv4 privée de l'interface qui mène au réseau local, ou `None` quand
+/// l'ordinateur n'est connecté à aucun réseau privé (hors ligne, adresse publique,
+/// CGNAT). Le motif précis est consigné pour le diagnostic ; l'appelant en tire une
+/// erreur dédiée qui dit quoi faire.
+pub(super) fn detect_lan_ipv4() -> Option<Ipv4Addr> {
     // connect() ne transmet pas de paquet UDP : il demande seulement à l'OS
     // quelle interface serait utilisée pour cette destination IPv4.
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 80))?;
-    match socket.local_addr()?.ip() {
-        std::net::IpAddr::V4(address) if address.is_private() => Ok(address),
-        _ => Err(io::Error::new(
-            io::ErrorKind::AddrNotAvailable,
-            "aucune adresse IPv4 privée détectée pour le réseau local",
-        )),
+    let detected = (|| -> io::Result<Ipv4Addr> {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        socket.connect((Ipv4Addr::new(192, 0, 2, 1), 80))?;
+        match socket.local_addr()?.ip() {
+            std::net::IpAddr::V4(address) if address.is_private() => Ok(address),
+            _ => Err(io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "l'interface choisie n'a pas d'adresse IPv4 privée",
+            )),
+        }
+    })();
+    match detected {
+        Ok(address) => Some(address),
+        Err(error) => {
+            tracing::debug!(%error, "aucun réseau local privé détecté");
+            None
+        }
     }
+}
+
+/// Délai accordé à un client pour envoyer ses en-têtes HTTP complets.
+pub(super) const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Délai accordé aux connexions encore ouvertes une fois l'arrêt demandé.
+pub(super) const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Sert `router` sur `listener` jusqu'à `shutdown`, puis laisse `drain` aux
+/// connexions en cours (réponse finale, fermeture propre) avant de les abandonner.
+///
+/// `axum::serve` n'impose aucun délai sur la lecture des en-têtes et attend
+/// indéfiniment chaque connexion à l'arrêt : un client du réseau local qui laisse
+/// une requête à moitié envoyée garderait le serveur en vie après l'échéance.
+pub(super) async fn serve_until(
+    listener: TcpListener,
+    router: Router,
+    shutdown: impl Future<Output = ()>,
+    drain: Duration,
+) -> io::Result<()> {
+    tokio::pin!(shutdown);
+    let (stop_sender, stop_receiver) = watch::channel(false);
+    let mut connections: JoinSet<()> = JoinSet::new();
+    loop {
+        tokio::select! {
+            () = &mut shutdown => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _peer)) => {
+                    let service = TowerToHyperService::new(router.clone());
+                    let mut stop = stop_receiver.clone();
+                    connections.spawn(async move {
+                        let connection = http1::Builder::new()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(HEADER_READ_TIMEOUT)
+                            .serve_connection(TokioIo::new(stream), service);
+                        tokio::pin!(connection);
+                        tokio::select! {
+                            _ = connection.as_mut() => {},
+                            _ = stop.changed() => {
+                                connection.as_mut().graceful_shutdown();
+                                let _ = connection.as_mut().await;
+                            },
+                        }
+                    });
+                }
+                Err(error) => {
+                    // Erreur propre à une connexion ou saturation passagère : le
+                    // serveur continue après une courte pause.
+                    tracing::debug!(%error, "connexion entrante refusée");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            },
+            Some(_finished) = connections.join_next(), if !connections.is_empty() => {},
+        }
+    }
+    drop(listener);
+    let _ = stop_sender.send(true);
+    let drained =
+        tokio::time::timeout(drain, async { while connections.join_next().await.is_some() {} })
+            .await;
+    if drained.is_err() {
+        tracing::debug!("connexions abandonnées à l'arrêt du serveur");
+    }
+    // Le JoinSet abandonne ici ce qui reste.
+    Ok(())
 }
 
 pub(super) const QR_QUIET_ZONE_MODULES: usize = 4;

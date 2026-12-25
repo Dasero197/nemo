@@ -125,10 +125,10 @@ fn normalize_schema_node(
         output.insert("items".to_owned(), normalize_schema_node(items, root, gemini, depth + 1)?);
     }
 
-    if let Some(additional) = object.get("additionalProperties") {
-        if additional == &Value::Bool(false) {
-            output.insert("additionalProperties".to_owned(), Value::Bool(false));
-        }
+    if let Some(additional) = object.get("additionalProperties")
+        && additional == &Value::Bool(false)
+    {
+        output.insert("additionalProperties".to_owned(), Value::Bool(false));
     }
 
     // oneOf/allOf/not/if/then et les contraintes de longueur/min-max sont omis :

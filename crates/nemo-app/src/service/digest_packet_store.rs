@@ -1,6 +1,7 @@
 //! Chargement et validation du paquet Digest préparé d'une séance.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Sous-dossier (ignoré par l'inventaire des paquets) des index de préparation.
 pub(super) const PREPARED_PACKET_INDEX_DIRECTORY: &str = "index";
@@ -20,6 +21,15 @@ fn is_hex_fingerprint(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Erreur d'une séance sans paquet préparé : elle nomme la commande qui en crée un.
+fn no_prepared_packet_error(session_id: &str) -> CoreError {
+    let reference =
+        nemo_domain::short_ref_from_str(session_id).unwrap_or_else(|| session_id.to_owned());
+    CoreError::Conflict(format!(
+        "aucun paquet digest préparé pour la séance {reference} ; lance d'abord `nemo digest prepare <séance>`"
+    ))
+}
+
 impl NemoApp {
     pub(super) fn load_prepared_digest_packet(
         &self,
@@ -29,9 +39,13 @@ impl NemoApp {
         let directory_relative = PathBuf::from(".nemo/digests/prepared").join(session_id);
         let directory = self.vault.resolve_relative(&directory_relative)?;
         let metadata = fs::symlink_metadata(&directory).map_err(|error| {
-            CoreError::Persistence(format!(
-                "aucun paquet digest préparé pour cette séance : {error}"
-            ))
+            if error.kind() == std::io::ErrorKind::NotFound {
+                no_prepared_packet_error(session_id)
+            } else {
+                CoreError::Persistence(format!(
+                    "lecture du dossier des paquets digest de cette séance : {error}"
+                ))
+            }
         })?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             return Err(CoreError::Conflict(
@@ -51,7 +65,7 @@ impl NemoApp {
             if entries_seen > MAX_PREPARED_PACKET_FILES {
                 return Err(CoreError::Conflict(format!(
                     "plus de {MAX_PREPARED_PACKET_FILES} entrées dans les paquets digest ; supprime les anciens paquets de {}",
-                    directory_relative.display()
+                    directory_relative.readable()
                 ))
                 .into());
             }
@@ -80,7 +94,7 @@ impl NemoApp {
                 return Err(CoreError::Conflict(format!(
                     "l'analyse des paquets digest dépasse la limite de {} Mio ; supprime les anciens paquets de {}",
                     MAX_PREPARED_PACKET_SCAN_BYTES / (1024 * 1024),
-                    directory_relative.display()
+                    directory_relative.readable()
                 ))
                 .into());
             }
@@ -101,7 +115,7 @@ impl NemoApp {
             // version) est ignoré : il ne doit pas bloquer `digest run`. Le
             // paquet retenu est relu et revalidé plus bas.
             let ignore = |reason: &str| {
-                tracing::warn!(file = %relative.display(), reason, "fichier ignoré parmi les paquets digest");
+                tracing::warn!(file = %relative.readable(), reason, "fichier ignoré parmi les paquets digest");
             };
             let Ok(packet) = serde_json::from_slice::<DigestPreparedPacket>(&bytes) else {
                 ignore("JSON de paquet invalide");
@@ -145,7 +159,10 @@ impl NemoApp {
                     .into());
                 }
                 1 => matches.pop().ok_or_else(|| {
-                    CoreError::Conflict("sélection du paquet impossible".to_owned())
+                    CoreError::Conflict(
+                        "la sélection du paquet digest a échoué ; relance la commande avec un identifiant plus long (`nemo digest runs list`)"
+                            .to_owned(),
+                    )
                 })?,
                 _ => return Err(CoreError::Conflict(format!(
                     "référence de paquet ambiguë : `{reference}` ; utilise un identifiant plus long"
@@ -168,10 +185,7 @@ impl NemoApp {
                         .cmp(&right.created_at)
                         .then_with(|| left.packet_id.cmp(&right.packet_id))
                 })
-                .ok_or_else(|| CoreError::NotFound {
-                    entity: "paquet digest préparé",
-                    reference: session_id.to_owned(),
-                })?
+                .ok_or_else(|| no_prepared_packet_error(session_id))?
         };
 
         let selected_relative = PathBuf::from(&selected.relative_path);

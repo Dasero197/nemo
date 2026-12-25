@@ -122,7 +122,7 @@ pub enum ResolvedModelArtifact {
 /// Valeurs globales non spécifiques à un moteur.
 ///
 /// Les paramètres de décodage et les threads ne figurent volontairement pas
-/// ici : ils ont leur source persistante unique dans un Transcribe Set.
+/// ici : ils ont leur source persistante unique dans un profil technique.
 ///
 /// Le moteur `remote` n'a pas de profil propre ici : il utilise le profil
 /// fournisseur par défaut de la capacité `transcription`.
@@ -270,7 +270,7 @@ impl AsrPreferences {
 
     /// Valide les préférences indépendamment de leur stockage utilisateur.
     pub fn validate(&self) -> Result<(), AsrIdentifierError> {
-        validate_profile_id(&self.default_transcribe_set)?;
+        validate_existing_profile_id(&self.default_transcribe_set)?;
         validate_language(&self.language)?;
         if self.whisper_cpp_program.trim().is_empty()
             || self.whisper_cpp_program.chars().count() > 2_048
@@ -318,8 +318,12 @@ pub enum AsrIdentifierError {
     UnknownEngine(String),
     #[error("modèle ASR inconnu : `{0}` (attendu : tiny, base, small, medium ou large-v3)")]
     UnknownModel(String),
-    #[error("identifiant Transcribe Set invalide : `{0}`")]
+    #[error("identifiant de profil technique invalide : `{0}`")]
     InvalidProfileId(String),
+    #[error(
+        "identifiant de profil technique réservé par Windows : `{0}` ; choisis un autre nom, par exemple `{0}-fr`"
+    )]
+    ReservedProfileId(String),
     #[error("code de langue ASR invalide : `{0}`")]
     InvalidLanguage(String),
     #[error("préférence ASR absente des defaults intégrés : `{0}`")]
@@ -328,8 +332,17 @@ pub enum AsrIdentifierError {
     InvalidPreferences(String),
 }
 
-/// Vérifie un identifiant stable et sûr pour un nom de fichier.
-pub fn validate_profile_id(value: &str) -> Result<(), AsrIdentifierError> {
+/// Noms de périphériques réservés par Windows, inutilisables comme nom de fichier.
+const WINDOWS_RESERVED_NAMES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// Vérifie la forme d'un identifiant de profil, sans refuser les noms réservés Windows.
+///
+/// À utiliser pour relire un profil déjà présent sur le disque : un set créé par une
+/// version qui acceptait `aux` ou `con` doit rester lisible, listable et clonable.
+pub fn validate_existing_profile_id(value: &str) -> Result<(), AsrIdentifierError> {
     let valid = !value.is_empty()
         && value.len() <= 48
         && value
@@ -338,6 +351,18 @@ pub fn validate_profile_id(value: &str) -> Result<(), AsrIdentifierError> {
         && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && value.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
     if valid { Ok(()) } else { Err(AsrIdentifierError::InvalidProfileId(value.to_owned())) }
+}
+
+/// Vérifie un identifiant stable et sûr pour un nom de fichier, noms réservés Windows exclus.
+///
+/// À utiliser pour créer un profil ; la relecture passe par
+/// [`validate_existing_profile_id`].
+pub fn validate_profile_id(value: &str) -> Result<(), AsrIdentifierError> {
+    validate_existing_profile_id(value)?;
+    if WINDOWS_RESERVED_NAMES.contains(&value) {
+        return Err(AsrIdentifierError::ReservedProfileId(value.to_owned()));
+    }
+    Ok(())
 }
 
 /// Accepte `auto` ou un code ISO de deux ou trois lettres, conforme au contrat TranscriptionOptions.
@@ -353,7 +378,27 @@ pub fn validate_language(value: &str) -> Result<(), AsrIdentifierError> {
 mod tests {
     use std::str::FromStr;
 
-    use super::{AsrEngineId, AsrModelId, AsrPreferences, ModelArtifactFormat};
+    use super::{
+        AsrEngineId, AsrIdentifierError, AsrModelId, AsrPreferences, ModelArtifactFormat,
+        validate_existing_profile_id, validate_profile_id,
+    };
+
+    #[test]
+    fn profile_ids_reject_windows_reserved_device_names() {
+        for name in ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9"] {
+            assert_eq!(
+                validate_profile_id(name),
+                Err(AsrIdentifierError::ReservedProfileId(name.to_owned())),
+                "{name}"
+            );
+        }
+        assert!(validate_profile_id("con-fr").is_ok());
+        assert!(validate_profile_id("com10").is_ok());
+        assert!(validate_profile_id("rapide").is_ok());
+        // Un profil déjà sur le disque reste lisible.
+        assert!(validate_existing_profile_id("aux").is_ok());
+        assert!(validate_existing_profile_id("Aux").is_err());
+    }
 
     #[test]
     fn logical_model_ids_are_canonical_and_round_trip() {

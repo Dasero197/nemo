@@ -9,10 +9,7 @@ use std::{
 use nemo_core::{ExecutionProgress, TranscriptionEngine, TranscriptionOptions};
 
 use super::WhisperCliEngine;
-use crate::{
-    process::parse_whisper_progress,
-    whisper_json::{parse_whisper_json, parse_whisper_json_with_diagnostics},
-};
+use crate::{process::parse_whisper_progress, whisper_json::parse_whisper_json};
 
 const WHISPER_JSON: &str = r#"{
     "result": {"language": "fr"},
@@ -40,7 +37,7 @@ fn write_executable(path: &Path, contents: &str) -> Result<(), Box<dyn std::erro
 
 #[test]
 fn parses_official_json_offsets_as_milliseconds() -> Result<(), Box<dyn std::error::Error>> {
-    let output = parse_whisper_json(WHISPER_JSON.as_bytes())?;
+    let output = parse_whisper_json(WHISPER_JSON.as_bytes())?.output;
     assert_eq!(output.detected_language.as_deref(), Some("fr"));
     assert_eq!(output.segments.len(), 2);
     assert_eq!(output.segments[0].start_ms, 0);
@@ -53,7 +50,7 @@ fn parses_official_json_offsets_as_milliseconds() -> Result<(), Box<dyn std::err
 
 #[test]
 fn accepts_a_valid_empty_transcription_for_silence() -> Result<(), Box<dyn std::error::Error>> {
-    let output = parse_whisper_json(br#"{"result":{"language":"fr"},"transcription":[]}"#)?;
+    let output = parse_whisper_json(br#"{"result":{"language":"fr"},"transcription":[]}"#)?.output;
     assert!(output.segments.is_empty());
     Ok(())
 }
@@ -61,7 +58,8 @@ fn accepts_a_valid_empty_transcription_for_silence() -> Result<(), Box<dyn std::
 #[test]
 fn repairs_isolated_unicode_surrogates_in_whisper_text() -> Result<(), Box<dyn std::error::Error>> {
     let malformed = r#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Début \uD800 fin \uDC00"}]}"#.as_bytes();
-    let (output, repaired) = parse_whisper_json_with_diagnostics(malformed)?;
+    let parsed = parse_whisper_json(malformed)?;
+    let (output, repaired) = (parsed.output, parsed.repaired_unicode);
     assert!(repaired);
     assert_eq!(output.segments[0].text, "Début � fin �");
     Ok(())
@@ -70,7 +68,8 @@ fn repairs_isolated_unicode_surrogates_in_whisper_text() -> Result<(), Box<dyn s
 #[test]
 fn preserves_valid_unicode_surrogate_pairs() -> Result<(), Box<dyn std::error::Error>> {
     let valid = r#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"visage \uD83D\uDE00"}]}"#.as_bytes();
-    let (output, repaired) = parse_whisper_json_with_diagnostics(valid)?;
+    let parsed = parse_whisper_json(valid)?;
+    let (output, repaired) = (parsed.output, parsed.repaired_unicode);
     assert!(!repaired);
     assert_eq!(output.segments[0].text, "visage 😀");
     Ok(())
@@ -81,7 +80,8 @@ fn replaces_invalid_utf8_inside_whisper_text() -> Result<(), Box<dyn std::error:
     let mut malformed = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"mot "# .to_vec();
     malformed.push(0xFF);
     malformed.extend_from_slice(br#" fin"}]}"#);
-    let (output, repaired) = parse_whisper_json_with_diagnostics(&malformed)?;
+    let parsed = parse_whisper_json(&malformed)?;
+    let (output, repaired) = (parsed.output, parsed.repaired_unicode);
     assert!(repaired);
     assert_eq!(output.segments[0].text, "mot � fin");
     Ok(())
@@ -195,7 +195,7 @@ fn reports_native_whisper_progress_and_process_heartbeats() -> Result<(), Box<dy
     write_executable(
         &executable,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\nout=\nprint_progress=0\nno_prints=0\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --print-progress) print_progress=1; shift ;;\n    --no-prints) no_prints=1; shift ;;\n    *) shift ;;\n  esac\ndone\n[ \"$print_progress\" -eq 1 ] || exit 8\n[ \"$no_prints\" -eq 1 ] || exit 9\nprintf 'whisper_print_progress_callback: progress =  25%%\n' >&2\nsleep 2.5\nprintf 'whisper_print_progress_callback: progress =  75%%\n' >&2\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\nout=\nprint_progress=0\nno_prints=0\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --print-progress) print_progress=1; shift ;;\n    --no-prints) no_prints=1; shift ;;\n    *) shift ;;\n  esac\ndone\n[ \"$print_progress\" -eq 1 ] || exit 8\n[ \"$no_prints\" -eq 1 ] || exit 9\nprintf 'whisper_print_progress_callback: progress =  25%%\n' >&2\nsleep 2.5\nprintf 'whisper_print_progress_callback: progress =  75%%\n' >&2\numask 022\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
         ),
     )?;
     let engine =
@@ -227,7 +227,7 @@ fn quarantines_invalid_segments_and_keeps_valid_neighbors() -> Result<(), Box<dy
 {
     let output = parse_whisper_json(
         r#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"début"},{"offsets":{"from":2000,"to":2000},"text":"segment sans durée"},{"offsets":{"from":3000,"to":4000},"text":"fin"}]}"#.as_bytes(),
-    )?;
+    )?.output;
     assert_eq!(output.segments.len(), 2);
     assert_eq!(output.segments[0].text, "début");
     assert_eq!(output.segments[1].text, "fin");
@@ -248,7 +248,7 @@ fn diagnoses_empty_and_non_text_segments_without_discarding_neighbors()
             {"offsets":{"from":2000,"to":3000},"text":"fin"}
         ]
     }"#;
-    let output = parse_whisper_json(input.as_bytes())?;
+    let output = parse_whisper_json(input.as_bytes())?.output;
 
     assert_eq!(output.segments.len(), 2);
     assert_eq!(output.segments[0].text, "début");
@@ -265,7 +265,7 @@ fn invalid_detected_language_does_not_discard_valid_segments()
         "result":{"language":"français"},
         "transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"}]
     }"#;
-    let output = parse_whisper_json(input.as_bytes())?;
+    let output = parse_whisper_json(input.as_bytes())?.output;
 
     assert_eq!(output.detected_language, None);
     assert_eq!(output.segments.len(), 1);
@@ -283,7 +283,7 @@ fn quarantines_control_characters_without_losing_neighboring_segments()
             {"offsets":{"from":2000,"to":3000},"text":"fin"}
         ]
     }"#;
-    let output = parse_whisper_json(input.as_bytes())?;
+    let output = parse_whisper_json(input.as_bytes())?.output;
 
     assert_eq!(output.segments.len(), 2);
     assert_eq!(output.segments[0].text, "début");
@@ -295,39 +295,6 @@ fn quarantines_control_characters_without_losing_neighboring_segments()
         .ok_or("diagnostic du segment malformé absent")?;
     assert_eq!(diagnostic.source_segment_index, 2);
     assert_eq!(diagnostic.text.as_deref(), Some("texte\u{0007}corrompu"));
-    Ok(())
-}
-
-#[test]
-fn repeated_sequence_detection_does_not_bridge_a_quarantined_segment()
--> Result<(), Box<dyn std::error::Error>> {
-    let before = (0..3)
-        .map(|index| {
-            format!(
-                r#"{{"offsets":{{"from":{},"to":{}}},"text":"Phrase répétée"}}"#,
-                index * 1_000,
-                index * 1_000 + 800,
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let invalid = r#"{"offsets":{"from":3000,"to":3000},"text":"segment à isoler"}"#;
-    let after = (0..3)
-        .map(|index| {
-            format!(
-                r#"{{"offsets":{{"from":{},"to":{}}},"text":"Phrase répétée"}}"#,
-                4_000 + index * 1_000,
-                4_800 + index * 1_000,
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let input = format!(r#"{{"transcription":[{before},{invalid},{after}]}}"#);
-    let output = parse_whisper_json(input.as_bytes())?;
-
-    assert_eq!(output.segments.len(), 6);
-    assert!(output.diagnostics.iter().any(|item| item.code == "invalid_segment_duration"));
-    assert!(!output.diagnostics.iter().any(|item| item.code == "repeated_segment_sequence"));
     Ok(())
 }
 
@@ -345,7 +312,7 @@ fn bounds_segment_parsing_and_reports_the_unprocessed_tail()
         .collect::<Vec<_>>()
         .join(",");
     let input = format!(r#"{{"transcription":[{segments}]}}"#);
-    let output = parse_whisper_json(input.as_bytes())?;
+    let output = parse_whisper_json(input.as_bytes())?.output;
 
     assert_eq!(output.segments.len(), 250_000);
     let diagnostic = output
@@ -355,51 +322,6 @@ fn bounds_segment_parsing_and_reports_the_unprocessed_tail()
         .ok_or("diagnostic de dépassement absent")?;
     assert_eq!(diagnostic.source_segment_index, 250_001);
     assert_eq!(diagnostic.source_segment_end_index, Some(250_001));
-    Ok(())
-}
-
-#[test]
-fn repeated_sequence_diagnostic_keeps_original_whisper_segment_indices()
--> Result<(), Box<dyn std::error::Error>> {
-    let invalid = r#"{"offsets":{"from":500,"to":500},"text":"segment à isoler"}"#;
-    let repeated = (0..5)
-        .map(|index| {
-            format!(
-                r#"{{"offsets":{{"from":{} ,"to":{}}},"text":"Phrase répétée"}}"#,
-                1_000 + index * 1_000,
-                1_800 + index * 1_000
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let json = format!(r#"{{"transcription":[{invalid},{repeated}]}}"#);
-    let output = parse_whisper_json(json.as_bytes())?;
-    let diagnostic = output
-        .diagnostics
-        .iter()
-        .find(|item| item.code == "repeated_segment_sequence")
-        .ok_or("diagnostic de répétition absent")?;
-    assert_eq!(diagnostic.source_segment_index, 2);
-    assert_eq!(diagnostic.source_segment_end_index, Some(6));
-    Ok(())
-}
-
-#[test]
-fn warns_about_repeated_segments_without_deleting_them() -> Result<(), Box<dyn std::error::Error>> {
-    let repeated = (0..6)
-        .map(|index| {
-            format!(
-                r#"{{"offsets":{{"from":{},"to":{}}},"text":"Même phrase"}}"#,
-                index * 1_000,
-                index * 1_000 + 900
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let json = format!(r#"{{"transcription":[{repeated}]}}"#);
-    let output = parse_whisper_json(json.as_bytes())?;
-    assert_eq!(output.segments.len(), 6);
-    assert!(output.diagnostics.iter().any(|item| item.code == "repeated_segment_sequence"));
     Ok(())
 }
 
@@ -439,6 +361,7 @@ fn invokes_whisper_without_a_shell_and_persists_raw_json() -> Result<(), Box<dyn
     )?;
     assert_eq!(output.segments.len(), 2);
     assert!(output_json.is_file());
+    assert_eq!(fs::metadata(&output_json)?.permissions().mode() & 0o077, 0);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(output_json)?)?["result"]["language"],
         "fr"
@@ -486,13 +409,22 @@ fn reports_process_failure_and_timeout() -> Result<(), Box<dyn std::error::Error
     fs::write(&input, b"audio")?;
     fs::write(&model, b"model")?;
     let failing = dir.path().join("failing-whisper-cli");
-    write_executable(&failing, "#!/bin/sh\necho 'model load failed' >&2\nexit 7\n")?;
+    // Une longue bannière, puis la vraie erreur en dernier : elle doit rester.
+    write_executable(
+        &failing,
+        "#!/bin/sh\nhead -c 40000 /dev/zero | tr '\\0' 'x' >&2\necho >&2\necho 'model load failed' >&2\nexit 7\n",
+    )?;
     let failing_engine =
         WhisperCliEngine::with_program(failing.into_os_string(), Duration::from_secs(1));
     let failed_output = dir.path().join("failed.json");
-    let failure =
-        failing_engine.transcribe(&input, &model, &failed_output, TranscriptionOptions::default());
-    assert!(failure.is_err());
+    let Err(failure) =
+        failing_engine.transcribe(&input, &model, &failed_output, TranscriptionOptions::default())
+    else {
+        return Err("la transcription aurait dû échouer".into());
+    };
+    let message = failure.to_string();
+    assert!(message.contains("a terminé avec le code 7"), "{message}");
+    assert!(message.trim_end().ends_with("model load failed"), "{message}");
     assert!(!failed_output.exists());
 
     let slow = dir.path().join("slow-whisper-cli");
@@ -509,5 +441,408 @@ fn reports_process_failure_and_timeout() -> Result<(), Box<dyn std::error::Error
             )
             .is_err()
     );
+    Ok(())
+}
+
+fn command_arguments(arguments: &[std::ffi::OsString]) -> Vec<String> {
+    arguments.iter().map(|value| value.to_string_lossy().into_owned()).collect()
+}
+
+fn has_argument_pair(arguments: &[String], flag: &str, value: &str) -> bool {
+    arguments.windows(2).any(|pair| pair[0] == flag && pair[1] == value)
+}
+
+#[test]
+fn standard_set_arguments_keep_the_decimals_written_in_the_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    let set = crate::transcribe_set::TranscribeSet::builtin_standard()?;
+    let options = set.engine_options(nemo_core::AsrEngineId::WhisperCpp)?;
+    let line = full_command_line(&options, None, false)?;
+    assert!(has_argument_pair(&line, "--no-speech-thold", "0.6"), "{line:?}");
+    assert!(has_argument_pair(&line, "--temperature-inc", "0.4"), "{line:?}");
+    let faster = set.engine_options(nemo_core::AsrEngineId::FasterWhisper)?;
+    assert!(faster.to_string().contains("[0.0,0.4,0.8]"), "{faster}");
+    Ok(())
+}
+
+#[test]
+fn optional_transcribe_set_options_become_whisper_cli_arguments()
+-> Result<(), Box<dyn std::error::Error>> {
+    let options = serde_json::json!({
+        "beam_size": 5,
+        "condition_on_previous_text": false,
+        "temperature": 0.0,
+        "temperature_increment": 0.2,
+        "no_speech_threshold": 0.6,
+        "best_of": 2,
+        "entropy_threshold": 2.4,
+        "log_prob_threshold": -1.0,
+        "suppress_non_speech_tokens": true,
+        "vad_filter": true,
+        "vad_parameters": {
+            "threshold": 0.5,
+            "min_speech_duration_ms": 250,
+            "min_silence_duration_ms": 1000,
+            "speech_pad_ms": 400,
+            "max_speech_duration_s": 30.0
+        }
+    });
+    let mut command = Vec::new();
+    assert!(super::append_whisper_cpp_options(&mut command, &options)?);
+    let arguments = command_arguments(&command);
+    assert!(has_argument_pair(&arguments, "--best-of", "2"));
+    assert!(has_argument_pair(&arguments, "--entropy-thold", "2.4"));
+    assert!(has_argument_pair(&arguments, "--logprob-thold", "-1"));
+    assert!(arguments.contains(&"--suppress-nst".to_owned()));
+    assert!(arguments.contains(&"--vad".to_owned()));
+    assert!(has_argument_pair(&arguments, "--vad-threshold", "0.5"));
+    assert!(has_argument_pair(&arguments, "--vad-min-silence-duration-ms", "1000"));
+    assert!(has_argument_pair(&arguments, "--vad-speech-pad-ms", "400"));
+    assert!(has_argument_pair(&arguments, "--vad-max-speech-duration-s", "30"));
+
+    // Sans options facultatives, la ligne de commande reste celle d'avant.
+    let mut command = Vec::new();
+    let minimal = serde_json::json!({
+        "beam_size": 5,
+        "condition_on_previous_text": false,
+        "temperature": 0.0,
+        "temperature_increment": 0.2,
+        "no_speech_threshold": 0.6
+    });
+    assert!(!super::append_whisper_cpp_options(&mut command, &minimal)?);
+    assert_eq!(
+        command_arguments(&command),
+        [
+            "--beam-size",
+            "5",
+            "--max-context",
+            "0",
+            "--temperature",
+            "0",
+            "--temperature-inc",
+            "0.2",
+            "--no-speech-thold",
+            "0.6"
+        ]
+    );
+    Ok(())
+}
+
+/// Options longues de `whisper-cli --help`, version épinglée 1.9.6.
+const WHISPER_CLI_1_9_6_FLAGS: &[&str] = &[
+    "--audio-ctx",
+    "--beam-size",
+    "--best-of",
+    "--carry-initial-prompt",
+    "--debug-mode",
+    "--detect-language",
+    "--device",
+    "--diarize",
+    "--dtw",
+    "--duration",
+    "--entropy-thold",
+    "--file",
+    "--flash-attn",
+    "--font-path",
+    "--grammar",
+    "--grammar-penalty",
+    "--grammar-rule",
+    "--help",
+    "--language",
+    "--logprob-thold",
+    "--log-score",
+    "--max-context",
+    "--max-len",
+    "--model",
+    "--no-fallback",
+    "--no-flash-attn",
+    "--no-gpu",
+    "--no-prints",
+    "--no-speech-thold",
+    "--no-timestamps",
+    "--offset-n",
+    "--offset-t",
+    "--output-csv",
+    "--output-file",
+    "--output-json",
+    "--output-json-full",
+    "--output-lrc",
+    "--output-srt",
+    "--output-txt",
+    "--output-vtt",
+    "--output-words",
+    "--ov-e-device",
+    "--print-colors",
+    "--print-confidence",
+    "--print-progress",
+    "--print-special",
+    "--processors",
+    "--prompt",
+    "--split-on-word",
+    "--suppress-nst",
+    "--suppress-regex",
+    "--temperature",
+    "--temperature-inc",
+    "--threads",
+    "--tinydiarize",
+    "--translate",
+    "--vad",
+    "--vad-max-speech-duration-s",
+    "--vad-min-silence-duration-ms",
+    "--vad-min-speech-duration-ms",
+    "--vad-model",
+    "--vad-samples-overlap",
+    "--vad-speech-pad-ms",
+    "--vad-threshold",
+    "--version",
+    "--word-thold",
+];
+
+/// Options d'un set complet, contexte textuel au choix.
+fn full_whisper_cpp_options(condition_on_previous_text: bool) -> serde_json::Value {
+    serde_json::json!({
+        "beam_size": 5,
+        "condition_on_previous_text": condition_on_previous_text,
+        "temperature": 0.0,
+        "temperature_increment": 0.4,
+        "no_speech_threshold": 0.6,
+        "best_of": 2,
+        "entropy_threshold": 2.4,
+        "log_prob_threshold": -1.0,
+        "suppress_non_speech_tokens": true,
+        "vad_filter": true,
+        "vad_parameters": {
+            "threshold": 0.5,
+            "min_speech_duration_ms": 250,
+            "min_silence_duration_ms": 1000,
+            "speech_pad_ms": 400,
+            "max_speech_duration_s": 30.0
+        }
+    })
+}
+
+/// Ligne de commande complète, chemins fictifs, pour un set et un prompt donnés.
+fn full_command_line(
+    engine_options: &serde_json::Value,
+    prompt: Option<&str>,
+    print_progress: bool,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let vad_model = || Ok(std::path::PathBuf::from("vad.bin"));
+    let paths = super::WhisperCliPaths {
+        audio: Path::new("audio.wav"),
+        model: Path::new("model.bin"),
+        output_prefix: Path::new("sortie"),
+        vad_model: &vad_model,
+    };
+    let options = TranscriptionOptions {
+        initial_prompt: prompt.map(str::to_owned),
+        ..TranscriptionOptions::default()
+    };
+    let line = super::whisper_cli_arguments(&paths, &options, engine_options, print_progress)?;
+    Ok(command_arguments(&line.arguments))
+}
+
+/// Ligne de commande complète et sort du prompt, tels que le run les consigne.
+fn full_command_line_with_delivery(
+    engine_options: &serde_json::Value,
+    prompt: Option<&str>,
+) -> Result<(Vec<String>, nemo_core::PromptDelivery), Box<dyn std::error::Error>> {
+    let options = TranscriptionOptions {
+        initial_prompt: prompt.map(str::to_owned),
+        ..TranscriptionOptions::default()
+    };
+    let invocation = WhisperCliEngine::new().invocation(&options, engine_options)?;
+    let arguments = invocation.arguments.ok_or("whisper.cpp consigne ses arguments")?;
+    assert!(arguments.iter().all(|argument| !argument.contains('/')), "{arguments:?}");
+    Ok((arguments, invocation.prompt_delivery))
+}
+
+/// Toute la ligne de commande, pas seulement les options du set : chaque
+/// option longue que Nemo passe existe dans `whisper-cli` 1.9.6.
+#[test]
+fn every_option_nemo_passes_exists_in_the_pinned_whisper_cli()
+-> Result<(), Box<dyn std::error::Error>> {
+    // `--no-context` n'a jamais existé : whisper-cli refusait toute la commande.
+    for condition_on_previous_text in [false, true] {
+        for prompt in [None, Some("Cours de réseaux")] {
+            for print_progress in [false, true] {
+                let options = full_whisper_cpp_options(condition_on_previous_text);
+                let arguments = full_command_line(&options, prompt, print_progress)?;
+                for flag in arguments.iter().filter(|argument| argument.starts_with("--")) {
+                    assert!(WHISPER_CLI_1_9_6_FLAGS.contains(&flag.as_str()), "{flag}");
+                }
+                assert_eq!(
+                    has_argument_pair(&arguments, "--max-context", "0"),
+                    !condition_on_previous_text
+                );
+                assert!(has_argument_pair(&arguments, "--vad-model", "vad.bin"));
+                assert_eq!(arguments.contains(&"--print-progress".to_owned()), print_progress);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn whisper_cli_options_are_refused_when_unknown_or_out_of_bounds() {
+    let base = serde_json::json!({
+        "beam_size": 5,
+        "condition_on_previous_text": false,
+        "temperature": 0.0,
+        "temperature_increment": 0.2,
+        "no_speech_threshold": 0.6
+    });
+    for (key, value) in [
+        ("best_of", serde_json::json!(0)),
+        ("vad_filter", serde_json::json!("yes")),
+        ("vad_parameters", serde_json::json!({"threshold": 0.5})),
+        ("unknown_option", serde_json::json!(true)),
+    ] {
+        let mut options = base.clone();
+        options[key] = value;
+        let mut command = Vec::new();
+        assert!(super::append_whisper_cpp_options(&mut command, &options).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn vad_without_its_model_stops_before_whisper_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("audio.wav");
+    let model = dir.path().join("ggml-small-q5_1.bin");
+    fs::write(&input, b"RIFF test WAV")?;
+    fs::write(&model, b"model fixture")?;
+    let marker = dir.path().join("whisper-was-run");
+    let executable = dir.path().join("fake-whisper-cli");
+    write_executable(&executable, &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()))?;
+    let models_root = dir.path().join("asr-models");
+    fs::create_dir(&models_root)?;
+    let engine = WhisperCliEngine::with_program(&executable, Duration::from_secs(5))
+        .with_models_root(&models_root);
+    let options = serde_json::json!({
+        "beam_size": 5,
+        "condition_on_previous_text": false,
+        "temperature": 0.0,
+        "temperature_increment": 0.2,
+        "no_speech_threshold": 0.6,
+        "vad_filter": true
+    });
+    let error = engine
+        .transcribe_with_engine_options(
+            &input,
+            &model,
+            &dir.path().join("out.json"),
+            TranscriptionOptions::default(),
+            &options,
+        )
+        .err()
+        .ok_or("un modèle VAD absent doit arrêter la transcription")?;
+    assert!(error.to_string().contains("`nemo deps asr-models download silero-vad`"), "{error}");
+    assert!(!marker.exists());
+    Ok(())
+}
+
+#[test]
+fn the_preflight_requires_the_vad_model_only_when_the_set_enables_vad()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let models_root = dir.path().join("asr-models");
+    fs::create_dir(&models_root)?;
+    let engine = WhisperCliEngine::with_program("whisper-cli", Duration::from_secs(5))
+        .with_models_root(&models_root);
+    let mut progress = |_event: nemo_core::ExecutionProgress| {};
+    let without_vad = serde_json::json!({"vad_filter": false});
+    assert!(engine.preflight_engine_options(&without_vad, &mut progress).is_ok());
+    let with_vad = serde_json::json!({"vad_filter": true});
+    let error = engine
+        .preflight_engine_options(&with_vad, &mut progress)
+        .err()
+        .ok_or("le préflight doit exiger le modèle VAD")?;
+    assert!(error.to_string().contains("`nemo deps asr-models download silero-vad`"), "{error}");
+    Ok(())
+}
+
+const COURSE_PROMPT: &str = "Cours de bases de données distribuées en français. Conserver les \
+termes anglais, sigles et noms propres tels que prononcés ; ne pas inventer ni reformuler. Noms \
+propres et termes techniques : fragmentation, réplication, SGBD, NoSQL";
+
+#[test]
+fn the_prompt_delivery_follows_the_engine_and_its_context() {
+    use nemo_core::{AsrEngineId, PromptDelivery};
+    let prompt = Some(COURSE_PROMPT);
+    let without_context = serde_json::json!({"condition_on_previous_text": false});
+    let with_context = serde_json::json!({"condition_on_previous_text": true});
+    let delivery = |engine, options: &serde_json::Value, prompt| {
+        crate::prompt_delivery(engine, options, prompt)
+    };
+    assert_eq!(
+        delivery(AsrEngineId::FasterWhisper, &without_context, prompt),
+        PromptDelivery::FirstWindowOnly
+    );
+    assert_eq!(
+        delivery(AsrEngineId::FasterWhisper, &with_context, prompt),
+        PromptDelivery::UntilDisplaced
+    );
+    // whisper-cli n'applique pas le prompt sans contexte textuel (`--max-context 0`).
+    assert_eq!(
+        delivery(AsrEngineId::WhisperCpp, &without_context, prompt),
+        PromptDelivery::NotSent
+    );
+    assert_eq!(
+        delivery(AsrEngineId::WhisperCpp, &with_context, prompt),
+        PromptDelivery::UntilDisplaced
+    );
+    assert_eq!(delivery(AsrEngineId::Remote, &with_context, prompt), PromptDelivery::NotSent);
+    for engine in [AsrEngineId::FasterWhisper, AsrEngineId::WhisperCpp] {
+        assert_eq!(delivery(engine, &with_context, None), PromptDelivery::NotSent);
+        assert_eq!(delivery(engine, &with_context, Some("  ")), PromptDelivery::NotSent);
+    }
+    assert_eq!(PromptDelivery::NotSent.submitted(prompt), None);
+    assert_eq!(PromptDelivery::FirstWindowOnly.submitted(prompt), prompt);
+}
+
+/// La règle figée des anciens runs ne bouge pas, et la nouvelle la rejoint
+/// sur ce qu'elles décrivent toutes deux : prompt reçu ou non.
+#[test]
+fn old_runs_keep_their_frozen_prompt_rule() {
+    use nemo_core::AsrEngineId;
+    let prompt = Some(COURSE_PROMPT);
+    for engine in [AsrEngineId::FasterWhisper, AsrEngineId::WhisperCpp, AsrEngineId::Remote] {
+        for context in [false, true] {
+            let options = serde_json::json!({"condition_on_previous_text": context});
+            let legacy = crate::legacy_submitted_prompt_v1(engine, &options, prompt);
+            let expected = match engine {
+                AsrEngineId::FasterWhisper => prompt,
+                AsrEngineId::WhisperCpp => prompt.filter(|_| context),
+                AsrEngineId::Remote => None,
+            };
+            assert_eq!(legacy, expected);
+            assert_eq!(crate::prompt_delivery(engine, &options, prompt).submitted(prompt), legacy);
+        }
+    }
+}
+
+/// `--prompt` n'est passé que si le modèle le reçoit vraiment.
+#[test]
+fn whisper_cli_receives_the_prompt_only_when_it_applies() -> Result<(), Box<dyn std::error::Error>>
+{
+    use nemo_core::PromptDelivery;
+    for condition_on_previous_text in [false, true] {
+        for prompt in [None, Some("Cours de réseaux")] {
+            let options = full_whisper_cpp_options(condition_on_previous_text);
+            let (arguments, delivery) = full_command_line_with_delivery(&options, prompt)?;
+            assert_eq!(
+                arguments.contains(&"--prompt".to_owned()),
+                delivery != PromptDelivery::NotSent,
+                "{arguments:?}"
+            );
+            let expected = if prompt.is_some() && condition_on_previous_text {
+                PromptDelivery::UntilDisplaced
+            } else {
+                PromptDelivery::NotSent
+            };
+            assert_eq!(delivery, expected);
+        }
+    }
     Ok(())
 }

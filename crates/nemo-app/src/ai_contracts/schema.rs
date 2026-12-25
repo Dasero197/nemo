@@ -11,8 +11,8 @@ pub const TOPIC_SUGGESTION_PROMPT_VERSION: &str = "topic-assistant-v2";
 /// Version du contrat des questions générées depuis un digest.
 pub const QUESTION_DRAFT_GENERATION_SCHEMA_VERSION: u32 = 1;
 /// Version immuable du prompt de génération des questions.
-pub const QUESTION_DRAFT_GENERATION_PROMPT_VERSION: &str = "question-drafts-v3";
-/// Version immuable du prompt système Digest v3 livré avec ce crate.
+pub const QUESTION_DRAFT_GENERATION_PROMPT_VERSION: &str = "question-drafts-v4";
+/// Version immuable du prompt système Digest (`digest-v6`) livré avec ce crate.
 pub const DIGEST_PROMPT_VERSION: &str = "digest-v6";
 /// Version du contrat d'enrichissement pédagogique hors sources.
 pub const DIGEST_ENRICHMENT_SCHEMA_VERSION: u32 = 1;
@@ -75,15 +75,24 @@ pub fn digest_v2_schema() -> Result<Value, LlmError> {
     })
 }
 
+/// Retire du schéma publié les champs que Nemo écrit seul dans ses artefacts (`dropped`) : le
+/// schéma de `schemas/` décrit l'artefact complet, mais le modèle ne doit pas les produire.
+pub(super) fn without_artifact_fields(schema: &mut Value) {
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.remove("dropped");
+    }
+}
+
 /// Schéma JSON versionné des propositions de rattachement aux topics.
 pub fn topic_suggestion_schema() -> Result<Value, LlmError> {
-    let schema =
+    let mut schema =
         serde_json::from_str(include_str!("../../../../schemas/topic-suggestions.schema.json"))
             .map_err(|error| {
                 LlmError::InvalidResponse(format!(
                     "schéma de suggestions topics embarqué invalide : {error}"
                 ))
             })?;
+    without_artifact_fields(&mut schema);
     model_outcome_schema(&schema)
 }
 
@@ -101,13 +110,14 @@ pub fn digest_enrichment_schema() -> Result<Value, LlmError> {
 
 /// Schéma JSON versionné pour l'extraction des questions déjà présentes dans les sources.
 pub fn source_questions_schema() -> Result<Value, LlmError> {
-    let schema =
+    let mut schema =
         serde_json::from_str(include_str!("../../../../schemas/source-questions.schema.json"))
             .map_err(|error| {
                 LlmError::InvalidResponse(format!(
                     "schéma d'extraction des questions sources embarqué invalide : {error}"
                 ))
             })?;
+    without_artifact_fields(&mut schema);
     model_outcome_schema(&schema)
 }
 
@@ -129,7 +139,7 @@ pub const fn source_compaction_system_prompt() -> &'static str {
     include_str!("../../../../prompts/source-compaction-v1.md")
 }
 
-/// Prompt système versionné embarqué dans le binaire pour Digest v3.
+/// Prompt système versionné embarqué dans le binaire pour Digest (`digest-v6`, charge utile `digest-v3.schema.json`).
 #[must_use]
 pub const fn digest_system_prompt() -> &'static str {
     include_str!("../../../../prompts/digest-v6.md")

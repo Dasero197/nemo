@@ -1,5 +1,6 @@
 //! Export : fermeture des dépendances d'une portée et écriture du package.
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Colonnes de rattachement entre lignes portables : (table, colonne, tables cibles).
 /// Une référence n'est inscrite dans le package que si sa cible y figure.
@@ -39,10 +40,10 @@ pub(super) const FOREIGN_KEYS: &[(ExchangeTable, &str, &[ExchangeTable])] = &[
 
 /// Identifiant d'origine d'une ligne : son UUID, ou une empreinte de sa clé composée.
 pub(super) fn origin_id(table: ExchangeTable, row: &ExchangeRow) -> String {
-    if table.key_columns() == ["id"] {
-        if let Some(id) = column_text(row, "id") {
-            return id;
-        }
+    if table.key_columns() == ["id"]
+        && let Some(id) = column_text(row, "id")
+    {
+        return id;
     }
     let key = nemo_core::exchange_row_key(table, row);
     hex::encode(sha2::Sha256::digest(key.as_bytes()))[..32].to_owned()
@@ -54,6 +55,12 @@ fn unique_ids(rows: &[ExchangeRow], column: &str) -> Vec<String> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+fn exchange_bool(row: &ExchangeRow, column: &str) -> bool {
+    row.get(column).is_some_and(|value| {
+        value.as_bool().unwrap_or_else(|| value.as_i64().is_some_and(|number| number != 0))
+    })
 }
 
 /// Lignes sélectionnées, par table.
@@ -84,7 +91,7 @@ impl Selection {
 }
 
 /// Fichiers ordinaires d'un répertoire du vault, récursivement, hors verrous et
-/// fichiers temporaires. Les liens symboliques sont ignorés.
+/// fichiers de travail (`nemo_vault::is_scratch_path`). Les liens symboliques sont ignorés.
 fn collect_files(
     vault: &Vault,
     relative: &Path,
@@ -102,6 +109,11 @@ fn collect_files(
             continue;
         };
         let child = relative.join(&name);
+        // Fichiers de travail, dossiers compris : les fichiers d'un dossier de
+        // DeepFilterNet portent des noms ordinaires (`source.wav`).
+        if nemo_vault::is_scratch_path(&child) {
+            continue;
+        }
         if metadata.is_dir() {
             collect_files(vault, &child, output)?;
         } else if metadata.is_file()
@@ -377,21 +389,19 @@ impl NemoApp {
         Ok(files)
     }
 
-    /// Exporte une année, un cours, une séance ou un document dans un package `.nemo-pack`.
-    pub fn export_package(
+    /// Résout la racine d'un export : identifiant, libellé et contexte d'origine.
+    fn export_root(
         &self,
-        input: &ExportPackageInput,
-        progress: &mut ProgressCallback<'_>,
-    ) -> Result<ExportPackageReport, AppError> {
-        let _activity = nemo_shutdown::activity("export du package");
-        let shutdown = nemo_shutdown::token();
-        let (root_id, label, origin_context) = match input.scope {
+        scope: ExchangeScope,
+        reference: &str,
+    ) -> Result<(String, String, Option<serde_json::Value>), AppError> {
+        Ok(match scope {
             ExchangeScope::AcademicYear => {
-                let year = self.resolve_year(&input.reference)?;
+                let year = self.resolve_year(reference)?;
                 (year.id.to_string(), year.label, None)
             }
             ExchangeScope::Course => {
-                let course = self.resolve_course(&input.reference)?;
+                let course = self.resolve_course(reference)?;
                 let year = self.repository.get_year(course.academic_year_id)?;
                 let context = serde_json::json!({
                     "academic_year": year.map(|year| serde_json::json!({"id": year.id, "label": year.label})),
@@ -399,7 +409,7 @@ impl NemoApp {
                 (course.id.to_string(), course.name, Some(context))
             }
             ExchangeScope::Session => {
-                let session = self.resolve_session(&input.reference)?;
+                let session = self.resolve_session(reference)?;
                 let course = self.repository.get_course(session.course_id)?;
                 let context = serde_json::json!({
                     "course": course.map(|course| serde_json::json!({"id": course.id, "name": course.name})),
@@ -411,14 +421,50 @@ impl NemoApp {
                 )
             }
             ExchangeScope::Document => {
-                let material = self.resolve_material(&input.reference)?;
+                let material = self.resolve_material(reference)?;
                 let course = self.repository.get_course(material.course_id)?;
                 let context = serde_json::json!({
                     "course": course.map(|course| serde_json::json!({"id": course.id, "name": course.name})),
                 });
                 (material.id.to_string(), material.original_name, Some(context))
             }
-        };
+        })
+    }
+
+    /// Vérifie la destination d'un export avant toute saisie de phrase secrète, y compris
+    /// le fichier déjà présent dans un dossier passé à `--output` : son nom dépend du libellé
+    /// de la portée, résolu ici.
+    pub fn check_export_destination(
+        &self,
+        scope: ExchangeScope,
+        reference: &str,
+        output: &Path,
+        overwrite: bool,
+    ) -> Result<(), AppError> {
+        super::check_export_output(output, overwrite)?;
+        let (root_id, label, _) = self.export_root(scope, reference)?;
+        let target = super::package_output_path(output, &label, &root_id);
+        if target.exists() && !overwrite {
+            return Err(super::output_exists(&target));
+        }
+        Ok(())
+    }
+
+    /// Exporte une année, un cours, une séance ou un document dans un package `.nemo-pack`.
+    pub fn export_package(
+        &self,
+        input: &ExportPackageInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ExportPackageReport, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
+        super::check_export_output(&input.output, input.overwrite)?;
+        let _activity = nemo_shutdown::activity("export du package");
+        let shutdown = nemo_shutdown::token();
+        let (root_id, label, origin_context) = self.export_root(input.scope, &input.reference)?;
+        let target = super::package_output_path(&input.output, &label, &root_id);
+        if target.exists() && !input.overwrite {
+            return Err(super::output_exists(&target));
+        }
         progress(ExecutionProgress::step_started(format!(
             "Sélection des données ({} « {label} »)",
             input.scope.label()
@@ -451,6 +497,13 @@ impl NemoApp {
             origin_context,
         };
         let mut builder = nemo_package::PackageBuilder::new(header);
+        if selection.rows.get(&ExchangeTable::Materials).into_iter().flatten().any(|row| {
+            exchange_bool(row, "original_removed")
+                || (exchange_bool(row, "sensitive") && !input.include_sensitive)
+        }) {
+            builder.require_format_minor(1);
+            builder.require_feature("withheld-files");
+        }
         let mut present: BTreeSet<String> = BTreeSet::new();
         for (table, rows) in &selection.rows {
             for row in rows {
@@ -459,6 +512,7 @@ impl NemoApp {
             }
         }
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        let mut withheld_sensitive = 0_usize;
         let total_records = selection.rows.values().map(Vec::len).sum::<usize>();
         let mut handled = 0_usize;
         for (table, rows) in &selection.rows {
@@ -467,10 +521,37 @@ impl NemoApp {
                     return Err(package_error(nemo_package::PackageError::Cancelled));
                 }
                 let id = origin_id(*table, row);
+                let mut data = row.clone();
+                let withheld_original = *table == ExchangeTable::Materials
+                    && (exchange_bool(row, "original_removed")
+                        || (exchange_bool(row, "sensitive") && !input.include_sensitive));
+                if *table == ExchangeTable::Materials {
+                    data.insert(
+                        "sensitive".to_owned(),
+                        serde_json::Value::Bool(exchange_bool(row, "sensitive")),
+                    );
+                    data.insert(
+                        "original_removed".to_owned(),
+                        serde_json::Value::Bool(
+                            withheld_original || exchange_bool(row, "original_removed"),
+                        ),
+                    );
+                }
+                if withheld_original && exchange_bool(row, "sensitive") {
+                    withheld_sensitive = withheld_sensitive.saturating_add(1);
+                }
+                if *table == ExchangeTable::Materials
+                    && let Some(stored) = column_text(row, "stored_path")
+                {
+                    data.insert(
+                        "stored_path".to_owned(),
+                        serde_json::Value::String(super::portable::portable_vault_path(&stored)),
+                    );
+                }
                 let mut record = nemo_package::PackageRecord::new(
                     table.entity_type(),
                     &id,
-                    serde_json::Value::Object(row.clone()),
+                    serde_json::Value::Object(data),
                 );
                 for (fk_table, column, targets) in FOREIGN_KEYS {
                     if fk_table != table {
@@ -495,11 +576,58 @@ impl NemoApp {
                         if !directory.as_os_str().is_empty() {
                             collect_files(&self.vault, &directory, &mut files)?;
                         }
-                        if !files.iter().any(|(_, relative)| *relative == stored) {
-                            return Err(CoreError::Conflict(format!(
-                                "l'original de la ressource {id} est introuvable dans le vault"
-                            ))
-                            .into());
+                        if withheld_original {
+                            files.retain(|(_, relative)| {
+                                if relative == &stored {
+                                    return false;
+                                }
+                                if row.get("media_kind").and_then(serde_json::Value::as_str)
+                                    == Some("audio")
+                                {
+                                    let extension = Path::new(relative)
+                                        .extension()
+                                        .and_then(|value| value.to_str())
+                                        .unwrap_or("")
+                                        .to_ascii_lowercase();
+                                    return !matches!(
+                                        extension.as_str(),
+                                        "wav"
+                                            | "mp3"
+                                            | "m4a"
+                                            | "aac"
+                                            | "flac"
+                                            | "ogg"
+                                            | "opus"
+                                            | "wma"
+                                            | "aiff"
+                                            | "aif"
+                                    );
+                                }
+                                true
+                            });
+                        }
+                        if !withheld_original
+                            && !files.iter().any(|(_, relative)| *relative == stored)
+                        {
+                            // Un original remplacé par un lien n'est pas listé : le dire avec
+                            // le même diagnostic que l'export ZIP ou dossier, pas « absent ».
+                            self.vault.resolve_relative(&stored)?;
+                            return Err(AppError::Refused(format!(
+                                "l'original de la ressource {id} est absent du vault ; restaure-le depuis une sauvegarde ou retire cette ressource, puis relance l'export (`nemo doctor` vérifie le vault)"
+                            )));
+                        }
+                        // L'original doit encore être celui de la fiche : sinon le package
+                        // serait refusé à l'import, chez le destinataire.
+                        if !withheld_original
+                            && let Some((path, _)) =
+                                files.iter().find(|(_, relative)| *relative == stored)
+                        {
+                            super::documents::verify_original_content(
+                                &column_text(row, "original_name").unwrap_or_else(|| id.clone()),
+                                path,
+                                &column_text(row, "sha256").unwrap_or_default(),
+                                row.get("size_bytes").and_then(serde_json::Value::as_u64),
+                            )?;
                         }
                         files
                             .into_iter()
@@ -517,7 +645,22 @@ impl NemoApp {
                         .collect(),
                     _ => Vec::new(),
                 };
+                if withheld_original && *table == ExchangeTable::Materials {
+                    let stored = column_text(row, "stored_path").unwrap_or_default();
+                    let stored = super::portable::portable_vault_path(&stored);
+                    let sha256 = column_text(row, "sha256").unwrap_or_default();
+                    let size =
+                        row.get("size_bytes").and_then(serde_json::Value::as_u64).ok_or_else(
+                            || AppError::Refused("taille de l'original retiré invalide".to_owned()),
+                        )?;
+                    record.files.push(
+                        builder
+                            .add_withheld_file("original", &sha256, size, Some(&stored))
+                            .map_err(package_error)?,
+                    );
+                }
                 for (path, relative, role) in files {
+                    let relative = super::portable::portable_vault_path(&relative);
                     // Mêmes règles que l'import : un package que le destinataire
                     // refuserait n'est pas produit, et le fichier fautif est nommé.
                     let refused = if !super::portable::well_formed(&relative) {
@@ -547,7 +690,7 @@ impl NemoApp {
                     *counter = counter.saturating_add(1);
                 }
                 handled = handled.saturating_add(1);
-                if handled % 25 == 0 {
+                if handled.is_multiple_of(25) {
                     progress(ExecutionProgress::activity(format!(
                         "Préparation : {handled}/{total_records} enregistrements"
                     )));
@@ -559,7 +702,7 @@ impl NemoApp {
             input.compression.profile().as_str()
         )));
         let mut relay = |event| relay_package_progress(progress, &shutdown, event);
-        let output = super::package_output_path(&input.output, &label);
+        let output = super::package_output_path(&input.output, &label, &root_id);
         let summary = builder
             .write(
                 &output,
@@ -572,14 +715,15 @@ impl NemoApp {
                 },
                 &mut relay,
             )
-            .map_err(package_error)?;
+            .map_err(|error| super::package_write_error(error, &output))?;
         Ok(ExportPackageReport {
-            path: summary.path.display().to_string(),
+            path: summary.path.readable(),
             package_id: summary.manifest.package_id.clone(),
             scope: input.scope,
             label,
             records: counts,
             files: summary.manifest.blobs.len(),
+            withheld_sensitive,
             uncompressed_bytes: summary.uncompressed_bytes,
             compressed_bytes: summary.compressed_bytes,
             size_percent: summary

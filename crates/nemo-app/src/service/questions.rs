@@ -3,6 +3,8 @@
 use super::*;
 
 pub(super) const QUESTION_SCAN_PAGE_SIZE: usize = 500;
+/// Nombre maximal de questions comparées deux à deux en une commande (coût quadratique).
+const COMPARE_QUESTIONS_MAX: usize = 2_000;
 
 impl NemoApp {
     /// Crée une question en brouillon dans le cours explicite ou le contexte courant.
@@ -12,13 +14,13 @@ impl NemoApp {
         payload: QuestionPayload,
         course_reference: Option<&str>,
     ) -> Result<(QuizQuestion, QuestionVersion), AppError> {
-        payload.validate()?;
+        payload.validate_new()?;
         let course = self.resolve_course_for_context(course_reference)?;
         if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de créer une question dans un cours archivé".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_course_refusal(
+                &course,
+                "on ne peut pas y créer de question",
+            ));
         }
         Ok(self.repository.create_question_draft(course.id, &payload)?)
     }
@@ -102,9 +104,25 @@ impl NemoApp {
         state: Option<QuestionState>,
         limit: usize,
     ) -> Result<Vec<QuestionListEntry>, AppError> {
+        Ok(self.list_questions_counted(course_reference, state, limit)?.0)
+    }
+
+    /// Comme `list_questions`, mais renvoie aussi le nombre total de questions correspondant
+    /// au filtre, pour que l'appelant signale une troncature au lieu de la taire.
+    fn list_questions_counted(
+        &self,
+        course_reference: Option<&str>,
+        state: Option<QuestionState>,
+        limit: usize,
+    ) -> Result<(Vec<QuestionListEntry>, usize), AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
         let questions = self.repository.list_questions(Some(course.id), state, limit)?;
-        questions
+        let total = if questions.len() >= limit {
+            self.all_course_questions(course.id, state)?.len()
+        } else {
+            questions.len()
+        };
+        let entries = questions
             .into_iter()
             .map(|question| {
                 let latest =
@@ -116,7 +134,8 @@ impl NemoApp {
                     latest_prompt: latest.map(|version| version.payload.prompt),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, AppError>>()?;
+        Ok((entries, total))
     }
 
     /// Cas d'usage typé de consultation de la banque de questions.
@@ -125,8 +144,28 @@ impl NemoApp {
         &self,
         input: &crate::ListQuestionsInput,
     ) -> Result<ApplicationResult<Vec<QuestionListEntry>>, AppError> {
-        self.list_questions(input.course_reference.as_deref(), input.state, input.limit)
-            .map(ApplicationResult::ok)
+        let (entries, total) = self.list_questions_counted(
+            input.course_reference.as_deref(),
+            input.state,
+            input.limit,
+        )?;
+        let shown = entries.len();
+        let mut result = ApplicationResult::ok(entries);
+        if total > shown {
+            let advice = if input.limit < QUESTION_SCAN_PAGE_SIZE {
+                format!(
+                    "ajoute `--limit {}` (maximum {QUESTION_SCAN_PAGE_SIZE}) ou `--state`",
+                    total.min(QUESTION_SCAN_PAGE_SIZE)
+                )
+            } else {
+                "la limite maximale est atteinte ; ajoute `--state` pour filtrer".to_owned()
+            };
+            result = result.with_warning(format!(
+                "{shown} {} sur {total} ; {advice}.",
+                if shown <= 1 { "question affichée" } else { "questions affichées" }
+            ));
+        }
+        Ok(result)
     }
 
     /// Compare les formulations de questions du cours sans supprimer ni fusionner les ressources.
@@ -136,8 +175,36 @@ impl NemoApp {
         &self,
         input: &crate::CompareQuestionFormulationsInput,
     ) -> Result<ApplicationResult<Vec<ResourceSimilarity>>, AppError> {
-        self.compare_question_formulations(input.course_reference.as_deref(), input.limit)
-            .map(ApplicationResult::ok)
+        let (comparisons, compared, total) = self.compare_question_formulations_counted(
+            input.course_reference.as_deref(),
+            input.limit,
+        )?;
+        let mut result = ApplicationResult::ok(comparisons);
+        if total > compared {
+            result = result.with_warning(format!(
+                "{} sur {total} {} ; les doublons \
+                 avec les autres ne sont pas signalés. {}",
+                if compared <= 1 {
+                    format!("seule {compared} question")
+                } else {
+                    format!("seules {compared} questions")
+                },
+                if compared <= 1 { "a été comparée" } else { "ont été comparées" },
+                if input.limit < COMPARE_QUESTIONS_MAX {
+                    format!(
+                        "Ajoute `--limit {}` (maximum {COMPARE_QUESTIONS_MAX}) pour en comparer \
+                         davantage.",
+                        total.min(COMPARE_QUESTIONS_MAX)
+                    )
+                } else {
+                    format!(
+                        "La banque dépasse les {COMPARE_QUESTIONS_MAX} questions comparables en \
+                         une fois ; retire les questions obsolètes."
+                    )
+                }
+            ));
+        }
+        Ok(result)
     }
 
     pub fn compare_question_formulations(
@@ -145,7 +212,38 @@ impl NemoApp {
         course_reference: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ResourceSimilarity>, AppError> {
-        let entries = self.list_questions(course_reference, None, limit)?;
+        Ok(self.compare_question_formulations_counted(course_reference, limit)?.0)
+    }
+
+    /// Renvoie les paires proches, le nombre de questions comparées et le total de la banque.
+    fn compare_question_formulations_counted(
+        &self,
+        course_reference: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<ResourceSimilarity>, usize, usize), AppError> {
+        if limit == 0 || limit > COMPARE_QUESTIONS_MAX {
+            return Err(CoreError::Conflict(format!(
+                "la limite de comparaison doit être comprise entre 1 et {COMPARE_QUESTIONS_MAX}"
+            ))
+            .into());
+        }
+        let course = self.resolve_course_for_context(course_reference)?;
+        let bank = self.all_course_questions(course.id, None)?;
+        let total = bank.len();
+        let entries = bank
+            .into_iter()
+            .take(limit)
+            .map(|question| {
+                let latest =
+                    self.repository.list_question_versions(question.id)?.into_iter().next();
+                Ok(QuestionListEntry {
+                    question,
+                    latest_version_no: latest.as_ref().map(|version| version.version_no),
+                    latest_version_state: latest.as_ref().map(|version| version.state),
+                    latest_prompt: latest.map(|version| version.payload.prompt),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
         let mut comparisons = Vec::new();
         for left_index in 0..entries.len() {
             let left = &entries[left_index];
@@ -167,7 +265,7 @@ impl NemoApp {
                 }
             }
         }
-        Ok(comparisons)
+        Ok((comparisons, entries.len(), total))
     }
 
     /// Affiche une question et toutes ses versions sans modifier le contexte courant.
@@ -199,13 +297,13 @@ impl NemoApp {
         payload: QuestionPayload,
         course_reference: Option<&str>,
     ) -> Result<QuestionVersion, AppError> {
-        payload.validate()?;
+        payload.validate_new()?;
         let course = self.resolve_course_for_context(course_reference)?;
         if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de réviser une question dans un cours archivé".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_course_refusal(
+                &course,
+                "on ne peut pas y réviser de question",
+            ));
         }
         let question = self.resolve_question_for_course(course.id, reference)?;
         Ok(self.repository.create_question_revision(question.id, &payload)?)
@@ -223,6 +321,19 @@ impl NemoApp {
             input.course_reference.as_deref(),
         )
         .map(ApplicationResult::ok)
+    }
+
+    /// Vérifie, sans rien modifier, qu'une question existe et que son cours accepte encore
+    /// des opérations : la confirmation d'un archivage ne porte que sur ce qui est faisable.
+    pub fn check_question_archivable(
+        &self,
+        reference: &str,
+        course_reference: Option<&str>,
+    ) -> Result<(), AppError> {
+        let course = self.resolve_course_for_context(course_reference)?;
+        ensure_course_accepts_operations(&course)?;
+        self.resolve_question_for_course(course.id, reference)?;
+        Ok(())
     }
 
     /// Archive une question et toutes ses versions sans effacer son historique.
@@ -288,18 +399,15 @@ impl NemoApp {
         course_reference: Option<&str>,
     ) -> Result<ReviewIteration, AppError> {
         if let Some(current) = self.repository.current_review_iteration()? {
-            return Err(CoreError::Conflict(format!(
-                "une itération {} est déjà {} ; reprenez-la, terminez-la ou annulez-la avant d'en démarrer une autre",
-                current.id.short_ref(), current.state
-            )).into());
+            return Err(super::review_iterations::review_iteration_already_open(&current).into());
         }
 
         let course = self.resolve_course_for_context(course_reference)?;
         if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de revoir ou d'activer des questions dans un cours archivé".to_owned(),
-            )
-            .into());
+            return Err(super::resource_helpers::archived_course_refusal(
+                &course,
+                "on ne peut pas y revoir ni y activer de questions",
+            ));
         }
         let options = vec![
             ReviewOption::new(
@@ -348,7 +456,7 @@ impl NemoApp {
             let prompt_preview = version.payload.prompt.chars().take(220).collect::<String>();
             let summary = format!(
                 "{} · {} notion(s) · {} preuve(s) · {}",
-                question.question_type,
+                question.question_type.label(),
                 version.payload.topic_ids.len(),
                 version.payload.evidence.len(),
                 prompt_preview,
@@ -373,8 +481,8 @@ impl NemoApp {
                 "question_version",
                 format!(
                     "{} · {} · v{}",
-                    question.question_type,
-                    question.id.short_ref(),
+                    question.question_type.label(),
+                    version.id.short_ref(),
                     version.version_no,
                 ),
                 summary,
@@ -432,6 +540,29 @@ impl NemoApp {
                 return Err(CoreError::Conflict(
                     "une question de cette revue n'appartient pas au cours indiqué par son périmètre".to_owned(),
                 ).into());
+            }
+
+            if matches!(item.selected_option.as_deref(), Some("approve" | "reject")) {
+                let latest_no = self
+                    .repository
+                    .list_question_versions(question.id)?
+                    .into_iter()
+                    .map(|candidate| candidate.version_no)
+                    .max()
+                    .unwrap_or(version.version_no);
+                if version.version_no != latest_no {
+                    return Err(CoreError::Conflict(format!(
+                        "la question {} a été révisée depuis le début de la revue : la version \
+                         v{} n'est plus la dernière (v{latest_no}) et aucun choix n'a été \
+                         appliqué. Reporte l'élément {} avec `nemo iter choose <version> defer`, \
+                         puis relance `nemo iter confirm`, ou annule la revue avec `nemo iter cancel` \
+                         et reprends-la avec `nemo iter start questions`.",
+                        question.id.short_ref(),
+                        version.version_no,
+                        version.id.short_ref(),
+                    ))
+                    .into());
+                }
             }
 
             match item.selected_option.as_deref() {

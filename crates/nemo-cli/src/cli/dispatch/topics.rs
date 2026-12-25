@@ -1,5 +1,6 @@
 //! Dispatch des commandes topics de Nemo.
 use super::*;
+use crate::cli::handlers::WorkloadOperation;
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -12,10 +13,12 @@ pub(super) fn dispatch(
                 TopicsCommand::List { course } => {
                     let result =
                         app.list_topics_use_case(&ListTopicsInput { course_reference: course })?;
-                    emit(cli.json, &result.data)?;
+                    emit_topics_list(cli.json, &result.data)?;
                 }
-                TopicsCommand::Compare { course } => emit(
+                TopicsCommand::Compare { course } => emit_similarities(
                     cli.json,
+                    "Notions proches",
+                    "Aucune paire de notions proches ou identiques.",
                     &app.compare_topic_formulations_use_case(&CompareTopicFormulationsInput {
                         course_reference: course,
                     })?
@@ -45,27 +48,46 @@ pub(super) fn dispatch(
                             description: args.description,
                         })?
                         .data;
-                    emit(cli.json, &topic)?;
+                    emit_topic_card(
+                        cli.json,
+                        "Notion créée",
+                        &topic,
+                        &names_of(app, &topic)?,
+                        Vec::new(),
+                    )?;
                 }
                 TopicsCommand::Rename { reference, name, course } => {
-                    let topic = app
-                        .rename_topic_use_case(&RenameTopicInput {
-                            topic_reference: reference,
-                            name,
-                            course_reference: course,
-                        })?
-                        .data;
-                    emit(cli.json, &topic)?;
+                    let result = app.rename_topic_use_case(&RenameTopicInput {
+                        topic_reference: reference,
+                        name,
+                        course_reference: course,
+                    })?;
+                    emit_topic_card(
+                        cli.json,
+                        "Notion renommée",
+                        &result.data,
+                        &names_of(app, &result.data)?,
+                        Vec::new(),
+                    )?;
+                    emit_warning_notices(cli.json, "Alias retirés", &result.warnings)?;
                 }
                 TopicsCommand::Merge { source, target, course } => {
-                    let topic = app
-                        .merge_topics_use_case(&MergeTopicsInput {
-                            source_reference: source,
-                            target_reference: target,
-                            course_reference: course,
-                        })?
-                        .data;
-                    emit(cli.json, &topic)?;
+                    let result = app.merge_topics_use_case(&MergeTopicsInput {
+                        source_reference: source.clone(),
+                        target_reference: target,
+                        course_reference: course,
+                    })?;
+                    emit_topic_card(
+                        cli.json,
+                        "Notions fusionnées",
+                        &result.data,
+                        &names_of(app, &result.data)?,
+                        vec![format!(
+                            "`{source}` a été fusionnée dans `{}` : son nom devient un alias et ses rattachements sont repris.",
+                            result.data.name
+                        )],
+                    )?;
+                    emit_warning_notices(cli.json, "Alias retirés", &result.warnings)?;
                 }
                 TopicsCommand::Relate { source, target, kind, course } => {
                     let relation_kind = kind.parse::<nemo_domain::TopicRelationKind>()?;
@@ -74,19 +96,75 @@ pub(super) fn dispatch(
                             source_reference: source,
                             target_reference: target,
                             relation_kind,
-                            course_reference: course,
+                            course_reference: course.clone(),
                         })?
                         .data;
-                    emit(cli.json, &relation)?;
+                    let topics = app
+                        .list_topics_use_case(&ListTopicsInput { course_reference: course })?
+                        .data;
+                    let names: TopicNames = topics
+                        .into_iter()
+                        .map(|topic| (topic.id.to_string(), topic.name))
+                        .collect();
+                    emit_topic_relation(cli.json, &relation, &names)?;
                 }
+                TopicsCommand::Unrelate { source, target, kind, course } => {
+                    let relation_kind = kind.parse::<nemo_domain::TopicRelationKind>()?;
+                    app.unrelate_topics_use_case(&UnrelateTopicsInput {
+                        source_reference: source.clone(),
+                        target_reference: target.clone(),
+                        relation_kind,
+                        course_reference: course,
+                    })?;
+                    emit_topic_unrelated(cli.json, &source, &target, relation_kind)?;
+                }
+                TopicsCommand::Alias { command } => match command {
+                    TopicAliasCommand::Add { reference, alias, course } => {
+                        let topic = app
+                            .add_topic_alias_use_case(&AddTopicAliasInput {
+                                topic_reference: reference,
+                                alias,
+                                course_reference: course,
+                            })?
+                            .data;
+                        emit_topic_card(
+                            cli.json,
+                            "Alias ajouté",
+                            &topic,
+                            &names_of(app, &topic)?,
+                            Vec::new(),
+                        )?;
+                    }
+                    TopicAliasCommand::Remove { reference, alias, course } => {
+                        let topic = app
+                            .remove_topic_alias_use_case(&RemoveTopicAliasInput {
+                                topic_reference: reference,
+                                alias,
+                                course_reference: course,
+                            })?
+                            .data;
+                        emit_topic_card(
+                            cli.json,
+                            "Alias retiré",
+                            &topic,
+                            &names_of(app, &topic)?,
+                            Vec::new(),
+                        )?;
+                    }
+                },
                 TopicsCommand::Relations { reference, course } => {
+                    let topics = app
+                        .list_topics_use_case(&ListTopicsInput {
+                            course_reference: course.clone(),
+                        })?
+                        .data;
                     let relations = app
                         .list_topic_relations_use_case(&ListTopicRelationsInput {
                             topic_reference: reference,
                             course_reference: course,
                         })?
                         .data;
-                    emit(cli.json, &relations)?;
+                    emit_topic_relations(cli.json, &topics, &relations)?;
                 }
                 TopicsCommand::Attach(args) => {
                     let topic = match (args.session.as_deref(), args.material.as_deref()) {
@@ -120,7 +198,18 @@ pub(super) fn dispatch(
                             anyhow::bail!("indique exactement une cible : --session ou --material")
                         }
                     };
-                    emit(cli.json, &topic)?;
+                    let target = match (args.session.as_deref(), args.material.as_deref()) {
+                        (None, Some(material)) => format!("la ressource `{material}`"),
+                        (Some(session), _) => format!("la séance `{session}`"),
+                        (None, None) => "la séance courante".to_owned(),
+                    };
+                    emit_topic_card(
+                        cli.json,
+                        "Notion rattachée",
+                        &topic,
+                        &names_of(app, &topic)?,
+                        vec![format!("La notion est maintenant rattachée à {target}.")],
+                    )?;
                 }
                 TopicsCommand::Detach(args) => {
                     let topic = match (args.session.as_deref(), args.material.as_deref()) {
@@ -156,7 +245,18 @@ pub(super) fn dispatch(
                             anyhow::bail!("indique exactement une cible : --session ou --material")
                         }
                     };
-                    emit(cli.json, &topic)?;
+                    let target = match (args.session.as_deref(), args.material.as_deref()) {
+                        (None, Some(material)) => format!("la ressource `{material}`"),
+                        (Some(session), _) => format!("la séance `{session}`"),
+                        (None, None) => "la séance courante".to_owned(),
+                    };
+                    emit_topic_card(
+                        cli.json,
+                        "Notion détachée",
+                        &topic,
+                        &names_of(app, &topic)?,
+                        vec![format!("La notion est détachée de {target}.")],
+                    )?;
                 }
                 TopicsCommand::Suggest { session, provider, model, recompute } => {
                     let session = app
@@ -177,8 +277,41 @@ pub(super) fn dispatch(
                             no_fallback: false,
                         },
                     )?;
-                    let outcome =
-                        run_with_cli_operation_events("topics.suggest", cli.json, |progress| {
+                    // Mesure sans appel : avertit, demande l'accord ou refuse un plan très gros.
+                    let thresholds =
+                        resolve_workload_thresholds(&load_defaults(&defaults_config_path()?)?)?;
+                    if let Some(workload) = app
+                        .inspect_topic_suggestions_workload(
+                            &session_reference,
+                            recompute,
+                            route.as_route(),
+                        )
+                        .ok()
+                        .flatten()
+                        && !super::workload::guard_single_plan(
+                            cli,
+                            &workload,
+                            &thresholds,
+                            &super::workload::notice_context(
+                                WorkloadOperation::TopicSuggestions,
+                                &session.id.short_ref(),
+                                hints::topics_suggest_yes(&session.id.short_ref()).to_string(),
+                                &route.profile,
+                                false,
+                                None,
+                            ),
+                        )?
+                    {
+                        return Ok(None);
+                    }
+                    // Après un arrêt confirmé, le processus attend que le conseil de reprise
+                    // soit affiché avant de quitter.
+                    let exit_hold =
+                        super::shutdown::ExitHold::arm("Annonce de la reprise des thèmes");
+                    let outcome = match run_with_cli_operation_events(
+                        "topics.suggest",
+                        cli.json,
+                        |progress| {
                             app.suggest_topics_for_session_use_case(
                                 &SuggestTopicsForSessionInput {
                                     session_reference: session_reference.clone(),
@@ -188,8 +321,32 @@ pub(super) fn dispatch(
                                 progress,
                             )
                             .map(|result| result.data)
-                        })?;
-                    emit_topic_suggestions_outcome(cli.json, &outcome)?;
+                        },
+                    ) {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            if is_ai_cancelled(&error) {
+                                let advice = emit_cancelled_generation_advice(
+                                    cli.json,
+                                    "Suggestion des thèmes",
+                                    &hints::topics_suggest(&session_reference).to_string(),
+                                );
+                                exit_hold.release();
+                                advice?;
+                                return Err(interruption_after_cancellation(&error));
+                            }
+                            emit_ai_failure_advice(
+                                cli.json,
+                                &error,
+                                FailureContext::Restart,
+                                &route.profile.id,
+                                &hints::topics_suggest(&session_reference).to_string(),
+                            )?;
+                            return Err(error);
+                        }
+                    };
+                    let names = topic_names(app, Some(session.course_id.to_string()))?;
+                    emit_topic_suggestions_outcome(cli.json, &outcome, &names)?;
                 }
                 TopicsCommand::Suggestions { course, state } => {
                     let state = state
@@ -200,11 +357,12 @@ pub(super) fn dispatch(
                         )?;
                     let suggestions = app
                         .list_topic_suggestions_use_case(&ListTopicSuggestionsInput {
-                            course_reference: course,
+                            course_reference: course.clone(),
                             state,
                         })?
                         .data;
-                    emit(cli.json, &suggestions)?;
+                    let names = topic_names(app, course)?;
+                    emit_topic_suggestions_list(cli.json, &suggestions, &names)?;
                 }
                 TopicsCommand::Accept { references } => {
                     decide_topic_suggestions(
@@ -229,6 +387,21 @@ pub(super) fn dispatch(
     }
 }
 
+/// Noms des notions du cours, pour nommer la notion existante qu'une suggestion vise.
+fn topic_names(app: &NemoApp, course_reference: Option<String>) -> Result<TopicNames> {
+    Ok(app
+        .list_topics_use_case(&ListTopicsInput { course_reference })?
+        .data
+        .into_iter()
+        .map(|topic| (topic.id.to_string(), topic.name))
+        .collect())
+}
+
+/// Noms des notions du cours de `topic`, pour nommer sa notion parente.
+fn names_of(app: &NemoApp, topic: &nemo_domain::Topic) -> Result<TopicNames> {
+    topic_names(app, Some(topic.course_id.to_string()))
+}
+
 /// Accepte ou rejette chaque suggestion désignée.
 fn decide_topic_suggestions(
     app: &NemoApp,
@@ -247,6 +420,12 @@ fn decide_topic_suggestions(
                 decision,
             })?
             .data;
-        emit(cli.json, &suggestion)
+        let session = app
+            .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
+                session_reference: Some(suggestion.target_session_id.to_string()),
+            })?
+            .data;
+        let names = topic_names(app, Some(session.course_id.to_string()))?;
+        emit_topic_suggestion_decision(cli.json, &suggestion, &names)
     })
 }

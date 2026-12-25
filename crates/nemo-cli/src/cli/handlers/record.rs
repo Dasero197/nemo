@@ -10,6 +10,7 @@ pub(crate) fn run_ingest_record(
         Some(IngestRecordCommand::Devices) => {
             if record.args.session.is_some()
                 || record.args.source.is_some()
+                || record.args.sensitive
                 || record.args.device.is_some()
                 || record.args.duration_seconds.is_some()
                 || record.args.noise_sample_seconds.is_some()
@@ -18,7 +19,7 @@ pub(crate) fn run_ingest_record(
             }
             let devices =
                 app.list_audio_input_devices_use_case(&ListAudioInputDevicesInput {})?.data;
-            emit(json, &devices)?;
+            emit_audio_input_devices(json, &devices)?;
             return Ok(());
         }
         None => record.args,
@@ -129,10 +130,7 @@ pub(crate) fn run_ingest_record(
         "Rappel : assure-toi d'avoir l'autorisation nécessaire avant d'enregistrer les participants.",
     );
     if let Some(duration) = bounded_duration {
-        preparation.add_paragraph(format!(
-            "Capture bornée : arrêt automatique après {} seconde(s). Ctrl+C interrompt le processus ; la capture restera proposée par `nemo ingest recover`.",
-            duration.as_secs(),
-        ));
+        preparation.add_paragraph(bounded_capture_notice(duration));
     }
     if !json {
         emit_presentation(false, &preparation)?;
@@ -149,10 +147,15 @@ pub(crate) fn run_ingest_record(
                 &source_kind,
                 selected_device_id,
                 noise_sample_duration_ms,
+                args.sensitive,
                 progress,
             )
         })?;
 
+    // Après Ctrl+C ou SIGTERM, la finalisation est protégée mais le processus quitterait dès
+    // qu'elle se termine, avant que la ressource importée soit affichée : la retenue garde
+    // le processus jusqu'à l'affichage du résultat.
+    let exit_hold = crate::cli::shutdown::ExitHold::arm("Affichage de la capture importée");
     // Toute erreur après le démarrage tente quand même de finaliser la capture : ce qui a
     // été enregistré est importé, ou reste récupérable par `nemo ingest recover`.
     let control = run_capture_until_stop(
@@ -173,18 +176,104 @@ pub(crate) fn run_ingest_record(
             if let Err(emit_error) = emit_recorded_capture(app, event_json, &outcome) {
                 tracing::warn!(%emit_error, "résultat de la capture finalisée non affiché");
             }
+            exit_hold.release();
             return Err(error.context(
                 "capture interrompue par une erreur ; l'enregistrement déjà capturé a été finalisé et importé",
             ));
         }
         (Err(error), Err(stop_error)) => {
             return Err(error.context(format!(
-                "capture interrompue ; sa finalisation a aussi échoué ({stop_error:#}) : elle reste récupérable avec `nemo ingest recover`"
+                "capture interrompue ; sa finalisation a aussi échoué ({}) : elle reste récupérable avec `nemo ingest recover`",
+                error_text(&stop_error)
             )));
         }
     };
     app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
-    emit_recorded_capture(app, event_json, &outcome)
+    show_result_then_leave(
+        || emit_recorded_capture(app, event_json, &outcome),
+        || exit_hold.release(),
+        nemo_shutdown::token().is_requested(),
+    )
+}
+
+/// Temps de capture exacte à zéro au bout duquel Nemo prévient que le microphone est muet.
+const SILENCE_WARNING_AFTER: Duration = Duration::from_secs(5);
+
+/// Conseil pour une capture qui ne contient que des zéros : l'autorisation d'accès au
+/// microphone refusée par le système, la cause la plus courante, avec le réglage de la
+/// plateforme. `os` est `std::env::consts::OS`.
+fn silent_capture_advice(os: &str) -> String {
+    let cause = match os {
+        "macos" => {
+            "macOS refuse sans doute le microphone à ton terminal : ouvre Réglages Système, \
+             Confidentialité et sécurité, Microphone, et autorise l'application de terminal \
+             qui lance Nemo."
+        }
+        "windows" => {
+            "Windows refuse sans doute le microphone aux applications de bureau : ouvre \
+             Paramètres, Confidentialité et sécurité, Microphone, et autorise l'accès des \
+             applications de bureau."
+        }
+        _ => {
+            "Le microphone est sans doute coupé (interrupteur, volume à zéro) ou le mauvais \
+             périphérique est choisi : liste-les avec `nemo ingest record devices`."
+        }
+    };
+    format!("Le microphone ne fournit que du silence exact. {cause}")
+}
+
+/// Surveille la capture pendant son déroulement : vérifie que le writer et le périphérique
+/// vivent, et prévient une seule fois quand le système ne fournit que des zéros.
+struct CaptureWatch {
+    started: Instant,
+    warned: bool,
+    json: bool,
+}
+
+impl CaptureWatch {
+    fn new(json: bool) -> Self {
+        Self { started: Instant::now(), warned: false, json }
+    }
+
+    fn poll(&mut self, app: &NemoApp, capture: &nemo_app::ActiveAudioCapture) -> Result<u64> {
+        let frames = app.audio_capture_frames_written(capture)?;
+        if !self.warned
+            && self.started.elapsed() >= SILENCE_WARNING_AFTER
+            && app.audio_capture_is_silent(capture)
+        {
+            self.warned = true;
+            tracing::warn!("la capture ne contient que des zéros depuis plusieurs secondes");
+            if !self.json {
+                super::output::finish_transient_stderr()?;
+                let mut model = PresentationModel::with_title("Capture muette")
+                    .with_badge(PresentationBadge::warning("Silence"));
+                model.add_paragraph(format!(
+                    "{} Arrête la capture, corrige le réglage, puis relance `nemo ingest record`.",
+                    silent_capture_advice(std::env::consts::OS)
+                ));
+                emit_presentation(false, &model)?;
+            }
+        }
+        Ok(frames)
+    }
+}
+
+/// Affiche le résultat, libère la retenue de sortie, puis rend le code d'une interruption
+/// quand l'arrêt a été demandé : la capture est bien importée, mais la commande n'a pas
+/// été menée jusqu'à la fin voulue. L'ordre compte : libérer avant d'afficher laisserait
+/// le superviseur quitter le processus avant que le résultat soit écrit.
+fn show_result_then_leave(
+    show: impl FnOnce() -> Result<()>,
+    release: impl FnOnce(),
+    stop_requested: bool,
+) -> Result<()> {
+    let shown = show();
+    release();
+    shown?;
+    if stop_requested {
+        return Err(anyhow::Error::from(nemo_shutdown::Interrupted));
+    }
+    Ok(())
 }
 
 /// Phase active d'une capture démarrée : préambule de bruit, panneau, puis attente de la
@@ -198,17 +287,18 @@ fn run_capture_until_stop(
     json: bool,
 ) -> Result<()> {
     let bounded = bounded_duration.is_some();
+    let mut watch = CaptureWatch::new(json);
     if let Some(sample_duration_ms) = noise_sample_duration_ms {
         if !json {
             let mut model = PresentationModel::with_title("Mesure du bruit ambiant")
                 .with_badge(PresentationBadge::info("Préambule en cours"));
             model.add_paragraph(format!(
-                "Reste silencieux pendant {} secondes. Le préambule sera conservé dans l'enregistrement et servira uniquement à calibrer la réduction du bruit.",
-                sample_duration_ms / 1_000
+                "Reste silencieux pendant {}. Le préambule sera conservé dans l'enregistrement et servira uniquement à calibrer la réduction du bruit.",
+                count_noun(sample_duration_ms / 1_000, "seconde", "secondes")
             ));
             emit_presentation(false, &model)?;
         }
-        wait_for_noise_sample(app, capture, sample_duration_ms, json)?;
+        wait_for_noise_sample(app, capture, &mut watch, sample_duration_ms, json)?;
     }
 
     // Détermine le mode de contrôle avant d'afficher le panneau : celui-ci doit
@@ -223,14 +313,12 @@ fn run_capture_until_stop(
         .add("Séance", format!("{} ({})", started.session_title, started.session_reference))
         .add("Source", started.source_kind.clone())
         .add("Périphérique", started.device.name.clone())
-        .add("Job / run", format!("{} / {}", started.job_reference, started.run_id))
+        .add("Job / run", format!("{} / {}", started.job_reference, short_or_full(&started.run_id)))
         .add("Manifeste", started.manifest_path.clone());
     started_model.add_key_values(started_details);
     if bounded {
-        started_model.add_paragraph(format!(
-            "Arrêt automatique dans {} seconde(s). Ctrl+C avant la fin laisse les artefacts disponibles pour `nemo ingest recover`.",
-            bounded_duration.map_or(0, |duration| duration.as_secs()),
-        ));
+        started_model
+            .add_paragraph(bounded_capture_started_notice(bounded_duration.unwrap_or_default()));
     } else {
         started_model.add_paragraph(capture_controls_hint(function_key_reader.is_some()));
     }
@@ -239,9 +327,9 @@ fn run_capture_until_stop(
     }
 
     if let Some(duration) = bounded_duration {
-        return wait_for_bounded_capture(app, capture, duration, json);
+        return wait_for_bounded_capture(app, capture, &mut watch, duration, json);
     }
-    run_capture_control_loop(app, capture, function_key_reader)
+    run_capture_control_loop(app, capture, &mut watch, function_key_reader)
 }
 
 fn resolve_record_noise_sample(
@@ -260,7 +348,7 @@ fn resolve_record_noise_sample(
             None
         }
         None => {
-            if !prompt_yes_no(
+            if !prompt_yes_no_or_cancel(
                 "Enregistrer un préambule de bruit ambiant avant le début du cours ?",
             )? {
                 None
@@ -301,6 +389,7 @@ fn validate_record_noise_sample_seconds(
 fn wait_for_noise_sample(
     app: &NemoApp,
     capture: &mut nemo_app::ActiveAudioCapture,
+    watch: &mut CaptureWatch,
     sample_duration_ms: u64,
     json_output: bool,
 ) -> Result<()> {
@@ -315,7 +404,7 @@ fn wait_for_noise_sample(
             return Ok(());
         }
         // Vérifie régulièrement que le writer est toujours vivant pendant le préambule.
-        let _frames_written = app.audio_capture_frames_written(capture)?;
+        watch.poll(app, capture)?;
         if !json_output && last_render.elapsed() >= Duration::from_millis(250) {
             let remaining = expected.saturating_sub(started.elapsed()).as_secs_f64().ceil() as u64;
             super::output::render_transient_progress_stderr(
@@ -358,15 +447,32 @@ fn wait_for_noise_sample(
 fn run_capture_control_loop(
     app: &NemoApp,
     capture: &mut nemo_app::ActiveAudioCapture,
+    watch: &mut CaptureWatch,
     function_key_reader: Option<FunctionKeyReader>,
 ) -> Result<()> {
     // La capture est pilotée par l'utilisateur : son temps ne compte pas comme
     // une tâche longue à notifier.
     let _interaction = nemo_notify::interaction();
     if let Some(mut reader) = function_key_reader {
-        return run_capture_function_key_loop(app, capture, &mut reader);
+        return run_capture_function_key_loop(app, capture, watch, &mut reader);
     }
-    run_capture_line_loop(app, capture)
+    run_capture_line_loop(app, capture, watch)
+}
+
+/// Avis avant le démarrage d'une capture bornée : Ctrl+C arrête et importe, il ne laisse
+/// rien à récupérer. `nemo ingest recover` ne sert qu'après un arrêt brutal.
+fn bounded_capture_notice(duration: Duration) -> String {
+    format!(
+        "Capture bornée : arrêt automatique après {} seconde(s). Ctrl+C arrête la capture plus tôt : elle est alors finalisée et importée comme ressource. `nemo ingest recover` ne sert qu'après un arrêt brutal (processus tué, coupure de courant).",
+        duration.as_secs(),
+    )
+}
+
+fn bounded_capture_started_notice(duration: Duration) -> String {
+    format!(
+        "Arrêt automatique dans {} seconde(s). Ctrl+C avant la fin arrête la capture, qui est finalisée et importée comme ressource ; `nemo ingest recover` ne sert qu'après un arrêt brutal.",
+        duration.as_secs(),
+    )
 }
 
 fn capture_controls_hint(function_keys_available: bool) -> &'static str {
@@ -380,6 +486,7 @@ fn capture_controls_hint(function_keys_available: bool) -> &'static str {
 fn run_capture_function_key_loop(
     app: &NemoApp,
     capture: &mut nemo_app::ActiveAudioCapture,
+    watch: &mut CaptureWatch,
     reader: &mut FunctionKeyReader,
 ) -> Result<()> {
     let mut paused = false;
@@ -407,7 +514,7 @@ fn run_capture_function_key_loop(
 
         if first_render || last_render.elapsed() >= Duration::from_millis(250) {
             // Vérifie le writer même lorsque le renderer masque le statut visuel.
-            let _frames_written = app.audio_capture_frames_written(capture)?;
+            watch.poll(app, capture)?;
             let status = if paused { "PAUSE" } else { "REC" };
             let action = if paused { "F1 reprendre" } else { "F1 pause" };
             let message = format!(
@@ -429,7 +536,11 @@ fn run_capture_function_key_loop(
     Ok(())
 }
 
-fn run_capture_line_loop(app: &NemoApp, capture: &mut nemo_app::ActiveAudioCapture) -> Result<()> {
+fn run_capture_line_loop(
+    app: &NemoApp,
+    capture: &mut nemo_app::ActiveAudioCapture,
+    watch: &mut CaptureWatch,
+) -> Result<()> {
     let mut paused = false;
     let lines = super::interactions::spawn_stdin_line_reader()?;
     loop {
@@ -446,7 +557,7 @@ fn run_capture_line_loop(app: &NemoApp, capture: &mut nemo_app::ActiveAudioCaptu
             match lines.recv_timeout(Duration::from_millis(200)) {
                 Ok(line) => break line,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    let _frames_written = app.audio_capture_frames_written(capture)?;
+                    watch.poll(app, capture)?;
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -489,7 +600,7 @@ fn toggle_capture_pause(
     let warn_and_continue = |action: &str, error: anyhow::Error| {
         let mut model = PresentationModel::with_title(format!("{action} impossible"))
             .with_badge(PresentationBadge::warning("Capture inchangée"));
-        model.add_paragraph(format!("{error:#}"));
+        model.add_paragraph(error_text(&error));
         emit_presentation(false, &model)
     };
     if *paused {
@@ -551,11 +662,12 @@ pub(crate) fn validate_ingest_record_mode(
 fn wait_for_bounded_capture(
     app: &NemoApp,
     capture: &nemo_app::ActiveAudioCapture,
+    watch: &mut CaptureWatch,
     duration: Duration,
     json: bool,
 ) -> Result<()> {
     let started_at = Instant::now();
-    let stderr_is_terminal = io::stderr().is_terminal();
+    let stderr_is_terminal = super::super::support::stderr_is_tty();
     let mut tick = 0_usize;
     let poll_interval = Duration::from_secs(1);
     let mut last_bucket = None;
@@ -567,7 +679,7 @@ fn wait_for_bounded_capture(
         }
         // Vérifie régulièrement le writer/le périphérique au lieu d'attendre la fin
         // de la durée si le backend a déjà signalé une erreur.
-        let _frames_written = app.audio_capture_frames_written(capture)?;
+        watch.poll(app, capture)?;
         let percent = bounded_capture_percent(elapsed, duration);
         let bucket = percent / 10;
         if (stderr_is_terminal && !json) || last_bucket != Some(bucket) {
@@ -616,8 +728,17 @@ fn emit_recorded_capture(
     if json {
         return emit(true, outcome);
     }
-    let mut completed = PresentationModel::with_title("Capture importée avec succès")
-        .with_badge(PresentationBadge::success("Import terminé"));
+    let silent = outcome.audio.is_silent();
+    let mut completed = PresentationModel::with_title(if silent {
+        "Capture importée, mais muette"
+    } else {
+        "Capture importée avec succès"
+    })
+    .with_badge(if silent {
+        PresentationBadge::warning("Capture muette")
+    } else {
+        PresentationBadge::success("Import terminé")
+    });
     let mut summary = KeyValueGroup::with_title("Ressource audio importée");
     summary
         .add("Capture", outcome.capture_id.clone())
@@ -643,14 +764,96 @@ fn emit_recorded_capture(
         .add("SHA-256", outcome.ingest.material.sha256.clone())
         .add("Stockage", outcome.ingest.material.stored_path.clone());
     completed.add_key_values(summary);
+    if silent {
+        completed.add_paragraph(format!(
+            "{} Le fichier ne contient aucun son : corrige le réglage, puis relance `nemo ingest record`.",
+            silent_capture_advice(std::env::consts::OS)
+        ));
+    }
     emit_presentation(false, &completed)?;
     emit_ingest_next_actions(app, &outcome.ingest.material)
 }
 
+/// Périphériques d'entrée audio : un tableau français ; le document `--json` garde la liste brute.
+fn emit_audio_input_devices(json: bool, devices: &[nemo_core::AudioInputDevice]) -> Result<()> {
+    let mut model = presentation_from_data("Périphériques d'entrée audio", devices)?;
+    if devices.is_empty() {
+        model.add_paragraph("Aucun périphérique d'entrée audio détecté.");
+        return emit_presentation(json, &model);
+    }
+    let mut table = presentation::PresentationTable::new(["Nom", "Par défaut", "Configuration"]);
+    for device in devices {
+        let configuration = match (&device.default_config, &device.configuration_error) {
+            (Some(config), _) => format!(
+                "{} Hz, {} {}, {}",
+                config.sample_rate_hz,
+                config.channels,
+                if config.channels == 1 { "canal" } else { "canaux" },
+                config.sample_format
+            ),
+            (None, Some(error)) => format!("indisponible : {error}"),
+            (None, None) => "—".to_owned(),
+        };
+        table.add_row([
+            device.name.clone(),
+            if device.is_default { "oui" } else { "non" }.to_owned(),
+            configuration,
+        ]);
+    }
+    model.add_table(table);
+    emit_presentation(json, &model)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{capture_controls_hint, validate_record_noise_sample_seconds};
+    use super::{
+        bounded_capture_notice, bounded_capture_started_notice, capture_controls_hint,
+        silent_capture_advice, validate_record_noise_sample_seconds,
+    };
     use std::time::Duration;
+
+    #[test]
+    fn a_silent_capture_names_the_platform_setting() {
+        let mac = silent_capture_advice("macos");
+        assert!(mac.contains("Confidentialité et sécurité") && mac.contains("terminal"), "{mac}");
+        let windows = silent_capture_advice("windows");
+        assert!(windows.contains("applications de bureau"), "{windows}");
+        let other = silent_capture_advice("linux");
+        assert!(other.contains("nemo ingest record devices"), "{other}");
+    }
+
+    #[test]
+    fn bounded_capture_notices_say_that_ctrl_c_imports_the_capture() {
+        for notice in [
+            bounded_capture_notice(Duration::from_secs(20)),
+            bounded_capture_started_notice(Duration::from_secs(20)),
+        ] {
+            assert!(notice.contains("20 seconde(s)"), "{notice}");
+            assert!(notice.contains("importée"), "{notice}");
+            assert!(notice.contains("après un arrêt brutal"), "{notice}");
+            assert!(!notice.contains("laisse les artefacts"), "{notice}");
+            assert!(!notice.contains("restera proposée"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn the_result_is_shown_before_the_exit_is_released_then_the_stop_is_reported() {
+        let log = std::cell::RefCell::new(Vec::new());
+        let outcome = super::show_result_then_leave(
+            || {
+                log.borrow_mut().push("affiché");
+                Ok(())
+            },
+            || log.borrow_mut().push("libéré"),
+            true,
+        );
+        assert_eq!(*log.borrow(), vec!["affiché", "libéré"]);
+        let error = outcome.err().map(|error| error.is::<nemo_shutdown::Interrupted>());
+        assert_eq!(error, Some(true));
+
+        let calm = super::show_result_then_leave(|| Ok(()), || (), false);
+        assert!(calm.is_ok());
+    }
 
     #[test]
     fn record_noise_sample_accepts_supported_durations_and_converts_to_milliseconds() {

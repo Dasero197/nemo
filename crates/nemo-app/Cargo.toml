@@ -2,6 +2,7 @@
 name = "nemo-app"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
@@ -10,12 +11,14 @@ aho-corasick.workspace = true
 nemo-ai.workspace = true
 nemo-config.workspace = true
 nemo-deps.workspace = true
+nemo-fs.workspace = true
 nemo-package.workspace = true
 nemo-search.workspace = true
 nemo-shutdown.workspace = true
 chrono.workspace = true
 fs2.workspace = true
 hex.workspace = true
+unicode-normalization.workspace = true
 nemo-core = { path = "../nemo-core" }
 nemo-asr = { path = "../nemo-asr" }
 nemo-domain = { path = "../nemo-domain" }
@@ -33,8 +36,15 @@ uuid.workspace = true
 tracing.workspace = true
 zip.workspace = true
 
+[features]
+# Montages de test (faux moteurs audio et ASR) pour les tests des couches
+# supérieures ; désactivé par défaut.
+test-support = []
+
 [dev-dependencies]
 nemo-deps = { workspace = true, features = ["test-support"] }
+nemo-shutdown = { workspace = true, features = ["test-support"] }
+regex.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
 

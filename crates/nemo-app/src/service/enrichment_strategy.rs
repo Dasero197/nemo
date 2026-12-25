@@ -7,6 +7,7 @@
 //! chaque lot est validé (rattachement aux éléments du lot, topics autorisés)
 //! avant checkpoint, puis les compléments sont consolidés localement.
 
+use super::strategy_error::ai_error;
 use super::*;
 use crate::ai_contracts::{
     DIGEST_ENRICHMENT_PROMPT_VERSION, DIGEST_ENRICHMENT_SCHEMA_VERSION, DigestEnrichmentBatch,
@@ -14,7 +15,7 @@ use crate::ai_contracts::{
 };
 use nemo_ai::{
     AiCapability, AiError, AiOperationStrategy, AiPromptTemplate, AiReduction, AiStageContext,
-    AiStageInput, AiStageResult, AiWorkItem, LlmError,
+    AiStageInput, AiStageResult, AiWorkItem,
 };
 use serde::Deserialize;
 
@@ -214,13 +215,6 @@ fn item_ids(items: &[AiWorkItem]) -> Vec<String> {
     items.iter().map(|item| item.id.clone()).collect()
 }
 
-fn ai_error(error: LlmError) -> AiError {
-    match error {
-        LlmError::ModelOutcomeIssue(issue) => AiError::ModelOutcome(issue),
-        other => AiError::InvalidResult(other.to_string()),
-    }
-}
-
 pub(super) fn stage_batch(value: &serde_json::Value) -> Result<DigestEnrichmentBatch, AiError> {
     DigestEnrichmentBatch::deserialize(value).map_err(|error| {
         AiError::Strategy(format!("lot de compléments checkpointé illisible : {error}"))
@@ -231,8 +225,8 @@ pub(super) fn stage_batch(value: &serde_json::Value) -> Result<DigestEnrichmentB
 mod tests {
     use super::*;
     use nemo_ai::{
-        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, NoopAiEventSink,
-        ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
+        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, LlmError,
+        NoopAiEventSink, ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
     };
     use nemo_domain::digest::{DigestImportance, DigestItemKind, DigestPurpose, DigestReviewState};
     use std::sync::Mutex;

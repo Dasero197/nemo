@@ -1,6 +1,8 @@
 //! Commandes de profil fournisseur : suppression, capacités déclarées et défaut par capacité.
 use super::*;
 
+use crate::cli::hints;
+
 /// Toutes les capacités, dans l'ordre d'affichage.
 pub(crate) const ALL_CAPABILITIES: [AiCapability; 4] = [
     AiCapability::TextGeneration,
@@ -15,13 +17,66 @@ pub(crate) fn remove_provider(
     store: &AiConfigStore,
     json: bool,
     id: String,
+    with_credential: bool,
 ) -> Result<()> {
-    let cleared = registry.default_capabilities_of(&id);
-    registry.remove(&id)?;
-    save_provider_registry(store, registry)?;
-    emit(
+    let remote_was_served = crate::cli::configuration::remote_is_served();
+    let (retired, mut cleanup) = update_provider_registry_reporting(store, registry, |registry| {
+        Ok(registry.retire_profile(&id)?)
+    })?;
+    let cleared = retired.cleared_defaults;
+    let pruned_fallbacks = retired.pruned_fallbacks;
+    if !pruned_fallbacks.is_empty() {
+        crate::nemo_eprintln!(
+            "`{id}` est retiré de la chaîne de secours de : {}.",
+            pruned_fallbacks.join(", ")
+        );
+    }
+    // Le profil est déjà retiré : un trousseau qui refuse est signalé, sans
+    // faire croire que le retrait a échoué.
+    let (credential_removed, keyring_error) = if with_credential {
+        let slot = format!("provider:{id}");
+        cleanup.left.retain(|key| key.slot != slot);
+        match store.delete_profile_credential(&id) {
+            Ok(removed) => (removed, None),
+            Err(error) => (false, Some(error.to_string())),
+        }
+    } else {
+        (false, None)
+    };
+    report_credential_cleanup(&cleanup);
+    if let Some(error) = keyring_error.as_deref() {
+        crate::nemo_eprintln!(
+            "Avertissement : la clé du profil `{id}` n'a pas été retirée du trousseau ({error}) ; `{}` la retire.",
+            hints::profile_remove_credential(&id)
+        );
+    }
+    let mut sentences = vec![format!("Le profil `{id}` est supprimé.")];
+    if !cleared.is_empty() {
+        let names = cleared.iter().map(|capability| capability.as_str()).collect::<Vec<_>>();
+        sentences.push(format!(
+            "Il n'est plus le profil par défaut de : {}. Choisis-en un autre avec `{}`.",
+            names.join(", "),
+            hints::provider_defaults_set(names[0], None)
+        ));
+    }
+    if credential_removed {
+        sentences.push("Sa clé est retirée du trousseau.".to_owned());
+    }
+    sentences.extend(crate::cli::configuration::remote_unresolved_note(remote_was_served));
+    emit_saved(
         json,
-        &serde_json::json!({"status":"removed", "id":id, "cleared_defaults":cleared, "registry":registry}),
+        "Profil supprimé",
+        sentences,
+        &serde_json::json!({
+            "status": "removed",
+            "id": id,
+            "cleared_defaults": cleared,
+            "pruned_fallbacks": pruned_fallbacks,
+            "credential_removed": credential_removed,
+            "keyring_error": keyring_error,
+            "credential_cleanup": cleanup,
+            "registry": registry,
+        }),
     )?;
     Ok(())
 }
@@ -42,23 +97,35 @@ pub(crate) fn set_provider_capabilities(
             declared.push(capability);
         }
     }
-    let mut profile = registry
-        .get(&id)
-        .cloned()
-        .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-    if let Some(lost) =
-        registry.default_capabilities_of(&id).into_iter().find(|cap| !declared.contains(cap))
-    {
-        bail!(
-            "`{id}` est le profil par défaut de `{lost}` : choisis d'abord un autre défaut avec `nemo config providers defaults set {lost} <profil>` ou retire-le avec `nemo config providers defaults clear {lost}`"
-        );
-    }
-    profile.capabilities = declared;
-    registry.upsert(profile)?;
-    save_provider_registry(store, registry)?;
+    let remote_was_served = crate::cli::configuration::remote_is_served();
+    update_provider_registry(store, registry, |registry| {
+        let mut profile = registry.require(&id).cloned()?;
+        if let Some(lost) =
+            registry.default_capabilities_of(&id).into_iter().find(|cap| !declared.contains(cap))
+        {
+            bail!(
+                "`{id}` est le profil par défaut de `{lost}` : choisis d'abord un autre défaut avec `{}` ou retire-le avec `{}`",
+                hints::provider_defaults_set(lost.as_str(), None),
+                hints::provider_defaults_clear(lost.as_str())
+            );
+        }
+        profile.capabilities = declared;
+        registry.upsert(profile)?;
+        Ok(())
+    })?;
     let profile = registry.get(&id).context("profil fournisseur disparu")?;
-    emit(
+    let names =
+        profile.capabilities.iter().map(|capability| capability.as_str()).collect::<Vec<_>>();
+    let mut sentences = vec![if names.is_empty() {
+        format!("Le profil `{id}` ne déclare plus aucune capacité.")
+    } else {
+        format!("Le profil `{id}` déclare : {}.", names.join(", "))
+    }];
+    sentences.extend(crate::cli::configuration::remote_unresolved_note(remote_was_served));
+    emit_saved(
         json,
+        "Capacités enregistrées",
+        sentences,
         &serde_json::json!({"status":"updated", "id":id, "capabilities":profile.capabilities}),
     )
 }
@@ -75,17 +142,28 @@ pub(crate) fn run_provider_defaults(
         ProviderDefaultsCommand::Set { capability, id } => {
             let capability = parse_capability(&capability)?;
             set_capability_default(registry, store, capability, &id)?;
-            emit(
+            emit_saved(
                 json,
+                "Profil par défaut enregistré",
+                vec![format!("Le profil `{id}` est le défaut de la capacité `{capability}`.")],
                 &serde_json::json!({"status":"selected", "capability":capability, "provider":id}),
             )
         }
         ProviderDefaultsCommand::Clear { capability } => {
             let capability = parse_capability(&capability)?;
-            let previous = registry.clear_default_for(capability);
-            save_provider_registry(store, registry)?;
-            emit(
+            let previous = update_provider_registry(store, registry, |registry| {
+                Ok(registry.clear_default_for(capability))
+            })?;
+            let sentence = match &previous {
+                Some(previous) => format!(
+                    "La capacité `{capability}` n'a plus de profil par défaut (c'était `{previous}`)."
+                ),
+                None => format!("La capacité `{capability}` n'avait pas de profil par défaut."),
+            };
+            emit_saved(
                 json,
+                "Profil par défaut retiré",
+                vec![sentence],
                 &serde_json::json!({"status":"cleared", "capability":capability, "previous":previous}),
             )
         }
@@ -100,15 +178,24 @@ pub(crate) fn set_capability_default(
     capability: AiCapability,
     id: &str,
 ) -> Result<()> {
-    let profile =
-        registry.get(id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-    if !profile.supports(capability) {
-        bail!(
-            "le profil `{id}` ne déclare pas la capacité `{capability}` ; ajoute-la avec `nemo config providers set-capabilities {id} --capability {capability} …`"
-        );
-    }
-    registry.set_default_for(capability, id)?;
-    save_provider_registry(store, registry)
+    update_provider_registry(store, registry, |registry| {
+        let profile = registry.require(id)?;
+        if !profile.supports(capability) {
+            // `set-capabilities` remplace la liste : la commande proposée garde celles du profil.
+            let declared: Vec<&str> = profile
+                .capabilities
+                .iter()
+                .chain(std::iter::once(&capability))
+                .map(|declared| declared.as_str())
+                .collect();
+            bail!(
+                "le profil `{id}` ne déclare pas la capacité `{capability}` ; ajoute-la avec `{}`",
+                hints::provider_set_capabilities(id, &declared)
+            );
+        }
+        registry.set_default_for(capability, id)?;
+        Ok(())
+    })
 }
 
 /// Lignes « capacité → défaut » : défaut choisi, sinon profil compatible unique
@@ -194,4 +281,69 @@ pub(crate) fn parse_capability(value: &str) -> Result<AiCapability> {
                 "capacité `{value}` inconnue ; valeurs admises : text_generation, decision, transcription, embeddings"
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sans --with-credential, la clé d'un profil retiré reste ; avec, elle part.
+    #[test]
+    fn removing_a_profile_keeps_its_key_unless_asked() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = provider_config_store_in(directory.path());
+        let secrets = test_secret_store(directory.path());
+        let mut registry = ProviderRegistry::default();
+        update_provider_registry(&store, &mut registry, |registry| {
+            for id in ["kept", "dropped"] {
+                registry.upsert(ProviderProfile::new(
+                    id.to_owned(),
+                    ProviderKind::Gemini,
+                    "m".to_owned(),
+                ))?;
+            }
+            Ok(())
+        })?;
+        store.store_profile_credential("kept", "kept-key")?;
+        store.store_profile_credential("dropped", "dropped-key")?;
+
+        remove_provider(&mut registry, &store, true, "kept".to_owned(), false)?;
+        remove_provider(&mut registry, &store, true, "dropped".to_owned(), true)?;
+        assert!(registry.providers.is_empty());
+        assert_eq!(secrets.secret("provider:kept").as_deref(), Some("kept-key"));
+        assert_eq!(secrets.secret("provider:dropped"), None);
+        let orphans = store.ledger_report()?.orphans;
+        assert_eq!(
+            orphans.iter().map(|key| key.slot.as_str()).collect::<Vec<_>>(),
+            ["provider:kept"]
+        );
+        Ok(())
+    }
+
+    /// Un profil de secours d'un autre se retire, et sa chaîne est élaguée.
+    #[test]
+    fn removing_a_fallback_profile_prunes_the_chain_that_lists_it() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = provider_config_store_in(directory.path());
+        let _secrets = test_secret_store(directory.path());
+        let mut registry = ProviderRegistry::default();
+        update_provider_registry(&store, &mut registry, |registry| {
+            for id in ["a1", "a2"] {
+                registry.upsert(ProviderProfile::new(
+                    id.to_owned(),
+                    ProviderKind::Ollama,
+                    "m".to_owned(),
+                ))?;
+            }
+            let mut first = registry.get("a1").cloned().context("a1")?;
+            first.fallback_profiles = vec!["a2".to_owned()];
+            registry.upsert(first)?;
+            Ok(())
+        })?;
+        remove_provider(&mut registry, &store, true, "a2".to_owned(), false)?;
+        let remaining = registry.get("a1").context("a1 reste")?;
+        assert!(remaining.fallback_profiles.is_empty());
+        assert!(registry.get("a2").is_none());
+        Ok(())
+    }
 }

@@ -8,12 +8,12 @@ pub(crate) enum YearCommand {
         /// Libellé de l'année (par exemple 2025-2026)
         label: String,
         /// Date de début (AAAA-MM-JJ)
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::IsoDate)]
         start: Option<NaiveDate>,
         /// Date de fin (AAAA-MM-JJ), postérieure ou égale au début
-        #[arg(long)]
+        #[arg(long, value_parser = super::values::IsoDate)]
         end: Option<NaiveDate>,
-        /// Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault
+        /// Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault. Il fixe la date du jour des séances de l'année
         #[arg(long)]
         timezone: Option<String>,
     },
@@ -73,34 +73,10 @@ pub(crate) enum CourseCommand {
         /// Nouveau nom
         name: String,
     },
-    /// Modifie les champs fournis du profil ASR persistant d'un cours.
-    TranscriptionProfileSet {
-        /// Cours cible ; à défaut, cours courant ou cours unique de l'année active.
-        reference: Option<String>,
-        /// Langue prioritaire unique du cours : auto, fr, en, pt, etc.
-        #[arg(long)]
-        language: Option<String>,
-        /// Efface la langue du cours et rétablit l'héritage global.
-        #[arg(long, conflicts_with = "language")]
-        clear_language: bool,
-        /// Contexte permanent envoyé au prompt initial de Whisper.
-        #[arg(long)]
-        prompt: Option<String>,
-        /// Efface le prompt permanent.
-        #[arg(long, conflicts_with = "prompt")]
-        clear_prompt: bool,
-        /// Fichier UTF-8 contenant un terme du lexique par ligne.
-        #[arg(long)]
-        lexicon: Option<std::path::PathBuf>,
-        /// Efface le lexique permanent.
-        #[arg(long, conflicts_with = "lexicon")]
-        clear_lexicon: bool,
-    },
-    /// Efface le profil ASR du cours explicite ou du cours courant.
-    TranscriptionProfileReset {
-        /// Cours cible ; à défaut, cours courant ou cours unique de l'année active.
-        reference: Option<String>,
-    },
+    #[command(hide = true)]
+    TranscriptionProfileSet(super::MovedArgs),
+    #[command(hide = true)]
+    TranscriptionProfileReset(super::MovedArgs),
     /// Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et
     /// séances sont figés ; traitements, lecture et quiz restent possibles.
     End {
@@ -121,8 +97,9 @@ pub(crate) enum CourseCommand {
         #[arg(value_name = "COURSE", required = true, num_args = 1..)]
         references: Vec<String>,
         /// Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt
-        /// ceux en cours (relançables après désarchivage). Sans option, l'archivage
-        /// est refusé tant qu'un traitement est actif.
+        /// ceux en cours (un digest se relance, une transcription se refait avec
+        /// `--recompute`). Sans option, l'archivage est refusé tant qu'un traitement
+        /// est actif.
         #[arg(long = "jobs", value_name = "ACTION", value_enum)]
         jobs: Option<ArchiveJobsArg>,
     },
@@ -135,8 +112,8 @@ pub(crate) enum SessionCommand {
         /// Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active.
         #[arg(long)]
         course: Option<String>,
-        /// Date de la séance (AAAA-MM-JJ) ; sinon date du jour du vault
-        #[arg(long)]
+        /// Date de la séance (AAAA-MM-JJ) ; sinon date du jour dans le fuseau de l'année du cours
+        #[arg(long, value_parser = super::values::IsoDate)]
         date: Option<NaiveDate>,
         /// Titre ; sinon « Séance du `DATE` »
         #[arg(long)]

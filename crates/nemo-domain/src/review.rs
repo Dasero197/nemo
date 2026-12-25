@@ -83,7 +83,7 @@ impl ReviewOption {
         }) {
             return Err(DomainError::invalid_field(
                 "review_option.key",
-                "utilisez des caractères ASCII minuscules, chiffres, _ ou -",
+                "utilise des caractères ASCII minuscules, chiffres, _ ou -",
             ));
         }
         let label = review_non_empty("review_option.label", label.into(), 120)?;

@@ -10,12 +10,18 @@ use thiserror::Error;
 pub enum DefaultsError {
     #[error("configuration des valeurs par défaut invalide : {0}")]
     Invalid(String),
+    /// Message déjà complet d'un chargement échoué, repris tel quel.
+    #[error("{0}")]
+    Loaded(String),
     #[error("impossible de lire le fichier des valeurs par défaut {path}: {source}")]
     Read {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
+    /// `defaults.toml` de l'utilisateur inutilisable ; le message dit comment le réparer.
+    #[error(transparent)]
+    UserDefaults(#[from] crate::UserDefaultsFileError),
 }
 
 /// Structure racine immuable des paramètres livrés avec Nemo.
@@ -32,12 +38,14 @@ pub struct DefaultsFile {
     pub document_extraction: DocumentExtractionDefaults,
     pub web_quiz: WebQuizDefaults,
     pub processing: ProcessingDefaults,
-    /// Defaults du moteur IA générique. `llm` reste disponible pendant la migration
-    /// des consommateurs historiques vers `nemo-ai`.
-    #[serde(default)]
+    /// Defaults du moteur IA générique.
     pub ai: AiDefaults,
-    pub llm: LlmDefaults,
     pub pdf: PdfDefaults,
+    /// Profil audio choisi par les clés retirées d'un ancien fichier, à reprendre
+    /// une fois dans `audio.profile` ; vide pour le fichier livré. Jamais lu
+    /// depuis le JSON : le chargeur le renseigne.
+    #[serde(skip)]
+    pub retired_audio_profile: crate::RetiredAudioProfile,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,8 +57,8 @@ pub struct AppDefaults {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CliDefaults {
-    /// Résultats par page de `nemo search` ; l'ancienne clé `find_limit` reste lue.
-    #[serde(alias = "find_limit")]
+    /// Résultats par page de `nemo search` ; l'ancienne clé `find_limit` reste lue
+    /// (renommée au chargement).
     pub search_limit: usize,
     pub history_log_limit: u8,
     pub jobs_list_limit: usize,
@@ -58,7 +66,6 @@ pub struct CliDefaults {
     pub quiz_sessions_limit: usize,
     pub question_list_limit: usize,
     pub review_history_limit: usize,
-    pub audio_enhancement: String,
     pub pdf_build_format: String,
     pub pdf_build_profile: String,
     pub pdf_detail_level: String,
@@ -80,6 +87,9 @@ pub struct AudioDefaults {
     pub ffprobe_program: String,
     pub probe_timeout_seconds: u64,
     pub normalization_timeout_seconds: u64,
+    /// Multiplicateur de la durée de l'enregistrement pour le délai du débruitage
+    /// DeepFilterNet3 : borne prudente, non mesurée.
+    pub deep_filter_timeout_realtime_factor: u64,
     pub normalization: AudioNormalizationDefaults,
 }
 
@@ -88,7 +98,6 @@ pub struct AudioDefaults {
 pub struct AudioNormalizationDefaults {
     pub sample_rate_hz: u32,
     pub channels: u16,
-    pub enhancement: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -125,6 +134,8 @@ pub struct ProcessingDefaults {
 pub struct AiDefaults {
     pub generation: ProviderGenerationDefaults,
     pub base_urls: ProviderBaseUrlsDefaults,
+    /// Pages console où l'utilisateur crée une clé et consulte ses quotas.
+    pub provider_pages: ProviderPagesDefaults,
     pub runtime: ProviderRuntimeDefaults,
     pub tokenizer: ProviderTokenizerDefaults,
     pub request_accounting: ProviderRequestAccountingDefaults,
@@ -132,99 +143,37 @@ pub struct AiDefaults {
     pub model_contract: ProviderModelContractDefaults,
     pub token_budget: ProviderTokenBudgetDefaults,
     pub retry: RetryDefaults,
+    pub discovery: DiscoveryDefaults,
+    pub registry: RegistryDefaults,
+    pub ollama: OllamaDefaults,
 }
 
-impl Default for AiDefaults {
-    fn default() -> Self {
-        Self {
-            generation: ProviderGenerationDefaults { timeout_seconds: 120, temperature: 0.2 },
-            base_urls: ProviderBaseUrlsDefaults {
-                anthropic: "https://api.anthropic.com".to_owned(),
-                gemini: "https://generativelanguage.googleapis.com/v1beta".to_owned(),
-                openai: "https://api.openai.com/v1".to_owned(),
-                openai_compatible: "https://api.openai.com/v1".to_owned(),
-                ollama: "http://127.0.0.1:11434".to_owned(),
-                llama_cpp: "http://127.0.0.1:8080".to_owned(),
-            },
-            runtime: ProviderRuntimeDefaults {
-                max_requests_per_minute: None,
-                max_tokens_per_minute: None,
-                max_concurrent_requests: 1,
-                cooldown_base_seconds: 30,
-                cooldown_max_seconds: 300,
-                max_requests_per_day: None,
-                max_tokens_per_day: None,
-                max_quota_wait_seconds: None,
-            },
-            tokenizer: ProviderTokenizerDefaults {
-                backend: "provider_estimate".to_owned(),
-                encoding: None,
-                tokenizer_file: None,
-                revision: None,
-                sha256: None,
-                counting_scope: "text_only".to_owned(),
-                allow_estimator_fallback: true,
-                uncertainty_percent: 20,
-            },
-            request_accounting: ProviderRequestAccountingDefaults {
-                fixed_overhead_tokens: 0,
-                per_message_overhead_tokens: 0,
-                per_tool_overhead_tokens: 0,
-            },
-            output_estimation: ProviderOutputEstimationDefaults {
-                single_shot_output_percent: 50,
-                map_output_percent: 20,
-                reduce_output_percent: 35,
-                expected_output_percent_of_input: 25,
-                output_escalation_multiplier: 2,
-                reduce_group_shrink_percent: 25,
-            },
-            model_contract: ProviderModelContractDefaults {
-                schema_version: 1,
-                context_accounting: "shared_window".to_owned(),
-                context_utilization_percent: 85,
-                output_utilization_percent: 85,
-                max_estimation_error_percent: 20,
-                context_safety_reserve_tokens: 0,
-                output_safety_reserve_tokens: 0,
-            },
-            token_budget: ProviderTokenBudgetDefaults {
-                context_overhead_divisor: 256,
-                single_shot_input_context_divisor: 8,
-                single_shot_output_capacity_divisor: 2,
-                single_shot_output_compression_divisor: 4,
-                map_input_context_divisor: 32,
-                map_output_capacity_divisor: 16,
-                reduce_input_context_divisor: 4,
-                reduce_output_capacity_divisor: 4,
-                reduce_fan_in_multiplier: 2,
-                reduce_fan_in_divisor: 2,
-                tokens_per_byte_numerator: 1,
-                tokens_per_byte_denominator: 3,
-            },
-            retry: RetryDefaults {
-                max_attempts: 3,
-                base_delay_ms: 500,
-                max_delay_ms: 8_000,
-                max_retry_after_seconds: 60,
-                jitter_percent: 20,
-            },
-        }
-    }
-}
-
+/// Serveurs Ollama.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LlmDefaults {
-    pub generation: ProviderGenerationDefaults,
-    pub base_urls: ProviderBaseUrlsDefaults,
-    pub runtime: ProviderRuntimeDefaults,
-    pub tokenizer: ProviderTokenizerDefaults,
-    pub request_accounting: ProviderRequestAccountingDefaults,
-    pub output_estimation: ProviderOutputEstimationDefaults,
-    pub model_contract: ProviderModelContractDefaults,
-    pub digest_budget: ProviderTokenBudgetDefaults,
-    pub retry: RetryDefaults,
+pub struct OllamaDefaults {
+    /// Fenêtres de contexte proposées, croissantes : Ollama réserve la mémoire de
+    /// toute la fenêtre demandée. Au-delà de la plus grande, `nemo doctor` avertit
+    /// tant que l'utilisateur n'a pas confirmé la fenêtre du profil.
+    pub context_window_presets: Vec<u32>,
+}
+
+/// Registre des fournisseurs (`ai/providers.toml`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryDefaults {
+    /// Copies gardées du registre, prises avant chaque retrait de profil ou de
+    /// connexion ; les plus anciennes sont supprimées.
+    pub backups_kept: usize,
+}
+
+/// Découverte des modèles d'un fournisseur.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryDefaults {
+    /// Temps accordé à la lecture des détails des modèles locaux (Ollama, une
+    /// requête par modèle) ; au-delà, les noms restent listés sans détails.
+    pub local_details_budget_seconds: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -232,6 +181,26 @@ pub struct LlmDefaults {
 pub struct ProviderGenerationDefaults {
     pub timeout_seconds: u64,
     pub temperature: f32,
+}
+
+/// Pages console d'un fournisseur, citées telles quelles à l'utilisateur.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderPages {
+    /// Création et gestion des clés API.
+    pub api_keys: String,
+    /// Consultation des quotas (RPM, TPM, RPD) du compte.
+    pub rate_limits: String,
+}
+
+/// Pages console des fournisseurs qui en publient. Les services compatibles OpenAI
+/// et les serveurs locaux n'en ont pas de commune.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderPagesDefaults {
+    pub gemini: ProviderPages,
+    pub anthropic: ProviderPages,
+    pub openai: ProviderPages,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -254,14 +223,11 @@ pub struct ProviderRuntimeDefaults {
     pub cooldown_base_seconds: u64,
     pub cooldown_max_seconds: u64,
     /// Limite journalière de requêtes (fenêtre glissante de 24 h), inconnue par défaut.
-    #[serde(default)]
     pub max_requests_per_day: Option<u32>,
     /// Limite journalière de tokens (fenêtre glissante de 24 h), inconnue par défaut.
-    #[serde(default)]
     pub max_tokens_per_day: Option<u64>,
     /// Attente maximale acceptée pour une limite locale avant d'abandonner la route.
     /// `None` : attendre aussi longtemps que nécessaire.
-    #[serde(default)]
     pub max_quota_wait_seconds: Option<u64>,
 }
 
@@ -320,17 +286,13 @@ pub struct ProviderTokenBudgetDefaults {
     pub map_output_capacity_divisor: u32,
     pub reduce_input_context_divisor: u32,
     pub reduce_output_capacity_divisor: u32,
-    /// Multiplie le fan-in Reduce théorique ; ancien nom :
-    /// `reduce_output_group_balance_divisor`.
-    #[serde(alias = "reduce_output_group_balance_divisor")]
+    /// Multiplie le fan-in Reduce théorique ; l'ancien nom
+    /// `reduce_output_group_balance_divisor` est renommé au chargement.
     pub reduce_fan_in_multiplier: u32,
     pub reduce_fan_in_divisor: u32,
     pub tokens_per_byte_numerator: u32,
     pub tokens_per_byte_denominator: u32,
 }
-
-/// Alias conservé pour les anciens consommateurs de `LlmDefaults`.
-pub type ProviderDigestBudgetDefaults = ProviderTokenBudgetDefaults;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -43,12 +43,15 @@ pub struct NormalizeAudioInput {
 #[serde(deny_unknown_fields)]
 pub struct TranscribeAudioInput {
     pub material_reference: String,
-    /// Snapshot prévalidé du moteur, du modèle et du Transcribe Set retenus.
+    /// Snapshot prévalidé du moteur, du modèle et du profil technique retenus.
     pub preflight: crate::AsrPreflight,
     pub options: nemo_core::TranscriptionOptions,
     /// Run FFmpeg préparé et validé avant l'inférence, si la CLI a proposé un aperçu.
     #[serde(default)]
     pub normalization_run_reference: Option<String>,
+    /// Consentement ponctuel à l'envoi d'un document confidentiel au moteur distant.
+    #[serde(default)]
+    pub allow_sensitive_remote: bool,
 }
 
 /// Entrée de récupération locale d'un JSON Whisper brut depuis un job échoué.
@@ -93,6 +96,10 @@ pub struct LoadTranscriptionEditDraftInput {
 pub struct SaveTranscriptionRevisionInput {
     pub draft: crate::TranscriptionEditDraft,
     pub edits: Vec<crate::TranscriptionSegmentEdit>,
+    /// L'utilisateur a confirmé que les segments retirés en attente de
+    /// décision restent hors de la révision.
+    #[serde(default)]
+    pub leave_pending_removals_out: bool,
 }
 
 /// Entrée de réconciliation d'un document de quarantaine de transcription édité.

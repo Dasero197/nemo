@@ -2,6 +2,26 @@ use super::*;
 use nemo_domain::{PageRanges, PageSelection};
 
 impl MaterialRepository for SqliteStore {
+    fn set_material_sensitive(&self, id: MaterialId, sensitive: bool) -> CoreResult<bool> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let changed = connection.execute(
+            "UPDATE materials SET sensitive=?1 WHERE sha256=(SELECT sha256 FROM materials WHERE id=?2)",
+            params![sensitive, id.to_string()],
+        ).map_err(map_sql_error)?;
+        Ok(changed > 0)
+    }
+
+    fn set_material_original_removed(&self, id: MaterialId, removed: bool) -> CoreResult<bool> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let changed = connection
+            .execute(
+                "UPDATE materials SET original_removed=?1 WHERE id=?2",
+                params![removed, id.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        Ok(changed > 0)
+    }
+
     fn find_material_by_hash(
         &self,
         course_id: CourseId,
@@ -10,7 +30,7 @@ impl MaterialRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         connection
             .query_row(
-                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
                  FROM materials WHERE course_id=?1 AND sha256=?2",
                 params![course_id.to_string(), sha256.to_ascii_lowercase()],
                 row_to_material,
@@ -23,7 +43,7 @@ impl MaterialRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         connection
             .query_row(
-                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
                  FROM materials WHERE id=?1 AND archived_at IS NULL",
                 params![id.to_string()],
                 row_to_material,
@@ -35,7 +55,7 @@ impl MaterialRepository for SqliteStore {
     fn list_materials(&self, course_id: Option<CourseId>) -> CoreResult<Vec<Material>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection.prepare(
-            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
              FROM materials WHERE archived_at IS NULL AND (?1 IS NULL OR course_id=?1)
              ORDER BY created_at DESC,id DESC",
         ).map_err(map_sql_error)?;
@@ -53,7 +73,7 @@ impl MaterialRepository for SqliteStore {
     ) -> CoreResult<Vec<Material>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection.prepare(
-            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at
+            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at,m.sensitive,m.original_removed
              FROM materials m
              WHERE m.archived_at IS NOT NULL
                AND (?1 IS NULL OR m.course_id=?1)
@@ -79,7 +99,7 @@ impl MaterialRepository for SqliteStore {
     fn list_session_materials(&self, session_id: SessionId) -> CoreResult<Vec<Material>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection.prepare(
-            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at
+            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at,m.sensitive,m.original_removed
              FROM materials m JOIN session_materials sm ON sm.material_id=m.id
              WHERE sm.session_id=?1 AND m.archived_at IS NULL ORDER BY sm.linked_at DESC,m.id",
         ).map_err(map_sql_error)?;
@@ -177,12 +197,12 @@ impl MaterialRepository for SqliteStore {
             Some("active") => {}
             Some("ended") => {
                 return Err(CoreError::Conflict(
-                    "le cours est terminé : sa liste de documents est figée".to_owned(),
+                    "le cours est terminé : sa liste de documents est figée ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
                 ));
             }
             Some(_) => {
                 return Err(CoreError::Conflict(
-                    "impossible d'importer dans un cours archivé".to_owned(),
+                    "le cours est archivé : on ne peut pas y importer ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
                 ));
             }
             None => {
@@ -195,7 +215,7 @@ impl MaterialRepository for SqliteStore {
 
         let existing = transaction
             .query_row(
-                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
                  FROM materials WHERE course_id=?1 AND sha256=?2",
                 params![material.course_id.to_string(), material.sha256],
                 row_to_material,
@@ -217,7 +237,7 @@ impl MaterialRepository for SqliteStore {
                             material.original_name,
                             material.stored_path,
                             i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict(
-                                "taille de ressource hors limites SQLite".to_owned()
+                                "la taille de la ressource dépasse les limites de la base ; lance `nemo doctor` pour le diagnostiquer".to_owned()
                             ))?,
                             serde_json::to_string(&material.metadata)
                                 .map_err(|error| CoreError::Persistence(error.to_string()))?,
@@ -235,7 +255,7 @@ impl MaterialRepository for SqliteStore {
                     )
                     .map_err(map_sql_error)?;
                 let restored = transaction.query_row(
-                    "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                    "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
                      FROM materials WHERE id=?1 AND archived_at IS NULL",
                     params![existing.id.to_string()],
                     row_to_material,
@@ -246,8 +266,8 @@ impl MaterialRepository for SqliteStore {
             }
         } else {
             transaction.execute(
-                "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,sensitive)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,COALESCE((SELECT MAX(sensitive) FROM materials WHERE sha256=?7),0))",
                 params![
                     material.id.to_string(),
                     material.course_id.to_string(),
@@ -256,12 +276,20 @@ impl MaterialRepository for SqliteStore {
                     material.original_name,
                     material.stored_path,
                     material.sha256,
-                    i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict("taille de ressource hors limites SQLite".to_owned()))?,
+                    i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict("la taille de la ressource dépasse les limites de la base ; lance `nemo doctor` pour le diagnostiquer".to_owned()))?,
                     serde_json::to_string(&material.metadata).map_err(|error| CoreError::Persistence(error.to_string()))?,
                     material.created_at.to_rfc3339(),
                 ],
             ).map_err(map_sql_error)?;
-            (material.clone(), true)
+            let inserted = transaction
+                .query_row(
+                    "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed
+                     FROM materials WHERE id=?1",
+                    params![material.id.to_string()],
+                    row_to_material,
+                )
+                .map_err(map_sql_error)?;
+            (inserted, true)
         };
 
         let link = if let Some(session_id) = session_id {
@@ -356,6 +384,82 @@ impl MaterialRepository for SqliteStore {
             .map_err(map_sql_error)?;
         transaction.commit().map_err(map_sql_error)?;
         Ok(())
+    }
+
+    fn refresh_material_fingerprint(
+        &self,
+        material_id: MaterialId,
+        sha256: &str,
+        size_bytes: u64,
+    ) -> CoreResult<()> {
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
+        let id = material_id.to_string();
+        let course_id = transaction
+            .query_row(
+                "SELECT course_id FROM materials WHERE id=?1 AND archived_at IS NULL",
+                params![&id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?
+            .ok_or_else(|| CoreError::NotFound { entity: "ressource", reference: id.clone() })?;
+        let active_job = transaction
+            .query_row(
+                "SELECT p.id, p.job_type FROM processing_jobs p
+                    WHERE p.state IN ('queued','running')
+                      AND p.target_type IN ('material','resource') AND p.target_id=?1
+                 ORDER BY p.created_at, p.id LIMIT 1",
+                params![&id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        if let Some((job_id, job_type)) = active_job {
+            return Err(CoreError::Conflict(format!(
+                "la ressource possède un traitement en cours (job {job_id}, {job_type}) ; attends sa fin ou, s'il a été interrompu brutalement, annule-le avec `nemo jobs cancel {job_id}`"
+            )));
+        }
+        let sha256 = sha256.to_ascii_lowercase();
+        let twin = transaction
+            .query_row(
+                "SELECT id,original_name,archived_at IS NOT NULL FROM materials
+                 WHERE course_id=?1 AND sha256=?2 AND id<>?3",
+                params![course_id, &sha256, &id],
+                |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?))
+                },
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        if let Some((twin_id, twin_name, archived)) = twin {
+            let reference = nemo_domain::short_ref_from_str(&twin_id).unwrap_or(twin_id);
+            return Err(CoreError::Conflict(if archived {
+                format!(
+                    "ce contenu est déjà celui de la ressource archivée « {twin_name} » ({reference}) du même cours ; importe le fichier avec `nemo ingest add <fichier> --source <type>` pour la rétablir"
+                )
+            } else {
+                format!(
+                    "ce contenu est déjà celui de « {twin_name} » ({reference}) dans le même cours ; retire l'un des deux documents avec `nemo doc remove`"
+                )
+            }));
+        }
+        transaction
+            .execute(
+                "UPDATE materials SET sha256=?1,size_bytes=?2 WHERE id=?3",
+                params![
+                    &sha256,
+                    i64::try_from(size_bytes).map_err(|_| CoreError::Conflict(
+                        "la taille de la ressource dépasse les limites de la base ; lance `nemo doctor` pour le diagnostiquer".to_owned()
+                    ))?,
+                    &id
+                ],
+            )
+            .map_err(map_sql_error)?;
+        search::delete_run_documents(&transaction, "extraction", &id, None)?;
+        transaction.commit().map_err(map_sql_error)
     }
 
     fn archive_material(
@@ -483,7 +587,7 @@ fn link_material_in_transaction(
         }
         _ => {
             return Err(CoreError::Conflict(
-                "impossible de lier une ressource appartenant à un cours archivé".to_owned(),
+                "impossible de lier une ressource appartenant à un cours archivé ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
             ));
         }
     }

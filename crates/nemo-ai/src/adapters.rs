@@ -22,8 +22,8 @@ const MAX_HTTP_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES: u64 = 8 * 1024;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
-mod base64;
-mod http;
+pub(crate) mod base64;
+pub(crate) mod http;
 mod payload;
 mod response;
 mod schema;
@@ -40,6 +40,7 @@ use schema::normalized_provider_schema;
 ///
 /// Le secret est uniquement conservé en mémoire. Cette structure n'implémente
 /// volontairement ni `Debug`, ni `Serialize`.
+#[derive(Clone)]
 pub struct ProviderAdapter {
     profile: ProviderProfile,
     credential: Option<String>,
@@ -73,17 +74,15 @@ impl ProviderAdapter {
                     .to_owned(),
             ));
         }
-        let timeout = Duration::from_secs(profile.timeout_seconds);
-        let client = Client::builder()
-            .timeout(timeout)
-            .connect_timeout(timeout.min(Duration::from_secs(30)))
-            // Ne jamais transférer une clé API à un hôte de redirection.
-            .redirect(Policy::none())
-            .build()
-            .map_err(|_| {
-                LlmError::Transport("impossible de construire le client HTTP LLM".to_owned())
-            })?;
+        let client = provider_http_client(Duration::from_secs(profile.timeout_seconds))?;
         Ok(Self { profile, credential, client })
+    }
+
+    /// Remplace le délai du client HTTP (sondages : délai propre, plus court ou
+    /// plus long que celui du profil).
+    pub(crate) fn with_http_timeout(mut self, timeout: Duration) -> Result<Self, LlmError> {
+        self.client = provider_http_client(timeout)?;
+        Ok(self)
     }
 
     /// Identifiant de profil non secret utilisé par les sorties de configuration.
@@ -93,6 +92,34 @@ impl ProviderAdapter {
     }
 
     fn send(&self, request: &StructuredRequest) -> Result<(String, Value), LlmError> {
+        Self::execute(self.structured_request_builder(request)?)
+    }
+
+    /// Envoie la requête structurée telle que Nemo l'envoie en production et rend
+    /// le statut, les en-têtes et un corps borné, sans interpréter l'erreur.
+    ///
+    /// Réservé au sondage des modèles : il lit les en-têtes de quota et les signaux
+    /// structurés d'un refus, que l'appel normal ne rend pas.
+    pub(crate) fn raw_structured_exchange(
+        &self,
+        request: &StructuredRequest,
+    ) -> Result<RawExchange, LlmError> {
+        let response =
+            self.structured_request_builder(request)?.send().map_err(map_transport_error)?;
+        RawExchange::read(response)
+    }
+
+    /// Interprète un corps de réponse réussie comme le fait l'appel normal.
+    pub(crate) fn parse_structured_body(&self, raw: &str) -> Result<StructuredResponse, LlmError> {
+        let value: Value = serde_json::from_str(raw)
+            .map_err(|_| LlmError::unreadable_response("réponse HTTP non JSON"))?;
+        parse_response(&self.profile, raw.to_owned(), &value)
+    }
+
+    fn structured_request_builder(
+        &self,
+        request: &StructuredRequest,
+    ) -> Result<RequestBuilder, LlmError> {
         let url = payload::endpoint(&self.profile);
         let output_mode = self.profile.effective_structured_output_mode();
         let schema = if output_mode == crate::ProviderStructuredOutputMode::JsonSchema {
@@ -105,37 +132,18 @@ impl ProviderAdapter {
         };
         let payload = payload::request_payload(&self.profile, request, &schema, output_mode);
         let builder = self.authorized_post(&url)?.header(CONTENT_TYPE, "application/json");
-        Self::execute(builder.json(&payload))
+        Ok(builder.json(&payload))
     }
 
     /// Prépare un POST vers le fournisseur avec ses en-têtes d'authentification.
     /// La clé n'est jamais placée dans l'URL.
     fn authorized_post(&self, url: &str) -> Result<RequestBuilder, LlmError> {
-        let mut builder = self.client.post(url);
-        match self.profile.kind {
-            ProviderKind::Anthropic => {
-                let credential = self.required_credential()?;
-                builder = builder
-                    .header("anthropic-version", ANTHROPIC_VERSION)
-                    .header("x-api-key", checked_header_value(credential)?);
-            }
-            ProviderKind::Gemini => {
-                let credential = self.required_credential()?;
-                builder = builder.header("x-goog-api-key", checked_header_value(credential)?);
-            }
-            ProviderKind::OpenAi => {
-                let credential = self.required_credential()?;
-                let value = format!("Bearer {credential}");
-                builder = builder.header(AUTHORIZATION, checked_header_value(&value)?);
-            }
-            ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp | ProviderKind::Ollama => {
-                if let Some(credential) = self.credential.as_deref() {
-                    let value = format!("Bearer {credential}");
-                    builder = builder.header(AUTHORIZATION, checked_header_value(&value)?);
-                }
-            }
-        }
-        Ok(builder)
+        authorize(
+            self.client.post(url),
+            self.profile.kind,
+            self.credential.as_deref(),
+            &self.profile.id,
+        )
     }
 
     /// Envoie la requête et renvoie le corps JSON borné, sans jamais reprendre
@@ -163,14 +171,69 @@ impl ProviderAdapter {
         }
         let raw = read_limited(response, MAX_HTTP_RESPONSE_BYTES)?;
         let parsed: Value = serde_json::from_str(&raw)
-            .map_err(|_| LlmError::InvalidResponse("réponse HTTP non JSON".to_owned()))?;
+            .map_err(|_| LlmError::unreadable_response("réponse HTTP non JSON"))?;
         Ok((raw, parsed))
     }
+}
 
-    fn required_credential(&self) -> Result<&str, LlmError> {
-        self.credential
-            .as_deref()
-            .ok_or_else(|| LlmError::MissingCredential { profile_id: self.profile.id.clone() })
+/// Ajoute les en-têtes d'authentification propres au protocole. La clé n'est jamais
+/// placée dans l'URL ; `owner` nomme le profil ou la connexion dans l'erreur.
+pub(crate) fn authorize(
+    builder: RequestBuilder,
+    kind: ProviderKind,
+    credential: Option<&str>,
+    owner: &str,
+) -> Result<RequestBuilder, LlmError> {
+    let required =
+        || credential.ok_or_else(|| LlmError::MissingCredential { profile_id: owner.to_owned() });
+    Ok(match kind {
+        ProviderKind::Anthropic => builder
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("x-api-key", checked_header_value(required()?)?),
+        ProviderKind::Gemini => {
+            builder.header("x-goog-api-key", checked_header_value(required()?)?)
+        }
+        ProviderKind::OpenAi => {
+            builder.header(AUTHORIZATION, checked_header_value(&format!("Bearer {}", required()?))?)
+        }
+        ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp | ProviderKind::Ollama => {
+            match credential {
+                Some(credential) => builder
+                    .header(AUTHORIZATION, checked_header_value(&format!("Bearer {credential}"))?),
+                None => builder,
+            }
+        }
+    })
+}
+
+/// Client HTTP sans redirection : une clé API ne part jamais vers un autre hôte.
+pub(crate) fn provider_http_client(timeout: Duration) -> Result<Client, LlmError> {
+    Client::builder()
+        .timeout(timeout)
+        .connect_timeout(timeout.min(Duration::from_secs(30)))
+        .redirect(Policy::none())
+        .build()
+        .map_err(|_| LlmError::Transport("impossible de construire le client HTTP LLM".to_owned()))
+}
+
+/// Réponse brute bornée : statut, en-têtes et corps. Un corps d'erreur n'est lu
+/// que sur un préfixe court, pour en extraire des signaux structurés.
+pub(crate) struct RawExchange {
+    pub(crate) status: u16,
+    pub(crate) headers: reqwest::header::HeaderMap,
+    pub(crate) body: String,
+}
+
+impl RawExchange {
+    pub(crate) fn read(response: reqwest::blocking::Response) -> Result<Self, LlmError> {
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let body = if response.status().is_success() {
+            read_limited(response, MAX_HTTP_RESPONSE_BYTES)?
+        } else {
+            http::read_error_prefix(response, MAX_ERROR_RESPONSE_BYTES)
+        };
+        Ok(Self { status, headers, body })
     }
 }
 
@@ -240,6 +303,45 @@ impl LlmProvider for ProviderAdapter {
             Err(_) => tracing::warn!(duration_ms, "échec d'une requête structurée fournisseur"),
         }
         result
+    }
+
+    /// L'appel HTTP bloquant tourne sur un thread dédié : une annulation (arrêt
+    /// demandé) rend la main sans attendre le délai du fournisseur, et l'appelant
+    /// peut enregistrer l'interruption avant la fin de l'arrêt. La requête
+    /// abandonnée s'éteint d'elle-même à son délai ou à la fin du processus.
+    fn generate_structured_observed(
+        &self,
+        request: &StructuredRequest,
+        observer: &dyn crate::AiCallObserver,
+    ) -> Result<StructuredResponse, LlmError> {
+        const CANCELLATION_POLL: Duration = Duration::from_millis(100);
+        if observer.is_cancelled() {
+            return Err(LlmError::Cancelled);
+        }
+        let adapter = self.clone();
+        let request = request.clone();
+        let span = tracing::Span::current();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = span.in_scope(|| adapter.generate_structured(&request));
+            // Le récepteur a pu partir sur une annulation : le résultat est perdu.
+            let _ = sender.send(result);
+        });
+        loop {
+            match receiver.recv_timeout(CANCELLATION_POLL) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if observer.is_cancelled() {
+                        return Err(LlmError::Cancelled);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(LlmError::Transport(
+                        "l'appel au fournisseur s'est arrêté brutalement".to_owned(),
+                    ));
+                }
+            }
+        }
     }
 }
 

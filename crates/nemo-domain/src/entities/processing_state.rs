@@ -25,6 +25,19 @@ impl JobState {
         }
     }
 
+    /// Libellé français d'un traitement dans cet état.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "en attente",
+            Self::Running => "en cours",
+            Self::Succeeded => "terminé",
+            Self::Failed => "échoué",
+            Self::Cancelled => "annulé",
+            Self::Interrupted => "interrompu",
+        }
+    }
+
     /// Vérifie les transitions d'état autorisées.
     #[must_use]
     pub const fn can_transition_to(self, next: Self) -> bool {

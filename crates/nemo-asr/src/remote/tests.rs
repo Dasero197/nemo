@@ -162,6 +162,27 @@ fn a_transcript_without_word_timestamps_is_refused() {
 }
 
 #[test]
+fn a_word_timestamped_after_the_end_of_its_piece_is_dropped_even_for_the_last_piece() {
+    let transcript = |words: Vec<TranscribedWord>| RemotePieceTranscript {
+        text: "x".to_owned(),
+        words,
+        detected_language: None,
+        operation_id: None,
+    };
+    let pieces = [Piece { start_ms: 0, end_ms: 10_000 }];
+    let merged = merge_pieces(
+        &pieces,
+        &[transcript(vec![
+            word("fin", 9_000, 9_900),
+            word("arrondi", 10_100, 10_300),
+            word("tail", 15_000, 15_300),
+        ])],
+    );
+    let texts: Vec<String> = merged.unwrap_or_default().into_iter().map(|word| word.text).collect();
+    assert_eq!(texts, ["fin", "arrondi"]);
+}
+
+#[test]
 fn bcp47_languages_keep_their_primary_subtag() {
     assert_eq!(primary_language("fr-FR"), Some("fr".to_owned()));
     assert_eq!(primary_language("en"), Some("en".to_owned()));
@@ -258,5 +279,133 @@ fn a_non_normalized_wav_is_refused_before_any_call() -> TestResult {
             .is_err()
     );
     assert!(service.calls().is_empty());
+    Ok(())
+}
+
+/// Fournisseur qui déclenche `nemo jobs cancel` pendant le premier morceau.
+struct CancelledDuringFirstPiece {
+    inner: NumberedService,
+    cancel_requested: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RemoteTranscriptionService for CancelledDuringFirstPiece {
+    fn identity(&self) -> CoreResult<RemoteModelIdentity> {
+        self.inner.identity()
+    }
+
+    fn transcribe_piece(
+        &self,
+        request: RemotePieceRequest<'_>,
+    ) -> CoreResult<RemotePieceTranscript> {
+        self.cancel_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !request.cancellation.is_cancelled() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.inner.transcribe_piece(request)
+    }
+}
+
+#[test]
+fn a_cancelled_job_asks_for_no_further_piece_and_keeps_the_received_ones() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let audio = directory.path().join("audio.wav");
+    numbered_wav(&audio, 150)?;
+    let cancel_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let service = Arc::new(CancelledDuringFirstPiece {
+        inner: NumberedService::new(None),
+        cancel_requested: Arc::clone(&cancel_requested),
+    });
+    let engine = RemoteAsrEngine::new(service.clone(), 60, directory.path().join("work"));
+    let probe_flag = Arc::clone(&cancel_requested);
+    let _watch = nemo_shutdown::task::watch(std::time::Duration::from_millis(2), move || {
+        probe_flag.load(std::sync::atomic::Ordering::SeqCst)
+    });
+
+    let result =
+        engine.transcribe(&audio, Path::new(""), &directory.path().join("out.json"), options());
+    let message = result.err().ok_or("la transcription annulée doit échouer")?.to_string();
+    assert!(message.contains("interrompue"), "{message}");
+    assert_eq!(service.inner.calls(), [0], "aucun autre morceau n'est demandé");
+    assert!(!directory.path().join("out.json").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+fn assert_private_tree(root: &Path) -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let metadata = fs::symlink_metadata(&path)?;
+        assert_eq!(
+            metadata.permissions().mode() & 0o077,
+            0,
+            "{} est lisible par d'autres comptes",
+            path.display()
+        );
+        if metadata.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                pending.push(entry?.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_raw_output_and_the_resume_lock_are_private() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let audio = directory.path().join("audio.wav");
+    numbered_wav(&audio, 150)?;
+    let work = directory.path().join("work");
+
+    // Une reprise interrompue laisse le dossier de reprise et son verrou.
+    let interrupted =
+        RemoteAsrEngine::new(Arc::new(NumberedService::new(Some(2))), 60, work.clone());
+    assert!(
+        interrupted
+            .transcribe(&audio, Path::new(""), &directory.path().join("first.json"), options())
+            .is_err()
+    );
+    assert!(
+        fs::read_dir(&work)?
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|e| e == "lock")),
+        "le verrou de reprise existe"
+    );
+    assert_private_tree(&work)?;
+
+    let engine = RemoteAsrEngine::new(Arc::new(NumberedService::new(None)), 60, work);
+    let output = directory.path().join("whisper-output.json");
+    engine.transcribe(&audio, Path::new(""), &output, options())?;
+    assert_private_tree(&output)?;
+    Ok(())
+}
+
+#[test]
+fn an_abandoned_lock_without_its_checkpoint_folder_is_purged_but_a_held_one_is_kept() -> TestResult
+{
+    let root = tempfile::tempdir()?;
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(15 * 24 * 3_600);
+    let age = |path: &Path| -> std::io::Result<()> {
+        std::fs::File::options().write(true).open(path)?.set_modified(old)
+    };
+    let orphan = root.path().join("aaaa.lock");
+    std::fs::write(&orphan, b"")?;
+    age(&orphan)?;
+    let held = root.path().join("bbbb.lock");
+    std::fs::write(&held, b"")?;
+    age(&held)?;
+    let guard = nemo_fs::lock::try_exclusive(&held)?.ok_or("verrou libre attendu")?;
+    let recent = root.path().join("cccc.lock");
+    std::fs::write(&recent, b"")?;
+
+    purge_stale_remote_work(root.path());
+
+    assert!(!orphan.exists(), "un verrou orphelin ancien est retiré");
+    assert!(held.exists(), "un verrou tenu n'est jamais touché");
+    assert!(recent.exists(), "un verrou récent reste");
+    drop(guard);
     Ok(())
 }

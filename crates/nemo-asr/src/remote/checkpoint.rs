@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::Path,
 };
 
@@ -94,28 +94,12 @@ pub(super) fn save_piece(
     let bytes = serde_json::to_vec(&checkpoint).map_err(|error| {
         remote_error("checkpoint", format!("sérialisation d'un morceau : {error}"))
     })?;
-    let temporary = path.with_extension("json.tmp");
-    // Un reliquat (ou un lien posé là) est retiré : le temporaire est toujours
-    // un fichier neuf, synchronisé avant de remplacer le checkpoint.
-    match fs::remove_file(&temporary) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(remote_error(
-                "checkpoint",
-                format!("nettoyage d'un morceau temporaire : {error}"),
-            ));
-        }
-    }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
-        .and_then(|()| fs::rename(&temporary, path))
-        .map_err(|error| {
-            remote_error("checkpoint", format!("enregistrement d'un morceau : {error}"))
-        })
+    nemo_fs::write_atomic(path, &bytes, nemo_fs::Mode::Private).map_err(|error| {
+        remote_error("checkpoint", format!("enregistrement d'un morceau : {error}"))
+    })?;
+    // Temporaire à nom fixe des versions précédentes.
+    let _legacy = fs::remove_file(path.with_extension("json.tmp"));
+    Ok(())
 }
 
 /// Un morceau avec du texte mais sans mot horodaté ne peut pas être recalé.
@@ -144,7 +128,14 @@ pub(super) fn purge_stale_work_directories(work_root: &Path, current: &Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path == current || path.extension().is_some() {
+        if path == current {
+            continue;
+        }
+        if path.extension().is_some_and(|extension| extension == "lock") {
+            remove_orphan_lock(&path);
+            continue;
+        }
+        if path.extension().is_some() {
             continue;
         }
         let stale = entry
@@ -159,15 +150,32 @@ pub(super) fn purge_stale_work_directories(work_root: &Path, current: &Path) {
         }
         // Un dossier verrouillé appartient à une transcription en cours.
         let lock_path = path.with_extension("lock");
-        let free = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
+        let free = nemo_fs::private_lock_file()
             .open(&lock_path)
             .is_ok_and(|lock| fs2::FileExt::try_lock_exclusive(&lock).is_ok());
         if free {
             let _removed = fs::remove_dir_all(&path);
             let _unlocked = fs::remove_file(&lock_path);
         }
+    }
+}
+
+/// Retire le fichier de verrou d'un point de reprise dont le dossier n'existe plus
+/// (supprimé, ou tué entre la création du verrou et celle du dossier), quand
+/// personne ne le tient et que rien n'y a été écrit depuis quatorze jours.
+fn remove_orphan_lock(lock_path: &Path) {
+    if lock_path.with_extension("").exists() {
+        return;
+    }
+    let old = fs::metadata(lock_path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age.as_secs() > STALE_WORK_SECONDS);
+    let free = nemo_fs::private_lock_file()
+        .open(lock_path)
+        .is_ok_and(|lock| fs2::FileExt::try_lock_exclusive(&lock).is_ok());
+    if old && free {
+        let _removed = fs::remove_file(lock_path);
     }
 }

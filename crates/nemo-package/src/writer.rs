@@ -1,12 +1,13 @@
 //! Construction d'un package : enregistrements, contenus dédupliqués et écriture atomique.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
 
 use chrono::Utc;
+use nemo_fs::scratch::partial::{self, PartialFile};
 
 use crate::{
     CompressionProfile, PackageEncryption, PackageError, PackagePhase, PackageProgress,
@@ -16,7 +17,7 @@ use crate::{
     hash::{HashingReader, HashingWriter, sha256_bytes, sha256_file},
     manifest::{
         BlobEntry, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME, FormatVersion, MANIFEST_PATH,
-        PackageManifest, PackageScope, Producer, RecordSetEntry, blob_path,
+        PackageManifest, PackageScope, Producer, RecordSetEntry, WithheldSummary, blob_path,
     },
     record::{PackageRecord, RecordFile, validate_records},
 };
@@ -72,12 +73,55 @@ pub struct PackageBuilder {
     header: PackageHeader,
     records: BTreeMap<String, PackageRecord>,
     blobs: BTreeMap<String, PendingBlob>,
+    format_minor: u32,
+    required_features: BTreeSet<String>,
+    withheld_count: u64,
 }
 
 impl PackageBuilder {
     #[must_use]
     pub fn new(header: PackageHeader) -> Self {
-        Self { header, records: BTreeMap::new(), blobs: BTreeMap::new() }
+        Self {
+            header,
+            records: BTreeMap::new(),
+            blobs: BTreeMap::new(),
+            format_minor: FORMAT_MINOR,
+            required_features: BTreeSet::new(),
+            withheld_count: 0,
+        }
+    }
+
+    /// Déclare le plus petit format mineur nécessaire aux enregistrements ajoutés.
+    pub fn require_format_minor(&mut self, minor: u32) {
+        self.format_minor = self.format_minor.max(minor);
+    }
+
+    /// Déclare une capacité indispensable à la lecture correcte du package.
+    pub fn require_feature(&mut self, feature: &str) {
+        self.required_features.insert(feature.to_owned());
+    }
+
+    /// Décrit un original dont le contenu est volontairement absent du package.
+    pub fn add_withheld_file(
+        &mut self,
+        role: &str,
+        sha256: &str,
+        size: u64,
+        name: Option<&str>,
+    ) -> PackageResult<RecordFile> {
+        if role.is_empty() || role.len() > 64 || !crate::hash::is_sha256_hex(sha256) {
+            return Err(PackageError::invalid("fichier retiré mal décrit"));
+        }
+        self.require_format_minor(1);
+        self.require_feature("withheld-files");
+        self.withheld_count = self.withheld_count.saturating_add(1);
+        Ok(RecordFile {
+            role: role.to_owned(),
+            sha256: sha256.to_owned(),
+            size,
+            name: name.map(str::to_owned),
+            withheld: true,
+        })
     }
 
     /// Ajoute un fichier du disque ; un contenu identique déjà ajouté n'est stocké qu'une fois.
@@ -97,7 +141,13 @@ impl PackageBuilder {
             .or_else(|| path.file_name().map(|file| file.to_string_lossy().into_owned()))
             .unwrap_or_default();
         self.register(&sha256, size, &hint, BlobSource::File(path.to_path_buf()));
-        Ok(RecordFile { role: role.to_owned(), sha256, size, name: name.map(str::to_owned) })
+        Ok(RecordFile {
+            role: role.to_owned(),
+            sha256,
+            size,
+            name: name.map(str::to_owned),
+            withheld: false,
+        })
     }
 
     /// Ajoute un contenu produit en mémoire (texte reconstruit, métadonnées…).
@@ -105,7 +155,13 @@ impl PackageBuilder {
         let sha256 = sha256_bytes(&bytes);
         let size = bytes.len() as u64;
         self.register(&sha256, size, name.unwrap_or_default(), BlobSource::Memory(bytes));
-        RecordFile { role: role.to_owned(), sha256, size, name: name.map(str::to_owned) }
+        RecordFile {
+            role: role.to_owned(),
+            sha256,
+            size,
+            name: name.map(str::to_owned),
+            withheld: false,
+        }
     }
 
     fn register(&mut self, sha256: &str, size: u64, hint: &str, source: BlobSource) {
@@ -152,7 +208,10 @@ impl PackageBuilder {
         progress: ProgressFn<'_>,
     ) -> PackageResult<PackageSummary> {
         if output.exists() && !options.overwrite {
-            return Err(PackageError::invalid("le fichier de sortie existe déjà"));
+            return Err(PackageError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "le fichier de sortie existe déjà",
+            )));
         }
         let mut record_sets: BTreeMap<String, Vec<PackageRecord>> = BTreeMap::new();
         for record in self.records.into_values() {
@@ -182,13 +241,17 @@ impl PackageBuilder {
         });
         let manifest = PackageManifest {
             format_name: FORMAT_NAME.to_owned(),
-            format_version: FormatVersion { major: FORMAT_MAJOR, minor: FORMAT_MINOR },
+            format_version: FormatVersion { major: FORMAT_MAJOR, minor: self.format_minor },
             package_id: uuid::Uuid::now_v7().to_string(),
             scope: self.header.scope,
             created_at: Utc::now(),
             created_by: self.header.producer,
             source_vault_id: self.header.source_vault_id,
-            required_features: Vec::new(),
+            required_features: self.required_features.into_iter().collect(),
+            withheld: (self.withheld_count > 0).then_some(WithheldSummary {
+                mode: "originals".to_owned(),
+                count: self.withheld_count,
+            }),
             exclusions: self.header.exclusions,
             origin_context: self.header.origin_context,
             compression: options.profile.info(),
@@ -210,11 +273,11 @@ impl PackageBuilder {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
             _ => PathBuf::from("."),
         };
-        let temporary = tempfile::Builder::new()
-            .prefix(".nemo-pack-")
-            .suffix(".partial")
-            .tempfile_in(&directory)?;
-        let file = temporary.as_file().try_clone()?;
+        // Partiel reconnaissable, verrouillé tant que l'export vit : après un arrêt brutal,
+        // le prochain export dans ce dossier le retire (`partial::sweep`).
+        let _swept = partial::sweep_kind(&directory, "pack");
+        let partial = PartialFile::create(&directory, "pack")?;
+        let file = partial.try_clone_file()?;
         let sink = HashingWriter::new(BufWriter::with_capacity(1 << 20, file));
         let sink = OutputSink::new(sink, options.encryption.as_ref())?;
         let mut tar = tar::Builder::new(FramedEncoder::new(sink, options.profile)?);
@@ -245,7 +308,14 @@ impl PackageBuilder {
                 BlobSource::Memory(bytes) => append(&mut tar, &path, &bytes)?,
                 BlobSource::File(source) => {
                     let mut reader = Tracked {
-                        inner: HashingReader::new(File::open(&source)?.take(blob.size)),
+                        inner: HashingReader::new(
+                            File::open(&source)
+                                .map_err(|error| PackageError::Source {
+                                    path: source.clone(),
+                                    error,
+                                })?
+                                .take(blob.size),
+                        ),
                         progress: &mut *progress,
                         done,
                         total,
@@ -279,10 +349,11 @@ impl PackageBuilder {
         file.sync_all()?;
         drop(file);
         if options.overwrite {
-            temporary.persist(output).map_err(|error| PackageError::Io(error.error))?;
+            partial.publish_replacing(output)
         } else {
-            temporary.persist_noclobber(output).map_err(|error| PackageError::Io(error.error))?;
+            partial.publish_new(output)
         }
+        .map_err(PackageError::Io)?;
         Ok(PackageSummary {
             path: output.to_path_buf(),
             sha256,

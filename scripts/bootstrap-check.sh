@@ -35,7 +35,7 @@ if [[ "$(uname -s)" == "Linux" ]]; then
 fi
 
 if [[ ! -f Cargo.lock ]]; then
-  warn "Cargo.lock absent : exécuter `cargo generate-lockfile` puis committer le fichier"
+  warn 'Cargo.lock absent : exécute `cargo generate-lockfile` puis commite le fichier'
 fi
 
 printf '\nBootstrap Rust détecté. Les outils spécialisés des phases ultérieures ne sont pas requis.\n'

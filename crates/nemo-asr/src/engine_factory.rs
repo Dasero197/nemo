@@ -14,11 +14,13 @@ pub struct AsrEngineFactory;
 
 impl AsrEngineFactory {
     /// `remote_work_root` reçoit les morceaux déjà transcrits du moteur
-    /// `remote`, pour reprendre une transcription interrompue.
+    /// `remote`, pour reprendre une transcription interrompue. `models_root`
+    /// est la racine des modèles ASR, où whisper.cpp trouve son modèle VAD.
     #[must_use]
     pub fn create(
         preferences: &AsrPreferences,
         remote_work_root: &Path,
+        models_root: &Path,
     ) -> Arc<dyn TranscriptionEngine> {
         let timeout = Duration::from_secs(preferences.timeout_seconds);
         let whisper_cpp_program = preferences.whisper_cpp_program.as_str();
@@ -35,7 +37,7 @@ impl AsrEngineFactory {
                 } else {
                     WhisperCliEngine::with_program(OsString::from(whisper_cpp_program), timeout)
                 };
-                Arc::new(engine)
+                Arc::new(engine.with_models_root(models_root))
             }
             AsrEngineId::Remote => Arc::new(RemoteAsrEngine::new(
                 Arc::new(NemoAiTranscriptionService::new()),

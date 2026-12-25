@@ -1,4 +1,4 @@
-//! Commande `nemo deps upgrade`.
+//! Commande `nemo deps tools upgrade`.
 
 use super::*;
 use super::{observer::CliObserver, view::outcome_label};
@@ -33,8 +33,10 @@ pub(super) fn upgrade_dependencies(
             json,
             no_interactive,
         )? {
-            crate::nemo_println!("Mise à jour annulée.");
-            return Ok(());
+            return emit_presentation(
+                json,
+                &declined("Mise à jour des dépendances", "Mise à jour annulée.")?,
+            );
         }
     }
     let inspector = context.inspector();
@@ -43,7 +45,7 @@ pub(super) fn upgrade_dependencies(
     let _activity = nemo_shutdown::activity("mise à jour des dépendances");
     let shutdown = nemo_shutdown::token();
     let cancel = || shutdown.is_requested();
-    let interactive = !no_interactive && !json && std::io::stdin().is_terminal();
+    let interactive = super::interactions::can_ask(json, no_interactive);
     let mut observer = CliObserver { yes, interactive, last_download: None };
     let report = installer.upgrade(&targets, &mut observer, &cancel);
     if json {

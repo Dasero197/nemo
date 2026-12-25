@@ -105,7 +105,8 @@ pub(super) fn check_compaction(
         // ni dépasser la source ni introduire des mots qu'elle ne contient pas.
         if output_chars > source_chars {
             return Err(format!(
-                "extrait court : la sortie ({output_chars} caractères) dépasse la source ({source_chars})"
+                "extrait court : la sortie ({}) dépasse la source ({source_chars})",
+                nemo_core::count_noun(output_chars as u64, "caractère", "caractères")
             ));
         }
         if novel > 0 {
@@ -165,5 +166,18 @@ mod tests {
             "Célérité photonique cosmologique : grandeur fondamentale déterminée électromagnétiquement par 299792 unités.",
         );
         assert!(rewritten.is_err());
+    }
+
+    #[test]
+    fn a_faithful_output_is_accepted_when_the_source_keeps_its_ligatures() {
+        let plain = "La définition de l'efficacité d'un workflow dépend du bureau : chaque office                      décrit son flux de travail officiel avec des termes différents et précis.";
+        let ligatured = "La déﬁnition de l'efﬁcacité d'un workﬂow dépend du bureau : chaque ofﬁce                          décrit son ﬂux de travail ofﬁciel avec des termes différents et précis.";
+        assert_ne!(plain, ligatured);
+        for source in [plain, ligatured] {
+            let checks = check_compaction(CompactionMode::Nettoyage, source, plain);
+            assert!(checks.is_ok(), "{checks:?}");
+        }
+        let checks = check_compaction(CompactionMode::Nettoyage, plain, ligatured);
+        assert!(checks.is_ok(), "{checks:?}");
     }
 }

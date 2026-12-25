@@ -23,10 +23,10 @@ impl AcademicYear {
     ) -> Result<Self, DomainError> {
         let label = non_empty("label", label.into(), 64)?;
         let timezone = non_empty("timezone", timezone.into(), 128)?;
-        if let (Some(start), Some(end)) = (start_date, end_date) {
-            if start > end {
-                return Err(DomainError::InvalidDateRange);
-            }
+        if let (Some(start), Some(end)) = (start_date, end_date)
+            && start > end
+        {
+            return Err(DomainError::InvalidDateRange);
         }
         Ok(Self {
             id: YearId::new(),
@@ -37,6 +37,41 @@ impl AcademicYear {
             is_active: false,
             created_at: Utc::now(),
         })
+    }
+
+    /// Segment de chemin portable d'un libellé : le libellé replié par la règle commune
+    /// de Nemo (`nemo_search::normalize` : casse, accents, ligatures, formes de
+    /// compatibilité), réduit aux lettres et chiffres ASCII ; tout le reste devient un
+    /// séparateur unique. `None` quand il ne reste rien (libellé non latin ou fait de
+    /// symboles). Deux libellés de même segment partageraient le même dossier.
+    #[must_use]
+    pub fn folder_key(label: &str) -> Option<String> {
+        let mut output = String::new();
+        let mut separator = false;
+        for character in nemo_search::normalize(label).chars() {
+            if character.is_ascii_alphanumeric() {
+                if separator && !output.is_empty() {
+                    output.push('-');
+                }
+                separator = false;
+                output.push(character);
+            } else {
+                separator = true;
+            }
+        }
+        (!output.is_empty()).then_some(output)
+    }
+
+    /// Vrai quand deux libellés ne peuvent pas coexister : même nom pour la règle commune
+    /// ([`nemo_search::same_term`], celle de la résolution `year show`), ou de même
+    /// [`Self::folder_key`] (`2025/2026` et `2025-2026`).
+    #[must_use]
+    pub fn labels_collide(left: &str, right: &str) -> bool {
+        if nemo_search::same_term(left, right) {
+            return true;
+        }
+        let key = Self::folder_key(left);
+        key.is_some() && key == Self::folder_key(right)
     }
 
     /// Renomme une année sans changer son identifiant ni ses dates.
@@ -135,16 +170,15 @@ impl CourseTranscriptionProfile {
             .take()
             .map(|value| value.trim().to_ascii_lowercase())
             .filter(|value| !value.is_empty());
-        if let Some(language) = self.language.as_deref() {
-            if language != "auto"
-                && (!(2..=3).contains(&language.len())
-                    || !language.bytes().all(|byte| byte.is_ascii_alphabetic()))
-            {
-                return Err(DomainError::invalid_field(
-                    "course.transcription_profile.language",
-                    "`auto` ou un code de langue de deux ou trois lettres est attendu",
-                ));
-            }
+        if let Some(language) = self.language.as_deref()
+            && language != "auto"
+            && (!(2..=3).contains(&language.len())
+                || !language.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        {
+            return Err(DomainError::invalid_field(
+                "course.transcription_profile.language",
+                "`auto` ou un code de langue de deux ou trois lettres est attendu",
+            ));
         }
 
         self.initial_prompt = self
@@ -177,11 +211,13 @@ impl CourseTranscriptionProfile {
                     "un terme contient un caractère de contrôle interdit",
                 ));
             }
-            let term = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            if term.is_empty() || !seen.insert(term.to_lowercase()) {
+            let term = crate::text::clean_lexicon_term(&value);
+            if !crate::text::is_usable_lexicon_term(&term)
+                || !seen.insert(crate::text::lexicon_key(&term))
+            {
                 continue;
             }
-            if term.chars().count() > 64 {
+            if term.chars().count() > crate::text::MAX_LEXICON_TERM_CHARS {
                 return Err(DomainError::invalid_field(
                     "course.transcription_profile.lexicon_terms",
                     "un terme dépasse 64 caractères",
@@ -406,5 +442,54 @@ impl Session {
                 if has_active_sources { SessionStatus::SourcesAdded } else { SessionStatus::New };
             self.updated_at = Utc::now();
         }
+    }
+}
+
+#[cfg(test)]
+mod transcription_profile_tests {
+    use super::CourseTranscriptionProfile;
+
+    #[test]
+    fn profile_lexicon_follows_the_shared_cleaning_rule() -> Result<(), crate::DomainError> {
+        let profile = CourseTranscriptionProfile {
+            lexicon_terms: vec![
+                "\u{feff}Réseau\u{200b} de neurones".to_owned(),
+                "---".to_owned(),
+                "réseau de neurones".to_owned(),
+            ],
+            ..CourseTranscriptionProfile::default()
+        }
+        .validate()?;
+        assert_eq!(profile.lexicon_terms, ["Réseau de neurones"]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod year_label_tests {
+    use super::AcademicYear;
+
+    #[test]
+    fn folder_keys_fold_accents_and_compatibility_forms() {
+        assert_eq!(AcademicYear::folder_key("Année").as_deref(), Some("annee"));
+        assert_eq!(AcademicYear::folder_key("Étudiant 1").as_deref(), Some("etudiant-1"));
+        assert_eq!(AcademicYear::folder_key("Tiếng Việt").as_deref(), Some("tieng-viet"));
+        assert_eq!(AcademicYear::folder_key("ﬂux").as_deref(), Some("flux"));
+        assert_eq!(AcademicYear::folder_key("Ｆlux").as_deref(), Some("flux"));
+        assert_eq!(AcademicYear::folder_key("Straße").as_deref(), Some("strasse"));
+        assert_eq!(AcademicYear::folder_key("2025/2026").as_deref(), Some("2025-2026"));
+        assert_eq!(AcademicYear::folder_key("日本"), None);
+    }
+
+    #[test]
+    fn labels_collide_only_when_they_name_the_same_year() {
+        assert!(AcademicYear::labels_collide("Année", "Annee"));
+        assert!(AcademicYear::labels_collide("Année", "ANNÉE"));
+        assert!(AcademicYear::labels_collide("2025/2026", "2025-2026"));
+        assert!(AcademicYear::labels_collide("Étudiant 1", "Etudiant\u{200b} 1"));
+        // Des libellés sans rapport ne se confondent plus à cause d'une lettre accentuée.
+        assert!(!AcademicYear::labels_collide("Étudiant 1", "Tudiant 1"));
+        assert!(!AcademicYear::labels_collide("Été", "Ôté"));
+        assert!(!AcademicYear::labels_collide("日本語", "中文"));
     }
 }

@@ -1,5 +1,6 @@
 //! Garde-fous du système de fichiers : répertoires de confiance, liens symboliques et lecture bornée.
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(super) fn config_parent(path: &Path) -> &Path {
     path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
@@ -11,10 +12,10 @@ pub(super) fn config_parent(path: &Path) -> &Path {
 pub(super) fn ensure_directory_chain(path: &Path, label: &str) -> Result<(), ProviderConfigError> {
     let trusted = trusted_base(path);
     if let Some(base) = &trusted {
-        fs::create_dir_all(base).map_err(|error| {
+        nemo_fs::create_dir_all_private(base).map_err(|error| {
             ProviderConfigError::Invalid(format!(
                 "création de {label} {} : {error}",
-                base.display()
+                base.readable()
             ))
         })?;
     }
@@ -28,21 +29,21 @@ pub(super) fn ensure_directory_chain(path: &Path, label: &str) -> Result<(), Pro
         match fs::symlink_metadata(&current) {
             Ok(metadata) => validate_directory_metadata(&metadata, &current, label)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match fs::create_dir(&current) {
+                match nemo_fs::create_dir_private(&current) {
                     Ok(()) => {}
                     Err(create_error)
                         if create_error.kind() == std::io::ErrorKind::AlreadyExists => {}
                     Err(create_error) => {
                         return Err(ProviderConfigError::Invalid(format!(
                             "création de {label} {} : {create_error}",
-                            current.display()
+                            current.readable()
                         )));
                     }
                 }
                 let metadata = fs::symlink_metadata(&current).map_err(|metadata_error| {
                     ProviderConfigError::Invalid(format!(
                         "inspection de {label} {} : {metadata_error}",
-                        current.display()
+                        current.readable()
                     ))
                 })?;
                 validate_directory_metadata(&metadata, &current, label)?;
@@ -50,7 +51,7 @@ pub(super) fn ensure_directory_chain(path: &Path, label: &str) -> Result<(), Pro
             Err(error) => {
                 return Err(ProviderConfigError::Invalid(format!(
                     "inspection de {label} {} : {error}",
-                    current.display()
+                    current.readable()
                 )));
             }
         }
@@ -76,7 +77,7 @@ pub(super) fn validate_directory_metadata(
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(ProviderConfigError::Invalid(format!(
             "{label} doit être un répertoire réel non symbolique : {}",
-            path.display()
+            path.readable()
         )));
     }
     Ok(())
@@ -93,14 +94,14 @@ pub(super) fn validate_existing_directory_chain(
             Ok(_) => {
                 return Err(ProviderConfigError::Invalid(format!(
                     "{label} doit être un répertoire : {}",
-                    base.display()
+                    base.readable()
                 )));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => {
                 return Err(ProviderConfigError::Invalid(format!(
                     "inspection de {label} {} : {error}",
-                    base.display()
+                    base.readable()
                 )));
             }
         }
@@ -118,7 +119,7 @@ pub(super) fn validate_existing_directory_chain(
             Err(error) => {
                 return Err(ProviderConfigError::Invalid(format!(
                     "inspection de {label} {} : {error}",
-                    current.display()
+                    current.readable()
                 )));
             }
         }
@@ -199,10 +200,4 @@ pub(super) fn read_optional_regular_file(
     String::from_utf8(bytes).map(Some).map_err(|error| {
         ProviderConfigError::Invalid(format!("{label} n'est pas un fichier UTF-8 valide : {error}"))
     })
-}
-
-pub(super) fn temporary_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.{}.partial", std::process::id(), Uuid::now_v7()));
-    path.with_file_name(name)
 }

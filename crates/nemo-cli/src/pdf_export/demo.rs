@@ -106,7 +106,7 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
         ),
         (
             DigestItemKind::KeyCommand,
-            "nemo digest run --session analyse-01 --profile complete",
+            "nemo digest run analyse-01 --detail-level detailed",
             "Exemple de commande à présenter comme code, sans interprétation typographique.",
             None,
         ),
@@ -126,6 +126,90 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
             DigestItemKind::RevisionChecklist,
             "Savoir définir la population, l'échantillon, la moyenne, la médiane et l'écart-type.",
             "Élément de checklist destiné à être coché pendant une séance de révision.",
+            None,
+        ),
+        (
+            DigestItemKind::Principle,
+            "Un estimateur doit être jugé sur son biais et sur sa variance, pas sur un seul échantillon.",
+            "Principe général qui guide le choix d'un estimateur dans les chapitres suivants.",
+            None,
+        ),
+        (
+            DigestItemKind::Prerequisite,
+            "Savoir calculer une somme et une moyenne pondérée avant d'aborder l'espérance.",
+            "Prérequis à maîtriser pour suivre la partie sur les variables aléatoires.",
+            None,
+        ),
+        (
+            DigestItemKind::TheoremOrLaw,
+            "Loi des grands nombres : la moyenne d'un échantillon converge vers l'espérance quand la taille augmente.",
+            "Énoncé de la loi avec ses conditions d'application.",
+            Some(r"\bar{X}_n \longrightarrow \mathbb{E}[X]"),
+        ),
+        (
+            DigestItemKind::Assumption,
+            "Les observations sont supposées indépendantes et issues de la même loi.",
+            "Hypothèse nécessaire pour appliquer les résultats de convergence.",
+            None,
+        ),
+        (
+            DigestItemKind::ProofOutline,
+            "On majore la probabilité d'un écart par la variance, puis on fait tendre la taille vers l'infini.",
+            "Esquisse de preuve en deux étapes, sans le détail des calculs.",
+            None,
+        ),
+        (
+            DigestItemKind::Algorithm,
+            "Trier la série, puis retenir la valeur du milieu ou la moyenne des deux valeurs centrales.",
+            "Algorithme de calcul de la médiane présenté en étapes courtes.",
+            None,
+        ),
+        (
+            DigestItemKind::Procedure,
+            "Pour construire un intervalle de confiance : choisir le niveau, calculer l'erreur type, appliquer la marge.",
+            "Procédure à suivre dans l'ordre pour obtenir un intervalle.",
+            None,
+        ),
+        (
+            DigestItemKind::WorkflowStep,
+            "Étape 2 : nettoyer les données avant de calculer les indicateurs.",
+            "Étape d'un déroulé de travail plus large, à replacer dans sa séquence.",
+            None,
+        ),
+        (
+            DigestItemKind::CaseStudy,
+            "Une enquête sur les temps de trajet montre une moyenne tirée vers le haut par quelques retards.",
+            "Étude de cas qui relie les indicateurs à une situation réelle.",
+            None,
+        ),
+        (
+            DigestItemKind::Counterexample,
+            "Deux séries peuvent avoir la même moyenne et des dispersions très différentes.",
+            "Contre-exemple qui montre les limites d'un seul indicateur.",
+            None,
+        ),
+        (
+            DigestItemKind::Analogy,
+            "La variance se lit comme la largeur d'un faisceau autour de sa direction moyenne.",
+            "Analogie pour se représenter la dispersion sans formule.",
+            None,
+        ),
+        (
+            DigestItemKind::Limitation,
+            "L'écart-type décrit mal une série très asymétrique.",
+            "Limite d'emploi d'un indicateur, à garder en tête lors de l'interprétation.",
+            None,
+        ),
+        (
+            DigestItemKind::TradeOff,
+            "Un modèle plus riche réduit le biais mais augmente la variance de l'estimation.",
+            "Compromis entre deux qualités qui ne s'obtiennent pas ensemble.",
+            None,
+        ),
+        (
+            DigestItemKind::CommonPitfall,
+            "Confondre l'écart-type de l'échantillon et l'erreur type de la moyenne.",
+            "Piège fréquent relevé dans les copies, avec la façon de l'éviter.",
             None,
         ),
     ];
@@ -220,6 +304,7 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
             digest_run_ref: "typst-demo-full-dataset".to_owned(),
             digest_schema_version: 2,
             review_revision: 42,
+            digest_created_at: Some("2026-11-28T09:00:00Z".to_owned()),
         },
         &items,
         &SelectionOptions {
@@ -284,6 +369,7 @@ pub(super) fn validation_fixture() -> Result<ApprovedDigestDocument> {
             digest_run_ref: "fixture".to_owned(),
             digest_schema_version: 2,
             review_revision: 1,
+            digest_created_at: None,
         },
         &[ReviewedDigestItem { item, review_state: ReviewState::Approved }],
         &SelectionOptions {
@@ -306,9 +392,14 @@ mod demo_tests {
     fn typst_demo_dataset_covers_every_category_and_optional_data_field() {
         let document = demo_document().expect("dataset de démonstration complet");
         let items = document.sections.iter().flat_map(|section| &section.items).collect::<Vec<_>>();
-        assert_eq!(document.selected_categories.len(), 19);
-        assert_eq!(document.sections.len(), 19);
-        assert_eq!(items.len(), 19);
+        assert_eq!(document.selected_categories.len(), 33);
+        assert_eq!(document.sections.len(), 33);
+        assert_eq!(items.len(), 33);
+        assert_eq!(
+            document.selected_categories,
+            nemo_export::ALL_CATEGORIES,
+            "le dataset doit couvrir toutes les catégories du contrat"
+        );
         assert!(items.iter().all(|item| !item.id.is_empty()));
         assert!(items.iter().all(|item| !item.content.is_empty()));
         assert!(items.iter().all(|item| !item.canonical_content.is_empty()));

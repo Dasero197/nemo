@@ -14,9 +14,12 @@ use std::{
 
 use nemo_export::{ApprovedDigestDocument, ElementCategory, PdfTheme};
 
+#[cfg(target_os = "linux")]
+use super::compile::typst_version;
 use super::{
     compile::{
-        COMPILE_TIMEOUT, compile_pdf_document_with_binary, reject_unknown_fonts, typst_version,
+        COMPILE_TIMEOUT, TypstDiagnostics, compile_pdf_document_with_binary, theme_font_coverage,
+        typst_version_within,
     },
     demo::validation_fixture,
     manifest::sha256_hex,
@@ -77,8 +80,47 @@ fn initializes_lists_and_loads_a_named_theme_without_overwriting() {
     let bundle = load_theme(&themes, "academic").expect("chargement du thème");
     assert_eq!(bundle.theme.theme.name, "academic");
     assert!(bundle.template.contains("kit.render_item"));
-    assert_eq!(list_themes(&themes).expect("liste des thèmes"), ["academic"]);
+    assert_eq!(list_themes(&themes).expect("liste des thèmes").themes, ["academic"]);
     assert!(initialize_theme(&themes, "academic").is_err());
+}
+
+#[test]
+fn a_stray_directory_or_link_does_not_block_the_theme_list() {
+    let directory = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = directory.path().join("themes");
+    initialize_theme(&themes, "academic").expect("thème");
+    fs::create_dir(themes.join(".git")).expect("dossier caché");
+    fs::create_dir(themes.join("mon theme")).expect("nom inadmissible");
+    std::os::unix::fs::symlink(themes.join("academic"), themes.join("lnk")).expect("lien");
+    let listing = list_themes(&themes).expect("liste");
+    assert_eq!(listing.themes, ["academic"]);
+    assert_eq!(listing.ignored, [themes.join("lnk"), themes.join("mon theme")]);
+}
+
+#[test]
+fn a_directory_without_theme_toml_is_reported_and_refused_with_a_remedy() {
+    let directory = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = directory.path().join("themes");
+    initialize_theme(&themes, "academic").expect("thème");
+    fs::create_dir(themes.join("stray")).expect("dossier vide");
+    let listing = list_themes(&themes).expect("liste");
+    assert_eq!(listing.themes, ["academic"]);
+    assert_eq!(listing.incomplete, [themes.join("stray")]);
+    let message = format!("{:#}", load_theme(&themes, "stray").expect_err("refus"));
+    assert!(message.contains("incomplet") && message.contains("theme.toml"), "{message}");
+    assert!(message.contains("nemo config pdf theme init stray"), "{message}");
+    assert!(!message.contains("os error"), "{message}");
+}
+
+#[test]
+fn an_existing_output_is_refused_with_a_way_out() {
+    let directory = tempfile::tempdir().expect("répertoire temporaire");
+    let existing = directory.path().join("lab.pdf.manifest.json");
+    fs::write(&existing, b"x").expect("fichier");
+    let message =
+        format!("{:#}", super::publish::ensure_output_absent(&existing).expect_err("refus"));
+    assert!(message.contains("existe déjà"), "{message}");
+    assert!(message.contains("--output") && message.contains(".manifest.json"), "{message}");
 }
 
 #[test]
@@ -131,16 +173,43 @@ fn typst_only_sees_the_fonts_shipped_with_nemo() {
     .expect("compilation isolée des polices système");
 }
 
+fn diagnostics(chunks: &[&[u8]]) -> TypstDiagnostics {
+    let mut diagnostics = TypstDiagnostics::new();
+    for chunk in chunks {
+        diagnostics.push(chunk);
+    }
+    diagnostics.finish()
+}
+
 #[test]
 fn an_unknown_font_is_an_error_not_a_silent_substitution() {
-    assert!(reject_unknown_fonts("warning: something else\n").is_ok());
-    let error = reject_unknown_fonts(
-        "warning: unknown font family: arial\n  ┌─ main.typ:1:16\nwarning: unknown font family: arial\n",
-    )
+    assert!(diagnostics(&[b"warning: something else\n"]).reject_unknown_fonts().is_ok());
+    let error = diagnostics(&[
+        "warning: unknown font family: arial\n  ┌─ main.typ:1:16\nwarning: unknown font family: arial"
+            .as_bytes(),
+    ])
+    .reject_unknown_fonts()
     .expect_err("police inconnue refusée")
     .to_string();
     assert!(error.contains("police introuvable : arial."));
     assert!(error.contains("Inter"));
+}
+
+/// Un avertissement de police au milieu d'une longue sortie, coupé entre deux
+/// lectures, est relevé même si cette partie n'est pas gardée.
+#[test]
+fn an_unknown_font_amid_a_long_output_is_still_found() {
+    let noise = "warning: unused variable\n".repeat(4_000);
+    let error = diagnostics(&[
+        noise.as_bytes(),
+        b"warning: unknown font fam",
+        b"ily: comic\n",
+        noise.as_bytes(),
+    ])
+    .reject_unknown_fonts()
+    .expect_err("police inconnue refusée")
+    .to_string();
+    assert!(error.contains("police introuvable : comic."), "{error}");
 }
 
 #[test]
@@ -313,6 +382,233 @@ fn compilation_errors_are_reported_and_timeout_is_enforced() {
     );
 }
 
+fn names_in(directory: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(directory)
+        .expect("lecture du dossier")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_build_leaves_nothing_but_the_pdf_and_its_manifest_and_keeps_the_pdf_private() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let out = root.path().join("out");
+    fs::create_dir(&out).expect("dossier de sortie");
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor output do :; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+    compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &out.join("a.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("génération du PDF");
+    assert_eq!(names_in(&out), vec!["a.pdf".to_owned(), "a.pdf.manifest.json".to_owned()]);
+    let mode = fs::metadata(out.join("a.pdf")).expect("métadonnées").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "le PDF reste privé");
+
+    let failing = fake_typst(root.path(), "#!/bin/sh\necho 'échec' >&2\nexit 1\n");
+    assert!(
+        compile_pdf_document_with_binary(
+            &test_document(),
+            &PdfTheme::default(),
+            None,
+            &out.join("b.pdf"),
+            &failing,
+            COMPILE_TIMEOUT,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        names_in(&out),
+        vec!["a.pdf".to_owned(), "a.pdf.manifest.json".to_owned()],
+        "un échec ne laisse ni polices ni PDF provisoire"
+    );
+}
+
+#[test]
+fn the_next_build_sweeps_the_work_left_by_a_killed_one_and_spares_a_live_build() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let out = root.path().join("out");
+    let work = out.join(".nemo-work");
+    // Un build tué : dossier de travail, fichier de verrou libre, polices et PDF provisoire.
+    let dead = work.join("0198-dead");
+    fs::create_dir_all(dead.join("stage/fonts")).expect("dossier d'un build tué");
+    fs::write(dead.join("lock"), b"").expect("verrou libre");
+    fs::write(dead.join("stage/fonts/Inter.ttf"), vec![0_u8; 1024]).expect("polices");
+    fs::write(dead.join("document.pdf"), b"").expect("PDF provisoire");
+    let live = nemo_fs::scratch::ScratchGroup::create(&work).expect("build vivant");
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor output do :; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+
+    compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &out.join("a.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("génération du PDF");
+
+    assert!(!dead.exists(), "le travail d'un build tué est balayé");
+    assert!(live.path().exists(), "le travail d'un build vivant est gardé");
+    assert!(out.join("a.pdf").exists());
+    drop(live);
+}
+
+/// Faux Typst qui consigne ses arguments dans `log` puis publie un PDF minimal.
+fn recording_typst(root: &Path, version: &str, log: &Path) -> PathBuf {
+    let path = root.join("typst");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '{version}\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' \"${{SOURCE_DATE_EPOCH-absent}}\" > '{}.env'\nfor argument do output=\"$argument\"; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+        log.display(),
+        log.display()
+    );
+    fs::write(&path, script).expect("écriture du faux compilateur");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("permissions");
+    path
+}
+
+#[test]
+fn typst_receives_a_creation_date_derived_from_the_document() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let log = root.path().join("arguments.log");
+    let fake = recording_typst(root.path(), "typst 0.15.1", &log);
+    let mut document = test_document();
+    document.metadata.digest_created_at = Some("2026-11-28T10:30:00+01:00".to_owned());
+    compile_pdf_document_with_binary(
+        &document,
+        &PdfTheme::default(),
+        None,
+        &root.path().join("run-date.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("compilation");
+    let arguments = fs::read_to_string(&log).expect("arguments consignés");
+    let lines = arguments.lines().collect::<Vec<_>>();
+    let position = lines.iter().position(|line| *line == "--creation-timestamp");
+    // 2026-11-28T09:30:00Z
+    assert_eq!(position.map(|index| lines[index + 1]), Some("1795858200"));
+
+    // Sans instant de run, la date de la séance à minuit UTC sert de repli, jamais l'heure courante.
+    document.metadata.digest_created_at = None;
+    document.metadata.session_date = Some("2026-01-01".to_owned());
+    compile_pdf_document_with_binary(
+        &document,
+        &PdfTheme::default(),
+        None,
+        &root.path().join("session-date.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("compilation");
+    let arguments = fs::read_to_string(&log).expect("arguments consignés");
+    let lines = arguments.lines().collect::<Vec<_>>();
+    let position = lines.iter().position(|line| *line == "--creation-timestamp");
+    assert_eq!(position.map(|index| lines[index + 1]), Some("1767225600"));
+}
+
+/// Le fils relancé par le test ci-dessous : il hérite d'une `SOURCE_DATE_EPOCH` posée par le parent.
+#[test]
+fn typst_child_never_inherits_source_date_epoch() {
+    let Some(dir) = std::env::var_os("NEMO_TEST_EPOCH_DIR") else {
+        // Lancé seul, le test relance son propre binaire avec la variable héritée.
+        let root = tempfile::tempdir().expect("répertoire temporaire");
+        let status = Command::new(std::env::current_exe().expect("binaire de test"))
+            .args(["--exact", "pdf_export::tests::typst_child_never_inherits_source_date_epoch"])
+            .env("NEMO_TEST_EPOCH_DIR", root.path())
+            .env("SOURCE_DATE_EPOCH", "1000000000")
+            .status()
+            .expect("relance du test");
+        assert!(status.success(), "le fils de test a échoué");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    assert_eq!(std::env::var("SOURCE_DATE_EPOCH").as_deref(), Ok("1000000000"));
+    let log = dir.join("arguments.log");
+    let fake = recording_typst(&dir, "typst 0.15.1", &log);
+    compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &dir.join("epoch.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("compilation");
+    let seen = fs::read_to_string(dir.join("arguments.log.env")).expect("environnement consigné");
+    assert_eq!(seen.trim(), "absent");
+}
+
+#[test]
+fn a_missing_typst_names_the_install_command() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let error = compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &root.path().join("missing.pdf"),
+        &root.path().join("absent"),
+        COMPILE_TIMEOUT,
+    )
+    .expect_err("Typst absent");
+    let message = format!("{error:#}");
+    assert!(message.contains("nemo deps tools install typst"), "{message}");
+    assert!(message.contains("nemo doctor"), "{message}");
+    assert!(!root.path().join("missing.pdf").exists());
+}
+
+#[test]
+fn a_typst_older_than_the_minimum_is_refused_before_compiling() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let log = root.path().join("arguments.log");
+    let fake = recording_typst(root.path(), "typst 0.9.0", &log);
+    let error = compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &root.path().join("old.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect_err("Typst trop ancien");
+    let message = format!("{error:#}");
+    assert!(message.contains("0.14.0"), "{message}");
+    assert!(message.contains("nemo deps tools install typst"), "{message}");
+    assert!(!log.exists(), "la compilation ne doit pas être lancée");
+}
+
+#[test]
+fn typst_cli_builds_the_same_pdf_twice_byte_for_byte() {
+    let Ok(version) = Command::new("typst").arg("--version").output() else {
+        return;
+    };
+    assert!(version.status.success());
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let document = demo_document().expect("dataset Typst complet");
+    let theme = PdfTheme::default();
+    compile_pdf_document(&document, &theme, None, &root.path().join("one.pdf"))
+        .expect("première compilation");
+    thread::sleep(Duration::from_millis(2100));
+    compile_pdf_document(&document, &theme, None, &root.path().join("two.pdf"))
+        .expect("seconde compilation");
+    assert_eq!(
+        fs::read(root.path().join("one.pdf")).expect("premier PDF"),
+        fs::read(root.path().join("two.pdf")).expect("second PDF"),
+    );
+}
+
 #[test]
 fn typst_cli_compiles_builtin_and_custom_template_when_available() {
     let version = Command::new("typst").arg("--version").output();
@@ -392,4 +688,250 @@ for item in section.items {
         )
         .is_err()
     );
+}
+
+#[test]
+fn an_unknown_theme_names_the_commands_that_list_or_create_it() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = root.path().join("themes");
+    let error = format!("{:#}", load_theme(&themes, "zzz").expect_err("thème absent"));
+    assert!(error.contains("thème `zzz` introuvable"), "{error}");
+    assert!(error.contains("`nemo config pdf theme list`"), "{error}");
+    assert!(error.contains("`nemo config pdf theme init zzz`"), "{error}");
+    assert!(!error.contains("os error"), "{error}");
+}
+
+#[test]
+fn the_pdf_extension_is_accepted_in_any_case() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    for name in ["Cours.PDF", "cours.Pdf", "cours.pdf"] {
+        assert!(resolve_pdf_output(&root.path().join(name)).is_ok(), "{name}");
+    }
+    assert!(resolve_pdf_output(&root.path().join("cours.pdfx")).is_err());
+    assert!(has_extension(Path::new("a/Source.TYP"), "typ"));
+    assert!(!has_extension(Path::new("a/source"), "typ"));
+}
+
+fn document_with_text(title: &str, content: &str) -> ApprovedDigestDocument {
+    let mut document = test_document();
+    document.metadata.session_title = Some(title.to_owned());
+    document.sections[0].items[0].content = content.to_owned();
+    document
+}
+
+#[test]
+fn a_character_no_font_covers_refuses_the_build_instead_of_drawing_empty_boxes() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    // Un faux Typst qui réussirait : seul le contrôle de couverture peut refuser.
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor a do output=\"$a\"; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+    let document = document_with_text("Séance 中文", "Famille 👨\u{200d}👩 et हिन्दी");
+    let output = root.path().join("refuse.pdf");
+    let error = format!(
+        "{:#}",
+        compile_pdf_document_with_binary(
+            &document,
+            &PdfTheme::default(),
+            None,
+            &output,
+            &fake,
+            COMPILE_TIMEOUT,
+        )
+        .expect_err("caractères non couverts refusés")
+    );
+    assert!(error.contains("titre de la séance : « 中 » (U+4E2D), « 文 » (U+6587)"), "{error}");
+    assert!(error.contains("élément theme-validation (contenu)"), "{error}");
+    assert!(error.contains("U+1F468") && error.contains("U+0939"), "{error}");
+    assert!(error.contains("`nemo review "), "{error}");
+    assert!(error.contains("nemo session rename <session> <titre>"), "{error}");
+    assert!(!output.exists());
+
+    let covered = document_with_text("Séance ∀ε", "Un ensemble ℝ et 😀.");
+    compile_pdf_document_with_binary(
+        &covered,
+        &PdfTheme::default(),
+        None,
+        &root.path().join("ok.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("texte couvert accepté");
+}
+
+fn succeeding_typst(directory: &Path) -> PathBuf {
+    fake_typst(
+        directory,
+        "#!/bin/sh\nfor a do output=\"$a\"; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    )
+}
+
+#[test]
+fn a_theme_font_that_cannot_be_read_never_disables_the_glyph_check() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "wide").expect("thème");
+    fs::write(themes.join("wide/assets/Custom.ttf"), b"not a font").expect("police illisible");
+    let bundle = load_theme(&themes, "wide").expect("chargement");
+    let fake = succeeding_typst(root.path());
+    let build = |document: &ApprovedDigestDocument, name: &str| {
+        compile_pdf_document_with_binary(
+            document,
+            &bundle.theme,
+            Some(&bundle),
+            &root.path().join(name),
+            &fake,
+            COMPILE_TIMEOUT,
+        )
+    };
+    let error = format!(
+        "{:#}",
+        build(&document_with_text("Séance 中文", "texte"), "wide.pdf").expect_err("refus")
+    );
+    assert!(error.contains("PDF refusé") && error.contains("U+4E2D"), "{error}");
+    assert!(error.contains("Custom.ttf"), "le fichier illisible est nommé : {error}");
+    // Un texte entièrement couvert reste accepté malgré le fichier illisible.
+    build(&document_with_text("Séance ∀ε", "texte"), "ok.pdf").expect("texte couvert");
+}
+
+/// Enveloppe une police TrueType dans une collection `ttcf` d'une seule police.
+fn single_font_collection(font: &[u8]) -> Vec<u8> {
+    const HEADER: u32 = 16;
+    let mut collection = b"ttcf".to_vec();
+    collection.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+    collection.extend_from_slice(&1_u32.to_be_bytes());
+    collection.extend_from_slice(&HEADER.to_be_bytes());
+    collection.extend_from_slice(font);
+    let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    for index in 0..tables {
+        let at = HEADER as usize + 12 + index * 16 + 8;
+        let offset = u32::from_be_bytes(collection[at..at + 4].try_into().expect("décalage"));
+        collection[at..at + 4].copy_from_slice(&(offset + HEADER).to_be_bytes());
+    }
+    collection
+}
+
+#[test]
+fn font_collections_of_a_theme_are_read_and_copied_like_other_fonts() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "wide").expect("thème");
+    let font = nemo_export::BUNDLED_FONTS
+        .iter()
+        .find(|font| font.path.ends_with(".ttf"))
+        .expect("police fournie")
+        .bytes;
+    let assets = themes.join("wide/assets");
+    fs::write(assets.join("Wide.TTC"), single_font_collection(font)).expect("collection");
+    fs::write(assets.join("Wide.otc"), b"pas une police").expect("collection abîmée");
+    let fonts = theme_font_coverage(&assets);
+    assert_eq!(
+        Some(fonts.coverage.clone()),
+        nemo_export::FontCoverage::from_font_bytes(font),
+        "la collection couvre ce que couvre sa police"
+    );
+    assert_eq!(fonts.unreadable, vec!["Wide.otc".to_owned()]);
+    // Le staging accepte les collections : Typst les charge.
+    let staged = root.path().join("staged");
+    fs::create_dir(&staged).expect("dossier");
+    copy_theme_assets(&assets, &staged).expect("les collections sont des assets valides");
+    assert!(staged.join("Wide.TTC").is_file());
+}
+
+fn raw_script(directory: &Path, name: &str, body: &str) -> PathBuf {
+    let path = directory.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}")).expect("script");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("droits");
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn a_typst_wrapper_whose_child_keeps_stderr_open_still_hits_the_deadline() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    // Comme un shim asdf ou nix : le compilateur lance un petit-enfant qui garde stderr.
+    let fake = fake_typst(root.path(), "#!/bin/sh\nsleep 300 &\nwait\n");
+    let started = std::time::Instant::now();
+    let error = compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &root.path().join("wrapper.pdf"),
+        &fake,
+        Duration::from_millis(300),
+    )
+    .expect_err("le délai doit être tenu");
+    assert!(format!("{error:#}").contains("dépassé le délai"), "{error:#}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_typst_that_never_answers_the_version_probe_is_cut_off_with_a_repair_command() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let hanging = raw_script(root.path(), "typst", "sleep 300 &\nwait\necho typst 0.15.1\n");
+    let started = std::time::Instant::now();
+    let error = format!(
+        "{:#}",
+        typst_version_within(&hanging, Duration::from_millis(300)).expect_err("délai")
+    );
+    assert!(error.contains("ne répond pas"), "{error}");
+    assert!(error.contains("`nemo deps tools install typst`"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+}
+
+#[test]
+fn code_blocks_keep_their_text_while_long_prose_words_get_break_points() {
+    let Ok(version) = Command::new("typst").arg("--version").output() else {
+        return;
+    };
+    assert!(version.status.success());
+    let probe = root_pdftotext_available();
+    if !probe {
+        return;
+    }
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let word = "abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+    let mut document = demo_document().expect("dataset complet");
+    for item in document.sections.iter_mut().flat_map(|section| &mut section.items) {
+        match item.category {
+            ElementCategory::Definition => {
+                item.content = format!("Prose {word}");
+                item.canonical_content.clone_from(&item.content);
+            }
+            ElementCategory::KeyCommand => {
+                item.content = format!("echo {word}");
+                item.canonical_content.clone_from(&item.content);
+            }
+            ElementCategory::Formula => item.latex = Some(format!("f(x)\\,dx={word}")),
+            _ => {}
+        }
+    }
+
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "kit").expect("thème");
+    let bundle = load_theme(&themes, "kit").expect("chargement");
+    for (name, custom) in [("builtin.pdf", None), ("custom.pdf", Some(&bundle))] {
+        let theme = custom.map_or_else(PdfTheme::default, |bundle| bundle.theme.clone());
+        let output = root.path().join(name);
+        compile_pdf_document(&document, &theme, custom, &output).expect("compilation");
+        let text = pdf_text(&output);
+        let zws = '\u{200b}';
+        assert!(text.contains(&format!("echo {word}")), "{name} : commande intacte : {text:?}");
+        assert!(text.contains(&format!("dx={word}")), "{name} : formule intacte : {text:?}");
+        assert!(
+            text.lines().any(|line| line.starts_with("Prose") && line.contains(zws)),
+            "{name} : la prose garde ses points de coupe : {text:?}"
+        );
+    }
+}
+
+fn root_pdftotext_available() -> bool {
+    Command::new("pdftotext").arg("-v").output().is_ok()
+}
+
+fn pdf_text(path: &Path) -> String {
+    let output = Command::new("pdftotext").arg(path).arg("-").output().expect("pdftotext");
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }

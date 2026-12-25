@@ -15,7 +15,7 @@ pub const FORMAT_MINOR: u32 = 0;
 /// Extension de fichier recommandée.
 pub const PACKAGE_EXTENSION: &str = "nemo-pack";
 /// Fonctionnalités obligatoires que ce lecteur sait honorer.
-pub const KNOWN_FEATURES: &[&str] = &[];
+pub const KNOWN_FEATURES: &[&str] = &["withheld-files"];
 
 /// Chemin de l'entrée manifeste.
 pub(crate) const MANIFEST_PATH: &str = "manifest.json";
@@ -54,6 +54,13 @@ pub struct CompressionInfo {
     pub level: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_window_log: Option<u32>,
+}
+
+/// Résumé des fichiers volontairement absents du package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithheldSummary {
+    pub mode: String,
+    pub count: u64,
 }
 
 /// Un fichier d'enregistrements (`records/<entity_type>.json`).
@@ -109,6 +116,9 @@ pub struct PackageManifest {
     /// Fonctionnalités que le lecteur doit connaître pour importer correctement.
     #[serde(default)]
     pub required_features: Vec<String>,
+    /// Présent lorsque le package décrit des fichiers retirés sans les embarquer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withheld: Option<WithheldSummary>,
     /// Familles de données volontairement exclues (identifiants, tentatives de quiz…).
     #[serde(default)]
     pub exclusions: Vec<String>,
@@ -154,6 +164,13 @@ impl PackageManifest {
             .find(|feature| !KNOWN_FEATURES.contains(&feature.as_str()))
         {
             return Err(PackageError::UnknownRequiredFeature(feature.clone()));
+        }
+        if self.required_features.iter().any(|feature| feature == "withheld-files")
+            && self.format_version.minor < 1
+        {
+            return Err(PackageError::invalid(
+                "la fonctionnalité `withheld-files` exige le format 1.1",
+            ));
         }
         if uuid::Uuid::parse_str(&self.package_id).is_err() {
             return Err(PackageError::invalid("identifiant de package invalide"));

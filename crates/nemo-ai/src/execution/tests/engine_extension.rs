@@ -644,6 +644,29 @@ fn explicit_recompute_creates_a_fresh_operation() -> Result<(), Box<dyn std::err
 }
 
 #[test]
+fn recompute_or_resume_resumes_an_incomplete_operation_and_recomputes_a_completed_one()
+-> Result<(), Box<dyn std::error::Error>> {
+    let harness = RunHarness::new()?;
+    let provider = CountingProvider::new(0, true);
+    let input = serde_json::json!({"source": "a"});
+    let policy =
+        AiRunOptions { policy: crate::AiRunPolicy::RecomputeOrResume, ..AiRunOptions::default() };
+    // Le premier appel échoue : l'opération reste incomplète.
+    assert!(harness.execute(&provider, &input, None, policy).is_err());
+    let failed =
+        crate::AiRunStore::open(&harness.vault).list()?.pop().ok_or("opération échouée absente")?;
+    assert_ne!(failed.state, crate::AiRunState::Completed);
+    // Le même lancement reprend cette opération au lieu d'en créer une autre.
+    let (_, resumed) = harness.execute(&provider, &input, None, policy)?;
+    assert_eq!(resumed.operation_id, failed.operation_id);
+    // Terminée : un nouveau lancement demandé recalcule dans une nouvelle opération.
+    let (_, fresh) = harness.execute(&provider, &input, None, policy)?;
+    assert_ne!(fresh.operation_id, failed.operation_id);
+    assert!(!fresh.reused_result);
+    Ok(())
+}
+
+#[test]
 fn concurrent_executions_of_one_operation_never_call_the_provider_twice()
 -> Result<(), Box<dyn std::error::Error>> {
     let harness = RunHarness::new()?;

@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::{LlmError, LlmProvider, ProviderCapabilities, StructuredRequest, StructuredResponse};
@@ -33,6 +33,9 @@ pub struct RetryPolicy {
     /// Jitter négatif en pourcentage du délai exponentiel (0 à 50).
     pub jitter_percent: u8,
 }
+
+/// Plus grande valeur qu'un entier TOML peut porter.
+const MAX_RETRY_LIMIT: u64 = i64::MAX as u64;
 
 /// Tranche d'attente entre deux contrôles d'annulation pendant un retry.
 const RETRY_SLEEP_SLICE: Duration = Duration::from_secs(1);
@@ -54,16 +57,40 @@ impl RetryPolicy {
     /// Valide les paramètres pour éviter les boucles, attentes ou débits excessifs.
     pub fn validate(&self) -> Result<(), String> {
         if self.max_attempts == 0 {
-            return Err("retry.max_attempts doit être strictement positif".to_owned());
-        }
-        if self.base_delay_ms == 0 || self.base_delay_ms > self.max_delay_ms {
             return Err(
-                "retry.base_delay_ms doit être positif et inférieur ou égal à retry.max_delay_ms"
+                "--max-attempts (retry.max_attempts) doit être au moins 1, reçu 0".to_owned()
+            );
+        }
+        if self.base_delay_ms == 0 {
+            return Err(
+                "--base-delay-ms (retry.base_delay_ms) doit être strictement positif, reçu 0"
                     .to_owned(),
             );
         }
+        if self.base_delay_ms > self.max_delay_ms {
+            return Err(format!(
+                "--base-delay-ms (retry.base_delay_ms) ne peut pas dépasser --max-delay-ms (retry.max_delay_ms) : reçu {} ms et {} ms",
+                self.base_delay_ms, self.max_delay_ms
+            ));
+        }
+        // TOML ne lit pas d'entier au-delà de `i64::MAX` : une valeur plus grande
+        // écrirait un fichier que plus aucune commande ne peut relire.
+        for (option, name, value) in [
+            ("--base-delay-ms", "base_delay_ms", self.base_delay_ms),
+            ("--max-delay-ms", "max_delay_ms", self.max_delay_ms),
+            ("--max-retry-after-seconds", "max_retry_after_seconds", self.max_retry_after_seconds),
+        ] {
+            if value > MAX_RETRY_LIMIT {
+                return Err(format!(
+                    "{option} (retry.{name}) ne peut pas dépasser {MAX_RETRY_LIMIT}, reçu {value}"
+                ));
+            }
+        }
         if self.jitter_percent > 50 {
-            return Err("retry.jitter_percent doit être compris entre 0 et 50".to_owned());
+            return Err(format!(
+                "--jitter-percent (retry.jitter_percent) doit être compris entre 0 et 50, reçu {}",
+                self.jitter_percent
+            ));
         }
         Ok(())
     }
@@ -159,7 +186,7 @@ pub(crate) fn retry_delay(
     let local_delay_ms = if minimum_ms == ceiling_ms {
         ceiling_ms
     } else {
-        rand::thread_rng().gen_range(minimum_ms..=ceiling_ms)
+        rand::rng().random_range(minimum_ms..=ceiling_ms)
     };
     let local_delay = Duration::from_millis(local_delay_ms);
     Some(retry_after.map_or(local_delay, |server_delay| server_delay.max(local_delay)))
@@ -493,7 +520,7 @@ mod tests {
 
     #[test]
     fn retryable_classification_is_explicit_and_does_not_include_auth_or_client_errors() {
-        for status in [408, 425, 429, 500, 502, 503, 504] {
+        for status in [408, 425, 429, 500, 502, 503, 504, 529] {
             let error = LlmError::ProviderHttpStatus {
                 status,
                 retry_after: None,
@@ -512,11 +539,54 @@ mod tests {
     }
 
     #[test]
+    fn retry_policy_refusals_name_one_option_and_the_received_values() {
+        let refusal = |policy: RetryPolicy| policy.validate().err().unwrap_or_default();
+        let base = RetryPolicy::default();
+        let message = refusal(RetryPolicy { max_attempts: 0, ..base });
+        assert!(message.starts_with("--max-attempts") && message.contains("reçu 0"), "{message}");
+        let message = refusal(RetryPolicy { base_delay_ms: 0, ..base });
+        assert!(message.starts_with("--base-delay-ms") && message.contains("reçu 0"), "{message}");
+        assert!(!message.contains("--max-delay-ms"), "{message}");
+        let message = refusal(RetryPolicy { base_delay_ms: 100, max_delay_ms: 10, ..base });
+        assert!(
+            message.contains("--max-delay-ms") && message.contains("100 ms et 10 ms"),
+            "{message}"
+        );
+        let message = refusal(RetryPolicy { jitter_percent: 150, ..base });
+        assert!(
+            message.starts_with("--jitter-percent") && message.contains("reçu 150"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn retry_policy_rejects_zero_or_inconsistent_values() {
         assert!(RetryPolicy { max_attempts: 0, ..RetryPolicy::default() }.validate().is_err());
         assert!(RetryPolicy { max_attempts: 11, ..RetryPolicy::default() }.validate().is_ok());
         assert!(RetryPolicy { base_delay_ms: 9_000, ..RetryPolicy::default() }.validate().is_err());
         assert!(RetryPolicy { jitter_percent: 80, ..RetryPolicy::default() }.validate().is_err());
         assert!(RetryPolicy::default().validate().is_ok());
+    }
+
+    #[test]
+    fn retry_values_above_the_toml_integer_range_are_refused_with_their_option() {
+        let base = RetryPolicy::default();
+        let too_big = i64::MAX as u64 + 1;
+        for (policy, option) in [
+            (RetryPolicy { max_retry_after_seconds: too_big, ..base }, "--max-retry-after-seconds"),
+            (RetryPolicy { max_delay_ms: too_big, ..base }, "--max-delay-ms"),
+            (
+                RetryPolicy { base_delay_ms: too_big, max_delay_ms: u64::MAX, ..base },
+                "--base-delay-ms",
+            ),
+        ] {
+            let message = policy.validate().err().unwrap_or_default();
+            assert!(message.starts_with(option), "{message}");
+        }
+        let largest = i64::MAX as u64;
+        assert!(RetryPolicy { max_retry_after_seconds: largest, ..base }.validate().is_ok());
+        // Une valeur acceptée doit se relire : le fichier reste lisible.
+        let text = toml::to_string(&RetryPolicy { max_retry_after_seconds: largest, ..base });
+        assert!(text.is_ok_and(|text| toml::from_str::<RetryPolicy>(&text).is_ok()));
     }
 }

@@ -27,10 +27,14 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::shared::{
-    asset_response, constant_time_eq, detect_lan_ipv4, render_qr, wait_for_shutdown,
+    DRAIN_TIMEOUT, asset_response, constant_time_eq, detect_lan_ipv4, render_qr, serve_until,
+    wait_for_shutdown,
 };
 
 pub(super) const MAX_ANSWER_BODY_BYTES: usize = 8 * 1024;
+
+/// Délai accordé au client pour envoyer le corps d'une réponse.
+pub(super) const ANSWER_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const MAX_WEB_TTL_MINUTES: u64 = 1_440;
 
@@ -75,8 +79,12 @@ pub enum WebQuizError {
     InvalidTtl,
     #[error("la session de quiz est introuvable ou inaccessible : {0}")]
     App(String),
-    #[error("le serveur web de quiz ne peut pas démarrer : {0}")]
+    #[error("le serveur web de quiz ne peut pas démarrer")]
     Io(#[from] io::Error),
+    #[error(
+        "aucun réseau local privé détecté : connecte-toi à un réseau Wi-Fi ou Ethernet, ou lance `nemo quiz web` sans --lan"
+    )]
+    NoLocalNetwork,
     #[error("impossible de créer le QR code : {0}")]
     Qr(String),
     #[error("impossible de démarrer le runtime Tokio : {0}")]
@@ -152,7 +160,11 @@ impl BoundWebQuizServer {
         }
         let session_id = details.session.id;
         let token = Uuid::new_v4().to_string();
-        let advertised_ip = if options.lan { Some(detect_lan_ipv4()?) } else { None };
+        let advertised_ip = if options.lan {
+            Some(detect_lan_ipv4().ok_or(WebQuizError::NoLocalNetwork)?)
+        } else {
+            None
+        };
         let bind_ip = advertised_ip.unwrap_or(Ipv4Addr::LOCALHOST);
         let listener = TcpListener::bind(SocketAddr::from((bind_ip, 0))).await?;
         let port = listener.local_addr()?.port();
@@ -179,8 +191,7 @@ impl BoundWebQuizServer {
 
     pub(super) async fn serve(self) -> Result<(), WebQuizError> {
         let shutdown = wait_for_shutdown(self.shutdown_receiver, self.expires_at);
-        axum::serve(self.listener, self.router)
-            .with_graceful_shutdown(shutdown)
+        serve_until(self.listener, self.router, shutdown, DRAIN_TIMEOUT)
             .await
             .map_err(WebQuizError::Io)
     }
@@ -269,45 +280,65 @@ pub(super) struct ApiError {
 
 impl ApiError {
     const fn unauthorized() -> Self {
-        Self { status: StatusCode::UNAUTHORIZED, message: "Jeton absent ou invalide." }
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Jeton absent ou invalide. Ouvre le lien complet affiché par Nemo dans le terminal, ou scanne de nouveau son QR code.",
+        }
     }
 
     const fn expired() -> Self {
-        Self { status: StatusCode::GONE, message: "Cette session web a expiré." }
+        Self {
+            status: StatusCode::GONE,
+            message: "Cette session web a expiré. Relance `nemo quiz web` et ouvre le nouveau lien.",
+        }
     }
 
     const fn invalid_answer() -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
-            message: "La réponse ne correspond pas à la question attendue.",
+            message: "La réponse ne correspond pas à la question attendue. Recharge la page puis réponds de nouveau.",
         }
     }
 
-    const fn conflict() -> Self {
+    const fn finished() -> Self {
         Self {
             status: StatusCode::CONFLICT,
-            message: "Cette session de quiz n'accepte plus de réponse.",
+            message: "Cette session de quiz est terminée : le score est affiché dans le terminal Nemo.",
+        }
+    }
+
+    const fn already_answered() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            message: "Cette question a déjà reçu une réponse (autre onglet ou autre appareil).",
         }
     }
 
     const fn bad_request() -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
-            message: "Le corps JSON de la réponse est invalide.",
+            message: "Ta réponse n'a pas pu être lue. Recharge la page puis réponds de nouveau.",
         }
     }
 
     const fn payload_too_large() -> Self {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,
-            message: "La réponse envoyée est trop volumineuse.",
+            message: "La réponse envoyée est trop volumineuse. Recharge la page puis réponds de nouveau.",
+        }
+    }
+
+    const fn request_timeout() -> Self {
+        Self {
+            status: StatusCode::REQUEST_TIMEOUT,
+            message: "Ta réponse n'est pas arrivée en entier dans le délai imparti. Vérifie le réseau puis réponds de nouveau.",
         }
     }
 
     const fn internal() -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: "Opération impossible pour cette session.",
+            message: "Nemo n'a pas pu traiter cette réponse. Regarde le message dans le terminal Nemo ; si le problème persiste, relance `nemo quiz web`.",
         }
     }
 }
@@ -354,9 +385,14 @@ pub(super) async fn submit_answer(
     // L'authentification intervient avant toute lecture ou désérialisation du corps.
     let headers = request.headers().clone();
     authorize(&state, &headers)?;
-    let body = to_bytes(request.into_body(), MAX_ANSWER_BODY_BYTES)
-        .await
-        .map_err(|_| ApiError::payload_too_large())?;
+    // Un corps annoncé mais jamais terminé ne retient pas la connexion indéfiniment.
+    let body = tokio::time::timeout(
+        ANSWER_BODY_TIMEOUT,
+        to_bytes(request.into_body(), MAX_ANSWER_BODY_BYTES),
+    )
+    .await
+    .map_err(|_| ApiError::request_timeout())?
+    .map_err(|_| ApiError::payload_too_large())?;
     let request: SubmitAnswerRequest =
         serde_json::from_slice(&body).map_err(|_| ApiError::bad_request())?;
 
@@ -364,18 +400,18 @@ pub(super) async fn submit_answer(
     authorize(&state, &headers)?;
     let details = load_session_details(&state).await?;
     if details.session.state != QuizSessionState::InProgress {
-        return Err(ApiError::conflict());
+        return Err(ApiError::finished());
     }
     let answered = details.answers.iter().map(|answer| answer.question_id).collect::<HashSet<_>>();
     if details.answers.iter().any(|answer| answer.question_id.to_string() == request.question_id) {
-        return Err(ApiError::conflict());
+        return Err(ApiError::already_answered());
     }
     let next_question = details
         .plan
         .ordered_questions
         .iter()
         .find(|question| !answered.contains(&question.question_id))
-        .ok_or_else(ApiError::conflict)?;
+        .ok_or_else(ApiError::finished)?;
     let selected_unique = request.option_ids.iter().collect::<HashSet<_>>();
     let option_is_unknown = request.option_ids.iter().any(|selected| {
         !next_question.payload.options.iter().any(|option| option.key.as_str() == selected.as_str())
@@ -400,12 +436,12 @@ pub(super) async fn submit_answer(
         question_id: next_question.question_id.to_string(),
         version_id: next_question.version_id.to_string(),
         selected_option_ids: request.option_ids,
-        elapsed_ms: request.elapsed_ms,
+        elapsed_ms: request.elapsed_ms.map(|elapsed| elapsed.min(MAX_ANSWER_ELAPSED_MS)),
     };
     let graded = tokio::task::spawn_blocking(move || app.answer_quiz_use_case(&answer_input))
         .await
         .map_err(|_| ApiError::internal())?
-        .map_err(|_| ApiError::invalid_answer())?
+        .map_err(answer_error)?
         .data;
 
     let updated = load_session_details(&state).await?;
@@ -439,6 +475,17 @@ pub(super) async fn submit_answer(
         completed,
         score,
     }))
+}
+
+/// Durée maximale retenue pour une réponse : un onglet resté ouvert plus longtemps
+/// garde sa réponse, avec cette durée plafonnée, au lieu d'être refusé au stockage.
+const MAX_ANSWER_ELAPSED_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Seules les erreurs qui tiennent à la réponse elle-même (question retirée, version
+/// changée, option refusée) disent que la réponse ne correspond pas ; une erreur de
+/// stockage ou de verrou est une erreur interne, pas une faute du navigateur.
+pub(super) fn answer_error(error: nemo_app::AppError) -> ApiError {
+    if error.is_rejected_request() { ApiError::invalid_answer() } else { ApiError::internal() }
 }
 
 pub(super) async fn load_session_details(

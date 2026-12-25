@@ -1,0 +1,75 @@
+schema_version = 1
+
+[providers]
+schema_version = 4
+
+[providers.default_providers]
+text_generation = "local-ollama"
+
+[[providers.providers]]
+id = "local-ollama"
+kind = "ollama"
+model = "qwen"
+capabilities = ["text_generation"]
+structured_output_mode = "protocol_default"
+base_url = "http://127.0.0.1:11434"
+allow_insecure_http = false
+timeout_seconds = 120
+temperature = 0.2
+max_context_tokens = 32768
+max_supported_output_tokens = 4096
+
+[providers.providers.retry_policy]
+max_attempts = 3
+base_delay_ms = 500
+max_delay_ms = 8000
+max_retry_after_seconds = 60
+jitter_percent = 20
+
+[providers.providers.model_contract]
+schema_version = 1
+context_accounting = "shared_window"
+context_utilization_percent = 85
+output_utilization_percent = 85
+max_estimation_error_percent = 20
+context_safety_reserve_tokens = 0
+output_safety_reserve_tokens = 0
+
+[providers.providers.model_contract.tokenizer]
+backend = "provider_estimate"
+counting_scope = "text_only"
+allow_estimator_fallback = true
+uncertainty_percent = 20
+
+[providers.providers.model_contract.request_accounting]
+fixed_overhead_tokens = 0
+per_message_overhead_tokens = 0
+per_tool_overhead_tokens = 0
+
+[providers.providers.model_contract.output_estimation]
+single_shot_output_percent = 50
+map_output_percent = 20
+reduce_output_percent = 35
+expected_output_percent_of_input = 25
+output_escalation_multiplier = 2
+reduce_group_shrink_percent = 25
+
+[providers.providers.token_budget_ratios]
+context_overhead_divisor = 256
+single_shot_input_context_divisor = 8
+single_shot_output_capacity_divisor = 2
+single_shot_output_compression_divisor = 4
+map_input_context_divisor = 32
+map_output_capacity_divisor = 16
+reduce_input_context_divisor = 4
+reduce_output_capacity_divisor = 4
+reduce_fan_in_multiplier = 2
+reduce_fan_in_divisor = 2
+tokens_per_byte_numerator = 1
+tokens_per_byte_denominator = 3
+
+[providers.providers.runtime]
+max_concurrent_requests = 1
+cooldown_base_seconds = 30
+cooldown_max_seconds = 300
+max_quota_wait_seconds = 900

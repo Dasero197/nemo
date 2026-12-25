@@ -10,6 +10,9 @@ impl QuestionRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
+        let mut redirected = payload.clone();
+        redirect_payload_topics(&load_topic_redirects(&transaction)?, &mut redirected);
+        let payload = &redirected;
         validate_question_payload_scope(&transaction, course_id, payload)?;
 
         let question = QuizQuestion {
@@ -103,7 +106,7 @@ impl QuestionRepository for SqliteStore {
 
     fn get_question_version(&self, id: QuestionVersionId) -> CoreResult<Option<QuestionVersion>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        connection
+        let mut version = connection
             .query_row(
                 "SELECT id,question_id,version_no,payload_json,state,created_at,approved_at
              FROM question_versions WHERE id=?1",
@@ -111,7 +114,11 @@ impl QuestionRepository for SqliteStore {
                 row_to_question_version,
             )
             .optional()
-            .map_err(map_sql_error)
+            .map_err(map_sql_error)?;
+        if let Some(version) = version.as_mut() {
+            redirect_versions(&connection, std::slice::from_mut(version))?;
+        }
+        Ok(version)
     }
 
     fn list_question_versions(&self, question_id: QuestionId) -> CoreResult<Vec<QuestionVersion>> {
@@ -122,11 +129,13 @@ impl QuestionRepository for SqliteStore {
              FROM question_versions WHERE question_id=?1 ORDER BY version_no DESC",
             )
             .map_err(map_sql_error)?;
-        collect_rows(
+        let mut versions = collect_rows(
             statement
                 .query_map(params![question_id.to_string()], row_to_question_version)
                 .map_err(map_sql_error)?,
-        )
+        )?;
+        redirect_versions(&connection, &mut versions)?;
+        Ok(versions)
     }
 
     fn create_question_revision(
@@ -161,6 +170,9 @@ impl QuestionRepository for SqliteStore {
                 "le type d'une question est immuable entre ses versions".to_owned(),
             ));
         }
+        let mut redirected = payload.clone();
+        redirect_payload_topics(&load_topic_redirects(&transaction)?, &mut redirected);
+        let payload = &redirected;
         validate_question_payload_scope(&transaction, question.course_id, payload)?;
         let last_version: i64 = transaction
             .query_row(
@@ -201,6 +213,7 @@ impl QuestionRepository for SqliteStore {
                 entity: "question version",
                 reference: version_id.to_string(),
             })?;
+        redirect_versions(&transaction, std::slice::from_mut(&mut version))?;
         version.transition_to(next_state)?;
         transaction
             .execute(
@@ -269,6 +282,7 @@ impl QuestionRepository for SqliteStore {
                     entity: "question version",
                     reference: action.version_id.to_string(),
                 })?;
+            redirect_versions(&transaction, std::slice::from_mut(&mut version))?;
             version.payload.validate()?;
 
             let question = transaction
@@ -311,7 +325,7 @@ impl QuestionRepository for SqliteStore {
                 .map_err(map_sql_error)?;
             if course_status == CourseStatus::Archived.as_str() {
                 return Err(CoreError::Conflict(
-                    "un cours archivé ne peut plus recevoir de questions approuvées".to_owned(),
+                    "un cours archivé ne peut plus recevoir de questions approuvées ; rouvre-le avec `nemo course reopen <cours>`".to_owned(),
                 ));
             }
 

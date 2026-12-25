@@ -153,7 +153,7 @@ Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enr
 ### 4.1 Premier démarrage
 
 1. Après installation, `nemo doctor` inspecte les outils externes depuis le catalogue `nemo-deps`, même sans vault ; il reste en lecture seule et ne teste pas la connectivité des fournisseurs distants.
-2. `nemo deps list` affiche les méthodes de résolution disponibles ; `nemo deps install --needed` prépare les dépendances requises et leurs prérequis, tandis que `--all` ajoute les dépendances optionnelles.
+2. `nemo deps list` affiche les méthodes de résolution disponibles ; `nemo deps tools install --needed` prépare les dépendances requises et leurs prérequis, tandis que `--all` ajoute les dépendances optionnelles.
 3. `nemo setup` crée ou configure le vault et propose le fuseau horaire ; `nemo init --vault PATH` permet une initialisation explicite. Si un vault existe, `nemo doctor` ajoute ses contrôles de persistance.
 4. Les fournisseurs IA sont configurés séparément. Aucun secret n'est écrit en clair dans le fichier TOML du vault.
 5. L'utilisateur peut créer une année académique et ses premiers cours.
@@ -196,7 +196,7 @@ Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enr
 4. La langue effective est unique pour chaque run Whisper : défaut global Nemo, puis profil du cours, puis option explicite de l'exécution. Pour une séance bilingue, l'utilisateur choisit la langue prioritaire ; le modèle multilingue peut reconnaître des mots d'une autre langue, mais Nemo ne transmet pas une liste de langues au CLI Whisper.
 5. Le prompt initial et le lexique du cours sont complétés par les options de l'exécution, sauf remplacement explicite. Ils orientent la reconnaissance sans autoriser l'invention d'un terme absent de l'audio.
 6. Le run conserve la configuration effective, la version moteur, les empreintes du modèle et du WAV normalisé, le manifeste et la sortie JSON brute. Les runs et sources ne sont jamais écrasés.
-7. Les anomalies locales d'un segment (offsets absents/invalides, durée nulle ou négative, désordre, texte absent/non textuel ou contenant des caractères de contrôle) sont isolées dans les diagnostics avec le texte original lorsqu'il est disponible. Les répétitions suspectes sont signalées, jamais supprimées automatiquement. Le parseur borne l'adoption à 250 000 segments et signale les segments supplémentaires.
+7. Les anomalies locales d'un segment (offsets absents/invalides, durée nulle ou négative, désordre, texte absent/non textuel ou contenant des caractères de contrôle) sont isolées dans les diagnostics avec le texte original lorsqu'il est disponible. Les boucles de décodage avérées sont raccourcies ou retirées, les défauts probables mis en attente de décision, avec une limite globale ; leur texte reste en quarantaine. Le parseur borne l'adoption à 250 000 segments et signale les segments supplémentaires.
 8. `nemo transcript recover <job>` crée un run de récupération à partir du JSON brut vérifiable d'un job échoué/interrompu sans relancer Whisper. Une sortie JSON globale illisible ou tronquée reste une erreur nécessitant une inspection manuelle ; le fichier brut est conservé.
 9. `nemo transcript edit <resource>` permet de modifier texte, timestamps, intervenant et confiance, ainsi que d'ajouter, supprimer, fusionner, diviser et réordonner des segments. Une liste vide peut être approuvée. Les débuts doivent être chronologiques, les intervalles strictement positifs et les fins dans la durée audio connue ; les chevauchements restent permis.
 10. La validation canonique est commune aux sorties ASR, aux brouillons édités et aux révisions relues : texte non vide pour chaque segment retenu, pas de caractères de contrôle non blancs dans le texte, aucun caractère de contrôle dans le libellé d'intervenant, confiance finie dans `[0, 1]`, identifiants et métadonnées de révision cohérents. Une correction crée une révision immuable chaînée à la précédente ; le JSON brut et les révisions antérieures restent intacts.
@@ -319,8 +319,8 @@ nemo task add|list|done|edit <...>       # phase académique ultérieure
 nemo build <SESSION_REF> --format md|pdf|anki-tsv|obsidian
 nemo build <SESSION_REF> --format pdf [--profile essential|understanding|practice|exam|complete]
   [--include KIND,KIND,... | --exclude KIND,KIND,...] [--detail-level compact|standard|detailed] [--theme THEME]
-nemo pdf theme list|init|validate <THEME>
-nemo pdf theme demo [THEME] [--output PATH] [--open]
+nemo config pdf theme list|init|validate <THEME>
+nemo config pdf theme demo [THEME] [--output PATH] [--open]
 nemo history status|log|diff|checkpoint|sync|restore
 nemo history -- <GIT_ARGUMENTS...>
 nemo backup [--exclude-media] [--verify]
@@ -525,7 +525,7 @@ Cette section distingue les briques proposées des dépendances à installer imm
 |---|---|---|---|
 | `cpal` | Capture audio native Rust | RETENU pour `ingest record` | Callback temps réel très court ; écrire via file/worker, jamais écrire sur disque dans le callback. [R1] |
 | `hound` | Écriture/lecture WAV | Candidat MVP | Simple et suffisant pour fichier temporaire PCM ; FLAC pourra venir ensuite. |
-| `FFmpeg` / `ffprobe` | Décodage M4A/AAC, resampling, inspection, conversion | RETENU et requis pour les fonctions audio qui les utilisent (`Required` dans `nemo-deps`) | Fiable pour formats variés ; `nemo doctor` vérifie leur présence et `nemo deps install --needed` résout les sources et prérequis disponibles. Les filtres `aresample` et `loudnorm` sont documentés. [R2] |
+| `FFmpeg` / `ffprobe` | Décodage M4A/AAC, resampling, inspection, conversion | RETENU et requis pour les fonctions audio qui les utilisent (`Required` dans `nemo-deps`) | Fiable pour formats variés ; `nemo doctor` vérifie leur présence et `nemo deps tools install --needed` résout les sources et prérequis disponibles. Les filtres `aresample` et `loudnorm` sont documentés. [R2] |
 | `Symphonia` | Décodage audio pure Rust | Alternative/option | Support ISO-MP4 et AAC-LC avec features adaptées, mais vérifier les combinaisons de codecs utilisées par les M4A réels. [R3] |
 | `lofty` | Métadonnées audio | Optionnel | Lecture des tags MP4/iTunes possible ; `ffprobe` peut suffire au début. [R4] |
 
@@ -718,7 +718,7 @@ Les exports sont dérivés des objets approuvés. Le Markdown est plus facile à
 | Terminal avancé | `ratatui` + `crossterm` | Enregistrement interactif si nécessaire ; optionnel au début |
 | Secrets | `keyring` / Secret Service Linux | Les tokens API restent dans le coffre système lorsqu'il existe ; fallback env var. [R23] |
 | Git | CLI `git` système | Éviter une couche libgit2 tant que les commandes système suffisent |
-| PDF | Typst exécutable | Dépendance `Optional` du catalogue ; `nemo doctor` vérifie sa disponibilité et `nemo deps install --all` propose son installation lorsqu'une source est prise en charge |
+| PDF | Typst exécutable | Dépendance `Optional` du catalogue ; `nemo doctor` vérifie sa disponibilité et `nemo deps tools install --all` propose son installation lorsqu'une source est prise en charge |
 
 ## 9. Organisation des fichiers et Git
 
@@ -885,7 +885,7 @@ Les notifications système, le suivi du temps et le calendrier synchronisé ne s
 
 `nemo doctor` combine deux responsabilités sans imposer l'initialisation préalable
 d'un vault : la frontière CLI exécute toujours les contrôles des outils externes
-produits depuis `DEPENDENCY_CATALOG` dans `nemo-deps` ; `nemo-app` ajoute les
+produits depuis `RESOURCE_CATALOG` dans `nemo-deps` ; `nemo-app` ajoute les
 contrôles du vault et de la persistance uniquement lorsqu'un vault existe et peut
 être ouvert. Un vault absent est un état `not_configured` non bloquant qui recommande
 `nemo setup` ou `nemo init`. Un vault existant mais invalide est signalé comme
@@ -913,7 +913,7 @@ Les contrôles externes ne sont pas une liste autonome de Doctor :
 Le diagnostic est en lecture seule : il n'installe aucun paquet, ne compile pas
 whisper.cpp, ne télécharge pas le modèle et ne crée jamais un vault. Les contrôles
 système restent disponibles avant le premier `nemo setup` ou `nemo init`. `nemo deps list` expose l'état et
-les possibilités de résolution ; `nemo deps install --needed` traite les
+les possibilités de résolution ; `nemo deps tools install --needed` traite les
 entrées requises et leurs prérequis, tandis que `--all` inclut aussi les entrées
 optionnelles. Le plan est présenté avant confirmation.
 

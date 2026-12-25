@@ -10,16 +10,21 @@ pub(super) fn read_backup_manifest(backup_root: &Path) -> Result<BackupManifest,
     }
 
     let manifest_path = backup_root.join(MANIFEST_FILE);
-    let manifest_metadata =
-        fs::symlink_metadata(&manifest_path).map_err(|source| io_error(&manifest_path, source))?;
+    let manifest_metadata = fs::symlink_metadata(&manifest_path).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::NotFound {
+            BackupError::MissingManifest(backup_root.to_path_buf())
+        } else {
+            io_error(&manifest_path, source)
+        }
+    })?;
     if !manifest_metadata.is_file() || manifest_metadata.file_type().is_symlink() {
         return Err(BackupError::UnsafeEntry(manifest_path));
     }
     if manifest_metadata.len() > MAX_MANIFEST_BYTES {
         return Err(BackupError::InvalidManifest("manifest trop volumineux".to_owned()));
     }
-    let raw_manifest =
-        fs::read(&manifest_path).map_err(|source| io_error(&manifest_path, source))?;
+    let raw_manifest = nemo_fs::read_bounded_required(&manifest_path, MAX_MANIFEST_BYTES)
+        .map_err(|source| io_error(&manifest_path, source))?;
     let manifest: BackupManifest = serde_json::from_slice(&raw_manifest)
         .map_err(|error| BackupError::InvalidManifest(error.to_string()))?;
 
@@ -107,21 +112,8 @@ pub(super) fn write_manifest(
     manifest: &BackupManifest,
 ) -> Result<(), BackupError> {
     let destination = backup_root.join(MANIFEST_FILE);
-    let temporary = backup_root.join(format!(".{MANIFEST_FILE}.partial"));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|source| io_error(&temporary, source))?;
-        serde_json::to_writer_pretty(&mut file, manifest)?;
-        file.write_all(b"\n").map_err(|source| io_error(&temporary, source))?;
-        file.sync_all().map_err(|source| io_error(&temporary, source))?;
-        fs::rename(&temporary, &destination).map_err(|source| io_error(&destination, source))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    let mut bytes = serde_json::to_vec_pretty(manifest)?;
+    bytes.push(b'\n');
+    nemo_fs::write_atomic(&destination, &bytes, nemo_fs::Mode::Private)
+        .map_err(|source| io_error(&destination, source))
 }

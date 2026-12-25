@@ -40,7 +40,8 @@ Un patch doit avoir un objectif métier précis, être aussi petit que possible 
 - indiquer les choix non résolus et mesures nécessaires ;
 - ne jamais intégrer des données de cours réelles ni des secrets dans les fixtures.
 - Toute nouvelle dépendance Rust doit utiliser une licence autorisée ou une exception justifiée dans `deny.toml`; vérifier avec `cargo deny check licenses`.
-- Toute dépendance système doit être déclarée dans `nemo-deps` (importance, vérification, plateformes, sources et prérequis). `nemo doctor` doit la découvrir depuis le catalogue ; ne crée pas de liste spécifique à Doctor ou à une commande. Mets à jour `docs/dependencies.md` et teste les cibles concernées.
+- Toute dépendance système exécutable doit être déclarée dans `nemo-deps` (importance, vérification, plateformes, sources et prérequis). `nemo doctor` doit la découvrir depuis le catalogue ; ne crée pas de liste spécifique à Doctor ou à une commande. Mets à jour `docs/dependencies.md` et teste les cibles concernées.
+- Les modèles, poids et fichiers de données appartiennent au crate du moteur qui les consomme (`nemo-asr` pour les modèles ASR et Silero VAD, `nemo-media` pour les modèles RNNoise), pas au catalogue `nemo-deps`. Chacun est épinglé par révision immuable, taille et SHA-256, installé avec les primitives de `nemo-deps` (magasin de ressources, reçus, verrous), géré par `nemo deps <domaine>` et diagnostiqué par `nemo doctor`. Un modèle ajouté ainsi met à jour `docs/dependencies.md` (source, révision, fichiers, licence) et a un test de forme des épingles.
 
 ## Commits
 

@@ -1,9 +1,13 @@
 //! Écritures de fichiers du vault : atomiques, sans écrasement, copies et liens physiques.
 
+use nemo_fs::ReadablePath;
+use nemo_fs::scratch::partial::PartialFile;
+
 use super::*;
 
 impl Vault {
-    /// Écrit par fichier temporaire puis renommage dans le même dossier.
+    /// Écrit par fichier temporaire puis renommage dans le même dossier
+    /// (`nemo_fs::write_atomic`), avec les droits par défaut du processus.
     pub fn write_atomic(
         &self,
         relative: impl AsRef<Path>,
@@ -11,29 +15,12 @@ impl Vault {
     ) -> Result<PathBuf, VaultError> {
         let destination = self.resolve_relative(relative)?;
         self.ensure_available_space(contents.len() as u64)?;
-        let parent = destination
-            .parent()
-            .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
-        fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
-        let temp = parent.join(format!(".nemo-{}.partial", Uuid::now_v7()));
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(|source| io_error(&temp, source))?;
-            file.write_all(contents).map_err(|source| io_error(&temp, source))?;
-            file.sync_all().map_err(|source| io_error(&temp, source))?;
-            fs::rename(&temp, &destination).map_err(|source| io_error(&destination, source))?;
-            if let Ok(directory) = File::open(parent) {
-                let _ = directory.sync_all();
-            }
-            Ok(destination.clone())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        result
+        let parent =
+            destination.parent().ok_or_else(|| VaultError::UnsafePath(destination.readable()))?;
+        nemo_fs::create_dir_all_private(parent).map_err(|source| io_error(parent, source))?;
+        nemo_fs::write_atomic(&destination, contents, nemo_fs::Mode::Private)
+            .map_err(|source| io_error(&destination, source))?;
+        Ok(destination)
     }
 
     /// Crée un fichier qui ne doit pas exister (artefact immuable), lisible par
@@ -47,36 +34,25 @@ impl Vault {
     ) -> Result<PathBuf, VaultError> {
         let destination = self.resolve_relative(relative)?;
         self.ensure_available_space(contents.len() as u64)?;
-        let parent = destination
-            .parent()
-            .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
-        fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+        let parent =
+            destination.parent().ok_or_else(|| VaultError::UnsafePath(destination.readable()))?;
+        nemo_fs::create_dir_all_private(parent).map_err(|source| io_error(parent, source))?;
         if fs::symlink_metadata(&destination).is_ok() {
             return Err(VaultError::FileExists(destination));
         }
-        let temp = parent.join(format!(".nemo-{}.partial", Uuid::now_v7()));
-        let result = (|| {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&temp).map_err(|source| io_error(&temp, source))?;
-            file.write_all(contents).map_err(|source| io_error(&temp, source))?;
-            file.sync_all().map_err(|source| io_error(&temp, source))?;
-            drop(file);
-            persist_new(&temp, &destination)?;
-            if let Ok(directory) = File::open(parent) {
-                let _ = directory.sync_all();
-            }
-            Ok(destination.clone())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
+        // Partiel reconnaissable et verrouillé : retiré par le balayage si le processus meurt.
+        let mut partial =
+            PartialFile::create(parent, "new").map_err(|source| io_error(parent, source))?;
+        partial
+            .file_mut()
+            .write_all(contents)
+            .map_err(|source| io_error(partial.path(), source))?;
+        partial.sync().map_err(|source| io_error(partial.path(), source))?;
+        publish_new(partial, &destination)?;
+        if let Ok(directory) = File::open(parent) {
+            let _ = directory.sync_all();
         }
-        result
+        Ok(destination)
     }
 
     /// Copie un fichier vers un chemin du vault qui ne doit pas exister : le fichier final
@@ -101,13 +77,12 @@ impl Vault {
         let metadata =
             fs::symlink_metadata(&existing).map_err(|error| io_error(&existing, error))?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err(VaultError::UnsafePath(existing.display().to_string()));
+            return Err(VaultError::refused_vault_file(&existing, &metadata));
         }
         let destination = self.resolve_relative(destination_relative)?;
-        let parent = destination
-            .parent()
-            .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        let parent =
+            destination.parent().ok_or_else(|| VaultError::UnsafePath(destination.readable()))?;
+        nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, error))?;
         match fs::hard_link(&existing, &destination) {
             Ok(()) => {
                 if let Ok(directory) = File::open(parent) {
@@ -139,70 +114,69 @@ impl Vault {
     ) -> Result<FileFingerprint, VaultError> {
         let metadata = fs::symlink_metadata(source).map_err(|error| io_error(source, error))?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err(VaultError::UnsafePath(source.display().to_string()));
+            return Err(VaultError::refused_source(source, &metadata));
         }
         let destination = self.resolve_relative(destination_relative)?;
         self.ensure_available_space(metadata.len())?;
-        let parent = destination
-            .parent()
-            .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let temp = parent.join(format!(".nemo-{}.partial", Uuid::now_v7()));
-        let result = (|| {
-            let mut input = File::open(source).map_err(|error| io_error(source, error))?;
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(|error| io_error(&temp, error))?;
-            let mut hasher = Sha256::new();
-            let mut size_bytes = 0_u64;
-            let mut buffer = [0_u8; 64 * 1024];
-            loop {
-                let count = input.read(&mut buffer).map_err(|error| io_error(source, error))?;
-                if count == 0 {
-                    break;
-                }
-                output.write_all(&buffer[..count]).map_err(|error| io_error(&temp, error))?;
-                hasher.update(&buffer[..count]);
-                size_bytes = size_bytes.saturating_add(count as u64);
-            }
-            output.sync_all().map_err(|error| io_error(&temp, error))?;
-            drop(output);
-            if no_clobber {
-                persist_new(&temp, &destination)?;
-            } else {
-                fs::rename(&temp, &destination).map_err(|error| io_error(&destination, error))?;
-            }
-            if let Ok(directory) = File::open(parent) {
-                let _ = directory.sync_all();
-            }
-            Ok(FileFingerprint { sha256: hex::encode(hasher.finalize()), size_bytes })
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
+        let parent =
+            destination.parent().ok_or_else(|| VaultError::UnsafePath(destination.readable()))?;
+        let created_parent = fs::symlink_metadata(parent).is_err();
+        nemo_fs::create_dir_all_private(parent).map_err(|error| io_error(parent, error))?;
+        let copied = Self::copy_into(source, &destination, parent, no_clobber);
+        if copied.is_err() && created_parent {
+            // Un échec (disque plein, destination existante) ne laisse pas le dossier
+            // de ressource que cette copie vient de créer : `remove_dir` refuse un
+            // dossier qui contient déjà autre chose.
+            let _removed = fs::remove_dir(parent);
         }
-        result
+        copied
+    }
+
+    fn copy_into(
+        source: &Path,
+        destination: &Path,
+        parent: &Path,
+        no_clobber: bool,
+    ) -> Result<FileFingerprint, VaultError> {
+        // Partiel reconnaissable et verrouillé tant que cette copie vit : après un arrêt
+        // brutal, `sweep_crash_leftovers` le retire.
+        let mut partial =
+            PartialFile::create(parent, "copy").map_err(|error| io_error(parent, error))?;
+        let mut input = File::open(source).map_err(|error| io_error(source, error))?;
+        let mut hasher = Sha256::new();
+        let mut size_bytes = 0_u64;
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let count = input.read(&mut buffer).map_err(|error| io_error(source, error))?;
+            if count == 0 {
+                break;
+            }
+            partial
+                .file_mut()
+                .write_all(&buffer[..count])
+                .map_err(|error| io_error(partial.path(), error))?;
+            hasher.update(&buffer[..count]);
+            size_bytes = size_bytes.saturating_add(count as u64);
+        }
+        partial.sync().map_err(|error| io_error(partial.path(), error))?;
+        if no_clobber {
+            publish_new(partial, destination)?;
+        } else {
+            partial.publish_replacing(destination).map_err(|error| io_error(destination, error))?;
+        }
+        if let Ok(directory) = File::open(parent) {
+            let _ = directory.sync_all();
+        }
+        Ok(FileFingerprint { sha256: hex::encode(hasher.finalize()), size_bytes })
     }
 }
 
-/// Publie `temp` sous `destination` sans jamais remplacer un fichier existant. Le lien
-/// physique échoue atomiquement si la destination existe ; sans liens physiques, un contrôle
-/// d'existence précède le renommage.
-pub(super) fn persist_new(temp: &Path, destination: &Path) -> Result<(), VaultError> {
-    match fs::hard_link(temp, destination) {
-        Ok(()) => {
-            let _ = fs::remove_file(temp);
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(VaultError::FileExists(destination.to_path_buf()))
-        }
-        Err(_) => {
-            if fs::symlink_metadata(destination).is_ok() {
-                return Err(VaultError::FileExists(destination.to_path_buf()));
-            }
-            fs::rename(temp, destination).map_err(|error| io_error(destination, error))
-        }
-    }
+/// Publie le partiel sous `destination` sans jamais remplacer un fichier existant : le lien
+/// physique échoue atomiquement si la destination existe ; sans liens physiques, la copie
+/// est exclusive (`nemo_fs::rename_no_replace`).
+pub(super) fn publish_new(partial: PartialFile, destination: &Path) -> Result<(), VaultError> {
+    partial.publish_new(destination).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => VaultError::FileExists(destination.to_path_buf()),
+        _ => io_error(destination, error),
+    })
 }

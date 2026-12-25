@@ -5,6 +5,7 @@ HOME_DIR="${HOME:?HOME doit être défini}"
 INSTALL_DIR="$HOME_DIR/.local/bin"
 YES=false
 DRY_RUN=false
+KEEP_CREDENTIALS=false
 
 fail() {
   printf 'ERREUR: %s\n' "$*" >&2
@@ -13,27 +14,33 @@ fail() {
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/uninstall.sh [--yes] [--dry-run]
+Usage: scripts/uninstall.sh [--yes] [--dry-run] [--keep-credentials]
 
 Désinstalle Nemo pour l'utilisateur courant sur Linux et macOS.
 Supprime le binaire, la configuration, les logs hors vault, le cache Nemo
 (notamment les sources/modèles whisper.cpp installés dans le cache par Nemo)
 et les ajouts Nemo aux fichiers de démarrage du shell.
 
+Les clés fournisseurs que Nemo a rangées dans le trousseau système sont
+retirées d'abord : si ce nettoyage échoue, rien n'est supprimé.
+
 Le vault par défaut et tous les vaults personnalisés sont toujours préservés.
 Les outils système partagés (FFmpeg, Tesseract, Poppler, Typst, Ollama, etc.)
 ne sont jamais désinstallés.
 
 Options:
-  --dry-run  Affiche les éléments ciblés sans rien supprimer.
-  --yes      Confirme sans demander d'interaction.
-  -h, --help Affiche cette aide.
+  --dry-run           Affiche les éléments ciblés et les clés du trousseau
+                      sans rien supprimer.
+  --keep-credentials  Laisse les clés fournisseurs dans le trousseau et les liste.
+  --yes               Confirme sans demander d'interaction.
+  -h, --help          Affiche cette aide.
 USAGE
 }
 
 while (($#)); do
   case "$1" in
     --dry-run) DRY_RUN=true ;;
+    --keep-credentials) KEEP_CREDENTIALS=true ;;
     --yes|-y) YES=true ;;
     -h|--help) usage; exit 0 ;;
     *) fail "option inconnue : $1" ;;
@@ -89,7 +96,9 @@ MANAGED_FILES=(
 )
 MANAGED_TREES=(
   "$DATA_DIR/logs"
-  # Ressources installées par `nemo deps install` et modèles ASR.
+  # Licences des polices copiées par l'installateur, à côté de defaults.json.
+  "$DEFAULTS_DIR/font-licenses"
+  # Ressources installées par `nemo deps` et modèles ASR.
   "$DATA_DIR/resources"
   # Emplacements des versions antérieures (runtime privé du worker, scripts).
   "$DATA_DIR/runtime"
@@ -99,13 +108,78 @@ MANAGED_TREES=(
 if [[ "$WHISPER_CACHE_DIR" != "$CACHE_DIR" ]]; then
   MANAGED_TREES+=("$WHISPER_CACHE_DIR")
 fi
+# Données IA de Nemo (registre fournisseurs en mode partagé, usage, état
+# d'exécution). Un vault a lui aussi un dossier ai/ : celui d'un dossier qui est
+# lui-même un vault n'est jamais touché.
+PRESERVED_AI_TREES=()
+add_ai_tree() {
+  local tree="$1/ai" known
+  # Configuration et données partagent souvent le même dossier : une fois suffit.
+  for known in "${MANAGED_TREES[@]}" ${PRESERVED_AI_TREES[@]+"${PRESERVED_AI_TREES[@]}"}; do
+    if [[ "$known" == "$tree" ]]; then return 0; fi
+  done
+  if [[ -e "$1/nemo-vault.toml" ]]; then
+    PRESERVED_AI_TREES+=("$tree")
+  else
+    MANAGED_TREES+=("$tree")
+  fi
+}
+add_ai_tree "$DATA_DIR"
 if [[ "$SHARED_CONFIG_DATA" == true ]]; then
-  MANAGED_FILES+=("$CONFIG_DIR/providers.toml" "$CONFIG_DIR/defaults.toml")
-  MANAGED_TREES+=("$CONFIG_DIR/pdf/themes")
+  # Le dossier de l'application garde aussi les données et le vault par défaut :
+  # seuls les fichiers de configuration que Nemo y écrit sont retirés.
+  MANAGED_FILES+=(
+    "$CONFIG_DIR/providers.toml"
+    "$CONFIG_DIR/defaults.toml"
+    "$CONFIG_DIR/.asr-config-migration.lock"
+    "$CONFIG_DIR/audio-profile-migrated"
+  )
+  # Parcours de bienvenue : onboarding.toml, son verrou onboarding.lock, les
+  # copies onboarding.toml.illisible-* et les restes d'écriture atomique
+  # .onboarding.toml.<pid>.<uuid>.partial (fichier caché, que le motif
+  # onboarding.toml* ne couvre pas).
+  for onboarding in "$CONFIG_DIR"/onboarding.toml* "$CONFIG_DIR"/.onboarding.toml.*.partial "$CONFIG_DIR/onboarding.lock"; do
+    if [[ -e "$onboarding" || -L "$onboarding" ]]; then MANAGED_FILES+=("$onboarding"); fi
+  done
+  for backup in "$CONFIG_DIR"/defaults.toml.*.bak; do
+    if [[ -e "$backup" || -L "$backup" ]]; then MANAGED_FILES+=("$backup"); fi
+  done
+  MANAGED_TREES+=("$CONFIG_DIR/pdf/themes" "$CONFIG_DIR/transcribe-sets")
+  add_ai_tree "$CONFIG_DIR"
 else
   MANAGED_TREES+=("$CONFIG_DIR")
 fi
 MANAGED_FILES+=("$INSTALL_DIR/nemo" "$INSTALL_DIR/whisper-cli")
+
+# Fichiers qui nomment des clés du trousseau : le registre fournisseurs, son
+# ancien emplacement et les liaisons des clés, qui gardent aussi celles des
+# profils et connexions supprimés.
+NEMO_BINARY="$INSTALL_DIR/nemo"
+KEY_RECORDS=(
+  "$CONFIG_DIR/ai/providers.toml"
+  "$CONFIG_DIR/ai/credential-bindings.toml"
+  "$CONFIG_DIR/providers.toml"
+)
+HAS_KEY_RECORDS=false
+for path in "${KEY_RECORDS[@]}"; do
+  [[ ! -L "$path" ]] || fail "registre fournisseurs symbolique refusé : $path"
+  if [[ -e "$path" ]]; then HAS_KEY_RECORDS=true; fi
+done
+
+nemo_binary_usable() {
+  [[ -f "$NEMO_BINARY" && -x "$NEMO_BINARY" && ! -L "$NEMO_BINARY" ]]
+}
+
+# Liste les clés de Nemo dans le trousseau, sans rien retirer. Le binaire ne lit
+# jamais l'entrée standard : sous `curl … | bash`, c'est le script lui-même.
+KEYS_LISTED=false
+show_stored_keys() {
+  if NEMO_NO_UPDATE_CHECK=1 NEMO_NO_ONBOARDING=1 "$NEMO_BINARY" --no-interactive config providers remove-all-credentials --dry-run --list-only </dev/null; then
+    KEYS_LISTED=true
+  else
+    printf 'ATTENTION: les clés du trousseau n\x27ont pas pu être listées.\n' >&2
+  fi
+}
 
 print_plan() {
   local path
@@ -113,14 +187,35 @@ print_plan() {
   for path in "${MANAGED_FILES[@]}"; do printf '  SUPPRIMER fichier : %s\n' "$path"; done
   for path in "${MANAGED_TREES[@]}"; do printf '  SUPPRIMER dossier : %s\n' "$path"; done
   printf '  NETTOYER les blocs PATH Nemo dans les profils Bash/Zsh et la configuration Fish\n'
-  printf '  NETTOYER les identifiants Nemo des profils fournisseurs dans le trousseau système\n'
+  if [[ "$HAS_KEY_RECORDS" == true && "$KEEP_CREDENTIALS" == true ]]; then
+    printf '  CONSERVER les clés fournisseurs Nemo du trousseau système (--keep-credentials)\n'
+  elif [[ "$HAS_KEY_RECORDS" == true ]]; then
+    printf '  RETIRER les clés fournisseurs Nemo du trousseau système\n'
+  fi
   if [[ -d "$DATA_DIR/vault" ]]; then
     printf '  PRÉSERVER vault : %s\n' "$DATA_DIR/vault"
   fi
+  # Forme sûre sous `set -u` avec le Bash 3.2 de macOS, même si la liste est vide.
+  for path in ${PRESERVED_AI_TREES[@]+"${PRESERVED_AI_TREES[@]}"}; do
+    printf '  PRÉSERVER %s : son dossier parent est un vault\n' "$path"
+  done
   printf '  PRÉSERVER tous les autres vaults et les outils système partagés\n'
 }
 
 print_plan
+if [[ "$HAS_KEY_RECORDS" == true ]]; then
+  if nemo_binary_usable; then
+    printf '\n'
+    show_stored_keys
+  elif [[ "$KEEP_CREDENTIALS" == true ]]; then
+    printf '\nATTENTION: binaire Nemo absent : les clés que Nemo a pu ranger dans le trousseau (service « nemo ») ne peuvent pas être listées.\n' >&2
+  elif [[ "$DRY_RUN" == true ]]; then
+    printf '\nATTENTION: le registre fournisseurs existe mais le binaire Nemo manque : la désinstallation s\x27arrêtera avant de supprimer quoi que ce soit. Réinstalle Nemo, ou passe --keep-credentials pour laisser les clés dans le trousseau.\n' >&2
+  else
+    # Sans le binaire, personne ne pourrait plus retirer ces clés : rien n'est supprimé.
+    fail "le registre fournisseurs existe mais le binaire Nemo manque ou n'est pas régulier ; réinstalle Nemo puis relance la désinstallation, ou passe --keep-credentials pour laisser les clés dans le trousseau"
+  fi
+fi
 if [[ "$DRY_RUN" == true ]]; then
   printf '\nPrévisualisation uniquement : aucune modification effectuée.\n'
   exit 0
@@ -250,18 +345,11 @@ strip_fish_path_block() {
   fi
 }
 
-# Remove provider secrets before deleting their registry. Fail closed: otherwise
-# deleting providers.toml could leave credentials in the operating-system keyring.
-NEMO_BINARY="$INSTALL_DIR/nemo"
-PROVIDER_REGISTRY="$CONFIG_DIR/providers.toml"
-if [[ -e "$PROVIDER_REGISTRY" ]]; then
-  [[ ! -L "$PROVIDER_REGISTRY" ]] || fail "le registre fournisseurs est un lien symbolique ; nettoyage du trousseau refusé"
-  if [[ ! -f "$NEMO_BINARY" || ! -x "$NEMO_BINARY" || -L "$NEMO_BINARY" ]]; then
-    fail "le registre fournisseurs existe mais le binaire Nemo manque ou n\x27est pas régulier ; réinstalle Nemo puis relance la désinstallation pour nettoyer le trousseau"
-  fi
-  "$NEMO_BINARY" config providers remove-all-credentials >/dev/null \
-    || fail "impossible de supprimer tous les identifiants du trousseau ; aucune donnée Nemo n\x27a été supprimée"
-  printf 'Identifiants des profils configurés retirés du trousseau système.\n'
+# Retire les clés avant leurs registres. Échec fermé : supprimer les registres
+# puis le binaire laisserait dans le trousseau des clés que plus rien ne nomme.
+if [[ "$HAS_KEY_RECORDS" == true && "$KEEP_CREDENTIALS" != true ]]; then
+  NEMO_NO_UPDATE_CHECK=1 NEMO_NO_ONBOARDING=1 "$NEMO_BINARY" --yes --no-interactive config providers remove-all-credentials </dev/null \
+    || fail "des clés n'ont pas pu être retirées du trousseau ; aucune donnée Nemo n'a été supprimée. Relance quand le trousseau répond (déverrouillé), ou passe --keep-credentials pour les y laisser"
 fi
 
 for path in "${MANAGED_FILES[@]}"; do remove_file "$path"; done
@@ -294,3 +382,8 @@ if [[ "$DEFAULTS_DIR" != "$DATA_DIR" && "$DEFAULTS_DIR" != "$CONFIG_DIR" ]]; the
 fi
 remove_empty_directory "$INSTALL_DIR"
 printf '\nDésinstallation terminée. Les vaults Nemo ont été conservés.\n'
+if [[ "$HAS_KEY_RECORDS" == true && "$KEEP_CREDENTIALS" == true ]]; then
+  LISTED_NOTE=""
+  [[ "$KEYS_LISTED" == true ]] && LISTED_NOTE=", listées plus haut"
+  printf 'Les clés fournisseurs restent dans le trousseau système (service « nemo »)%s. Nemo désinstallé ne les retire plus : supprime-les avec le gestionnaire de trousseau, ou réinstalle Nemo et lance `nemo --yes config providers remove-all-credentials`.\n' "$LISTED_NOTE"
+fi

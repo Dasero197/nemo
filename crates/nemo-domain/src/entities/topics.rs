@@ -64,9 +64,11 @@ impl Topic {
     ) -> Result<Self, DomainError> {
         let name = non_empty("topic.name", name.into(), 120)?;
         let slug = validate_topic_slug(slug.into())?;
-        let aliases = validate_topic_aliases(aliases, &name)?;
-        let description =
-            description.map(|value| non_empty("topic.description", value, 2_000)).transpose()?;
+        let (aliases, _) =
+            bounded_aliases(checked_aliases(aliases)?, &name, AliasOverflow::Refuse)?;
+        let description = description
+            .map(|value| non_empty_multiline("topic.description", value, 2_000))
+            .transpose()?;
         Ok(Self {
             id: crate::TopicId::new(),
             course_id,
@@ -79,53 +81,106 @@ impl Topic {
         })
     }
 
-    /// Renomme le label canonique en conservant l'ancien nom comme alias.
+    /// Renomme le label canonique en conservant l'ancien nom comme alias ; rend les
+    /// alias que le plafond a fait tomber, du plus ancien au plus récent.
     pub fn rename(
         &mut self,
         name: impl Into<String>,
         slug: impl Into<String>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<Vec<String>, DomainError> {
         let name = non_empty("topic.name", name.into(), 120)?;
         let slug = validate_topic_slug(slug.into())?;
-        let mut aliases = self.aliases.clone();
-        if !self.name.eq_ignore_ascii_case(&name) {
+        let mut aliases = cleaned_stored_terms(&self.aliases);
+        if !nemo_search::same_term(&self.name, &name) {
             aliases.push(self.name.clone());
         }
-        if !self.slug.eq_ignore_ascii_case(&slug) {
+        if !nemo_search::same_term(&self.slug, &slug) {
             aliases.push(self.slug.clone());
         }
-        self.aliases = validate_topic_aliases(aliases, &name)?;
+        // Chaque renommage ajoute l'ancien nom : au-delà du plafond, les alias les plus
+        // anciens cèdent la place au lieu de rendre tout renommage impossible.
+        let (aliases, dropped) =
+            bounded_aliases(cleaned_stored_terms(&aliases), &name, AliasOverflow::DropOldest)?;
+        self.aliases = aliases;
         self.name = name;
         self.slug = slug;
-        Ok(())
+        Ok(dropped)
+    }
+
+    /// Décrit le premier terme (nom, slug ou alias) de cette notion qui égale, casse,
+    /// aux accents et aux ligatures près, un terme d'`other`, en disant de quels champs il s'agit.
+    #[must_use]
+    pub fn term_collision(&self, other: &Self) -> Option<String> {
+        fn terms(topic: &Topic) -> Vec<(&'static str, &str)> {
+            std::iter::once(("le nom", topic.name.as_str()))
+                .chain(std::iter::once(("le slug", topic.slug.as_str())))
+                .chain(topic.aliases.iter().map(|alias| ("l'alias", alias.as_str())))
+                .collect()
+        }
+        // Les noms et les alias se comparent sans casse ni accents ; un slug, déjà simplifié,
+        // se compare tel quel (deux noms qui se simplifient pareil gardent des slugs distincts).
+        let others = terms(other)
+            .into_iter()
+            .map(|(kind, term)| (kind, term.to_lowercase(), nemo_search::normalize(term)))
+            .collect::<Vec<_>>();
+        terms(self).into_iter().find_map(|(kind, term)| {
+            others
+                .iter()
+                .find(|(other_kind, lowered, folded)| {
+                    if kind == "le slug" || *other_kind == "le slug" {
+                        term.to_lowercase() == *lowered
+                    } else {
+                        nemo_search::normalize(term) == *folded
+                    }
+                })
+                .map(|(existing_kind, _, _)| {
+                    format!(
+                        "{kind} `{term}` de la notion entre en collision avec {existing_kind} \
+                         de la notion `{}`",
+                        other.name
+                    )
+                })
+        })
     }
 
     /// Ajoute un alias sans créer de doublon logique.
     pub fn add_alias(&mut self, alias: impl Into<String>) -> Result<(), DomainError> {
         let alias = non_empty("topic.alias", alias.into(), 120)?;
-        if self.name.eq_ignore_ascii_case(&alias)
-            || self.aliases.iter().any(|value| value.eq_ignore_ascii_case(&alias))
+        if nemo_search::same_term(&self.name, &alias)
+            || self.aliases.iter().any(|value| nemo_search::same_term(value, &alias))
         {
             return Ok(());
         }
-        let mut aliases = self.aliases.clone();
+        let mut aliases = cleaned_stored_terms(&self.aliases);
         aliases.push(alias);
-        self.aliases = validate_topic_aliases(aliases, &self.name)?;
+        self.aliases = bounded_aliases(aliases, &self.name, AliasOverflow::Refuse)?.0;
         Ok(())
     }
 
-    /// Préserve les références et la description d'un topic absorbé sans dépasser les bornes.
-    pub fn absorb_aliases_from(&mut self, source: &Self) -> Result<(), DomainError> {
-        let mut aliases = self.aliases.clone();
-        aliases.extend([source.name.clone(), source.slug.clone()]);
-        aliases.extend(source.aliases.iter().cloned());
-        let aliases = validate_topic_aliases(aliases, &self.name)?;
+    /// Retire un alias (comparaison sans casse ni accents) ; renvoie `false` s'il n'existe pas.
+    pub fn remove_alias(&mut self, alias: &str) -> bool {
+        let before = self.aliases.len();
+        self.aliases.retain(|value| !nemo_search::same_term(value, alias));
+        self.aliases.len() != before
+    }
+
+    /// Préserve les références et la description d'un topic absorbé sans dépasser les
+    /// bornes ; rend les alias que le plafond a fait tomber, du plus ancien au plus récent.
+    pub fn absorb_aliases_from(&mut self, source: &Self) -> Result<Vec<String>, DomainError> {
+        // Termes déjà enregistrés : nettoyés plutôt que refusés, la fusion étant justement
+        // le moyen d'assainir une notion créée avec un alias aujourd'hui invalide. Le nom
+        // et le slug de la notion absorbée passent en dernier : ce sont les plus utiles
+        // à garder si le plafond oblige à laisser tomber les alias les plus anciens.
+        let mut aliases = cleaned_stored_terms(&self.aliases);
+        aliases.extend(cleaned_stored_terms(&source.aliases));
+        aliases.extend(cleaned_stored_terms(&[source.name.clone(), source.slug.clone()]));
+        let (aliases, dropped) = bounded_aliases(aliases, &self.name, AliasOverflow::DropOldest)?;
         let description = match (&self.description, &source.description) {
             (None, Some(source_description)) => Some(source_description.clone()),
             (Some(target_description), Some(source_description))
                 if target_description != source_description =>
             {
-                Some(non_empty(
+                Some(non_empty_stored_multiline(
                     "topic.description",
                     format!("{target_description}\n\n{source_description}"),
                     2_000,
@@ -136,7 +191,7 @@ impl Topic {
         };
         self.aliases = aliases;
         self.description = description;
-        Ok(())
+        Ok(dropped)
     }
 }
 
@@ -177,7 +232,13 @@ impl FromStr for TopicRelationKind {
             "prerequisite_of" => Ok(Self::PrerequisiteOf),
             "part_of" => Ok(Self::PartOf),
             "contrasts_with" => Ok(Self::ContrastsWith),
-            _ => Err(DomainError::invalid_field("topic_relation.kind", value)),
+            _ => Err(DomainError::invalid_field(
+                "topic_relation.kind",
+                format!(
+                    "`{value}` est inconnu ; valeurs possibles : related_to, prerequisite_of, \
+                     part_of, contrasts_with"
+                ),
+            )),
         }
     }
 }
@@ -296,7 +357,10 @@ impl FromStr for TopicSuggestionState {
             "pending" => Ok(Self::Pending),
             "accepted" => Ok(Self::Accepted),
             "rejected" => Ok(Self::Rejected),
-            _ => Err(DomainError::invalid_field("topic_suggestion.state", value)),
+            _ => Err(DomainError::invalid_field(
+                "topic_suggestion.state",
+                format!("`{value}` est inconnu ; valeurs possibles : pending, accepted, rejected"),
+            )),
         }
     }
 }
@@ -389,7 +453,7 @@ impl TopicSuggestion {
         let suggested_label = suggested_label
             .map(|value| non_empty("topic_suggestion.label", value, 120))
             .transpose()?;
-        let reason = non_empty("topic_suggestion.reason", reason.into(), 1_000)?;
+        let reason = non_empty_multiline("topic_suggestion.reason", reason.into(), 1_000)?;
         let model_run_id = non_empty("topic_suggestion.model_run_id", model_run_id.into(), 64)?;
         Ok(Self {
             id: crate::TopicSuggestionId::new(),
@@ -439,23 +503,71 @@ fn validate_topic_slug(value: String) -> Result<String, DomainError> {
     Ok(slug)
 }
 
-fn validate_topic_aliases(
+/// Plafond du nombre d'alias d'une notion.
+const MAX_TOPIC_ALIASES: usize = 32;
+
+/// Que faire quand les alias dépassent le plafond.
+#[derive(Clone, Copy)]
+enum AliasOverflow {
+    /// Saisie directe : refuser, la personne choisit ce qu'elle garde.
+    Refuse,
+    /// Renommage ou fusion : laisser tomber les alias les plus anciens.
+    DropOldest,
+}
+
+/// Valide des alias saisis : une ligne, sans caractère de contrôle ni invisible.
+fn checked_aliases(values: Vec<String>) -> Result<Vec<String>, DomainError> {
+    values.into_iter().map(|value| non_empty("topic.alias", value, 120)).collect()
+}
+
+/// Nettoie des termes déjà enregistrés (nom, slug, alias) : caractères invisibles retirés,
+/// sauts de ligne et contrôles ramenés à une espace, termes vides écartés. La règle stricte
+/// de saisie ne s'applique pas à des données que les versions précédentes acceptaient.
+fn cleaned_stored_terms(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .filter_map(|value| {
+            let cleaned = value
+                .chars()
+                .filter(|character| !crate::text::is_invisible_format(*character))
+                .map(|character| if character.is_control() { ' ' } else { character })
+                .collect::<String>();
+            let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+            let cleaned = cleaned.chars().take(120).collect::<String>().trim().to_owned();
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
+        .collect()
+}
+
+/// Écarte le nom canonique et les doublons logiques, puis applique le plafond ; rend
+/// les alias gardés et ceux que le plafond a fait tomber (toujours vide en saisie directe).
+fn bounded_aliases(
     values: Vec<String>,
     canonical_name: &str,
-) -> Result<Vec<String>, DomainError> {
-    let mut aliases = Vec::with_capacity(values.len().min(32));
-    for value in values {
-        let alias = non_empty("topic.alias", value, 120)?;
-        if alias.eq_ignore_ascii_case(canonical_name) {
+    overflow: AliasOverflow,
+) -> Result<(Vec<String>, Vec<String>), DomainError> {
+    let mut aliases: Vec<String> = Vec::with_capacity(values.len().min(MAX_TOPIC_ALIASES));
+    let mut dropped = Vec::new();
+    for alias in values {
+        if nemo_search::same_term(&alias, canonical_name)
+            || aliases.iter().any(|existing| nemo_search::same_term(existing, &alias))
+        {
             continue;
-        }
-        if aliases.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&alias)) {
-            continue;
-        }
-        if aliases.len() == 32 {
-            return Err(DomainError::invalid_field("topic.aliases", "32 alias maximum"));
         }
         aliases.push(alias);
     }
-    Ok(aliases)
+    if aliases.len() > MAX_TOPIC_ALIASES {
+        match overflow {
+            AliasOverflow::Refuse => {
+                return Err(DomainError::invalid_field(
+                    "topic.aliases",
+                    "32 alias maximum ; retire-en avec `nemo topics alias remove <notion> <alias>`",
+                ));
+            }
+            AliasOverflow::DropOldest => {
+                dropped = aliases.drain(..aliases.len() - MAX_TOPIC_ALIASES).collect();
+            }
+        }
+    }
+    Ok((aliases, dropped))
 }

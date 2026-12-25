@@ -195,8 +195,10 @@ impl WorkerEventValidator {
                         .ok_or_else(|| protocol_error("audio_duration_seconds invalide"))?;
                     if position > duration + 0.001 {
                         if !self.audio_position_warning_emitted {
+                            let position_text = format!("{position:.3}").replace('.', ",");
+                            let duration_text = format!("{duration:.3}").replace('.', ",");
                             warning = Some(format!(
-                                "La position audio de progression ({position:.3} s) dépasse la durée annoncée ({duration:.3} s) ; cette mesure est ignorée et la transcription continue."
+                                "La position audio de progression ({position_text} s) dépasse la durée annoncée ({duration_text} s) ; cette mesure est ignorée et la transcription continue."
                             ));
                             self.audio_position_warning_emitted = true;
                         }
@@ -205,19 +207,19 @@ impl WorkerEventValidator {
                         true
                     }
                 };
-                if let Some(raw_percent) = payload.get("percent") {
-                    if !raw_percent.is_null() {
-                        let value =
-                            raw_percent.as_u64().filter(|value| *value <= 99).ok_or_else(|| {
-                                protocol_error("percent doit être compris entre 0 et 99")
-                            })? as u8;
-                        if value < self.last_percent {
-                            return Err(protocol_error("pourcentage worker revenu en arrière"));
-                        }
-                        if position_is_usable {
-                            self.last_percent = value;
-                            percent = Some(value);
-                        }
+                if let Some(raw_percent) = payload.get("percent")
+                    && !raw_percent.is_null()
+                {
+                    let value =
+                        raw_percent.as_u64().filter(|value| *value <= 99).ok_or_else(|| {
+                            protocol_error("percent doit être compris entre 0 et 99")
+                        })? as u8;
+                    if value < self.last_percent {
+                        return Err(protocol_error("pourcentage worker revenu en arrière"));
+                    }
+                    if position_is_usable {
+                        self.last_percent = value;
+                        percent = Some(value);
                     }
                 }
                 self.last_segment_count = count;
@@ -241,20 +243,21 @@ impl WorkerEventValidator {
                     return Err(protocol_error("payload.threads doit être compris entre 1 et 64"));
                 }
                 required_non_empty_string(&payload, "compute_type")?;
-                if let Some(duration) = payload.get("audio_duration_seconds") {
-                    if !duration.is_null() {
-                        require_finite_positive(duration, "audio_duration_seconds")?;
-                    }
+                if let Some(duration) = payload.get("audio_duration_seconds")
+                    && !duration.is_null()
+                {
+                    require_finite_positive(duration, "audio_duration_seconds")?;
                 }
             }
             "warning" | "diagnostic" => {
                 required_non_empty_string(&payload, "message")?;
-                if let Some(code) = payload.get("code") {
-                    if !code.is_null() && code.as_str().is_none_or(str::is_empty) {
-                        return Err(protocol_error(
-                            "payload.code doit être une chaîne non vide ou null",
-                        ));
-                    }
+                if let Some(code) = payload.get("code")
+                    && !code.is_null()
+                    && code.as_str().is_none_or(str::is_empty)
+                {
+                    return Err(protocol_error(
+                        "payload.code doit être une chaîne non vide ou null",
+                    ));
                 }
             }
             "completed" => {
@@ -273,10 +276,10 @@ impl WorkerEventValidator {
                     payload.get("transcription_seconds").unwrap_or(&Value::Null),
                     "transcription_seconds",
                 )?;
-                if let Some(duration) = payload.get("audio_duration_seconds") {
-                    if !duration.is_null() {
-                        require_finite_positive(duration, "audio_duration_seconds")?;
-                    }
+                if let Some(duration) = payload.get("audio_duration_seconds")
+                    && !duration.is_null()
+                {
+                    require_finite_positive(duration, "audio_duration_seconds")?;
                 }
                 self.terminal = true;
                 self.successful = true;
@@ -467,6 +470,8 @@ mod tests {
                 .as_deref()
                 .is_some_and(|message| message.contains("dépasse la durée"))
         );
+        let warning = out_of_range.warning.as_deref().unwrap_or_default();
+        assert!(warning.contains("(10,500 s)") && warning.contains("(10,000 s)"), "{warning}");
 
         let later = validator
             .parse_line(&line(

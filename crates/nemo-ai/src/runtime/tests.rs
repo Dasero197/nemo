@@ -13,7 +13,7 @@ use rusqlite::params;
 
 use super::{
     CooldownMode, ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider,
-    ledger::{DAY_MS, now_ms},
+    ledger::{DAY_MS, Reservation, now_ms, try_reserve},
     providers::estimate_request_tokens,
     windows::{QuotaDay, WindowRecord, window_wait},
 };
@@ -175,6 +175,54 @@ fn rpm_window_waits_until_the_oldest_request_expires() {
 }
 
 #[test]
+fn a_reservation_dated_in_the_future_never_waits_longer_than_the_window() {
+    let now = 1_000_000;
+    let records = [WindowRecord { started_at_ms: now + 3_600_000, tokens: 10 }];
+    assert_eq!(window_wait(&records, now, 60_000, Some(1), None, 1), Some(Duration::from_secs(60)));
+    assert_eq!(window_wait(&records, now, 60_000, None, Some(5), 1), Some(Duration::from_secs(60)));
+}
+
+#[test]
+fn dates_left_by_a_clock_set_back_are_clamped_before_reserving() -> TestResult {
+    let manager = ProviderRuntimeManager::new();
+    let hour = 3_600_000;
+    let mut guard = manager.lock()?;
+    let connection = guard.as_mut().ok_or("connexion absente")?;
+    let now = now_ms();
+    connection.execute(
+        "INSERT INTO ai_runtime_reservations(quota_key, started_at_ms, tokens, active, lease_expires_at_ms)
+         VALUES ('fk', ?1, 1, 0, ?1)",
+        params![now + hour],
+    )?;
+    connection.execute(
+        "INSERT INTO ai_runtime_cooldowns(quota_key, until_ms, consecutive_failures)
+         VALUES ('fk', ?1, 1)",
+        params![now + 30 * DAY_MS],
+    )?;
+    let config = ProviderRuntimeConfig {
+        max_requests_per_minute: Some(1),
+        ..ProviderRuntimeConfig::default()
+    };
+    // Le cooldown absurde est ramené à 24 h au plus ; la réservation future à maintenant.
+    let Reservation::Wait(_, wait) = try_reserve(connection, "fk", &config, 1, None)? else {
+        return Err("le cooldown doit encore attendre".into());
+    };
+    assert!(wait <= Duration::from_secs(86_400), "{wait:?}");
+    connection.execute("DELETE FROM ai_runtime_cooldowns", [])?;
+    let Reservation::Wait(_, wait) = try_reserve(connection, "fk", &config, 1, None)? else {
+        return Err("la limite par minute doit attendre".into());
+    };
+    assert!(wait <= Duration::from_secs(60), "{wait:?}");
+    let latest: i64 = connection.query_row(
+        "SELECT MAX(started_at_ms) FROM ai_runtime_reservations WHERE quota_key = 'fk'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(latest <= now_ms());
+    Ok(())
+}
+
+#[test]
 fn tpm_window_releases_only_the_oldest_records_needed() {
     let now = 1_000_000;
     let records = [
@@ -227,7 +275,7 @@ fn authentication_failures_do_not_put_a_profile_in_cooldown() {
             &LlmError::ProviderHttpStatus { status, retry_after: None, message: String::new() },
         );
     }
-    assert_eq!(manager.cooldown_remaining("profile-auth"), None);
+    assert_eq!(manager.cooldown_remaining("profile-auth", &config), None);
 }
 
 #[test]
@@ -245,7 +293,7 @@ fn cooldown_blocks_a_profile_and_survives_a_reopen() -> TestResult {
         },
     );
     let reopened = ProviderRuntimeManager::open(&path)?;
-    assert!(reopened.cooldown_remaining("profile-cooldown").is_some());
+    assert!(reopened.cooldown_remaining("profile-cooldown", &config).is_some());
     let provider = ScriptedProvider::new([Ok(response())]);
     let limited =
         QuotaManagedProvider::new(&provider, "profile-cooldown", config.clone(), reopened.clone())?;
@@ -255,7 +303,7 @@ fn cooldown_blocks_a_profile_and_survives_a_reopen() -> TestResult {
     ));
     assert_eq!(provider.calls(), 0);
     reopened.record_success("profile-cooldown", &config);
-    assert!(reopened.cooldown_remaining("profile-cooldown").is_none());
+    assert!(reopened.cooldown_remaining("profile-cooldown", &config).is_none());
     Ok(())
 }
 
@@ -269,16 +317,36 @@ fn cooldowns_are_listed_and_cleared_without_touching_quotas() -> TestResult {
     manager.record_failure("profile-a", &config, &overloaded);
     manager.record_failure("profile-a", &config, &overloaded);
     manager.record_failure("profile-b", &config, &overloaded);
-    let active = manager.active_cooldowns()?;
+    let active = manager.active_cooldowns(&|_| config.cooldown_max_seconds)?;
     assert_eq!(active.len(), 2);
     assert_eq!(active[0].quota_key, "profile-a");
     assert_eq!(active[0].consecutive_failures, 2);
     assert!(active[0].remaining_ms > active[1].remaining_ms);
     assert_eq!(manager.clear_cooldowns(Some("profile-a"))?, 1);
-    assert!(manager.cooldown_remaining("profile-a").is_none());
-    assert!(manager.cooldown_remaining("profile-b").is_some());
+    assert!(manager.cooldown_remaining("profile-a", &config).is_none());
+    assert!(manager.cooldown_remaining("profile-b", &config).is_some());
     assert_eq!(manager.clear_cooldowns(None)?, 1);
-    assert!(manager.active_cooldowns()?.is_empty());
+    assert!(manager.active_cooldowns(&|_| config.cooldown_max_seconds)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn future_dated_cooldowns_are_bounded_when_read() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("runtime.sqlite3");
+    let manager = ProviderRuntimeManager::open(&path)?;
+    let config = ProviderRuntimeConfig::default();
+    let overloaded =
+        LlmError::ProviderHttpStatus { status: 503, retry_after: None, message: String::new() };
+    manager.record_failure("profile-far", &config, &overloaded);
+    let far = rusqlite::Connection::open(&path)?;
+    far.execute("UPDATE ai_runtime_cooldowns SET until_ms = until_ms + 400 * 86400000", [])?;
+    let longest = std::time::Duration::from_secs(config.cooldown_max_seconds.max(86_400));
+    let remaining = manager.cooldown_remaining("profile-far", &config).ok_or("absent")?;
+    assert!(remaining <= longest, "{remaining:?}");
+    let active = manager.active_cooldowns(&|_| config.cooldown_max_seconds)?;
+    assert_eq!(active.len(), 1);
+    assert!(u128::from(active[0].remaining_ms) <= longest.as_millis());
     Ok(())
 }
 
@@ -374,6 +442,24 @@ fn daily_reset_settings_are_validated() {
     assert!(config(Some("UTC"), Some("25:00")).validate().is_err(), "heure invalide");
     assert!(config(None, Some("07:30")).validate().is_err(), "heure sans fuseau");
     assert!(config(None, None).daily_reset().is_none(), "sans réglage : 24 h glissantes");
+}
+
+#[test]
+fn daily_reset_errors_name_the_options_that_fix_them() {
+    let config = |zone: Option<&str>, time: Option<&str>| ProviderRuntimeConfig {
+        daily_reset_timezone: zone.map(str::to_owned),
+        daily_reset_time: time.map(str::to_owned),
+        ..ProviderRuntimeConfig::default()
+    };
+    let message = |config: ProviderRuntimeConfig| {
+        config.validate().err().map(|error| error.to_string()).unwrap_or_default()
+    };
+    let without_zone = message(config(None, Some("07:30")));
+    assert!(without_zone.contains("--daily-reset-timezone"), "{without_zone}");
+    assert!(without_zone.contains("--clear-daily-reset"), "{without_zone}");
+    assert!(message(config(Some("Mars/Olympus"), None)).contains("--daily-reset-timezone"));
+    assert!(message(config(Some("UTC"), Some("25:00"))).contains("--daily-reset-time"));
+    assert!(!without_zone.contains("daily_reset_timezone"), "{without_zone}");
 }
 
 #[test]
@@ -809,7 +895,9 @@ fn cooldown_recorded_by_one_process_blocks_another() -> TestResult {
             message: "rate limited".to_owned(),
         },
     );
-    assert!(manager.cooldown_remaining("profile-mp-cool").is_some());
+    assert!(
+        manager.cooldown_remaining("profile-mp-cool", &ProviderRuntimeConfig::default()).is_some()
+    );
     drop(manager);
     let outputs = run_children("cooldown", &database, 2)?;
     assert_eq!(child_results(&outputs), ["COOLING", "COOLING"], "sorties : {outputs:?}");
@@ -849,5 +937,39 @@ fn managed_provider_applies_retry_and_reports_stats() -> TestResult {
     assert_eq!(attempts[0].failure_code, Some("HTTP 503"));
     assert_eq!(attempts[1].failure_code, None);
     let _ = CooldownMode::Wait;
+    Ok(())
+}
+
+#[test]
+fn a_damaged_local_registry_is_not_blamed_on_the_provider() {
+    let error = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+        Some("file is not a database".to_owned()),
+    );
+    let mapped =
+        super::ledger::ledger_error_at(&error, Some(std::path::Path::new("/c/runtime.sqlite3")));
+    assert!(matches!(mapped, crate::LlmError::LocalRegistry(_)), "{mapped:?}");
+    let text = mapped.to_string();
+    assert!(text.contains("supprime-le"), "{text}");
+    assert!(!text.contains("fournisseur LLM a refusé"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_runtime_registry_and_its_owner_lock_are_private() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("ai/runtime.sqlite3");
+    let _manager = ProviderRuntimeManager::open(&path)?;
+    let mut files =
+        vec![path.clone(), path.with_extension("sqlite3-wal"), path.with_extension("sqlite3-shm")];
+    for entry in std::fs::read_dir(directory.path().join("ai/runtime-owners"))? {
+        files.push(entry?.path());
+    }
+    assert!(files.len() >= 4, "le verrou du propriétaire doit exister");
+    for candidate in files.into_iter().filter(|candidate| candidate.exists()) {
+        let mode = std::fs::metadata(&candidate)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{}", candidate.display());
+    }
     Ok(())
 }

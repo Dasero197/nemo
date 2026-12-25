@@ -8,16 +8,17 @@ fn confirm_apply(cli: &DispatchOptions, plan: &nemo_app::ImportPlanReport) -> Re
     }
     if !can_ask(cli.json, cli.no_interactive) {
         bail!(
-            "l'application d'un import exige --yes en mode --json ou non interactif ; le plan reste \
-             disponible : nemo import apply {id} --yes (ou nemo import abandon {id})",
-            id = plan.plan_id
+            "l'application d'un import exige `--yes` en mode `--json` ou non interactif ; le plan \
+             reste disponible : `{}` (ou `{}`)",
+            crate::cli::hints::import_apply(&plan.plan_id, true),
+            crate::cli::hints::import_abandon(&plan.plan_id)
         );
     }
     if !prompt_yes_no("Appliquer ce plan d'import ?")? {
         bail!(
-            "import non appliqué ; le plan reste disponible : nemo import apply {id} \
-             (ou nemo import abandon {id})",
-            id = plan.plan_id
+            "import non appliqué ; le plan reste disponible : `{}` (ou `{}`)",
+            crate::cli::hints::import_apply(&plan.plan_id, false),
+            crate::cli::hints::import_abandon(&plan.plan_id)
         );
     }
     Ok(())
@@ -74,15 +75,13 @@ fn export_passphrase(
             "--encrypt demande la phrase secrète en saisie masquée ; en mode non interactif, utilise --passphrase-stdin"
         );
     }
-    let passphrase = zeroize::Zeroizing::new(
-        rpassword::prompt_password("Phrase secrète du package (saisie masquée) : ")
-            .context("impossible de lire la phrase secrète de façon masquée")?,
-    );
+    let passphrase = zeroize::Zeroizing::new(crate::cli::interactions::prompt_masked(
+        "Phrase secrète du package (saisie masquée) : ",
+    )?);
     ensure_export_passphrase_length(&passphrase)?;
-    let confirmation = zeroize::Zeroizing::new(
-        rpassword::prompt_password("Confirme la phrase secrète : ")
-            .context("impossible de confirmer la phrase secrète de façon masquée")?,
-    );
+    let confirmation = zeroize::Zeroizing::new(crate::cli::interactions::prompt_masked(
+        "Confirme la phrase secrète : ",
+    )?);
     if *passphrase != *confirmation {
         bail!("les deux saisies ne correspondent pas ; aucun package n'a été écrit");
     }
@@ -101,9 +100,9 @@ fn package_options(
         if !interactive(cli) {
             bail!("ce package est chiffré ; fournis sa phrase secrète avec --passphrase-stdin");
         }
-        let passphrase =
-            rpassword::prompt_password("Phrase secrète du package (saisie masquée) : ")
-                .context("impossible de lire la phrase secrète de façon masquée")?;
+        let passphrase = crate::cli::interactions::prompt_masked(
+            "Phrase secrète du package (saisie masquée) : ",
+        )?;
         Some(nemo_app::SecretString::from(passphrase))
     } else {
         None
@@ -166,6 +165,7 @@ pub(super) fn dispatch(
                     nemo_app::DocumentsExportFormat::Folder
                 },
                 overwrite: args.force,
+                include_sensitive: args.include_sensitive,
             };
             let report = run_with_cli_operation_events("export.documents", cli.json, |progress| {
                 app.export_documents(&input, progress)
@@ -174,6 +174,14 @@ pub(super) fn dispatch(
             Ok(None)
         }
         Command::Export(args) => {
+            // Avant toute saisie de phrase secrète : inutile de la demander deux fois
+            // pour une destination refusée.
+            app.check_export_destination(
+                args.scope.scope(),
+                &args.reference,
+                &args.output,
+                args.force,
+            )?;
             let passphrase = export_passphrase(cli, &args)?;
             let input = nemo_app::ExportPackageInput {
                 scope: args.scope.scope(),
@@ -181,6 +189,7 @@ pub(super) fn dispatch(
                 output: args.output,
                 compression: args.compression.compression(),
                 overwrite: args.force,
+                include_sensitive: args.include_sensitive,
                 passphrase,
             };
             let report = run_with_cli_operation_events("export", cli.json, |progress| {
@@ -210,29 +219,13 @@ pub(super) fn dispatch(
                 }
                 Some(ImportCommand::Apply { plan, keep_local }) => {
                     if plan.trim().is_empty() {
-                        bail!("indique la référence du plan à appliquer (nemo import list)");
+                        bail!("indique la référence du plan à appliquer (`nemo import list`)");
                     }
-                    let report = app
-                        .list_import_plans()?
-                        .into_iter()
-                        .filter(|stored| stored.plan_id.starts_with(plan.trim()))
-                        .collect::<Vec<_>>();
-                    match report.as_slice() {
-                        [one] => {
-                            if !cli.yes {
-                                emit_import_plan(cli.json, one)?;
-                            }
-                            apply_plan(app, cli, one, keep_local)?;
-                        }
-                        [] => bail!(
-                            "aucun plan d'import ne correspond à `{}` ; voir nemo import list",
-                            plan.trim()
-                        ),
-                        _ => bail!(
-                            "référence de plan ambiguë : `{}` ; utilise un identifiant plus long",
-                            plan.trim()
-                        ),
+                    let stored = app.find_import_plan(&plan)?;
+                    if !cli.yes {
+                        emit_import_plan(cli.json, &stored)?;
                     }
+                    apply_plan(app, cli, &stored, keep_local)?;
                 }
                 Some(ImportCommand::List) => {
                     emit_import_plans(cli.json, &app.list_import_plans()?)?;
