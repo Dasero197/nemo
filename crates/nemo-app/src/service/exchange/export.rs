@@ -456,6 +456,7 @@ impl NemoApp {
         input: &ExportPackageInput,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ExportPackageReport, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         super::check_export_output(&input.output, input.overwrite)?;
         let _activity = nemo_shutdown::activity("export du package");
         let shutdown = nemo_shutdown::token();

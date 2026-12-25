@@ -174,6 +174,9 @@ pub struct ExchangeBatch {
     pub origins: Vec<EntityOrigin>,
     /// Ressources archivées dont l'import restaure l'original : elles redeviennent actives.
     pub reactivate_materials: Vec<String>,
+    /// Originaux retirés localement dont le package complet restaure le contenu, dans la
+    /// même transaction que l'enregistrement de l'import.
+    pub restore_material_originals: Vec<String>,
 }
 
 /// Bilan d'écriture d'un lot.

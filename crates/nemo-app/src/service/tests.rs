@@ -5714,6 +5714,38 @@ fn withholding_sensitive_original_can_be_restored_by_same_sha_reimport()
 }
 
 #[test]
+fn privacy_changes_cannot_race_with_readers_or_audio_writers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Audio", None)?;
+    let source = directory.path().join("lecture.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A \\x00 original")?;
+    let material =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let reference = material.material.id.short_ref();
+
+    let reader = crate::privacy_lock::shared(app.vault())?.ok_or("verrou partagé absent")?;
+    let refused_mark = app.set_material_sensitive(&reference, true);
+    assert!(
+        refused_mark.is_err_and(|error| error.to_string().contains("opération sur le contenu"))
+    );
+    drop(reader);
+
+    app.set_material_sensitive(&reference, true)?;
+    let writer = crate::privacy_lock::shared(app.vault())?.ok_or("verrou writer absent")?;
+    let refused_withhold = app.withhold_material_original(&reference);
+    assert!(
+        refused_withhold.is_err_and(|error| error.to_string().contains("opération sur le contenu"))
+    );
+    assert!(app.vault().resolve_relative(&material.material.stored_path)?.is_file());
+    drop(writer);
+    Ok(())
+}
+
+#[test]
 fn search_rejects_long_terms_for_every_type_and_counts_distinct_terms_only()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{SearchInput, SearchKind};

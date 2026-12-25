@@ -22,6 +22,10 @@ const LOCK_FILE: &str = ".lock";
 #[derive(Debug, Serialize, Deserialize)]
 struct JournalHeader {
     import_id: String,
+    #[serde(default)]
+    restore_material_originals: Vec<String>,
+    #[serde(default)]
+    privacy_sync_hashes: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -162,6 +166,15 @@ impl NemoApp {
             }
         }
         if self.exchange().imported_package(&header.import_id)?.is_some() {
+            for id in &header.restore_material_originals {
+                let mut material = self.show_material(id)?;
+                if material.original_removed {
+                    self.repository.set_material_original_removed(material.id, false)?;
+                    material.original_removed = false;
+                }
+                self.sync_material_manifest_privacy(&material)?;
+            }
+            self.sync_imported_material_privacy(&header.privacy_sync_hashes)?;
             if let Ok(mut stored) = self.load_plan(plan_id) {
                 stored.report.state = "applied".to_owned();
                 stored.import_id = Some(header.import_id);
@@ -209,6 +222,22 @@ impl NemoApp {
         Ok(())
     }
 
+    fn sync_imported_material_privacy(&self, hashes: &[String]) -> Result<(), AppError> {
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        for material in self
+            .repository
+            .list_materials(None)?
+            .into_iter()
+            .chain(self.repository.list_archived_materials(None, None)?)
+            .filter(|material| hashes.contains(&material.sha256))
+        {
+            self.sync_material_manifest_privacy(&material)?;
+        }
+        Ok(())
+    }
+
     fn append_journal(journal: &mut fs::File, line: &impl Serialize) -> Result<(), AppError> {
         let mut bytes =
             serde_json::to_vec(line).map_err(|error| CoreError::Persistence(error.to_string()))?;
@@ -227,6 +256,7 @@ impl NemoApp {
         keep_local: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ImportOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let plan_id = self.resolve_plan_id(reference)?;
         let _lock = self.acquire_import_lock()?;
         self.recover_interrupted_imports(progress)?;
@@ -271,9 +301,21 @@ impl NemoApp {
         let import_id = uuid::Uuid::now_v7().to_string();
         let conflicts_relative = imports_relative(&plan_id).join("conflicts");
         let journal_relative = Self::journal_relative(&plan_id);
+        let privacy_sync_hashes = computed
+            .rows
+            .iter()
+            .filter(|(table, _)| *table == ExchangeTable::Materials)
+            .filter_map(|(_, row)| column_text(row, "sha256"))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
         {
-            let mut header = serde_json::to_vec(&JournalHeader { import_id: import_id.clone() })
-                .map_err(|error| CoreError::Persistence(error.to_string()))?;
+            let mut header = serde_json::to_vec(&JournalHeader {
+                import_id: import_id.clone(),
+                restore_material_originals: computed.restore_material_originals.clone(),
+                privacy_sync_hashes: privacy_sync_hashes.clone(),
+            })
+            .map_err(|error| CoreError::Persistence(error.to_string()))?;
             header.push(b'\n');
             self.vault.write_atomic(&journal_relative, &header)?;
         }
@@ -382,6 +424,7 @@ impl NemoApp {
             },
             origins: computed.origins,
             reactivate_materials: computed.reactivate,
+            restore_material_originals: restore_material_originals.clone(),
         };
         let applied = match self.exchange().exchange_apply(&batch) {
             Ok(applied) => applied,
@@ -392,12 +435,10 @@ impl NemoApp {
         };
         for id in restore_material_originals {
             let mut material = self.show_material(&id)?;
-            if material.original_removed {
-                self.repository.set_material_original_removed(material.id, false)?;
-                material.original_removed = false;
-                self.sync_material_manifest_privacy(&material)?;
-            }
+            material.original_removed = false;
+            self.sync_material_manifest_privacy(&material)?;
         }
+        self.sync_imported_material_privacy(&privacy_sync_hashes)?;
         stored.report.state = "applied".to_owned();
         stored.import_id = Some(import_id.clone());
         self.save_plan(&stored)?;

@@ -9,6 +9,7 @@ impl NemoApp {
         material_reference: &str,
         sensitive: bool,
     ) -> Result<Material, AppError> {
+        let _privacy = crate::privacy_lock::exclusive_or_refuse(&self.vault)?;
         let material = self.resolve_material(material_reference)?;
         if !self.repository.set_material_sensitive(material.id, sensitive)? {
             return Err(CoreError::NotFound {
@@ -37,6 +38,7 @@ impl NemoApp {
         &self,
         material_reference: &str,
     ) -> Result<Material, AppError> {
+        let _privacy = crate::privacy_lock::exclusive_or_refuse(&self.vault)?;
         let mut material = self.resolve_material(material_reference)?;
         if !material.sensitive {
             return Err(AppError::Refused(format!(
@@ -123,6 +125,15 @@ impl NemoApp {
         let object = manifest.as_object_mut().ok_or_else(|| {
             CoreError::Persistence("la fiche de ressource doit être un objet JSON".to_owned())
         })?;
+        let current_sensitive =
+            object.get("sensitive").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let current_original_removed =
+            object.get("original_removed").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        if current_sensitive == material.sensitive
+            && current_original_removed == material.original_removed
+        {
+            return Ok(());
+        }
         object.insert("sensitive".to_owned(), serde_json::Value::Bool(material.sensitive));
         object.insert(
             "original_removed".to_owned(),
@@ -223,6 +234,7 @@ impl NemoApp {
         session_references: &[String],
         pages: Option<&PageSelection>,
     ) -> Result<MaterialLinkChanges, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let material = self.resolve_material(material_reference)?;
         ensure_course_accepts_sources(&self.course_of(material.course_id)?)?;
         if let Some(pages) = pages {
@@ -284,6 +296,7 @@ impl NemoApp {
 
     /// Retire une ressource du catalogue actif tout en conservant preuves, runs et artefacts.
     pub fn remove_material(&self, material_reference: &str) -> Result<Material, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let material = self.resolve_material(material_reference)?;
         ensure_course_accepts_sources(&self.course_of(material.course_id)?)?;
         let source_path = self.vault.resolve_relative(&material.stored_path)?;

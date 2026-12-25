@@ -44,6 +44,7 @@ impl NemoApp {
         excluded_material_references: &[String],
         exclusion: ExclusionOffer,
     ) -> Result<CollectedDigestSources, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _activity = nemo_shutdown::activity("préparation du digest");
         let session = self.resolve_session(session_reference)?;
         // Préparer un paquet écrit dans le vault : interdit sur une séance archivée,

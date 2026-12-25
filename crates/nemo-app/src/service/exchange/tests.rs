@@ -276,6 +276,68 @@ fn complete_package_restores_same_sha_withheld_original_on_import() -> TestResul
     assert!(restored.sensitive);
     assert!(!restored.original_removed);
     assert!(source.app.vault().resolve_relative(&restored.stored_path)?.is_file());
+
+    // Simule l'état laissé par une ancienne version interrompue après le commit SQLite :
+    // le journal doit rendre la réparation du manifeste reprenable.
+    source.app.repository.set_material_original_removed(restored.id, true)?;
+    let mut stale_manifest = source.app.show_material(&source.material_id)?;
+    stale_manifest.original_removed = true;
+    source.app.sync_material_manifest_privacy(&stale_manifest)?;
+    let journal =
+        source.app.vault().root().join(IMPORTS_DIRECTORY).join(&plan.plan_id).join("journal.jsonl");
+    let header = serde_json::json!({
+        "import_id": source.app.exchange().imported_packages(&plan.package_id)?[0].import_id,
+        "restore_material_originals": [restored.id.to_string()],
+    });
+    std::fs::write(&journal, format!("{}\n", header))?;
+    source.app.recover_interrupted_imports(&mut |_| {})?;
+    let recovered = source.app.show_material(&source.material_id)?;
+    assert!(!recovered.original_removed);
+    let manifest_path = source.app.vault().resolve_relative(
+        Path::new(&recovered.stored_path).parent().ok_or("dossier source")?.join("metadata.json"),
+    )?;
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path)?)?;
+    assert_eq!(manifest["original_removed"], false);
+    Ok(())
+}
+
+#[test]
+fn importing_an_old_same_sha_copy_in_another_course_inherits_sensitive_state() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let source_material = source.app.show_material(&source.material_id)?;
+    let package = directory.path().join("ordinary.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let year = destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year(&year.label)?;
+    let privacy_course = destination.create_course("Privé", None)?;
+    let import_course = destination.create_course("Public", None)?;
+    let bytes = std::fs::read(source.app.vault().resolve_relative(&source_material.stored_path)?)?;
+    let local_file = directory.path().join("same-content.txt");
+    std::fs::write(&local_file, bytes)?;
+    let local = destination.ingest_add(
+        &local_file,
+        "personal_note",
+        Some(&privacy_course.id.short_ref()),
+        None,
+    )?;
+    destination.set_material_sensitive(&local.material.id.short_ref(), true)?;
+
+    let plan = destination.plan_import(
+        &package,
+        &target(None, Some(&import_course.id.short_ref())),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    let imported = destination
+        .list_materials(Some(&import_course.id.short_ref()), None)?
+        .into_iter()
+        .find(|material| material.sha256 == local.material.sha256)
+        .ok_or("copie importée absente")?;
+    assert!(imported.sensitive, "la sensibilité doit suivre le SHA entre cours");
     Ok(())
 }
 

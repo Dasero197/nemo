@@ -124,6 +124,7 @@ impl NemoApp {
             &mut dyn FnMut(usize, usize) -> std::ops::ControlFlow<()>,
         ) -> Result<nemo_docs::ExtractionOutput, AppError>,
     {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _activity = nemo_shutdown::activity("extraction PDF");
         let material = self.resolve_material(reference)?;
         self.ensure_operations_allowed(material.course_id)?;

@@ -79,6 +79,7 @@ impl NemoApp {
         options: AudioNormalizationOptions,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<AudioNormalizationOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _activity = nemo_shutdown::activity("normalisation audio");
         progress(ExecutionProgress::activity("Préparation de la normalisation audio"));
         let material = self.resolve_audio_material(reference)?;
@@ -298,6 +299,7 @@ impl NemoApp {
         options: AudioNormalizationOptions,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<Option<AudioNormalizationOutcome>, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let material = self.resolve_audio_material(reference)?;
         // L'original doit être celui que la base décrit, comme pour une normalisation.
         let source = self.original_for(&material, OriginalUse::AudioNormalization)?;

@@ -28,6 +28,16 @@ fn backup_space_estimate_accounts_for_file_overhead_and_safety_margin() {
 }
 
 #[test]
+fn backup_waits_for_other_content_operations_to_finish() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let privacy_path = crate::privacy_lock::path(&vault);
+    let _reader = nemo_fs::lock::try_shared(&privacy_path)?.ok_or("verrou partagé absent")?;
+    let result = create_backup(&vault, &store, BackupOptions::default(), &[]);
+    assert!(matches!(result, Err(BackupError::PrivacyBusy)));
+    Ok(())
+}
+
+#[test]
 fn full_backup_contains_sqlite_and_all_vault_resources() -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, vault, store) = fixture()?;
     fs::create_dir_all(vault.root().join("academic-years/2026-2027/courses/course/materials/one"))?;

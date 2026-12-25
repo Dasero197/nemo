@@ -599,6 +599,13 @@
 
 ### Corrigé
 
+- Les retraits de fichiers confidentiels et les traitements qui lisent ou
+  publient des originaux sont maintenant coordonnés : une sauvegarde ne peut
+  plus copier un original retiré après avoir pris son inventaire, une
+  transcription distante ou une normalisation ne peut pas passer derrière un
+  retrait, et l'état restauré par import est réparé même après une interruption.
+  Les copies d'un même SHA conservent aussi leur marque sensible ; les marqueurs
+  d'export dossier et ZIP gardent des noms distincts des fichiers ordinaires.
 - `nemo backup` excluait tout le dossier `.nemo/` hors base SQLite et
   brouillons de transcription : une restauration perdait les digests,
   compactions, suggestions de topics, brouillons de questions, captures audio

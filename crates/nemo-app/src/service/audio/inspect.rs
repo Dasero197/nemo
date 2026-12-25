@@ -133,6 +133,7 @@ impl NemoApp {
         reference: &str,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<AudioInspectOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         progress(ExecutionProgress::activity("Préparation de l'inspection audio"));
         let material = self.resolve_audio_material(reference)?;
         let source_path = self.original_for(&material, OriginalUse::AudioInspection)?;
@@ -155,6 +156,7 @@ impl NemoApp {
         reference: &str,
         normalized: bool,
     ) -> Result<PathBuf, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let material = self.resolve_audio_material(reference)?;
         if !normalized {
             return self.original_for(&material, OriginalUse::AudioPlayback);

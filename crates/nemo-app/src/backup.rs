@@ -146,6 +146,8 @@ pub enum BackupError {
     Json(#[from] serde_json::Error),
     #[error("sauvegarde refusée : des traitements sont encore actifs ({0})")]
     ActiveJobs(String),
+    #[error("une opération sur le contenu du vault est déjà en cours ; réessaie après sa fin")]
+    PrivacyBusy,
     #[error(
         "fichier incomplet détecté : `{}` ; termine ou récupère ce traitement avant la sauvegarde ; si aucun traitement n'est en cours, c'est le reste d'un arrêt brutal. La prochaine commande Nemo le retire dès qu'il a plus d'une minute et que son auteur n'existe plus ; `nemo doctor` dit s'il en reste. Sinon, supprime ce fichier à la main", .0.readable()
     )]

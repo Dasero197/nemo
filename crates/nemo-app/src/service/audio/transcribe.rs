@@ -89,6 +89,7 @@ impl NemoApp {
         allow_sensitive_remote: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _activity = nemo_shutdown::activity("transcription audio");
         progress(ExecutionProgress::activity("Préparation de la transcription"));
         let preferences = &preflight.preferences;

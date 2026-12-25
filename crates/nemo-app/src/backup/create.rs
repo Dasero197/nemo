@@ -11,6 +11,10 @@ pub(crate) fn create_backup(
     if !active_jobs.is_empty() {
         return Err(BackupError::ActiveJobs(active_jobs.join(", ")));
     }
+    let privacy_path = crate::privacy_lock::path(vault);
+    let _privacy = nemo_fs::lock::try_exclusive(&privacy_path)
+        .map_err(|source| io_error(&privacy_path, source))?
+        .ok_or(BackupError::PrivacyBusy)?;
 
     // Un reste mort d'un arrêt brutal ferait refuser la sauvegarde : le balayage ordinaire
     // ne parcourt le vault qu'à intervalle, la sauvegarde le fait toujours d'abord.

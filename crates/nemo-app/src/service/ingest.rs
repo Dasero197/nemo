@@ -83,6 +83,7 @@ impl NemoApp {
         noise_sample_duration_ms: Option<u64>,
         pages: Option<&PageSelection>,
     ) -> Result<IngestOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _guard = nemo_shutdown::protect("import de la ressource");
         let source_path = source_path.as_ref();
         let source_kind = SourceKind::from_str(source_kind.trim())?;

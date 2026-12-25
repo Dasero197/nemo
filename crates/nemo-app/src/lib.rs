@@ -8,6 +8,7 @@ mod digest;
 mod error;
 pub mod external_resources;
 mod operations;
+mod privacy_lock;
 mod reference_match;
 mod resource_lifecycle;
 mod service;

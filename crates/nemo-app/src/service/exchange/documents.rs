@@ -79,6 +79,7 @@ impl NemoApp {
         input: &ExportDocumentsInput,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ExportDocumentsReport, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _activity = nemo_shutdown::activity("export des documents");
         progress(ExecutionProgress::activity("Inventaire des documents"));
         let (label, planned) = self.plan_documents_export(input.scope, &input.reference)?;
@@ -99,7 +100,7 @@ impl NemoApp {
             .map(|file| file.material.id)
             .collect::<BTreeSet<_>>()
             .len();
-        let planned = planned.into_iter().flat_map(|file| {
+        let mut planned = planned.into_iter().flat_map(|file| {
             if file.material.original_removed
                 || (file.material.sensitive && !input.include_sensitive)
             {
@@ -118,6 +119,7 @@ impl NemoApp {
                 vec![PlannedFile { marker: None, ..file }]
             }
         }).collect::<Vec<_>>();
+        make_planned_paths_unique(&mut planned);
         let mut verified = BTreeSet::new();
         let mut sources = Vec::with_capacity(planned.len());
         for file in &planned {
@@ -295,6 +297,17 @@ fn plan_files(folder: &str, mut materials: Vec<Material>, planned: &mut Vec<Plan
     for material in materials {
         let name = names.claim(&portable_segment(&material.original_name));
         planned.push(PlannedFile { relative: format!("{folder}/{name}"), material, marker: None });
+    }
+}
+
+/// Les marqueurs ajoutent un suffixe après le premier classement des noms. Recalcule donc
+/// l'unicité sur les chemins finaux afin qu'un marqueur ne puisse remplacer un document exporté.
+fn make_planned_paths_unique(planned: &mut [PlannedFile]) {
+    let mut names_by_folder = BTreeMap::<String, UniqueNames>::new();
+    for file in planned {
+        let (folder, name) = file.relative.rsplit_once('/').unwrap_or(("", &file.relative));
+        let unique = names_by_folder.entry(folder.to_owned()).or_default().claim(name);
+        file.relative = if folder.is_empty() { unique } else { format!("{folder}/{unique}") };
     }
 }
 
@@ -823,18 +836,21 @@ mod tests {
     }
 
     #[test]
-    fn folder_export_replaces_sensitive_original_with_an_explanation()
+    fn folder_and_zip_exports_keep_sensitive_markers_distinct_from_source_names()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let app = NemoApp::initialize(directory.path().join("vault"), None)?;
         let year = app.create_year("2026-2027", None, None, None)?;
         app.use_year(&year.label)?;
         let course = app.create_course("Notes", None)?;
-        let source = directory.path().join("confidentiel.txt");
+        let source = directory.path().join("cours.pdf");
         std::fs::write(&source, "contenu privé")?;
-        let material =
+        let sensitive =
             app.ingest_add(&source, "personal_note", Some(&course.id.short_ref()), None)?;
-        app.set_material_sensitive(&material.material.id.short_ref(), true)?;
+        app.set_material_sensitive(&sensitive.material.id.short_ref(), true)?;
+        let colliding_source = directory.path().join("cours.pdf.nemo-retire.txt");
+        std::fs::write(&colliding_source, "document public")?;
+        app.ingest_add(&colliding_source, "personal_note", Some(&course.id.short_ref()), None)?;
         let output = directory.path().join("export");
         let report = app.export_documents(
             &ExportDocumentsInput {
@@ -848,10 +864,60 @@ mod tests {
             &mut |_| {},
         )?;
         assert_eq!(report.withheld_sensitive, 1);
-        assert!(report.entries[0].ends_with("confidentiel.txt.nemo-retire.txt"));
-        let marker = std::fs::read_to_string(output.join(&report.entries[0]))?;
+        assert_eq!(report.entries.len(), 2);
+        assert_ne!(report.entries[0], report.entries[1]);
+        let marker_path = report
+            .entries
+            .iter()
+            .find(|entry| {
+                std::fs::read_to_string(output.join(entry))
+                    .is_ok_and(|text| text.contains("--include-sensitive"))
+            })
+            .ok_or("marqueur de retrait absent")?;
+        let marker = std::fs::read_to_string(output.join(marker_path))?;
         assert!(marker.contains("--include-sensitive"));
-        assert_eq!(std::fs::read_dir(&output)?.count(), 1);
+        let public_path = report
+            .entries
+            .iter()
+            .find(|entry| {
+                std::fs::read_to_string(output.join(entry))
+                    .is_ok_and(|text| text == "document public")
+            })
+            .ok_or("document public absent")?;
+        assert_eq!(std::fs::read_to_string(output.join(public_path))?, "document public");
+
+        let zipped = app.export_documents(
+            &ExportDocumentsInput {
+                scope: ExchangeScope::Course,
+                reference: course.id.short_ref(),
+                output: directory.path().join("export.zip"),
+                format: DocumentsExportFormat::Zip,
+                overwrite: false,
+                include_sensitive: false,
+            },
+            &mut |_| {},
+        )?;
+        let mut archive = zip::ZipArchive::new(File::open(&zipped.path)?)?;
+        assert_eq!(archive.len(), 2);
+        let names = (0..archive.len())
+            .map(|index| {
+                archive.by_index(index).and_then(|file| file.name().map(|name| name.into_owned()))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(names.len(), 2);
+        let marker_name = names
+            .iter()
+            .find(|name| {
+                archive.by_name(name).is_ok_and(|mut file| {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut file, &mut text).is_ok()
+                        && text.contains("--include-sensitive")
+                })
+            })
+            .ok_or("marqueur absent du ZIP")?;
+        assert!(archive.by_name(marker_name).is_ok());
         Ok(())
     }
 

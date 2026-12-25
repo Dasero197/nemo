@@ -2702,6 +2702,7 @@ fn imported_page_ranges_are_canonicalised_or_refused() -> Result<(), Box<dyn std
             },
             origins: Vec::new(),
             reactivate_materials: Vec::new(),
+            restore_material_originals: Vec::new(),
         }
     };
     // `5-3` passe la contrainte SQL (alphabet) mais casserait toutes les lectures.
@@ -2911,6 +2912,7 @@ fn merged_topics_are_redirected_when_a_package_travels_between_vaults()
         },
         origins: Vec::new(),
         reactivate_materials: Vec::new(),
+        restore_material_originals: Vec::new(),
     };
     let rows_of = |store: &SqliteStore,
                    table: ExchangeTable,
