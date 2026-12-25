@@ -413,6 +413,7 @@ mod busy_spawn_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_program_still_open_for_writing_is_launched_once_it_is_released()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -433,6 +434,21 @@ mod busy_spawn_tests {
         let mut child = spawn_retrying_busy(&mut command)?;
         assert!(child.wait()?.success());
         release.join().map_err(|_| "thread de libération")?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_launches_a_program_while_another_handle_can_write_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let program = dir.path().join("fake");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n")?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        let writer = std::fs::OpenOptions::new().append(true).open(&program)?;
+        let mut child = Command::new(&program).spawn()?;
+        assert!(child.wait()?.success());
+        drop(writer);
         Ok(())
     }
 

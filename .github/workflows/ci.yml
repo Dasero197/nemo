@@ -95,6 +95,9 @@ jobs:
         # Windows : les dossiers temporaires des tests sur le disque de travail
         # (D:) plutôt que sur le disque système. Sans effet ailleurs (TMPDIR).
         env:
+          # macOS expose souvent /tmp via /var, un lien symbolique que les
+          # tests de chemins refusent à juste titre. Utiliser le temporaire du runner.
+          TMPDIR: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
       # Le binaire debug que les tests e2e viennent d'utiliser : pas de second build.
