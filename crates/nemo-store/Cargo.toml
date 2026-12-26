@@ -2,6 +2,7 @@
 name = "nemo-store"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
@@ -9,7 +10,9 @@ rust-version.workspace = true
 chrono.workspace = true
 nemo-core = { path = "../nemo-core" }
 nemo-domain = { path = "../nemo-domain" }
+nemo-fs = { path = "../nemo-fs" }
 nemo-quiz = { path = "../nemo-quiz" }
+nemo-search.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -17,6 +20,7 @@ thiserror.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 uuid.workspace = true
+zstd.workspace = true
 
 [lints]
 workspace = true

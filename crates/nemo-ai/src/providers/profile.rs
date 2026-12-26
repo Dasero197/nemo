@@ -17,16 +17,23 @@ use super::{
 
 mod base_url;
 mod budgets;
+mod discovered;
 mod kind;
 mod pricing;
+mod target;
 
+pub use discovered::ProviderDiscoveredValues;
 pub use kind::{ProviderKind, ProviderProtocol, ProviderStructuredOutputMode};
 pub use pricing::ProviderPricing;
+pub use target::{ModelBoundValue, ModelTarget, TargetChangeReport};
 
-use base_url::validate_base_url;
+pub use base_url::{BaseUrlSecurity, base_url_security, validate_base_url};
 
 const MAX_PROVIDER_ID_CHARS: usize = 64;
 const MAX_MODEL_ID_CHARS: usize = 256;
+/// Nom d'une variable d'environnement : un nom plus long est une clé collée
+/// par erreur, pas un nom.
+const MAX_ENVIRONMENT_NAME_CHARS: usize = 128;
 
 /// Profil non secret d'un endpoint et d'un modèle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,6 +43,10 @@ pub struct ProviderProfile {
     pub id: String,
     pub kind: ProviderKind,
     pub model: String,
+    /// Connexion partagée dont le profil reprend l'adresse et la clé ; sans elle,
+    /// le profil porte sa propre clé (`provider:<id>` dans le trousseau).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
     /// Fonctions métier que ce profil est déclaré capable de remplir.
     #[serde(default = "crate::capability::default_capabilities")]
     pub capabilities: Vec<AiCapability>,
@@ -67,6 +78,11 @@ pub struct ProviderProfile {
     /// Limite de contexte déclarée par l'utilisateur pour ce modèle précis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u32>,
+    /// Grande fenêtre Ollama confirmée par l'utilisateur : Ollama réserve la
+    /// mémoire de toute la fenêtre demandée. La confirmation ne vaut que tant que
+    /// `max_context_tokens` garde cette valeur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_context_confirmed: Option<u32>,
     /// Capacité maximale d'entrée déclarée séparément lorsqu'elle diffère de la fenêtre globale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_input_tokens: Option<u32>,
@@ -89,6 +105,10 @@ pub struct ProviderProfile {
     /// Tarification explicite et versionnée ; sans elle, aucun coût n'est calculé.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ProviderPricing>,
+    /// Valeurs écrites par le dernier rafraîchissement : une valeur actuelle qui en
+    /// diffère a été choisie à la main et n'est plus remplacée.
+    #[serde(default, skip_serializing_if = "ProviderDiscoveredValues::is_empty")]
+    pub discovered: ProviderDiscoveredValues,
 }
 
 impl ProviderProfile {
@@ -99,6 +119,7 @@ impl ProviderProfile {
             id,
             kind,
             model,
+            connection: None,
             capabilities: crate::capability::default_capabilities(),
             structured_output_mode: ProviderStructuredOutputMode::ProtocolDefault,
             base_url: None,
@@ -109,6 +130,7 @@ impl ProviderProfile {
             temperature: default_temperature(),
             retry_policy: RetryPolicy::default(),
             max_context_tokens: None,
+            large_context_confirmed: None,
             max_input_tokens: None,
             max_supported_output_tokens: None,
             model_contract: ProviderModelContract::default(),
@@ -116,7 +138,14 @@ impl ProviderProfile {
             fallback_profiles: Vec::new(),
             runtime: ProviderRuntimeConfig::default(),
             pricing: None,
+            discovered: ProviderDiscoveredValues::default(),
         }
+    }
+
+    /// La fenêtre actuelle est celle que l'utilisateur a confirmée.
+    #[must_use]
+    pub fn large_context_is_confirmed(&self) -> bool {
+        self.max_context_tokens.is_some() && self.large_context_confirmed == self.max_context_tokens
     }
 
     /// Indique si ce profil peut remplir une fonction donnée.
@@ -160,7 +189,12 @@ impl ProviderProfile {
             ));
         }
         if let Some(pricing) = &self.pricing {
-            pricing.validate()?;
+            pricing.check().map_err(|reason| {
+                ProviderConfigError::Invalid(format!(
+                    "la tarification du profil `{}` est invalide : {reason} ; corrige ou supprime le bloc `[providers.providers.pricing]` de ce profil dans `ai/providers.toml`, puis redéclare le tarif si besoin avec `nemo config providers set-pricing`",
+                    self.id
+                ))
+            })?;
         }
         if !self.kind.supports_structured_output_mode(self.structured_output_mode) {
             return Err(ProviderConfigError::Invalid(format!(
@@ -190,18 +224,7 @@ impl ProviderProfile {
                 "id fournisseur invalide : utiliser 1 à 64 caractères ASCII minuscules, chiffres ou tirets, avec une lettre initiale".to_owned(),
             ));
         }
-        let invalid_model = self.model.trim().is_empty()
-            || self.model.chars().count() > MAX_MODEL_ID_CHARS
-            || self.model.chars().any(char::is_control);
-        let invalid_gemini_model = self.kind == ProviderKind::Gemini
-            && !self.model.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
-            });
-        if invalid_model || invalid_gemini_model {
-            return Err(ProviderConfigError::Invalid(
-                "nom de modèle vide, trop long ou contenant des caractères interdits".to_owned(),
-            ));
-        }
+        validate_model_id(self.kind, &self.model)?;
         if self.timeout_seconds == 0 || self.timeout_seconds > MAX_PROVIDER_TIMEOUT_SECONDS {
             return Err(ProviderConfigError::Invalid(format!(
                 "timeout_seconds doit être compris entre 1 et {MAX_PROVIDER_TIMEOUT_SECONDS}"
@@ -209,7 +232,7 @@ impl ProviderProfile {
         }
         if self.max_supported_output_tokens == Some(0) {
             return Err(ProviderConfigError::Invalid(
-                "max_supported_output_tokens doit être strictement positif".to_owned(),
+                "--max-output-capacity-tokens (max_supported_output_tokens) doit être strictement positif, reçu 0".to_owned(),
             ));
         }
         if !self.temperature.is_finite() || !(0.0..=2.0).contains(&self.temperature) {
@@ -225,19 +248,23 @@ impl ProviderProfile {
         }
         self.retry_policy.validate().map_err(ProviderConfigError::Invalid)?;
         self.runtime.validate()?;
-        if self.max_context_tokens == Some(0) || self.max_input_tokens == Some(0) {
-            return Err(ProviderConfigError::Invalid(
-                "max_context_tokens et max_input_tokens doivent être strictement positifs"
-                    .to_owned(),
-            ));
+        self.discovered.validate()?;
+        for (option, field, value) in [
+            ("--max-context-tokens", "max_context_tokens", self.max_context_tokens),
+            ("--max-input-tokens", "max_input_tokens", self.max_input_tokens),
+        ] {
+            if value == Some(0) {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "{option} ({field}) doit être strictement positif, reçu 0"
+                )));
+            }
         }
-        if self
-            .max_input_tokens
-            .is_some_and(|input| self.max_context_tokens.is_some_and(|context| input > context))
+        if let (Some(input), Some(context)) = (self.max_input_tokens, self.max_context_tokens)
+            && input > context
         {
-            return Err(ProviderConfigError::Invalid(
-                "max_input_tokens ne peut pas dépasser max_context_tokens".to_owned(),
-            ));
+            return Err(ProviderConfigError::Invalid(format!(
+                "--max-input-tokens (max_input_tokens) ne peut pas dépasser --max-context-tokens (max_context_tokens) : {input} contre {context}"
+            )));
         }
         self.model_contract.validate()?;
         self.token_budget_ratios.validate()?;
@@ -256,12 +283,12 @@ impl ProviderProfile {
                 ));
             }
         }
-        if let Some(variable) = &self.credential_env {
-            if !valid_environment_name(variable) {
-                return Err(ProviderConfigError::Invalid(
-                    "credential_env doit être un nom de variable d'environnement valide (ex. GEMINI_API_KEY), pas la clé API elle-même".to_owned(),
+        if let Some(variable) = &self.credential_env
+            && !valid_environment_name(variable)
+        {
+            return Err(ProviderConfigError::Invalid(
+                    "le nom de la variable d'environnement de la clé (--api-key-env) doit être un nom de variable valide (ex. GEMINI_API_KEY), pas la clé elle-même".to_owned(),
                 ));
-            }
         }
         validate_base_url(self.effective_base_url(), self.allow_insecure_http)?;
         Ok(())
@@ -288,8 +315,34 @@ pub(super) fn valid_provider_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn valid_environment_name(value: &str) -> bool {
+/// Vérifie le nom d'un modèle : non vide, 256 caractères au plus, sans
+/// caractère de contrôle, et pour Gemini limité aux lettres, chiffres et
+/// `- _ . :` (le nom entre dans l'adresse de la requête).
+pub fn validate_model_id(kind: ProviderKind, id: &str) -> Result<(), ProviderConfigError> {
+    let invalid = id.trim().is_empty()
+        || id.chars().count() > MAX_MODEL_ID_CHARS
+        || id.chars().any(char::is_control);
+    let invalid_gemini = kind == ProviderKind::Gemini
+        && !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'));
+    if invalid || invalid_gemini {
+        return Err(ProviderConfigError::Invalid(
+            "nom de modèle vide, trop long ou contenant des caractères interdits".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Nom de variable d'environnement accepté pour une clé : majuscules, chiffres
+/// et `_`, 128 caractères au plus, sans chiffre en tête.
+pub fn is_valid_environment_name(value: &str) -> bool {
+    valid_environment_name(value)
+}
+
+pub(crate) fn valid_environment_name(value: &str) -> bool {
     let mut bytes = value.bytes();
-    matches!(bytes.next(), Some(first) if first.is_ascii_uppercase() || first == b'_')
+    value.len() <= MAX_ENVIRONMENT_NAME_CHARS
+        && matches!(bytes.next(), Some(first) if first.is_ascii_uppercase() || first == b'_')
         && bytes.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }

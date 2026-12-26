@@ -18,6 +18,13 @@
       "items": {
         "$ref": "#/$defs/source_question"
       }
+    },
+    "dropped": {
+      "description": "Written by Nemo only, never by the model: the cause of each item Nemo dropped as invalid. Ignored on input.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "$defs": {

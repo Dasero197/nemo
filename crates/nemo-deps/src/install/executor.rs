@@ -132,12 +132,12 @@ impl<'a> Installer<'a> {
                         run.elevation_accepted = true;
                     }
                 }
-                if !missing.is_empty() {
-                    if let Err(error) = self.install_prerequisites(&missing, run, depth) {
-                        attempts.push(attempt_report(report, Some(&error)));
-                        last_error = Some(error);
-                        continue;
-                    }
+                if !missing.is_empty()
+                    && let Err(error) = self.install_prerequisites(&missing, run, depth)
+                {
+                    attempts.push(attempt_report(report, Some(&error)));
+                    last_error = Some(error);
+                    continue;
                 }
             }
 

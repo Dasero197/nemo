@@ -37,14 +37,16 @@ pub(super) fn parse_response(
     // persister avant de décider d'escalader le budget ou de replanifier Reduce.
     let truncated = output_limit_finish_reason(profile.kind, value).is_some();
     let parsed = parse_output_and_usage(profile, value, truncated);
-    // Un blocage de sécurité ou un refus du modèle laisse le texte vide : la
-    // raison (une énumération connue, sans contenu) remplace « contenu absent ».
-    let (output_text, usage) = match (parsed, blocked_reason(profile.kind, value)) {
+    // Un blocage de sécurité ou un refus du modèle remplace « contenu absent »
+    // ou un texte partiel : la raison (une énumération connue, sans contenu)
+    // est la vraie cause, pas le JSON coupé qui en résulte. `OTHER` (Gemini)
+    // reste ambigu : il ne compte que si la réponse est illisible.
+    let blocked = blocked_reason(profile.kind, value);
+    let (output_text, usage) = match (parsed, blocked) {
         (Err(LlmError::InvalidResponse(_)), Some(reason)) => {
-            return Err(LlmError::InvalidResponse(format!(
-                "réponse bloquée par le fournisseur ({reason})"
-            )));
+            return Err(blocked_error(reason));
         }
+        (Ok(_), Some(reason)) if reason != "OTHER" => return Err(blocked_error(reason)),
         (parsed, _) => parsed?,
     };
 
@@ -61,6 +63,10 @@ pub(super) fn parse_response(
     };
     response.validate_for_profile(profile.kind.as_str(), &profile.id, &profile.model)?;
     Ok(response)
+}
+
+fn blocked_error(reason: &str) -> LlmError {
+    LlmError::InvalidResponse(format!("{} ({reason})", crate::contracts::BLOCKED_RESPONSE_PREFIX))
 }
 
 fn parse_output_and_usage(
@@ -105,7 +111,7 @@ fn parse_output_and_usage(
                     .filter(|text| !text.trim().is_empty())
                     .map(str::to_owned)
                     .ok_or_else(|| {
-                        LlmError::InvalidResponse("contenu de réponse Ollama absent".to_owned())
+                        LlmError::unreadable_response("contenu de réponse Ollama absent")
                     }),
                 truncated,
             )?,
@@ -153,23 +159,21 @@ fn output_or_empty_when_truncated(
 }
 
 fn collect_text(blocks: Option<&[Value]>) -> Result<String, LlmError> {
-    let blocks =
-        blocks.ok_or_else(|| LlmError::InvalidResponse("blocs de contenu absents".to_owned()))?;
+    let blocks = blocks.ok_or_else(|| LlmError::unreadable_response("blocs de contenu absents"))?;
     let mut output = String::new();
     for block in blocks {
-        if block["type"].as_str() == Some("text") {
-            if let Some(text) = block["text"].as_str() {
-                output.push_str(text);
-            }
+        if block["type"].as_str() == Some("text")
+            && let Some(text) = block["text"].as_str()
+        {
+            output.push_str(text);
         }
     }
     non_empty_output(output)
 }
 
 fn collect_gemini_text(parts: &Value) -> Result<String, LlmError> {
-    let values = parts
-        .as_array()
-        .ok_or_else(|| LlmError::InvalidResponse("parties Gemini absentes".to_owned()))?;
+    let values =
+        parts.as_array().ok_or_else(|| LlmError::unreadable_response("parties Gemini absentes"))?;
     let mut output = String::new();
     for part in values {
         if let Some(text) = part["text"].as_str() {
@@ -183,9 +187,9 @@ fn collect_content_value(content: &Value) -> Result<String, LlmError> {
     if let Some(text) = content.as_str() {
         return non_empty_output(text.to_owned());
     }
-    let blocks = content.as_array().ok_or_else(|| {
-        LlmError::InvalidResponse("contenu OpenAI absent ou non textuel".to_owned())
-    })?;
+    let blocks = content
+        .as_array()
+        .ok_or_else(|| LlmError::unreadable_response("contenu OpenAI absent ou non textuel"))?;
     let mut output = String::new();
     for block in blocks {
         if let Some(text) = block["text"].as_str() {
@@ -197,7 +201,7 @@ fn collect_content_value(content: &Value) -> Result<String, LlmError> {
 
 fn non_empty_output(output: String) -> Result<String, LlmError> {
     if output.trim().is_empty() {
-        Err(LlmError::InvalidResponse("texte généré vide".to_owned()))
+        Err(LlmError::unreadable_response("texte généré vide"))
     } else {
         Ok(output)
     }

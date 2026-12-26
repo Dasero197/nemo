@@ -61,6 +61,8 @@ pub struct ListBackupsInput {}
 #[serde(deny_unknown_fields)]
 pub struct CreateBackupInput {
     pub exclude_media: bool,
+    #[serde(default)]
+    pub exclude_sensitive: bool,
 }
 
 /// Entrée de vérification d'une sauvegarde locale par référence.

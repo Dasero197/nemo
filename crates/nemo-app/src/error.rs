@@ -26,6 +26,9 @@ pub enum AppError {
     Search(#[from] nemo_search::SearchError),
     #[error("digest invalide : {0}")]
     Digest(#[from] nemo_domain::digest::DigestValidationError),
+    /// Refus déjà formulé pour l'utilisateur, avec la commande qui le résout.
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl From<nemo_ai::AiStorageError> for AppError {
@@ -56,6 +59,7 @@ impl From<nemo_ai::AiError> for AppError {
             }
             nemo_ai::AiError::Cancelled => Self::Llm(nemo_ai::LlmError::Cancelled),
             error @ (nemo_ai::AiError::Configuration(_)
+            | nemo_ai::AiError::UnknownProfile(_)
             | nemo_ai::AiError::Strategy(_)
             | nemo_ai::AiError::CannotReduce(_)
             | nemo_ai::AiError::OperationInProgress(_)) => {
@@ -66,6 +70,32 @@ impl From<nemo_ai::AiError> for AppError {
 }
 
 impl AppError {
+    /// Indique que l'erreur vient de la demande elle-même (donnée invalide, élément
+    /// introuvable ou en conflit) et non d'un défaut de stockage, de verrou ou de
+    /// composant externe.
+    #[must_use]
+    pub const fn is_rejected_request(&self) -> bool {
+        matches!(
+            self,
+            Self::Domain(_)
+                | Self::Digest(_)
+                | Self::Refused(_)
+                | Self::Core(
+                    nemo_core::CoreError::Domain(_)
+                        | nemo_core::CoreError::NotFound { .. }
+                        | nemo_core::CoreError::AmbiguousReference { .. }
+                        | nemo_core::CoreError::Conflict(_)
+                        | nemo_core::CoreError::InvalidArgument(_)
+                )
+        )
+    }
+
+    /// Indique que l'initialisation a trouvé un vault Nemo déjà présent.
+    #[must_use]
+    pub fn is_vault_already_initialized(&self) -> bool {
+        matches!(self, Self::Vault(nemo_vault::VaultError::AlreadyInitialized(_)))
+    }
+
     /// Produit une erreur stable destinée aux interfaces externes.
     ///
     /// Le message ne reprend jamais directement le contenu de l'erreur interne :
@@ -77,6 +107,25 @@ impl AppError {
             return ApplicationFailure::new(
                 "model_outcome_blocked",
                 nemo_core::redact_secrets(&format!("Le modèle a bloqué la génération : {issue}")),
+                Some(false),
+            );
+        }
+
+        // Un digest sans aucun élément est un résultat valide mais vide, pas une violation du
+        // contrat : il a son code, que `digest runs list` affiche aussi.
+        if crate::service::digest_strategy::is_empty_digest_error(self) {
+            let unconfirmed = matches!(
+                self,
+                AppError::Llm(nemo_ai::LlmError::InvalidResult(message))
+                    if message.starts_with(crate::service::digest_strategy::UNCONFIRMED_DIGEST_PREFIX)
+            );
+            return ApplicationFailure::new(
+                crate::service::digest_strategy::EMPTY_DIGEST_FAILURE_CODE,
+                if unconfirmed {
+                    "Le modèle a extrait des éléments, mais la source n'en confirme aucun."
+                } else {
+                    "Le modèle n'a extrait aucun élément pédagogique des sources."
+                },
                 Some(false),
             );
         }
@@ -96,7 +145,9 @@ impl AppError {
             Self::Domain(_) => {
                 ("domain_error", "Les données ne respectent pas les règles métier de Nemo.")
             }
-            Self::Core(_) => ("core_error", "Une opération du noyau Nemo n'a pas pu aboutir."),
+            Self::Core(_) | Self::Refused(_) => {
+                ("core_error", "Une opération du noyau Nemo n'a pas pu aboutir.")
+            }
             Self::Store(_) => {
                 ("persistence_error", "La lecture ou l'écriture des données n'a pas pu aboutir.")
             }
@@ -106,7 +157,11 @@ impl AppError {
             }
             Self::Llm(nemo_ai::LlmError::InvalidResult(_)) | Self::Digest(_) => (
                 "digest_validation_error",
-                "Le résultat du digest ne respecte pas le contrat ou les références aux sources.",
+                "Le résultat renvoyé par le modèle ne respecte pas le contrat attendu ou les références aux sources.",
+            ),
+            Self::Llm(nemo_ai::LlmError::Cancelled) => (
+                "operation_cancelled",
+                "L'opération a été interrompue ; les étapes déjà validées sont conservées.",
             ),
             Self::Llm(_) => {
                 ("provider_error", "Le traitement par le fournisseur IA n'a pas pu aboutir.")
@@ -172,11 +227,42 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_digest_is_reported_as_empty_not_as_a_contract_violation() {
+        let error = AppError::from(nemo_ai::AiError::InvalidResult(
+            crate::service::digest_strategy::EMPTY_DIGEST_MESSAGE.to_owned(),
+        ));
+        let failure = error.application_failure();
+        assert_eq!(failure.code, "digest_empty");
+        assert!(failure.message.contains("aucun élément"), "{}", failure.message);
+        assert!(!failure.message.contains("contrat"), "{}", failure.message);
+    }
+
+    #[test]
+    fn a_cancelled_operation_is_not_reported_as_a_provider_failure() {
+        let failure = AppError::from(nemo_ai::AiError::Cancelled).application_failure();
+        assert_eq!(failure.code, "operation_cancelled");
+        assert!(!failure.message.contains("fournisseur"), "{}", failure.message);
+    }
+
+    #[test]
     fn domain_digest_violations_share_the_digest_validation_code() {
         let error = AppError::from(nemo_domain::digest::DigestValidationError::new(
             "page 9 absente de la ressource `r`",
         ));
 
         assert_eq!(error.application_failure().code, "digest_validation_error");
+    }
+
+    #[test]
+    fn a_storage_failure_is_not_a_rejected_request() {
+        let storage = AppError::Core(nemo_core::CoreError::Persistence("disque".to_owned()));
+        let conflict = AppError::Core(nemo_core::CoreError::Conflict("déjà".to_owned()));
+        assert!(!storage.is_rejected_request());
+        assert!(conflict.is_rejected_request());
+        assert!(
+            AppError::Core(nemo_core::CoreError::InvalidArgument("hors plan".to_owned()))
+                .is_rejected_request()
+        );
+        assert!(AppError::Refused("non".to_owned()).is_rejected_request());
     }
 }

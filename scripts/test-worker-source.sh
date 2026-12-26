@@ -58,6 +58,7 @@ set -Eeuo pipefail
 if [[ "${NEMO_TEST_CARGO_MODE:-start}" == "start" ]]; then
   printf '%s\n' "${NEMO_FASTER_WHISPER_WORKER_BIN:-}" > "$NEMO_TEST_CAPTURE"
   printf '%s\n' "$@" >> "$NEMO_TEST_CAPTURE"
+  pwd -P > "$NEMO_TEST_CAPTURE.cwd"
   exit 0
 fi
 mkdir -p "$CARGO_TARGET_DIR/release"
@@ -83,6 +84,22 @@ NEMO_TEST_CAPTURE="$TEMP_DIR/start-capture" \
     --worker-source "$WORKER_ROOT" -- doctor
 [[ "$(head -n 1 "$TEMP_DIR/start-capture")" == "$WORKER_ROOT/.venv/bin/nemo-faster-whisper-worker" ]]
 grep -Fxq doctor "$TEMP_DIR/start-capture"
+
+# Le dossier d'appel est conservé : un chemin relatif donné à Nemo doit rester
+# relatif à ce dossier, pas à la racine du dépôt.
+CALLER_DIR="$TEMP_DIR/caller dir"
+mkdir -p "$CALLER_DIR"
+(
+  cd "$CALLER_DIR"
+  NEMO_TEST_CAPTURE="$TEMP_DIR/cwd-capture" \
+    NEMO_TEST_CARGO_MODE=start \
+    PATH="$FAKE_BIN:$PATH" \
+    "$ROOT_DIR/scripts/start-from-source.sh" \
+      --worker-source "$WORKER_ROOT" -- transcribe recording.wav
+)
+[[ "$(cat "$TEMP_DIR/cwd-capture.cwd")" == "$(cd "$CALLER_DIR" && pwd -P)" ]]
+grep -Fxq "$ROOT_DIR/Cargo.toml" "$TEMP_DIR/cwd-capture"
+grep -Fxq recording.wav "$TEMP_DIR/cwd-capture"
 
 rm -rf "$WORKER_ROOT/.venv"
 rm -f "$WORKER_ROOT/uv.lock"

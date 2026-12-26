@@ -8,7 +8,7 @@ use reqwest::{blocking::Response, header::HeaderValue};
 
 use crate::LlmError;
 
-pub(super) fn parse_retry_after(value: &HeaderValue) -> Option<Duration> {
+pub(crate) fn parse_retry_after(value: &HeaderValue) -> Option<Duration> {
     let value = value.to_str().ok()?.trim();
     if let Ok(seconds) = value.parse::<u64>() {
         return (seconds <= 86_400).then(|| Duration::from_secs(seconds));
@@ -133,12 +133,46 @@ fn parse_duration_seconds(value: &str) -> Option<Duration> {
         .then(|| Duration::from_secs_f64(seconds))
 }
 
-pub(super) fn http_provider_status_message(status: u16) -> String {
+/// Pourquoi Nemo ne suit aucune redirection.
+pub(crate) const REDIRECT_REASON: &str =
+    "Nemo ne suit pas les redirections, pour ne jamais envoyer la clé à un autre hôte";
+
+/// Longueur affichée au plus d'une cible de redirection.
+const MAX_REDIRECT_TARGET_CHARS: usize = 200;
+
+/// Cible d'une redirection, sans requête, fragment ni identifiants : schéma,
+/// hôte et chemin d'une adresse absolue, chemin seul d'une adresse relative.
+pub(crate) fn redirect_target(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let location = headers.get(reqwest::header::LOCATION)?.to_str().ok()?.trim();
+    let shown = match reqwest::Url::parse(location) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => {
+            let host = url.host_str()?;
+            let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
+            format!("{}://{host}{port}{}", url.scheme(), url.path())
+        }
+        Ok(_) => return None,
+        Err(_) => location.split(['?', '#']).next().unwrap_or_default().to_owned(),
+    };
+    let shown: String = shown.chars().filter(|character| !character.is_control()).collect();
+    if shown.is_empty() {
+        return None;
+    }
+    Some(if shown.chars().count() > MAX_REDIRECT_TARGET_CHARS {
+        let cut: String = shown.chars().take(MAX_REDIRECT_TARGET_CHARS).collect();
+        format!("{cut}…")
+    } else {
+        shown
+    })
+}
+
+pub(crate) fn http_provider_status_message(status: u16) -> String {
     match status {
         400 => "requête fournisseur invalide".to_owned(),
         401 => "authentification fournisseur refusée".to_owned(),
         403 => "autorisation fournisseur refusée".to_owned(),
-        300..=399 => "redirection refusée : corrige l'URL de base du profil".to_owned(),
+        // Le profil peut tenir son adresse d'une connexion : l'appelant qui sait
+        // d'où vient l'adresse dit quoi corriger.
+        300..=399 => format!("redirection refusée (HTTP {status}) : {REDIRECT_REASON}"),
         404 => "modèle ou endpoint fournisseur introuvable".to_owned(),
         413 => "requête trop volumineuse pour le fournisseur ; pour une transcription, réduis `asr.remote.segment_seconds`".to_owned(),
         429 => "quota ou débit fournisseur dépassé".to_owned(),
@@ -148,11 +182,12 @@ pub(super) fn http_provider_status_message(status: u16) -> String {
             "fournisseur temporairement indisponible ou surchargé ; réessaie plus tard".to_owned()
         }
         504 => "fournisseur dépassé par le délai de réponse".to_owned(),
+        529 => "fournisseur surchargé temporairement ; réessaie plus tard".to_owned(),
         _ => format!("erreur HTTP {status}"),
     }
 }
 
-pub(super) fn checked_header_value(value: &str) -> Result<HeaderValue, LlmError> {
+pub(crate) fn checked_header_value(value: &str) -> Result<HeaderValue, LlmError> {
     let mut header = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| {
         LlmError::InvalidRequest(
             "identifiant fournisseur incompatible avec un en-tête HTTP".to_owned(),
@@ -162,7 +197,7 @@ pub(super) fn checked_header_value(value: &str) -> Result<HeaderValue, LlmError>
     Ok(header)
 }
 
-pub(super) fn map_transport_error(error: reqwest::Error) -> LlmError {
+pub(crate) fn map_transport_error(error: reqwest::Error) -> LlmError {
     if error.is_timeout() {
         LlmError::Timeout
     } else {
@@ -175,24 +210,35 @@ pub(super) fn map_transport_error(error: reqwest::Error) -> LlmError {
 
 /// Lit au plus `limit` octets d'un corps d'erreur, sans échouer s'il est plus
 /// long ni s'il n'est pas UTF-8 : seuls des signaux structurés en sont extraits.
-pub(super) fn read_error_prefix(response: Response, limit: u64) -> String {
+pub(crate) fn read_error_prefix(response: Response, limit: u64) -> String {
     let mut bytes = Vec::new();
     // Une lecture interrompue laisse le préfixe déjà reçu, toujours exploitable.
     let _read = response.take(limit).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-pub(super) fn read_limited(response: Response, limit: u64) -> Result<String, LlmError> {
+/// Une lecture de corps qui dépasse le délai est un délai dépassé, pas une
+/// connexion perdue : la correction n'est pas la même.
+pub(crate) fn map_body_read_error(error: std::io::Error) -> LlmError {
+    let timed_out = error.kind() == std::io::ErrorKind::TimedOut
+        || error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+            .is_some_and(reqwest::Error::is_timeout);
+    if timed_out {
+        LlmError::Timeout
+    } else {
+        LlmError::Transport("connexion interrompue en cours de réponse".to_owned())
+    }
+}
+
+pub(crate) fn read_limited(response: Response, limit: u64) -> Result<String, LlmError> {
     let mut bytes = Vec::new();
-    response
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| LlmError::Transport("lecture de la réponse fournisseur échouée".to_owned()))?;
+    response.take(limit.saturating_add(1)).read_to_end(&mut bytes).map_err(map_body_read_error)?;
     if bytes.len() as u64 > limit {
-        return Err(LlmError::InvalidResponse(format!(
+        return Err(LlmError::unreadable_response(format!(
             "réponse HTTP supérieure à la limite de {limit} octets"
         )));
     }
-    String::from_utf8(bytes)
-        .map_err(|_| LlmError::InvalidResponse("réponse HTTP non UTF-8".to_owned()))
+    String::from_utf8(bytes).map_err(|_| LlmError::unreadable_response("réponse HTTP non UTF-8"))
 }

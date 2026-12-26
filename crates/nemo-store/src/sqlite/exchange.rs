@@ -117,6 +117,13 @@ impl ExchangeRepository for SqliteStore {
             )));
         }
         let order = table.key_columns().join(",");
+        // Les versions de questions citent leurs notions par identifiant : un package
+        // ne doit jamais citer une notion fusionnée, absente de son contenu.
+        let redirects = if matches!(table, ExchangeTable::QuestionVersions) {
+            load_topic_redirects(&connection)?
+        } else {
+            TopicRedirects::new()
+        };
         let mut rows = Vec::new();
         for chunk in values.chunks(IN_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(",");
@@ -137,6 +144,7 @@ impl ExchangeRepository for SqliteStore {
                         to_json(sql_row.get_ref(index).map_err(map_sql_error)?)?,
                     );
                 }
+                redirect_exchange_row(&redirects, &mut row);
                 rows.push(row);
             }
         }
@@ -153,6 +161,8 @@ impl ExchangeRepository for SqliteStore {
         let mut applied = ExchangeApplied::default();
         let mut schema: std::collections::BTreeMap<ExchangeTable, Vec<String>> =
             std::collections::BTreeMap::new();
+        let redirects = load_topic_redirects(&transaction)?;
+        let mut absorbed_local_ids = std::collections::HashSet::<String>::new();
         let mut versions = Vec::new();
         let mut questions = Vec::new();
         let mut inserted_ids: Vec<(ExchangeTable, String)> = Vec::new();
@@ -173,11 +183,23 @@ impl ExchangeRepository for SqliteStore {
                     table.table_name()
                 )));
             }
-            if row_exists(&transaction, *table, row)? {
+            // Une notion fusionnée dans ce vault reste fusionnée : le package ne la recrée pas,
+            // ses liens et sa parenté visent la notion conservée (une notion ne peut pas à la
+            // fois exister et être redirigée).
+            let mut row = row.clone();
+            if !absorb_topic_references(&redirects, *table, &mut row) {
+                if matches!(table, ExchangeTable::Topics)
+                    && let Some(id) = text(&row, "id")
+                {
+                    absorbed_local_ids.insert(id);
+                }
                 applied.already_present = applied.already_present.saturating_add(1);
                 continue;
             }
-            let mut row = row.clone();
+            if row_exists(&transaction, *table, &row)? {
+                applied.already_present = applied.already_present.saturating_add(1);
+                continue;
+            }
             match table {
                 // La contrainte SQL ne vérifie que l'alphabet : une portion de pages
                 // importée doit être canonique, sinon elle casserait les lectures.
@@ -195,6 +217,7 @@ impl ExchangeRepository for SqliteStore {
                     }
                 }
                 ExchangeTable::QuestionVersions => {
+                    redirect_exchange_row(&redirects, &mut row);
                     let id = text(&row, "id").unwrap_or_default();
                     let state = text(&row, "state").unwrap_or_else(|| "draft".to_owned());
                     versions.push((id, state, row.get("approved_at").cloned()));
@@ -225,12 +248,7 @@ impl ExchangeRepository for SqliteStore {
                     ),
                     rusqlite::params_from_iter(values),
                 )
-                .map_err(|error| {
-                    CoreError::Conflict(format!(
-                        "insertion impossible dans `{}` : {error}",
-                        table.table_name()
-                    ))
-                })?;
+                .map_err(|error| insertion_error(*table, &error))?;
             if let Some(id) = text(&row, "id") {
                 inserted_ids.push((*table, id));
             }
@@ -292,7 +310,10 @@ impl ExchangeRepository for SqliteStore {
                 ],
             )
             .map_err(map_sql_error)?;
-        for origin in &batch.origins {
+        for origin in batch.origins.iter().filter(|origin| {
+            !(origin.entity_type == ExchangeTable::Topics.entity_type()
+                && absorbed_local_ids.contains(&origin.local_id))
+        }) {
             transaction
                 .execute(
                     "INSERT OR IGNORE INTO import_entity_origins(import_id,entity_type,local_id,origin_id)
@@ -308,6 +329,29 @@ impl ExchangeRepository for SqliteStore {
                     params![material],
                 )
                 .map_err(map_sql_error)?;
+        }
+        // Une marque sensible suit le SHA, même si le package crée une nouvelle identité
+        // dans un autre cours ou vient d'une version antérieure à la confidentialité.
+        transaction
+            .execute(
+                "UPDATE materials AS target SET sensitive=1
+                 WHERE sensitive=0 AND EXISTS (
+                   SELECT 1 FROM materials AS marked
+                   WHERE marked.sha256=target.sha256 AND marked.sensitive=1
+                 )",
+                [],
+            )
+            .map_err(map_sql_error)?;
+        for material in &batch.restore_material_originals {
+            let changed = transaction
+                .execute("UPDATE materials SET original_removed=0 WHERE id=?1", params![material])
+                .map_err(map_sql_error)?;
+            if changed == 0 {
+                return Err(CoreError::Conflict(
+                    "un original à rétablir a disparu pendant l'import ; rien n'a été validé"
+                        .to_owned(),
+                ));
+            }
         }
         let violations = foreign_key_violations(&transaction)?;
         if violations.difference(&baseline).next().is_some() {
@@ -414,7 +458,7 @@ fn validate_typed_row(
         ),
         ExchangeTable::Materials => check(
             connection,
-            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at FROM materials WHERE id=?1",
+            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at,sensitive,original_removed FROM materials WHERE id=?1",
             id,
             row_to_material,
         ),
@@ -426,7 +470,7 @@ fn validate_typed_row(
         ),
         ExchangeTable::ProcessingRuns => check(
             connection,
-            "SELECT id,job_id,attempt_number,engine,engine_version,model_id,options_json,prompt_version,input_manifest_path,output_path,schema_version,validation_state,state,error_code,error_message,created_at,finished_at FROM processing_runs WHERE id=?1",
+            "SELECT id,job_id,attempt_number,engine,engine_version,model_id,options_json,prompt_version,input_manifest_path,output_path,schema_version,validation_state,state,error_code,error_message,created_at,finished_at,input_manifest_sha256,input_manifest_size_bytes,output_sha256,output_size_bytes FROM processing_runs WHERE id=?1",
             id,
             row_to_processing_run,
         ),
@@ -456,4 +500,43 @@ fn validate_typed_row(
             table.table_name()
         ))
     })
+}
+
+/// Erreur d'insertion d'une ligne importée, en français et sans le texte SQL d'origine :
+/// une contrainte refuse le package, toute autre erreur reste une erreur de base.
+fn insertion_error(table: ExchangeTable, error: &rusqlite::Error) -> CoreError {
+    let explained = nemo_fs::sqlite::explain(error, None, nemo_fs::sqlite::Role::VaultDatabase);
+    if explained.kind != nemo_fs::sqlite::Kind::Constraint {
+        return CoreError::Persistence(explained.message);
+    }
+    let detail = match nemo_fs::sqlite::unique_constraint_columns(error) {
+        Some(columns) => format!("doublon sur {}", columns.join(", ")),
+        None => "une référence vers un élément absent ou une valeur refusée".to_owned(),
+    };
+    CoreError::Conflict(format!(
+        "package refusé : une ligne de `{}` enfreint une règle de ce vault ({detail})",
+        table.table_name()
+    ))
+}
+
+#[cfg(test)]
+mod insertion_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_unique_violation_is_a_french_refusal_without_sql_text() {
+        let error = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
+            Some("UNIQUE constraint failed: courses.academic_year_id, courses.slug".to_owned()),
+        );
+        let CoreError::Conflict(message) = insertion_error(ExchangeTable::Courses, &error) else {
+            panic!("une contrainte refuse le package");
+        };
+        assert!(message.starts_with("package refusé"), "{message}");
+        assert!(
+            message.contains("doublon sur courses.academic_year_id, courses.slug"),
+            "{message}"
+        );
+        assert!(!message.contains("UNIQUE constraint"), "{message}");
+    }
 }

@@ -89,23 +89,66 @@ pub fn check_code(sha256: &str) -> String {
     symbols
 }
 
-/// Compare un code saisi au code attendu, en tolérant casse, espaces, tirets et les
+/// Tiret de n'importe quelle forme : trait d'union Unicode, insécable, demi-cadratin, cadratin,
+/// signe moins, variantes de petite taille ou pleine chasse.
+const fn is_dash(character: char) -> bool {
+    matches!(
+        character,
+        '-' | '\u{058a}' | '\u{05be}' | '\u{1806}' | '\u{2010}'
+            ..='\u{2015}'
+                | '\u{2212}'
+                | '\u{2e3a}'
+                | '\u{2e3b}'
+                | '\u{fe58}'
+                | '\u{fe63}'
+                | '\u{ff0d}'
+    )
+}
+
+/// Forme de comparaison d'un code de contrôle : formes de compatibilité Unicode ramenées à
+/// l'ASCII (lettres et chiffres pleine chasse), sans espace de forme quelconque (insécable
+/// comprise), sans tiret de forme quelconque, sans caractère invisible (largeur nulle,
+/// marques de direction), puis casse ignorée et confusions courantes (O→0, I/L→1).
+fn code_key(value: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    value
+        .nfkc()
+        .filter(|character| {
+            !character.is_whitespace()
+                && !is_dash(*character)
+                && !nemo_redact::is_without_glyph(*character)
+        })
+        .map(|character| match character.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            other => other,
+        })
+        .collect()
+}
+
+/// Compare un code saisi au code attendu, en tolérant casse, espaces et tirets de toute
+/// forme (insécables, Unicode), caractères invisibles ajoutés par un copier-coller et les
 /// confusions courantes (O→0, I/L→1).
 #[must_use]
 pub fn check_code_matches(expected: &str, input: &str) -> bool {
-    let normalize = |value: &str| {
-        value
-            .chars()
-            .filter(|character| !matches!(character, '-' | ' ' | '\t'))
-            .map(|character| match character.to_ascii_uppercase() {
-                'O' => '0',
-                'I' | 'L' => '1',
-                other => other,
-            })
-            .collect::<String>()
-    };
-    let expected = normalize(expected);
-    !expected.is_empty() && expected == normalize(input)
+    let expected = code_key(expected);
+    !expected.is_empty() && expected == code_key(input)
+}
+
+/// Code rendu sans ambiguïté pour un message : tout caractère hors ASCII imprimable est
+/// écrit en `\u{...}`, pour qu'un tiret ou une espace d'une autre forme se voie.
+#[must_use]
+pub fn displayable_code(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut shown = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_ascii_graphic() || character == ' ' {
+            shown.push(character);
+        } else {
+            let _ = write!(shown, "\\u{{{:04X}}}", u32::from(character));
+        }
+    }
+    shown
 }
 
 /// Destination d'écriture : directe, ou chiffrée par age.

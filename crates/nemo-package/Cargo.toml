@@ -2,6 +2,7 @@
 name = "nemo-package"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Format de package portable Nemo : archive tar+zstd fortement compressée, manifeste, enregistrements et lecture sûre."
@@ -10,14 +11,19 @@ description = "Format de package portable Nemo : archive tar+zstd fortement comp
 age.workspace = true
 chrono.workspace = true
 hex.workspace = true
+nemo-fs.workspace = true
+nemo-redact.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
-tempfile.workspace = true
 thiserror.workspace = true
+unicode-normalization.workspace = true
 uuid.workspace = true
 zstd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

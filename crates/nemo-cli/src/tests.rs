@@ -12,6 +12,74 @@ use super::{
 };
 
 #[test]
+fn clean_and_dependency_prune_default_to_previews() -> Result<(), Box<dyn std::error::Error>> {
+    let clean = Cli::try_parse_from(["nemo", "clean"])?;
+    assert!(matches!(
+        clean.command,
+        Command::Clean(super::commands::CleanArgs { level: 0, deps: false, .. })
+    ));
+    let clean_level_one = Cli::try_parse_from(["nemo", "clean", "--level", "1", "--yes"])?;
+    assert!(matches!(
+        clean_level_one.command,
+        Command::Clean(super::commands::CleanArgs { level: 1, deps: false, .. })
+    ));
+    let clean_level_three = Cli::try_parse_from([
+        "nemo",
+        "clean",
+        "--level",
+        "3",
+        "--operation",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "--include-paid",
+        "--confirm-operation",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "--yes",
+    ])?;
+    assert!(matches!(
+        clean_level_three.command,
+        Command::Clean(super::commands::CleanArgs { level: 3, include_paid: true, .. })
+    ));
+    let clean_level_two = Cli::try_parse_from([
+        "nemo",
+        "clean",
+        "--level",
+        "2",
+        "--run",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "--confirm-run",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "--yes",
+    ])?;
+    assert!(matches!(
+        clean_level_two.command,
+        Command::Clean(super::commands::CleanArgs { level: 2, run: Some(_), .. })
+    ));
+    assert!(Cli::try_parse_from(["nemo", "clean", "--level", "4"]).is_err());
+    let prune = Cli::try_parse_from(["nemo", "deps", "prune"])?;
+    assert!(matches!(
+        prune.command,
+        Command::Deps(super::DepsArgs { command: super::DepsCommand::Prune })
+    ));
+    let backup_prune = Cli::try_parse_from(["nemo", "backup", "prune", "--keep", "3"])?;
+    assert!(matches!(
+        backup_prune.command,
+        Command::Backup(super::BackupArgs {
+            command: Some(super::BackupCommand::Prune { keep: 3 }),
+            ..
+        })
+    ));
+    let backup_remove = Cli::try_parse_from(["nemo", "backup", "remove", "01234567"])?;
+    assert!(matches!(
+        backup_remove.command,
+        Command::Backup(super::BackupArgs {
+            command: Some(super::BackupCommand::Remove { .. }),
+            ..
+        })
+    ));
+    Ok(())
+}
+
+#[test]
 fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
     let upgrade = Cli::try_parse_from(["nemo", "upgrade"])?;
     assert!(matches!(upgrade.command, super::Command::Upgrade));
@@ -136,22 +204,46 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
     ])?;
     assert!(matches!(
         parsed.command,
-        Command::Search(super::SearchArgs { ref terms, ref kinds, page: 2, limit: 5, use_result: Some(7) })
+        Command::Search(super::SearchArgs { ref terms, ref kinds, page: 2, limit: 5, use_result: Some(Some(7)) })
             if terms == &["audit", "2026"] && kinds.len() == 2
     ));
     let interactive = Cli::try_parse_from(["nemo", "search", "audit", "--use"])?;
     assert!(matches!(
         interactive.command,
-        Command::Search(super::SearchArgs { use_result: Some(0), page: 1, .. })
+        Command::Search(super::SearchArgs { use_result: Some(None), page: 1, .. })
     ));
+    // Valeurs hors bornes : refusées par clap avec le nom de l'option.
+    for (arguments, expected) in [
+        (["nemo", "search", "x", "--use", "0"], "--use"),
+        (["nemo", "search", "x", "--limit", "0"], "--limit"),
+        (["nemo", "search", "x", "--limit", "101"], "--limit"),
+        (["nemo", "search", "x", "--page", "0"], "--page"),
+    ] {
+        let error = Cli::try_parse_from(arguments).err().map(|error| error.to_string());
+        assert!(
+            error.as_deref().is_some_and(|text| text.contains(expected)),
+            "{arguments:?}: {error:?}"
+        );
+    }
     assert!(Cli::try_parse_from(["nemo", "search"]).is_err());
     assert!(Cli::try_parse_from(["nemo", "search", "x", "--type", "topic"]).is_err());
 
     // Le cours courant peut fournir la cible des opérations sur le profil ASR.
+    let course_profile = |command: super::Command| match command {
+        super::Command::Config {
+            command:
+                super::ConfigCommand::Asr {
+                    command: super::AsrConfigCommand::CourseProfile { command },
+                },
+        } => Some(command),
+        _ => None,
+    };
     let profile_set_from_context = Cli::try_parse_from([
         "nemo",
-        "course",
-        "transcription-profile-set",
+        "config",
+        "asr",
+        "course-profile",
+        "set",
         "--language",
         "fr",
         "--prompt",
@@ -159,13 +251,36 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
         "--lexicon",
         "lexicon.txt",
     ])?;
-    assert!(matches!(profile_set_from_context.command, super::Command::Course { .. }));
+    assert!(matches!(
+        course_profile(profile_set_from_context.command),
+        Some(super::CourseProfileCommand::Set { reference: None, .. })
+    ));
     let profile_reset_from_context =
-        Cli::try_parse_from(["nemo", "course", "transcription-profile-reset"])?;
-    assert!(matches!(profile_reset_from_context.command, super::Command::Course { .. }));
+        Cli::try_parse_from(["nemo", "config", "asr", "course-profile", "reset"])?;
+    assert!(matches!(
+        course_profile(profile_reset_from_context.command),
+        Some(super::CourseProfileCommand::Reset { reference: None })
+    ));
 
     // Une référence explicite reste disponible pour cibler un autre cours.
     let profile_set_explicit = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "asr",
+        "course-profile",
+        "set",
+        "course-1",
+        "--language",
+        "en",
+    ])?;
+    assert!(matches!(
+        course_profile(profile_set_explicit.command),
+        Some(super::CourseProfileCommand::Set { reference: Some(reference), .. })
+            if reference == "course-1"
+    ));
+
+    // L'ancienne forme reste reconnue, pour nommer la nouvelle.
+    let moved = Cli::try_parse_from([
         "nemo",
         "course",
         "transcription-profile-set",
@@ -173,7 +288,12 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
         "--language",
         "en",
     ])?;
-    assert!(matches!(profile_set_explicit.command, super::Command::Course { .. }));
+    assert!(matches!(
+        moved.command,
+        super::Command::Course {
+            command: super::CourseCommand::TranscriptionProfileSet(super::MovedArgs { args })
+        } if args == ["course-1", "--language", "en"]
+    ));
     Ok(())
 }
 
@@ -291,7 +411,8 @@ fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities(
     assert!(rendered.contains("Map"));
     assert!(rendered.contains("1 000 000"));
     assert!(rendered.contains("65 536"));
-    assert!(rendered.contains("Erreur:"));
+    assert!(!rendered.contains("Erreur:"));
+    assert!(rendered.contains("non déclaré : déclare-le avec `nemo config providers set-model-limits openai-missing-limits"));
     assert!(rendered.contains("Trousseau système"));
     assert!(rendered.contains("Profils et capacités"));
     assert!(rendered.contains("Défaut pour"));
@@ -300,7 +421,8 @@ fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities(
     // aucun tableau de budgets : seule l'erreur du profil texte incomplet subsiste.
     assert!(rendered.contains("sans objet pour gemini-transcribe"));
     assert!(!rendered.contains("`gemini-transcribe` doit déclarer"));
-    assert_eq!(rendered.matches("max_context_tokens requis").count(), 1);
+    assert!(!rendered.contains("max_context_tokens requis"));
+    assert!(!rendered.contains("<profil>"));
 }
 
 #[test]
@@ -372,7 +494,7 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
     let mut registry = ProviderRegistry::default();
     registry.default_providers.insert(AiCapability::TextGeneration, profile.id.clone());
     registry.providers = vec![profile];
-    super::save_provider_registry(&providers_store, &registry)?;
+    save_registry(&providers_store, &registry)?;
     let loaded = super::load_provider_registry(&providers_store)?;
     let resolved_tokenizer = loaded.providers[0]
         .model_contract
@@ -386,7 +508,7 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
         .to_string_lossy()
         .into_owned();
     assert_eq!(resolved_tokenizer, expected_tokenizer.as_str());
-    super::save_provider_registry(&providers_store, &loaded)?;
+    save_registry(&providers_store, &loaded)?;
     let persisted = std::fs::read_to_string(&providers_path)?;
     assert!(persisted.contains("tokenizer_file = \"models/tokenizer.json\""));
     assert!(!config_directory.join("providers.toml").exists());
@@ -409,7 +531,7 @@ fn provider_http_opt_in_is_persisted_in_the_profile_registry()
     registry.default_providers.insert(AiCapability::TextGeneration, profile.id.clone());
     registry.providers = vec![profile];
 
-    super::save_provider_registry(&providers_store, &registry)?;
+    save_registry(&providers_store, &registry)?;
     let persisted = std::fs::read_to_string(providers_store.path())?;
     assert!(persisted.contains("allow_insecure_http = true"));
     let loaded = super::load_provider_registry(&providers_store)?;
@@ -577,6 +699,7 @@ fn empty_setup_args() -> super::SetupArgs {
         api_key_env: None,
         default_provider: false,
         skip_provider: false,
+        sections: Vec::new(),
     }
 }
 
@@ -637,6 +760,45 @@ fn doc_list_respects_context_all_and_archived_filters() -> Result<(), Box<dyn st
     assert!(archived_entries[0].archived_at.is_some());
     assert!(archived_entries[0].open_command.is_none());
     assert!(archived_entries[0].sessions.iter().any(|item| item.id == session.id.to_string()));
+    Ok(())
+}
+
+#[test]
+fn doc_list_names_its_scope_and_points_to_all_when_empty() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.to_string())?;
+    let course = app.create_course("Systèmes distribués", None)?;
+    let session = app.create_session(
+        &course.id.to_string(),
+        chrono::NaiveDate::from_ymd_opt(2026, 11, 26),
+        Some("Réplication".to_owned()),
+    )?;
+    let source = directory.path().join("course-reference.txt");
+    std::fs::write(&source, "Référence générale du cours.")?;
+    app.ingest_add(&source, "professor_material", Some(&course.id.to_string()), None)?;
+    app.use_reference(&session.id.to_string())?;
+
+    let (entries, scope) = super::list_doc_entries_with_scope(
+        &app,
+        &super::DocListArgs { all: false, archived: false, course: None, session: None },
+    )?;
+    assert!(entries.is_empty());
+    assert_eq!(scope, super::DocListScope::Session("Réplication".to_owned()));
+    assert_eq!(scope.title(), "Documents de la séance « Réplication »");
+    let message = scope.empty_message();
+    assert!(
+        message.contains("`nemo doc list --all`") && message.contains("cette séance"),
+        "{message}"
+    );
+    let (all, scope) = super::list_doc_entries_with_scope(
+        &app,
+        &super::DocListArgs { all: true, archived: false, course: None, session: None },
+    )?;
+    assert_eq!(all.len(), 1);
+    assert_eq!(scope, super::DocListScope::Vault);
     Ok(())
 }
 
@@ -717,6 +879,46 @@ fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
     Ok(())
 }
 
+/// `setup --provider … --base-url` qui change l'adresse d'un profil retire la
+/// clé saisie pour l'ancienne : elle ne part jamais vers la nouvelle.
+#[test]
+fn setup_that_readdresses_a_profile_removes_the_key_of_the_old_address()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = config_tempdir()?;
+    let vault_path = directory.path().join("vault");
+    let config_directory = directory.path().join("config");
+    let setup = |base_url: Option<&str>| {
+        let mut args = empty_setup_args();
+        args.provider = Some("openai-compatible".to_owned());
+        args.model = Some("m".to_owned());
+        args.provider_id = Some("cloud".to_owned());
+        args.base_url = base_url.map(str::to_owned);
+        super::run_setup_with_config_directory(
+            args,
+            true,
+            false,
+            Some(vault_path.clone()),
+            &config_directory,
+            no_system_checks,
+        )
+    };
+    setup(Some("https://a.example/v1"))?;
+    let store = super::provider_config_store_in(&config_directory);
+    let registry = super::load_provider_registry(&store)?;
+    let profile = registry.get("cloud").ok_or("profil créé")?;
+    store.store_profile_credential(&profile.id, "sk-old")?;
+    assert!(store.credential_resolver().has_own_credential(profile)?);
+
+    setup(Some("https://b.example/v1"))?;
+    let registry = super::load_provider_registry(&store)?;
+    let profile = registry.get("cloud").ok_or("profil gardé")?;
+    assert_eq!(profile.effective_base_url(), "https://b.example/v1");
+    // Retirée du coffre, pas seulement refusée à la lecture.
+    let secrets = super::test_secret_store(&config_directory);
+    assert_eq!(nemo_ai::SecretStore::get(secrets.as_ref(), "provider:cloud")?, None);
+    Ok(())
+}
+
 #[test]
 fn setup_vault_creation_is_idempotent_and_preserves_existing_vaults()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -770,7 +972,8 @@ fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_sec
             credential_env: Some("OPENAI_API_KEY".to_owned()),
         },
         false,
-    )?;
+    )?
+    .profile;
     assert_eq!(registry.providers.len(), 2);
     assert_eq!(registry.default_capabilities_of("ollama-local"), [AiCapability::TextGeneration]);
     assert_eq!(profile.credential_env.as_deref(), Some("OPENAI_API_KEY"));
@@ -816,11 +1019,19 @@ fn setup_keeps_existing_provider_settings_and_refuses_a_kind_change()
         base_url: None,
         credential_env: None,
     };
-    let profile =
+    let configured =
         super::configure_setup_provider(&mut registry, options(ProviderKind::Gemini), false)?;
+    let profile = &configured.profile;
     assert_eq!(profile.model, "new-model");
     assert_eq!(profile.timeout_seconds, 777);
-    assert_eq!(profile.max_context_tokens, Some(123_456));
+    // La fenêtre de contexte décrivait l'ancien modèle : elle est remise à zéro et nommée.
+    assert_eq!(profile.max_context_tokens, None);
+    assert!(
+        configured
+            .target_change
+            .as_ref()
+            .is_some_and(|change| change.reset.contains(&nemo_ai::ModelBoundValue::ContextWindow))
+    );
     assert_eq!(registry.providers.len(), 1);
 
     let before = registry.clone();
@@ -829,6 +1040,110 @@ fn setup_keeps_existing_provider_settings_and_refuses_a_kind_change()
             .is_err()
     );
     assert_eq!(registry, before);
+    Ok(())
+}
+
+/// Omise, la variable de clé d'un profil existant reste tant que son adresse ne
+/// change pas ; la variable usuelle du type ne la remplace jamais.
+#[test]
+fn setup_keeps_the_key_variable_of_an_unchanged_address_only()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut existing =
+        ProviderProfile::new("gemini-main".to_owned(), ProviderKind::Gemini, "old".to_owned());
+    existing.credential_env = Some("MY_GEMINI_KEY".to_owned());
+    registry.upsert(existing)?;
+    let options = |base_url: Option<&str>| super::SetupProviderOptions {
+        id: "gemini-main".to_owned(),
+        kind: ProviderKind::Gemini,
+        model: "old".to_owned(),
+        base_url: base_url.map(str::to_owned),
+        credential_env: None,
+    };
+
+    let same = super::configure_setup_provider(&mut registry, options(None), false)?;
+    assert_eq!(same.profile.credential_env.as_deref(), Some("MY_GEMINI_KEY"));
+    assert!(same.dropped.is_empty());
+    assert!(same.target_change.is_none());
+
+    let moved = super::configure_setup_provider(
+        &mut registry,
+        options(Some("https://gemini-proxy.example/v1beta")),
+        false,
+    )?;
+    assert_eq!(moved.profile.credential_env, None);
+    assert_eq!(moved.dropped.credential_env.as_deref(), Some("MY_GEMINI_KEY"));
+
+    // Un nouveau profil reçoit la variable usuelle de son type.
+    let created = super::configure_setup_provider(
+        &mut registry,
+        super::SetupProviderOptions { id: "gemini-other".to_owned(), ..options(None) },
+        false,
+    )?;
+    assert_eq!(created.profile.credential_env.as_deref(), Some("GEMINI_API_KEY"));
+    Ok(())
+}
+
+/// Un profil rattaché à une connexion garde son adresse : setup refuse de la
+/// changer et renvoie vers la connexion, mais change son modèle.
+#[test]
+fn setup_keeps_an_attached_profile_on_its_connection() -> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut connection =
+        nemo_ai::ProviderConnection::new("shared".to_owned(), ProviderKind::OpenAiCompatible);
+    connection.base_url = Some("https://llm.example/v1".to_owned());
+    registry.upsert_connection(connection)?;
+    let profile =
+        ProviderProfile::new("local".to_owned(), ProviderKind::OpenAiCompatible, "m".to_owned());
+    registry.upsert(profile)?;
+    registry.attach_connection("local", "shared")?;
+    let options = |base_url: Option<&str>| super::SetupProviderOptions {
+        id: "local".to_owned(),
+        kind: ProviderKind::OpenAiCompatible,
+        model: "m2".to_owned(),
+        base_url: base_url.map(str::to_owned),
+        credential_env: None,
+    };
+    let before = registry.clone();
+    let error = super::configure_setup_provider(
+        &mut registry,
+        options(Some("https://other.example/v1")),
+        false,
+    )
+    .err()
+    .ok_or("le changement d'adresse aurait dû être refusé")?;
+    assert!(error.to_string().contains("utilise la connexion `shared`"), "{error}");
+    assert_eq!(registry, before);
+
+    let configured = super::configure_setup_provider(&mut registry, options(None), false)?;
+    assert_eq!(configured.profile.connection.as_deref(), Some("shared"));
+    assert_eq!(configured.profile.model, "m2");
+
+    // Un profil Gemini rattaché change de modèle sans recevoir `GEMINI_API_KEY`,
+    // qui le ferait diverger de sa connexion.
+    registry.upsert_connection(nemo_ai::ProviderConnection::new(
+        "google".to_owned(),
+        ProviderKind::Gemini,
+    ))?;
+    registry.upsert(ProviderProfile::new(
+        "gemini-main".to_owned(),
+        ProviderKind::Gemini,
+        "old".to_owned(),
+    ))?;
+    registry.attach_connection("gemini-main", "google")?;
+    let gemini = super::configure_setup_provider(
+        &mut registry,
+        super::SetupProviderOptions {
+            id: "gemini-main".to_owned(),
+            kind: ProviderKind::Gemini,
+            model: "new".to_owned(),
+            base_url: None,
+            credential_env: None,
+        },
+        false,
+    )?;
+    assert_eq!(gemini.profile.credential_env, None);
+    registry.validate()?;
     Ok(())
 }
 
@@ -948,6 +1263,12 @@ fn setup_timezone_validation_accepts_iana_and_rejects_unknown_values() {
     assert!(super::validate_setup_timezone("UTC").is_ok());
     assert!(super::validate_setup_timezone("Mars/Olympus").is_err());
     assert!(super::validate_setup_timezone(" ").is_err());
+    assert!(matches!(
+        super::validate_setup_timezone("Foo/Bar"),
+        Err(error)
+            if format!("{error:#}")
+                == "fuseau horaire IANA inconnu : `Foo/Bar` ; écris-le avec ses majuscules, par exemple Europe/Paris, America/St_Johns ou UTC"
+    ));
 }
 
 #[test]
@@ -985,18 +1306,71 @@ fn setup_interactive_gemini_prompt_distinguishes_environment_name_from_api_key()
 }
 
 #[test]
+fn setup_interactive_provider_wizard_rechecks_the_model_and_the_address()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scripted = "2\n\ngemini flash\ngemini-flash-latest\nftp://exemple.fr\nhttp://192.168.1.5:8080\nhttps://api.exemple.fr/v1/\n\n";
+    let mut input = std::io::Cursor::new(scripted.as_bytes());
+    let mut output = Vec::new();
+    let options = super::prompt_provider_profile_from(&mut input, &mut output)?;
+    assert_eq!(options.model, "gemini-flash-latest");
+    assert_eq!(options.base_url.as_deref(), Some("https://api.exemple.fr/v1"));
+    let output = String::from_utf8(output)?;
+    assert!(output.contains("nom de modèle vide, trop long ou contenant des caractères interdits"));
+    assert!(output.contains("l'adresse doit commencer par https://"));
+    assert!(output.contains("HTTP sans chiffrement n'est accepté que vers cette machine"));
+    assert!(output.contains("nemo config providers connections add"));
+    Ok(())
+}
+
+#[test]
+fn a_masked_key_mismatch_offers_to_retype_or_use_an_environment_variable()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Deux saisies différentes, ressaisie (1), puis deux saisies identiques.
+    let mut script = crate::cli::prompter::Script::new("a\nb\n1\nsecret\nsecret\n");
+    let key = super::prompt_masked_credential(&mut script, || "AIDE".to_owned())?;
+    assert_eq!(key.as_deref(), Some("secret"));
+    assert!(script.shown().contains("Les deux saisies ne sont pas identiques"));
+
+    // Même désaccord, puis la variable d'environnement (2) : aucune clé, l'aide s'affiche.
+    let mut script = crate::cli::prompter::Script::new("a\nb\n2\n");
+    let key = super::prompt_masked_credential(&mut script, || "AIDE-VARIABLE".to_owned())?;
+    assert_eq!(key, None);
+    assert!(script.shown().contains("AIDE-VARIABLE"));
+    Ok(())
+}
+
+/// `prompt_masked_credential` sert la saisie du profil (setup, `providers models`)
+/// et celle de `connections set-credential` : une clé vide y est refusée.
+#[test]
+fn an_empty_masked_key_is_refused_by_the_legacy_prompt() -> Result<(), Box<dyn std::error::Error>> {
+    // Entrée seule : refus, puis ressaisie (1) d'une vraie clé.
+    let mut script = crate::cli::prompter::Script::new("\n1\nsecret\nsecret\n");
+    let key = super::prompt_masked_credential(&mut script, || "AIDE".to_owned())?;
+    assert_eq!(key.as_deref(), Some("secret"));
+    assert!(script.shown().contains("La clé est vide : aucune clé n'est gardée."));
+
+    // Deux saisies vides (ou Ctrl+D) ne valent pas une confirmation ; variable (2).
+    let mut script = crate::cli::prompter::Script::new("secret\n  \n2\n");
+    let key = super::prompt_masked_credential(&mut script, || "AIDE-VARIABLE".to_owned())?;
+    assert_eq!(key, None);
+    assert!(script.shown().contains("La clé est vide"));
+    assert!(script.shown().contains("AIDE-VARIABLE"));
+    Ok(())
+}
+
+#[test]
 fn setup_interactive_prompts_validate_timezone_and_retry_yes_no()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut timezone_input = std::io::Cursor::new("Mars/Olympus\nAfrica/Porto-Novo\n".as_bytes());
-    let mut timezone_output = Vec::new();
-    let timezone = super::prompt_timezone_from(&mut timezone_input, &mut timezone_output, "UTC")?;
+    let mut script = crate::cli::prompter::Script::new("Mars/Olympus\nAfrica/Porto-Novo\n");
+    let timezone = super::prompt_timezone(&mut script, "UTC")?;
     assert_eq!(timezone, "Africa/Porto-Novo");
-    assert!(String::from_utf8(timezone_output)?.contains("fuseau horaire IANA inconnu"));
+    assert!(script.shown().contains("fuseau horaire IANA inconnu"));
+    assert!(!script.shown().contains("failed to parse"), "{}", script.shown());
 
     let mut yes_no_input = std::io::Cursor::new("peut-être\noui\n".as_bytes());
     let mut yes_no_output = Vec::new();
     assert!(super::prompt_yes_no_from(&mut yes_no_input, &mut yes_no_output, "Continuer ?")?);
-    assert!(String::from_utf8(yes_no_output)?.contains("Répondez par oui ou non"));
+    assert!(String::from_utf8(yes_no_output)?.contains("Réponds par oui ou non"));
     Ok(())
 }
 
@@ -1273,6 +1647,55 @@ fn configured_boolean_defaults_respect_explicit_cli_overrides()
     Ok(())
 }
 
+/// Les valeurs que la CLI propose et celles que `defaults.toml` accepte viennent
+/// de la même déclaration (`nemo_config::KEY_SPECS`).
+#[test]
+fn cli_values_match_the_configuration_vocabulary() {
+    use clap::ValueEnum;
+    fn names<T: ValueEnum>() -> Vec<String> {
+        T::value_variants()
+            .iter()
+            .filter_map(|variant| variant.to_possible_value())
+            .map(|value| value.get_name().to_owned())
+            .collect()
+    }
+    assert_eq!(names::<super::AudioEnhancementArg>(), nemo_config::AUDIO_PROFILES);
+    assert_eq!(names::<super::VoiceEnhancementChoice>(), nemo_config::VOICE_ENHANCEMENT_METHODS);
+    for mode in nemo_config::DIGEST_COMPACTIONS {
+        assert_eq!(
+            nemo_app::CompactionSelection::parse(mode).map(|parsed| parsed.as_str()),
+            Some(*mode)
+        );
+    }
+}
+
+/// `config defaults list` présente chaque clé réglable puis les clés obsolètes,
+/// avec les valeurs de leur déclaration.
+#[test]
+fn the_defaults_listing_comes_from_the_key_declarations() -> Result<(), Box<dyn std::error::Error>>
+{
+    let listing = super::defaults_catalogue();
+    let rows = listing.as_array().ok_or("liste")?;
+    let keys: Vec<&str> = rows.iter().filter_map(|row| row["key"].as_str()).collect();
+    let expected: Vec<&str> = nemo_config::KEY_SPECS
+        .iter()
+        .filter(|spec| spec.owner == nemo_config::KeyOwner::Defaults)
+        .chain(
+            nemo_config::KEY_SPECS
+                .iter()
+                .filter(|spec| spec.owner == nemo_config::KeyOwner::Obsolete),
+        )
+        .map(|spec| spec.key)
+        .collect();
+    assert_eq!(keys, expected);
+    let repeat = rows.iter().find(|row| row["key"] == "quiz.repeat_after_days").ok_or("quiz")?;
+    assert_eq!(repeat["type"], "entier");
+    assert_eq!(repeat["accepted"], "entier de 0 à 365");
+    let level = rows.iter().find(|row| row["key"] == "digest.detail_level").ok_or("niveau")?;
+    assert_eq!(level["accepted"], serde_json::json!(["concise", "standard", "detailed"]));
+    Ok(())
+}
+
 #[test]
 fn defaults_validate_known_option_values() -> Result<(), Box<dyn std::error::Error>> {
     assert!(super::validate_default_value("digest.detail_level", "concise").is_ok());
@@ -1370,6 +1793,31 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         super::Command::Config {
             command: super::ConfigCommand::Providers {
                 command: super::ProviderConfigCommand::Add { allow_insecure_http: true, .. }
+            }
+        }
+    ));
+
+    // Retirer et accorder à la fois n'a pas de sens ; une connexion porte
+    // elle-même sa variable et son transport.
+    let add_with = |extra: &[&str]| {
+        let mut args =
+            vec!["nemo", "config", "providers", "add", "local", "--kind", "openai", "--model", "m"];
+        args.extend_from_slice(extra);
+        Cli::try_parse_from(args)
+    };
+    assert!(add_with(&["--https-only", "--allow-insecure-http"]).is_err());
+    assert!(add_with(&["--no-api-key-env", "--api-key-env", "KEY"]).is_err());
+    assert!(add_with(&["--connection", "shared", "--https-only"]).is_err());
+    assert!(add_with(&["--connection", "shared", "--no-api-key-env"]).is_err());
+    assert!(matches!(
+        add_with(&["--https-only", "--no-api-key-env"])?.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Add {
+                    https_only: true,
+                    no_api_key_env: true,
+                    ..
+                }
             }
         }
     ));
@@ -1685,13 +2133,38 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         }
     ));
 
+    // `--list-only` est réservé aux désinstalleurs et n'a de sens qu'avec `--dry-run`.
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "remove-all-credentials",
+            "--list-only"
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "remove-all-credentials",
+            "--dry-run",
+            "--list-only"
+        ])
+        .is_ok()
+    );
     let remove_all_credentials =
         Cli::try_parse_from(["nemo", "config", "providers", "remove-all-credentials"])?;
     assert!(matches!(
         remove_all_credentials.command,
         super::Command::Config {
             command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::RemoveAllCredentials
+                command: super::ProviderConfigCommand::RemoveAllCredentials {
+                    dry_run: false,
+                    list_only: false
+                }
             }
         }
     ));
@@ -1710,10 +2183,43 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
 }
 
 #[test]
+fn a_missing_lexicon_file_is_named_in_french_and_says_what_the_option_expects()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let error = super::read_lexicon_file(&directory.path().join("absent.txt"))
+        .err()
+        .map(|error| crate::cli::support::error_text(&error))
+        .ok_or("erreur attendue")?;
+    assert!(error.contains("n'existe pas") && error.contains("--lexicon"), "{error}");
+    assert!(!error.contains("os error") && !error.contains("No such file"), "{error}");
+    Ok(())
+}
+
+#[test]
 fn lexicon_parser_trims_empty_lines_and_deduplicates_case_insensitively()
 -> Result<(), Box<dyn std::error::Error>> {
     let terms = super::parse_lexicon_contents("\n  QoS  \nVoIP\nqos\nMikroTik\n")?;
     assert_eq!(terms, vec!["QoS", "VoIP", "MikroTik"]);
+    Ok(())
+}
+
+#[test]
+fn lexicon_parser_deduplicates_compatibility_forms_but_keeps_accents()
+-> Result<(), Box<dyn std::error::Error>> {
+    let terms = super::parse_lexicon_contents("ﬂux\nＦlux\nflux\nHélène\nHelene\n")?;
+    assert_eq!(terms, vec!["ﬂux", "Hélène", "Helene"]);
+    Ok(())
+}
+
+#[test]
+fn lexicon_parser_drops_byte_order_mark_and_invisible_characters()
+-> Result<(), Box<dyn std::error::Error>> {
+    let terms = super::parse_lexicon_contents("\u{feff}OSPF\r\nVoIP\r\n")?;
+    assert_eq!(terms, vec!["OSPF", "VoIP"]);
+    let terms = super::parse_lexicon_contents("OSPF\n\u{200b}VoIP\nos\u{200b}pf\nVo\u{2060}IP\n")?;
+    assert_eq!(terms, vec!["OSPF", "VoIP"]);
+    let terms = super::parse_lexicon_contents("OSPF\n\u{200d}\n\u{200c}\nVoIP\n")?;
+    assert_eq!(terms, vec!["OSPF", "VoIP"]);
     Ok(())
 }
 
@@ -1819,6 +2325,7 @@ fn ingest_record_and_recover_parse_explicit_contract_options()
         "01a1b163fd385b85",
         "--source",
         "professor_lecture",
+        "--sensitive",
         "--device",
         "alsa:default",
     ])?;
@@ -1826,7 +2333,7 @@ fn ingest_record_and_recover_parse_explicit_contract_options()
         record.command,
         super::Command::Ingest {
             command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
-                args: super::IngestRecordArgs { source: Some(_), .. },
+                args: super::IngestRecordArgs { source: Some(_), sensitive: true, .. },
                 ..
             })
         }
@@ -2406,8 +2913,29 @@ fn build_catalog_lists_outputs_by_course() -> Result<(), Box<dyn std::error::Err
     app.vault()
         .write_atomic(course_directory.join("fixture.json"), &serde_json::to_vec(&record)?)?;
 
-    let records = list_pdf_builds(&app, &course_id)?;
+    let records = list_pdf_builds(&app, &course_id)?.records;
     assert_eq!(records, vec![record]);
+
+    // Un enregistrement abîmé n'empêche pas de lister les autres : il est écarté et signalé.
+    let course_absolute = app.vault().resolve_relative(&course_directory)?;
+    std::fs::write(course_absolute.join("zz-garbage.json"), b"garbage")?;
+    std::fs::write(course_absolute.join("zz-schema.json"), br#"{"schema_version":99}"#)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        course_absolute.join("fixture.json"),
+        course_absolute.join("zz-link.json"),
+    )?;
+    let listing = list_pdf_builds(&app, &course_id)?;
+    assert_eq!(listing.records, records);
+    let skipped: Vec<_> = listing
+        .skipped
+        .iter()
+        .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
+        .collect();
+    assert!(skipped.contains(&"zz-garbage.json".to_owned()), "{skipped:?}");
+    assert!(skipped.contains(&"zz-schema.json".to_owned()), "{skipped:?}");
+    #[cfg(unix)]
+    assert!(skipped.contains(&"zz-link.json".to_owned()), "{skipped:?}");
     assert!(build_file_exists(&records[0].output_path)?);
     assert!(
         super::open_command(std::path::Path::new(&records[0].output_path))
@@ -2457,31 +2985,25 @@ fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>
     };
     assert_eq!(args.theme.as_deref(), Some("academic"));
     assert_eq!(args.output, Some(std::path::PathBuf::from("support.pdf")));
-    let list = Cli::try_parse_from(["nemo", "pdf", "theme", "list"])?;
+    let theme = |command: super::Command| match command {
+        super::Command::Config {
+            command:
+                super::ConfigCommand::Pdf { command: super::PdfConfigCommand::Theme { command } },
+        } => Some(command),
+        _ => None,
+    };
+    let list = Cli::try_parse_from(["nemo", "config", "pdf", "theme", "list"])?;
+    assert!(matches!(theme(list.command), Some(super::PdfThemeCommand::List)));
+    let init = Cli::try_parse_from(["nemo", "config", "pdf", "theme", "init", "academic"])?;
+    assert!(matches!(theme(init.command), Some(super::PdfThemeCommand::Init { .. })));
+    let demo_builtin = Cli::try_parse_from(["nemo", "config", "pdf", "theme", "demo"])?;
     assert!(matches!(
-        list.command,
-        super::Command::Pdf {
-            command: super::PdfCommand::Theme { command: super::PdfThemeCommand::List }
-        }
-    ));
-    let init = Cli::try_parse_from(["nemo", "pdf", "theme", "init", "academic"])?;
-    assert!(matches!(
-        init.command,
-        super::Command::Pdf {
-            command: super::PdfCommand::Theme { command: super::PdfThemeCommand::Init { .. } }
-        }
-    ));
-    let demo_builtin = Cli::try_parse_from(["nemo", "pdf", "theme", "demo"])?;
-    assert!(matches!(
-        demo_builtin.command,
-        super::Command::Pdf {
-            command: super::PdfCommand::Theme {
-                command: super::PdfThemeCommand::Demo { name: None, output: None, open: false }
-            }
-        }
+        theme(demo_builtin.command),
+        Some(super::PdfThemeCommand::Demo { name: None, output: None, open: false })
     ));
     let demo_custom = Cli::try_parse_from([
         "nemo",
+        "config",
         "pdf",
         "theme",
         "demo",
@@ -2491,14 +3013,15 @@ fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>
         "--open",
     ])?;
     assert!(matches!(
-        demo_custom.command,
-        super::Command::Pdf {
-            command: super::PdfCommand::Theme {
-                command: super::PdfThemeCommand::Demo {
-                    name: Some(name), output: Some(output), open: true
-                }
-            }
-        } if name == "academic" && output == *"preview.pdf"
+        theme(demo_custom.command),
+        Some(super::PdfThemeCommand::Demo { name: Some(name), output: Some(output), open: true })
+            if name == "academic" && output == std::path::Path::new("preview.pdf")
+    ));
+    // L'ancienne forme reste reconnue, pour nommer la nouvelle.
+    let moved = Cli::try_parse_from(["nemo", "pdf", "theme", "init", "academic"])?;
+    assert!(matches!(
+        moved.command,
+        super::Command::Pdf(super::MovedArgs { args }) if args == ["theme", "init", "academic"]
     ));
     Ok(())
 }
@@ -3168,10 +3691,35 @@ fn transcript_export_refuses_to_overwrite_an_existing_file()
     let path = directory.join("transcript.txt");
     super::write_new_export(&path, b"premier export")?;
     let second = super::write_new_export(&path, b"ne doit pas remplacer le premier");
-    assert!(second.is_err());
+    let message = format!("{:#}", second.err().ok_or("second export refusé attendu")?);
+    assert!(message.contains("existe déjà") && message.contains("--output"), "{message}");
     assert_eq!(std::fs::read(&path)?, b"premier export");
+    let missing = directory.join("absent").join("t.txt");
+    let message = format!("{:#}", super::write_new_export(&missing, b"x").err().ok_or("erreur")?);
+    assert!(message.contains("n'existe pas") && message.contains("absent"), "{message}");
+    assert!(!message.contains("os error"), "{message}");
     std::fs::remove_dir_all(directory)?;
     Ok(())
+}
+
+#[test]
+fn export_open_error_names_the_fix_for_a_refused_write() {
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let message =
+        format!("{:#}", super::export_open_error(Path::new("/lecture/seule/t.txt"), &denied, true));
+    assert!(message.contains("pas le droit") && message.contains("/lecture/seule"), "{message}");
+    assert!(message.contains("--output") && !message.contains("os error"), "{message}");
+    let workspace = format!(
+        "{:#}",
+        super::export_open_error(Path::new("/coffre/travail/t.json"), &denied, false)
+    );
+    assert!(workspace.contains("nemo doctor") && !workspace.contains("--output"), "{workspace}");
+    let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let workspace = format!(
+        "{:#}",
+        super::export_open_error(Path::new("/coffre/travail/t.json"), &missing, false)
+    );
+    assert!(workspace.contains("nemo doctor") && !workspace.contains("--output"), "{workspace}");
 }
 
 #[test]
@@ -3553,8 +4101,8 @@ fn export_and_import_commands_parse_scopes_targets_and_shortcut()
 }
 
 /// Diagnostic système vide : les tests ne lancent aucun outil du système.
-fn no_system_checks() -> anyhow::Result<Vec<nemo_app::DoctorCheck>> {
-    Ok(Vec::new())
+fn no_system_checks() -> Vec<nemo_app::DoctorCheck> {
+    Vec::new()
 }
 
 #[test]
@@ -3573,7 +4121,7 @@ fn retired_feature_provider_keys_migrate_to_capability_defaults()
         ProviderProfile::new("gemini-audio".to_owned(), ProviderKind::Gemini, "flash".to_owned());
     audio.capabilities = vec![AiCapability::TextGeneration, AiCapability::Transcription];
     registry.upsert(audio)?;
-    super::save_provider_registry(&store, &registry)?;
+    save_registry(&store, &registry)?;
 
     let defaults_path = config_directory.join("defaults.toml");
     let mut defaults = nemo_config::DefaultsRegistry::default();
@@ -3594,6 +4142,121 @@ fn retired_feature_provider_keys_migrate_to_capability_defaults()
 
     // Une seconde ouverture ne trouve plus rien à migrer.
     assert!(super::migrate_retired_provider_defaults(config_directory)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_customised_retired_audio_profile_is_kept_once_in_audio_profile()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = config_tempdir()?;
+    let config_directory = directory.path();
+    let defaults_path = config_directory.join("defaults.toml");
+    let profile = |path: &std::path::Path| -> Result<Option<String>, Box<dyn std::error::Error>> {
+        Ok(super::load_defaults(path)?.values.get("audio.profile").cloned())
+    };
+
+    // Rien de personnalisé : rien à reprendre, aucun fichier créé.
+    let nothing = nemo_config::RetiredAudioProfile::default();
+    assert!(super::migrate_retired_audio_profile_from(config_directory, &nothing)?.is_empty());
+    assert!(!defaults_path.exists());
+
+    // Un ancien nom de 0.5.2 est repris sous son nom actuel, une seule fois.
+    let broadcast = nemo_config::RetiredAudioProfile {
+        transcription: None,
+        normalize: Some("broadcast".to_owned()),
+    };
+    let notes = super::migrate_retired_audio_profile_from(config_directory, &broadcast)?;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("lecture-room") && notes[0].contains("cli.audio_enhancement"));
+    assert_eq!(profile(&defaults_path)?.as_deref(), Some("lecture-room"));
+    assert!(super::migrate_retired_audio_profile_from(config_directory, &broadcast)?.is_empty());
+
+    // Un choix déjà présent n'est jamais remplacé.
+    let minimal = nemo_config::RetiredAudioProfile {
+        transcription: Some("passthrough".to_owned()),
+        normalize: None,
+    };
+    assert!(super::migrate_retired_audio_profile_from(config_directory, &minimal)?.is_empty());
+    assert_eq!(profile(&defaults_path)?.as_deref(), Some("lecture-room"));
+
+    // Après un `defaults reset`, l'ancienne clé n'est pas reprise une seconde fois.
+    std::fs::remove_file(&defaults_path)?;
+    assert!(super::migrate_retired_audio_profile_from(config_directory, &broadcast)?.is_empty());
+    assert_eq!(profile(&defaults_path)?, None);
+
+    // Deux anciennes valeurs divergentes : la transcription l'emporte, la note
+    // nomme l'autre.
+    std::fs::remove_file(config_directory.join("audio-profile-migrated"))?;
+    let conflict = nemo_config::RetiredAudioProfile {
+        transcription: Some("passthrough".to_owned()),
+        normalize: Some("lecture_room".to_owned()),
+    };
+    let notes = super::migrate_retired_audio_profile_from(config_directory, &conflict)?;
+    assert_eq!(profile(&defaults_path)?.as_deref(), Some("minimal"));
+    assert!(notes[0].contains("audio.normalization.enhancement"), "{notes:?}");
+    assert!(notes[0].contains("`cli.audio_enhancement` valait `lecture_room`"), "{notes:?}");
+    Ok(())
+}
+
+#[test]
+fn an_unknown_retired_audio_profile_warns_every_time_until_it_is_corrected()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = config_tempdir()?;
+    let config_directory = directory.path();
+    let defaults_path = config_directory.join("defaults.toml");
+    let unknown = nemo_config::RetiredAudioProfile {
+        transcription: None,
+        normalize: Some("nope".to_owned()),
+    };
+    for _ in 0..2 {
+        let notes = super::migrate_retired_audio_profile_from(config_directory, &unknown)?;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("inconnu") && notes[0].contains("set-profile"), "{notes:?}");
+        assert!(!config_directory.join("audio-profile-migrated").exists());
+        assert!(!defaults_path.exists());
+    }
+    // La valeur corrigée est encore reprise, une fois.
+    let corrected = nemo_config::RetiredAudioProfile {
+        transcription: None,
+        normalize: Some("broadcast".to_owned()),
+    };
+    let notes = super::migrate_retired_audio_profile_from(config_directory, &corrected)?;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("lecture-room"), "{notes:?}");
+    assert_eq!(
+        super::load_defaults(&defaults_path)?.values.get("audio.profile").map(String::as_str),
+        Some("lecture-room")
+    );
+    assert!(config_directory.join("audio-profile-migrated").exists());
+    Ok(())
+}
+
+#[test]
+fn a_profile_chosen_before_the_retired_audio_profile_migration_is_never_replaced()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = config_tempdir()?;
+    let config_directory = directory.path();
+    let defaults_path = config_directory.join("defaults.toml");
+    let marker = config_directory.join("audio-profile-migrated");
+
+    // Choix fait avec `nemo config audio set-profile` avant toute reprise : aucun
+    // marqueur n'existe encore, c'est la présence de la clé qui doit écarter la reprise.
+    let mut defaults = DefaultsRegistry::default();
+    defaults.set("audio.profile", "minimal")?;
+    super::save_defaults(&defaults_path, &defaults)?;
+    assert!(!marker.exists());
+
+    let broadcast = nemo_config::RetiredAudioProfile {
+        transcription: None,
+        normalize: Some("broadcast".to_owned()),
+    };
+    let notes = super::migrate_retired_audio_profile_from(config_directory, &broadcast)?;
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(
+        super::load_defaults(&defaults_path)?.values.get("audio.profile").map(String::as_str),
+        Some("minimal")
+    );
+    assert!(marker.exists());
     Ok(())
 }
 
@@ -3619,4 +4282,407 @@ fn config_tempdir() -> std::io::Result<ConfigTempDir> {
     #[cfg(not(unix))]
     let path = guard.path().to_path_buf();
     Ok(ConfigTempDir { _guard: guard, path })
+}
+
+#[test]
+fn provider_models_and_test_take_one_target_and_its_options()
+-> Result<(), Box<dyn std::error::Error>> {
+    let local = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "models",
+        "--kind",
+        "ollama",
+        "--base-url",
+        "http://127.0.0.1:11434",
+        "--capability",
+        "embeddings",
+    ])?;
+    assert!(matches!(
+        local.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Models { capability: Some(_), .. }
+            }
+        }
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "models",
+            "--kind",
+            "gemini",
+            "--connection",
+            "google",
+        ])
+        .is_err(),
+        "une seule cible à la fois"
+    );
+    assert!(
+        Cli::try_parse_from(["nemo", "config", "providers", "models", "--base-url", "http://x"])
+            .is_err(),
+        "--base-url n'a de sens qu'avec --kind"
+    );
+    let profile = Cli::try_parse_from(["nemo", "config", "providers", "test", "gemini-flash"])?;
+    assert!(matches!(
+        profile.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Test { id: Some(_), .. }
+            }
+        }
+    ));
+    let connection = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "test",
+        "--connection",
+        "google",
+        "--model",
+        "a",
+        "--model",
+        "b",
+        "--capability",
+        "decision",
+        "--yes",
+    ])?;
+    assert!(matches!(
+        connection.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Test { id: None, ref models, .. }
+            }
+        } if models.len() == 2
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "test",
+            "gemini-flash",
+            "--connection",
+            "google",
+        ])
+        .is_err(),
+        "un profil fixe déjà la cible"
+    );
+    Ok(())
+}
+
+#[test]
+fn provider_add_takes_its_kind_and_target_from_a_connection()
+-> Result<(), Box<dyn std::error::Error>> {
+    let attached = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "add",
+        "gemini-flash",
+        "--connection",
+        "google",
+        "--model",
+        "gemini-flash",
+    ])?;
+    assert!(matches!(
+        attached.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Add { kind: None, connection: Some(_), .. }
+            }
+        }
+    ));
+    for conflicting in [["--base-url", "https://x.example/v1"], ["--api-key-env", "OTHER_KEY"]] {
+        let mut arguments = vec![
+            "nemo",
+            "config",
+            "providers",
+            "add",
+            "gemini-flash",
+            "--connection",
+            "google",
+            "--model",
+            "gemini-flash",
+        ];
+        arguments.extend(conflicting);
+        assert!(Cli::try_parse_from(arguments).is_err(), "la connexion fixe l'adresse et la clé");
+    }
+    assert!(
+        Cli::try_parse_from(["nemo", "config", "providers", "add", "x", "--model", "m"]).is_err(),
+        "sans connexion, --kind reste obligatoire"
+    );
+    let attach = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "connections",
+        "attach",
+        "google",
+        "gemini-flash",
+        "gemini-pro",
+    ])?;
+    assert!(matches!(
+        attach.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Connections {
+                    command: super::ProviderConnectionCommand::Attach { ref profiles, .. }
+                }
+            }
+        } if profiles.len() == 2
+    ));
+    Ok(())
+}
+
+/// Découpe une commande citée par l'accueil comme le ferait un shell simple
+/// (espaces, guillemets doubles) et remplace les emplacements `<…>`.
+fn cited_command_arguments(command: &str) -> Vec<String> {
+    let mut arguments = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in command.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            ' ' if !quoted => {
+                if !current.is_empty() {
+                    arguments.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(character),
+        }
+    }
+    if !current.is_empty() {
+        arguments.push(current);
+    }
+    arguments
+        .into_iter()
+        .map(|argument| match argument.as_str() {
+            "<commande>" => "doctor".to_owned(),
+            "<ref>" | "<run>" | "<document>" | "<fichier>" => "abc12345".to_owned(),
+            _ => argument,
+        })
+        .collect()
+}
+
+fn assert_cited_command_exists(command: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let arguments = cited_command_arguments(command);
+    match Cli::try_parse_from(&arguments) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => Ok(()),
+        Err(error) => Err(format!("`{command}` n'existe pas dans la CLI : {error}").into()),
+    }
+}
+
+#[test]
+fn every_command_cited_by_the_guide_exists() -> Result<(), Box<dyn std::error::Error>> {
+    let mut cited = 0;
+    for page in nemo_onboarding::guide_pages() {
+        for block in &page.blocks {
+            if let nemo_onboarding::GuideBlock::Commands(commands) = block {
+                for (command, _) in commands {
+                    assert_cited_command_exists(command)?;
+                    cited += 1;
+                }
+            }
+        }
+    }
+    assert!(cited > 10);
+    Ok(())
+}
+
+#[test]
+fn a_named_tool_install_excludes_a_selection() {
+    assert!(Cli::try_parse_from(["nemo", "deps", "tools", "install"]).is_err());
+    assert!(Cli::try_parse_from(["nemo", "deps", "tools", "install", "typst", "--all"]).is_err());
+}
+
+#[test]
+fn an_interruption_exits_130_without_being_an_error() {
+    let interrupted = anyhow::Error::from(nemo_shutdown::Interrupted).context("téléchargements");
+    assert_eq!(
+        super::interruption_exit_code(&interrupted),
+        Some(std::process::ExitCode::from(130))
+    );
+    assert_eq!(super::interruption_exit_code(&anyhow::anyhow!("échec réel")), None);
+}
+
+/// Remplace tout le registre, par la transaction du registre.
+fn save_registry(store: &AiConfigStore, registry: &ProviderRegistry) -> anyhow::Result<()> {
+    super::update_provider_registry(store, &mut ProviderRegistry::default(), |fresh| {
+        *fresh = registry.clone();
+        Ok(())
+    })
+}
+
+#[test]
+fn the_vault_question_explains_a_refused_path_and_asks_again()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("fichier.txt");
+    std::fs::write(&file, "pas un dossier")?;
+    let good = directory.path().join("nouveau");
+    let answers = format!("{}\n{}\n", file.display(), good.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, false)?;
+    assert_eq!(choice.path, good);
+    assert!(!choice.has_config && !choice.allow_non_empty);
+    let shown = script.shown();
+    assert!(shown.contains("n'est pas un dossier"), "{shown}");
+    assert!(shown.contains("corrige ou Ctrl+C pour arrêter"), "{shown}");
+    assert!(!good.exists(), "rien n'est créé pendant la question");
+    Ok(())
+}
+
+#[test]
+fn declining_a_non_empty_folder_asks_for_another_path_and_writes_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let busy = directory.path().join("occupe");
+    std::fs::create_dir(&busy)?;
+    std::fs::write(busy.join("garde.txt"), "garde")?;
+    let fresh = directory.path().join("libre");
+    let answers = format!("{}\nnon\n{}\n", busy.display(), fresh.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, false)?;
+    assert_eq!(choice.path, fresh);
+    assert_eq!(std::fs::read_dir(&busy)?.count(), 1, "le dossier refusé reste intact");
+
+    let answers = format!("{}\noui\n", busy.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, false)?;
+    assert!(choice.allow_non_empty && !choice.has_config);
+    Ok(())
+}
+
+#[test]
+fn an_existing_vault_with_a_timezone_flag_is_refused_then_another_folder_is_asked()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let existing = directory.path().join("vault");
+    drop(super::ensure_setup_vault(&existing, "Africa/Porto-Novo", false)?);
+    let fresh = directory.path().join("autre");
+    let answers = format!("{}\n{}\n", existing.display(), fresh.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, true)?;
+    assert_eq!(choice.path, fresh);
+    let shown = script.shown();
+    assert!(shown.contains("`--timezone` ne s'y applique pas"), "{shown}");
+    assert!(shown.contains("corrige ou Ctrl+C pour arrêter"), "{shown}");
+
+    // Sans `--timezone`, le vault existant est gardé tel quel.
+    let answers = format!("{}\n", existing.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    assert!(super::choose_vault(&mut script, "Emplacement du vault", None, false)?.has_config);
+    Ok(())
+}
+
+#[test]
+fn a_restore_marker_is_refused_when_the_path_is_typed() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let marked = directory.path().join("restauration");
+    std::fs::create_dir(&marked)?;
+    std::fs::write(marked.join(".nemo-restore-in-progress"), "")?;
+    let fresh = directory.path().join("libre");
+    let answers = format!("{}\n{}\n", marked.display(), fresh.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    let choice = super::choose_vault(&mut script, "Emplacement du vault", None, false)?;
+    assert_eq!(choice.path, fresh);
+    assert!(script.shown().contains("restauration incomplète"), "{}", script.shown());
+    Ok(())
+}
+
+#[test]
+fn the_guided_vault_section_survives_a_bad_path_and_a_bad_timezone()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("fichier.txt");
+    std::fs::write(&file, "x")?;
+    let vault = directory.path().join("vault");
+    let config = directory.path().join("config");
+    let mut session = super::SetupSession::new(config.clone(), None);
+    let answers =
+        format!("{}\n{}\nMars/Olympus\nAfrica/Porto-Novo\n", file.display(), vault.display());
+    let mut script = crate::cli::prompter::Script::new(&answers);
+    super::guided_vault_section(&mut script, &mut session, "Section 1/1")?;
+    let shown = script.shown();
+    assert!(shown.contains("n'est pas un dossier") && shown.contains("; corrige"), "{shown}");
+    assert!(shown.contains("fuseau horaire IANA inconnu"), "{shown}");
+    assert!(vault.join("nemo-vault.toml").exists());
+    assert_eq!(
+        session.vault_path.as_deref().map(nemo_fs::without_verbatim_prefix),
+        Some(nemo_fs::without_verbatim_prefix(&vault.canonicalize()?))
+    );
+    Ok(())
+}
+
+#[test]
+fn export_selection_errors_name_the_command_that_helps() {
+    use crate::cli::handlers::with_export_hint;
+    use nemo_export::ExportError;
+    let unknown = with_export_hint(ExportError::UnknownCategory("foo".to_owned()).into());
+    let text = format!("{unknown:#}");
+    assert!(text.contains("catégorie inconnue : foo"), "{text}");
+    assert!(text.contains("`nemo build list-elements`"), "{text}");
+    let through_app = with_export_hint(
+        nemo_app::AppError::Export(ExportError::CategoryUnavailable("exercise".to_owned())).into(),
+    );
+    assert!(format!("{through_app:#}").contains("`nemo build list-elements`"));
+    let empty = with_export_hint(nemo_app::AppError::Export(ExportError::EmptySelection).into());
+    let text = format!("{empty:#}");
+    assert!(text.contains("`nemo review <run> approve <item-id>`"), "{text}");
+    let other = with_export_hint(ExportError::DuplicateItemId("a".to_owned()).into());
+    assert!(!format!("{other:#}").contains("nemo "));
+}
+
+#[test]
+fn every_export_selection_error_says_which_case_and_what_to_do() {
+    use crate::cli::handlers::with_export_hint;
+    use nemo_export::ExportError;
+    let cases: [(ExportError, &str, &str); 8] = [
+        (
+            ExportError::EmptyCategoryList,
+            "liste de catégories est vide",
+            "`nemo build list-elements`",
+        ),
+        (
+            ExportError::MalformedCategoryList,
+            "mal formée : un nom est vide",
+            "`nemo build list-elements`",
+        ),
+        (ExportError::TooManyCategories, "trop longue (maximum 64)", "garde au plus 64 catégories"),
+        (
+            ExportError::DuplicateCategory("formula".to_owned()),
+            "catégorie dupliquée : formula",
+            "une seule fois",
+        ),
+        (
+            ExportError::MutuallyExclusiveFilters,
+            "mutuellement exclusifs",
+            "garde une seule des deux options",
+        ),
+        (
+            ExportError::TooManyItems,
+            "maximum 500",
+            "réduis la sélection avec `--include`, `--exclude`",
+        ),
+        (
+            ExportError::InvalidMetadata("le titre du document est vide"),
+            "le titre du document est vide",
+            "`nemo session rename <session> <titre>`",
+        ),
+        (
+            ExportError::EmptySelection,
+            "aucun élément exportable",
+            "`nemo review <run> approve <item-id>`",
+        ),
+    ];
+    for (error, message, hint) in cases {
+        let text = format!("{:#}", with_export_hint(error.into()));
+        assert!(text.contains(message), "{text}");
+        assert!(text.contains(hint), "{text}");
+    }
 }

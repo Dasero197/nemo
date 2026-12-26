@@ -66,6 +66,19 @@ pub struct AudioCaptureResult {
     pub frames_written: u64,
     pub duration_ms: u64,
     pub size_bytes: u64,
+    /// Plus grande amplitude absolue enregistrée (échantillons PCM 16 bits, 0 à 32 768) ;
+    /// absente des captures qui ne la mesurent pas (anciens manifestes, reprises).
+    #[serde(default)]
+    pub peak_amplitude: Option<u16>,
+}
+
+impl AudioCaptureResult {
+    /// Vrai quand toute la capture n'est que du silence numérique exact : le système fournit
+    /// alors des zéros, typiquement parce que l'accès au microphone est refusé.
+    #[must_use]
+    pub fn is_silent(&self) -> bool {
+        self.frames_written > 0 && self.peak_amplitude == Some(0)
+    }
 }
 
 /// Port contrôlable d'une session d'enregistrement.
@@ -78,6 +91,10 @@ pub trait AudioCaptureSession: Send {
     fn pause(&mut self) -> CoreResult<()>;
     fn resume(&mut self) -> CoreResult<()>;
     fn frames_written(&self) -> u64;
+    /// Plus grande amplitude absolue reçue jusqu'ici ; `None` si la session ne la mesure pas.
+    fn peak_amplitude(&self) -> Option<u16> {
+        None
+    }
     fn stop(self: Box<Self>) -> CoreResult<AudioCaptureResult>;
 }
 
@@ -128,6 +145,7 @@ mod tests {
                 frames_written: 48_000,
                 duration_ms: 1_000,
                 size_bytes: 96_044,
+                peak_amplitude: Some(1_200),
             })
         }
     }

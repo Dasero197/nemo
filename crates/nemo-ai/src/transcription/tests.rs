@@ -382,7 +382,7 @@ fn engine_refuses_unsupported_protocols_and_missing_keys_without_network() -> Te
     ));
     assert!(matches!(
         engine.transcribe(input(AiProfileSelection::Named("inconnu".to_owned()))),
-        Err(AiError::Configuration(_))
+        Err(AiError::UnknownProfile(_))
     ));
     assert!(matches!(
         engine.transcribe(input(AiProfileSelection::Named("sans-cle".to_owned()))),

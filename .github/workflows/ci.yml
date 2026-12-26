@@ -56,10 +56,22 @@ jobs:
         run: |
           $null = [scriptblock]::Create((Get-Content scripts/install.ps1 -Raw))
           $null = [scriptblock]::Create((Get-Content scripts/uninstall.ps1 -Raw))
+          $null = [scriptblock]::Create((Get-Content scripts/start-from-source.ps1 -Raw))
           & scripts/test-uninstall.ps1
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg
+      # Sur Intel, Homebrew compile les dépendances depuis les sources faute de bouteilles.
+      - name: Install FFmpeg on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install ffmpeg
+      - name: Install FFmpeg on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install ffmpeg --yes --no-progress
       # rustup (présent sur les runners) installe la version de rust-toolchain.toml.
       - name: Install Rust
         shell: bash
@@ -73,12 +85,23 @@ jobs:
         with:
           shared-key: test
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+      # Clippy sur chaque système : le code propre à Windows et à macOS (verrous,
+      # renommages, signaux, trousseaux, notifications) n'est compilé que là, et
+      # un avertissement qui n'y apparaît qu'à la compilation doit échouer ici.
+      - name: Clippy (-D warnings)
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
       - name: Test workspace
         # --no-fail-fast : un crate en échec ne masque pas les échecs des suivants.
         run: cargo test --locked --workspace --all-features --no-fail-fast
         # Windows : les dossiers temporaires des tests sur le disque de travail
         # (D:) plutôt que sur le disque système. Sans effet ailleurs (TMPDIR).
         env:
+          # macOS expose souvent /tmp via /var, un lien symbolique que les
+          # tests de chemins refusent à juste titre. Utiliser le temporaire du runner.
+          TMPDIR: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
       # Le binaire debug que les tests e2e viennent d'utiliser : pas de second build.
@@ -93,8 +116,10 @@ jobs:
           [[ -x "$binary" ]] || { echo "::error::binaire absent : $binary"; exit 1; }
           "$binary" config asr --help >/dev/null
           "$binary" config asr engine --help >/dev/null
-          "$binary" config asr local model --help >/dev/null
           "$binary" config asr local transcribe-set --help >/dev/null
+          "$binary" config audio --help >/dev/null
+          "$binary" deps asr-models --help >/dev/null
+          "$binary" deps voice-enhancement --help >/dev/null
           "$binary" discover --json --command config.asr >/dev/null
 
   quality:
@@ -106,7 +131,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux native dependencies
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: Install Rust
         run: |
           rustup toolchain install
@@ -131,4 +156,29 @@ jobs:
           install -m 0755 "$RUNNER_TEMP/$archive/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
           cargo deny --version
       - name: Run shared quality checks
-        run: ./scripts/verify.sh quality
+        run: ./scripts/verify.sh quality advisories
+
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux native dependencies
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      # La rust-version déclarée doit compiler : un bump de dépendance qui
+      # l'élève fait échouer ce job au lieu de mentir aux utilisateurs.
+      - name: Install Rust (MSRV)
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          [[ "$msrv" == *.*.* ]] || msrv="$msrv.0"
+          rustup toolchain install "$msrv" --profile minimal
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: msrv
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+      - name: Check the workspace with the MSRV
+        run: ./scripts/verify.sh msrv

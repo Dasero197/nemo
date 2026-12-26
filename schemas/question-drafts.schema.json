@@ -12,6 +12,11 @@
       "type": "array",
       "maxItems": 500,
       "items": { "$ref": "#/$defs/question" }
+    },
+    "dropped": {
+      "description": "Written by Nemo only, never by the model: the cause of each item Nemo dropped as invalid. Ignored on input.",
+      "type": "array",
+      "items": { "type": "string" }
     }
   },
   "$defs": {
@@ -35,16 +40,6 @@
         {
           "required": ["start_ms", "end_ms"],
           "not": { "required": ["page_number"] }
-        },
-        {
-          "required": ["quote_or_excerpt"],
-          "not": {
-            "anyOf": [
-              { "required": ["page_number"] },
-              { "required": ["start_ms"] },
-              { "required": ["end_ms"] }
-            ]
-          }
         }
       ]
     },

@@ -227,6 +227,64 @@ pub trait LlmProvider: Send + Sync {
     }
 }
 
+/// Début du message d'une réponse coupée par la limite de sortie.
+pub(crate) const TRUNCATED_RESPONSE_PREFIX: &str = "réponse tronquée par le fournisseur";
+
+/// Début du message d'une réponse bloquée (filtre de sécurité ou refus du modèle).
+pub(crate) const BLOCKED_RESPONSE_PREFIX: &str = "réponse bloquée par le fournisseur";
+
+/// Début du message d'une réponse que l'adaptateur ne sait pas lire (corps non
+/// JSON, contenu absent). Les erreurs de validation du contenu n'en font pas partie.
+pub(crate) const UNREADABLE_RESPONSE_PREFIX: &str = "réponse illisible du fournisseur";
+
+/// Nature d'un échec fournisseur, assez fine pour proposer une correction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmFailureKind {
+    /// Profil en pause après des échecs (cooldown) : `nemo ai cooldowns clear` la lève.
+    CoolingDown {
+        retry_after_ms: u64,
+    },
+    /// Limite locale du profil (RPM, TPM, quota journalier, concurrence) dont
+    /// l'attente dépasse le maximum configuré ; ce n'est pas un cooldown.
+    /// `retry_after_ms` est `None` pour la concurrence, dont la durée est inconnue.
+    QuotaWait {
+        quota: &'static str,
+        retry_after_ms: Option<u64>,
+    },
+    /// Quota ou débit atteint chez le fournisseur (HTTP 429).
+    RateLimited {
+        retry_after_ms: Option<u64>,
+    },
+    /// Fournisseur indisponible ou en erreur interne (HTTP 500, 502, 503, 504, 529).
+    Unavailable,
+    /// Aucune réponse dans le délai imparti.
+    Timeout,
+    /// Requête refusée (HTTP 400) ; `context_too_large` si le fournisseur cite la taille.
+    RequestRejected {
+        context_too_large: bool,
+    },
+    /// Réponse coupée par la limite de sortie.
+    OutputTruncated,
+    /// Clé refusée par le fournisseur (HTTP 401 ou 403).
+    CredentialRejected,
+    /// Modèle ou adresse introuvable chez le fournisseur (HTTP 404).
+    ModelNotFound,
+    /// Réponse bloquée par le fournisseur (filtre de sécurité ou refus du modèle).
+    Blocked,
+    /// Réponse que Nemo ne sait pas lire (corps non JSON, contenu absent).
+    InvalidResponse,
+    /// Connexion au fournisseur impossible ou interrompue.
+    Transport,
+    Other,
+}
+
+/// Échec d'un profil dans une chaîne de repli.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileFailure {
+    pub profile_id: String,
+    pub kind: LlmFailureKind,
+}
+
 /// Erreurs distinguant contrat, transport et réponse du modèle.
 #[derive(Debug, Error)]
 pub enum LlmError {
@@ -240,6 +298,8 @@ pub enum LlmError {
     Timeout,
     #[error("le fournisseur LLM a refusé la requête : {0}")]
     Provider(String),
+    #[error("registre local de l'IA indisponible : {0}")]
+    LocalRegistry(String),
     #[error("HTTP {status} — {message}")]
     ProviderHttpStatus { status: u16, retry_after: Option<Duration>, message: String },
     #[error("réponse du fournisseur invalide : {0}")]
@@ -250,6 +310,9 @@ pub enum LlmError {
         /// Profils écartés faute d'identifiant local : l'interface peut proposer
         /// de le configurer sans analyser le résumé.
         missing_credential_profiles: Vec<String>,
+        /// Cause de l'échec de chaque profil essayé, pour que l'interface
+        /// propose la bonne correction sans analyser le résumé.
+        failures: Vec<ProfileFailure>,
     },
     #[error(
         "profil fournisseur `{profile_id}` en cooldown (réessayer dans environ {retry_after_ms} ms)"
@@ -268,22 +331,28 @@ pub enum LlmError {
     #[error("appel fournisseur annulé")]
     Cancelled,
     /// Le profil exige un identifiant qui n'a pas été fourni à l'adaptateur.
-    #[error("identifiant absent pour le profil fournisseur `{profile_id}`")]
+    #[error("identifiant absent ou illisible pour le profil fournisseur `{profile_id}`")]
     MissingCredential { profile_id: String },
 }
 
 impl LlmError {
+    /// Réponse HTTP que l'adaptateur n'a pas pu lire.
+    pub(crate) fn unreadable_response(detail: impl std::fmt::Display) -> Self {
+        Self::InvalidResponse(format!("{UNREADABLE_RESPONSE_PREFIX} : {detail}"))
+    }
+
     /// Indique uniquement les défaillances reconnues comme transitoires.
     #[must_use]
     pub const fn is_retryable(&self) -> bool {
         match self {
             Self::Timeout | Self::Transport(_) => true,
             Self::ProviderHttpStatus { status, .. } => {
-                matches!(*status, 408 | 425 | 429 | 500 | 502 | 503 | 504)
+                matches!(*status, 408 | 425 | 429 | 500 | 502 | 503 | 504 | 529)
             }
             Self::InvalidRequest(_)
             | Self::Unsupported(_)
             | Self::Provider(_)
+            | Self::LocalRegistry(_)
             | Self::ProviderFallbackExhausted { .. }
             | Self::ProviderCoolingDown { .. }
             | Self::ProviderQuotaExceeded { .. }
@@ -293,6 +362,63 @@ impl LlmError {
             | Self::ProviderQuotaWaitExceeded { .. }
             | Self::MissingCredential { .. }
             | Self::Cancelled => false,
+        }
+    }
+
+    /// Nature de l'échec et profil concerné s'il est connu. Pour une chaîne de
+    /// repli épuisée, c'est la première cause reconnue.
+    #[must_use]
+    pub fn failure_kind(&self) -> (Option<&str>, LlmFailureKind) {
+        let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        match self {
+            Self::ProviderCoolingDown { profile_id, retry_after_ms }
+            | Self::ProviderQuotaWaitExceeded { profile_id, retry_after_ms, quota: "cooldown" } => {
+                (Some(profile_id), LlmFailureKind::CoolingDown { retry_after_ms: *retry_after_ms })
+            }
+            Self::ProviderQuotaWaitExceeded { profile_id, quota, retry_after_ms } => (
+                Some(profile_id),
+                LlmFailureKind::QuotaWait {
+                    quota,
+                    retry_after_ms: (*quota != "concurrency").then_some(*retry_after_ms),
+                },
+            ),
+            Self::ProviderQuotaExceeded { .. } => {
+                (None, LlmFailureKind::RateLimited { retry_after_ms: None })
+            }
+            Self::ProviderHttpStatus { status: 429, retry_after, .. } => {
+                (None, LlmFailureKind::RateLimited { retry_after_ms: retry_after.map(millis) })
+            }
+            Self::ProviderHttpStatus { status: 500 | 502 | 503 | 504 | 529, .. } => {
+                (None, LlmFailureKind::Unavailable)
+            }
+            Self::ProviderHttpStatus { status: 400, message, .. } => (
+                None,
+                LlmFailureKind::RequestRejected {
+                    context_too_large: message.contains("context_length_exceeded"),
+                },
+            ),
+            Self::ProviderHttpStatus { status: 401 | 403, .. } => {
+                (None, LlmFailureKind::CredentialRejected)
+            }
+            Self::ProviderHttpStatus { status: 404, .. } => (None, LlmFailureKind::ModelNotFound),
+            Self::Timeout => (None, LlmFailureKind::Timeout),
+            Self::Transport(_) => (None, LlmFailureKind::Transport),
+            Self::InvalidResponse(message) if message.starts_with(TRUNCATED_RESPONSE_PREFIX) => {
+                (None, LlmFailureKind::OutputTruncated)
+            }
+            Self::InvalidResponse(message) if message.starts_with(BLOCKED_RESPONSE_PREFIX) => {
+                (None, LlmFailureKind::Blocked)
+            }
+            Self::InvalidResponse(message) if message.starts_with(UNREADABLE_RESPONSE_PREFIX) => {
+                (None, LlmFailureKind::InvalidResponse)
+            }
+            Self::ProviderFallbackExhausted { failures, .. } => failures
+                .iter()
+                .find(|failure| failure.kind != LlmFailureKind::Other)
+                .map_or((None, LlmFailureKind::Other), |failure| {
+                    (Some(failure.profile_id.as_str()), failure.kind)
+                }),
+            _ => (None, LlmFailureKind::Other),
         }
     }
 
@@ -317,11 +443,12 @@ impl LlmError {
             // Un profil sans identifiant n'empêche pas d'essayer une route indépendante.
             | Self::MissingCredential { .. } => true,
             Self::ProviderHttpStatus { status, .. } => {
-                matches!(*status, 401 | 403 | 408 | 425 | 429 | 500 | 502 | 503 | 504)
+                matches!(*status, 401 | 403 | 408 | 425 | 429 | 500 | 502 | 503 | 504 | 529)
             }
             Self::InvalidRequest(_)
             | Self::Unsupported(_)
             | Self::Provider(_)
+            | Self::LocalRegistry(_)
             | Self::ProviderFallbackExhausted { .. }
             | Self::InvalidResponse(_)
             | Self::InvalidResult(_)
@@ -345,22 +472,24 @@ impl LlmError {
             Self::ProviderHttpStatus { status: 502, .. } => "HTTP 502",
             Self::ProviderHttpStatus { status: 503, .. } => "HTTP 503",
             Self::ProviderHttpStatus { status: 504, .. } => "HTTP 504",
+            Self::ProviderHttpStatus { status: 529, .. } => "HTTP 529",
             Self::ProviderHttpStatus { .. } => "HTTP non admissible",
             Self::InvalidRequest(_) => "requête invalide",
             Self::Unsupported(_) => "capacité non prise en charge",
             Self::Provider(_) => "erreur fournisseur non classée",
+            Self::LocalRegistry(_) => "registre local indisponible",
             Self::ProviderFallbackExhausted { .. } => "chaîne fallback épuisée",
             Self::ProviderCoolingDown { .. } => "cooldown actif",
             Self::ProviderQuotaExceeded { quota, .. } => match *quota {
                 "RPM" => "quota RPM atteint",
                 "TPM" => "quota TPM atteint",
                 "RPD" => "quota journalier de requêtes atteint",
-                "TPD" => "quota journalier de tokens atteint",
+                "TPD" => "quota journalier de jetons atteint",
                 _ => "quota atteint",
             },
             Self::ProviderQuotaWaitExceeded { .. } => "attente de quota trop longue",
             Self::Cancelled => "annulé",
-            Self::MissingCredential { .. } => "identifiant absent",
+            Self::MissingCredential { .. } => "identifiant absent ou illisible",
             Self::InvalidResponse(_) => "réponse invalide",
             Self::InvalidResult(_) => "résultat métier invalide",
             Self::ModelOutcomeIssue(_) => "issue métier du modèle",

@@ -9,20 +9,18 @@ use std::{
 };
 
 use nemo_core::{CoreError, CoreResult, ExecutionProgress, ProgressCallback};
+use nemo_shutdown::process::{CapturePolicy, HeadTailCapture, failure_message, spawn_capture};
 
 use crate::progress_supervisor::{HEARTBEAT_INTERVAL, ProgressHeartbeat};
 
+/// stdout d'un outil ASR : une version ou un petit JSON que l'appelant analyse,
+/// ou la transcription texte de whisper-cli, qui n'est pas lue. Gardé jusqu'à
+/// cette taille ; l'appelant qui l'analyse vérifie qu'il est complet.
 const MAX_STDOUT_BYTES: usize = 128 * 1024;
-const MAX_STDERR_BYTES: usize = 32 * 1024;
-
-pub(crate) struct CapturedBytes {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) truncated: bool,
-}
 
 pub(crate) struct CommandOutput {
-    pub(crate) stdout: CapturedBytes,
-    pub(crate) stderr: CapturedBytes,
+    pub(crate) stdout: HeadTailCapture,
+    pub(crate) stderr: HeadTailCapture,
 }
 
 // `ETXTBSY` peut être transitoire lorsqu'un exécutable est encore ouvert
@@ -58,6 +56,7 @@ pub(crate) fn run_command_with_progress(
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Ctrl+C n'atteint pas Whisper directement : Nemo décide de l'arrêter.
     nemo_shutdown::process::isolate(&mut command);
+    nemo_shutdown::process::scrub_secrets(&mut command);
     let mut retries_remaining = 10;
     let mut child = loop {
         match command.spawn() {
@@ -74,16 +73,16 @@ pub(crate) fn run_command_with_progress(
     let guard = nemo_shutdown::process::supervise("processus Whisper", &child);
     let shutdown = nemo_shutdown::token();
     let stdout = child.stdout.take().ok_or_else(|| {
-        let _kill_result = child.kill();
+        guard.terminate();
         external_error(operation, "flux stdout indisponible")
     })?;
     let stderr = child.stderr.take().ok_or_else(|| {
-        let _kill_result = child.kill();
+        guard.terminate();
         external_error(operation, "flux stderr indisponible")
     })?;
-    let stdout_reader = spawn_reader(stdout, MAX_STDOUT_BYTES);
+    let stdout_reader = spawn_capture(stdout, CapturePolicy::Complete { max: MAX_STDOUT_BYTES });
     let (progress_sender, progress_receiver) = mpsc::sync_channel(64);
-    let stderr_reader = spawn_line_reader(stderr, MAX_STDERR_BYTES, progress_sender);
+    let stderr_reader = spawn_line_reader(stderr, progress_sender);
     let started_at = Instant::now();
     let mut heartbeat = ProgressHeartbeat::new(started_at);
     let deadline = started_at + timeout;
@@ -101,12 +100,24 @@ pub(crate) fn run_command_with_progress(
             }
         }
 
-        if shutdown.is_requested() {
+        // Arrêt du processus Nemo, ou annulation du job par `nemo jobs cancel`.
+        let job_cancelled = nemo_shutdown::task::is_cancelled();
+        if shutdown.is_requested() || job_cancelled {
             guard.terminate();
             let _wait_result = child.wait();
-            let _stdout_result = join_reader(stdout_reader, operation);
-            let _stderr_result = join_reader(stderr_reader, operation);
-            return Err(external_error(operation, "arrêt demandé : processus Whisper interrompu"));
+            let _wait_readers = nemo_shutdown::process::wait_for_readers(
+                &guard,
+                || stdout_reader.is_finished() && stderr_reader.is_finished(),
+                nemo_shutdown::process::ReaderLimits::standard(),
+            );
+            return Err(external_error(
+                operation,
+                if job_cancelled && !shutdown.is_requested() {
+                    "traitement annulé : processus Whisper interrompu"
+                } else {
+                    "arrêt demandé : processus Whisper interrompu"
+                },
+            ));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -125,16 +136,19 @@ pub(crate) fn run_command_with_progress(
             }
             Ok(None) => {
                 timed_out = true;
-                let _kill_result = child.kill();
+                guard.terminate();
                 break child.wait().map_err(|error| {
                     external_error(operation, format!("arrêt après délai dépassé : {error}"))
                 })?;
             }
             Err(error) => {
-                let _kill_result = child.kill();
+                guard.terminate();
                 let _wait_result = child.wait();
-                let _stdout_result = join_reader(stdout_reader, operation)?;
-                let _stderr_result = join_reader(stderr_reader, operation)?;
+                let _wait_readers = nemo_shutdown::process::wait_for_readers(
+                    &guard,
+                    || stdout_reader.is_finished() && stderr_reader.is_finished(),
+                    nemo_shutdown::process::ReaderLimits::standard(),
+                );
                 return Err(external_error(
                     operation,
                     format!("surveillance de {program} : {error}"),
@@ -142,35 +156,50 @@ pub(crate) fn run_command_with_progress(
             }
         }
     };
+    // Le processus a fini, mais un descendant peut garder ses flux ouverts : l'attente
+    // est bornée et ne retarde jamais un arrêt demandé.
+    let readers_done = || stdout_reader.is_finished() && stderr_reader.is_finished();
+    match nemo_shutdown::process::wait_for_readers(
+        &guard,
+        readers_done,
+        nemo_shutdown::process::ReaderLimits::standard(),
+    ) {
+        nemo_shutdown::process::ReaderWait::Finished => {}
+        nemo_shutdown::process::ReaderWait::Interrupted => {
+            return Err(external_error(operation, "arrêt demandé : processus Whisper interrompu"));
+        }
+        nemo_shutdown::process::ReaderWait::TimedOut
+        | nemo_shutdown::process::ReaderWait::Abandoned => {
+            return Err(external_error(
+                operation,
+                format!("un processus lancé par {program} garde sa sortie ouverte après sa fin"),
+            ));
+        }
+    }
     let stdout = join_reader(stdout_reader, operation)?;
     let stderr = join_reader(stderr_reader, operation)?;
     // Traite les derniers événements reçus juste avant la fermeture du processus.
     for line in progress_receiver.try_iter() {
-        if let Some(percent) = parse_whisper_progress(&line) {
-            if let Some(callback) = progress.as_mut() {
-                callback(ExecutionProgress::percentage(percent, "Reconnaissance audio Whisper"));
-            }
+        if let Some(percent) = parse_whisper_progress(&line)
+            && let Some(callback) = progress.as_mut()
+        {
+            callback(ExecutionProgress::percentage(percent, "Reconnaissance audio Whisper"));
         }
     }
     if timed_out {
         return Err(external_error(
             operation,
-            format!("{program} a dépassé le délai de {:.1} s", timeout.as_secs_f64()),
+            format!(
+                "{program} a dépassé le délai de {} s",
+                format!("{:.1}", timeout.as_secs_f64()).replace('.', ",")
+            ),
         ));
     }
     // La sortie standard peut contenir la transcription texte complète : elle est
-    // drainée mais volontairement bornée en mémoire. Seul stderr sert au diagnostic.
+    // drainée mais volontairement bornée en mémoire. Seul stderr sert au diagnostic,
+    // début et fin : whisper-cli écrit sa vraie erreur en dernier.
     if !status.success() {
-        let stderr_text = String::from_utf8_lossy(&stderr.bytes).trim().to_owned();
-        let detail = if stderr_text.is_empty() { "aucun détail stderr" } else { &stderr_text };
-        let truncation_note = if stderr.truncated { " [stderr tronqué]" } else { "" };
-        return Err(external_error(
-            operation,
-            format!(
-                "{program} a terminé avec le code {:?} : {detail}{truncation_note}",
-                status.code()
-            ),
-        ));
+        return Err(external_error(operation, failure_message(&program, status, &stderr)));
     }
     Ok(CommandOutput { stdout, stderr })
 }
@@ -187,29 +216,27 @@ fn format_elapsed(duration: Duration) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// Lit stderr : capture de diagnostic (début et fin) et lignes de progression.
 fn spawn_line_reader<R>(
     mut reader: R,
-    maximum_bytes: usize,
     sender: SyncSender<String>,
-) -> JoinHandle<io::Result<CapturedBytes>>
+) -> JoinHandle<io::Result<HeadTailCapture>>
 where
     R: Read + Send + 'static,
 {
     const MAX_LINE_BYTES: usize = 4 * 1024;
     thread::spawn(move || {
-        let mut bytes = Vec::new();
+        let mut capture = HeadTailCapture::new(CapturePolicy::Diagnostic);
         let mut line = Vec::new();
         let mut buffer = [0_u8; 8 * 1024];
-        let mut truncated = false;
         loop {
-            let count = reader.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            let remaining = maximum_bytes.saturating_sub(bytes.len());
-            let retained = count.min(remaining);
-            bytes.extend_from_slice(&buffer[..retained]);
-            truncated |= retained < count;
+            let count = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            capture.push(&buffer[..count]);
 
             for byte in &buffer[..count] {
                 if *byte == b'\n' || *byte == b'\r' {
@@ -231,36 +258,14 @@ where
                 let _send_result = sender.try_send(message);
             }
         }
-        Ok(CapturedBytes { bytes, truncated })
-    })
-}
-
-fn spawn_reader<R>(mut reader: R, maximum_bytes: usize) -> JoinHandle<io::Result<CapturedBytes>>
-where
-    R: Read + Send + 'static,
-{
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let mut buffer = [0_u8; 8 * 1024];
-        let mut truncated = false;
-        loop {
-            let count = reader.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            let remaining = maximum_bytes.saturating_sub(bytes.len());
-            let retained = count.min(remaining);
-            bytes.extend_from_slice(&buffer[..retained]);
-            truncated |= retained < count;
-        }
-        Ok(CapturedBytes { bytes, truncated })
+        Ok(capture)
     })
 }
 
 fn join_reader(
-    reader: JoinHandle<io::Result<CapturedBytes>>,
+    reader: JoinHandle<io::Result<HeadTailCapture>>,
     operation: &'static str,
-) -> CoreResult<CapturedBytes> {
+) -> CoreResult<HeadTailCapture> {
     reader
         .join()
         .map_err(|_| external_error(operation, "thread de lecture interrompu"))?
@@ -269,4 +274,68 @@ fn join_reader(
 
 pub(crate) fn external_error(operation: &'static str, message: impl Into<String>) -> CoreError {
     CoreError::External { component: "whisper.cpp", operation, message: message.into() }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    use super::run_command;
+
+    #[test]
+    fn a_descendant_holding_the_pipes_does_not_hang_the_call()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("fake-whisper");
+        // Le descendant hérite de stdout et stderr puis survit à l'outil.
+        std::fs::write(&tool, "#!/bin/sh\nsleep 30 &\necho transcription\n")?;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))?;
+        let started = Instant::now();
+        let outcome = run_command(std::process::Command::new(&tool), Duration::from_secs(60), "t");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "l'attente des flux doit être bornée, pas suivre le descendant (30 s)"
+        );
+        // Le groupe est terminé après le délai de grâce : la sortie de l'outil est rendue.
+        let output = outcome?;
+        assert_eq!(output.stdout.bytes(), b"transcription\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_timeout_ends_the_whole_group_without_waiting_for_the_grace()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("fake-whisper");
+        // Un descendant tient les flux ouverts pendant que l'outil dépasse son délai.
+        std::fs::write(&tool, "#!/bin/sh\nsleep 30 &\nsleep 30\n")?;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))?;
+        let started = Instant::now();
+        let outcome =
+            run_command(std::process::Command::new(&tool), Duration::from_millis(300), "t");
+        assert!(
+            started.elapsed() < Duration::from_millis(1800),
+            "tout le groupe doit être terminé au délai, sans attendre la grâce des flux"
+        );
+        assert!(outcome.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancelled_job_stops_the_engine_process_at_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("fake-whisper");
+        std::fs::write(&tool, "#!/bin/sh\nexec sleep 30\n")?;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))?;
+        // `nemo jobs cancel` est constaté par la surveillance du job.
+        let _watch = nemo_shutdown::task::watch(Duration::from_millis(20), || true);
+        let started = Instant::now();
+        let outcome = run_command(std::process::Command::new(&tool), Duration::from_secs(60), "t");
+        assert!(started.elapsed() < Duration::from_secs(10), "le processus doit être arrêté");
+        let message = outcome.err().ok_or("le processus annulé doit échouer")?.to_string();
+        assert!(message.contains("traitement annulé"), "{message}");
+        Ok(())
+    }
 }

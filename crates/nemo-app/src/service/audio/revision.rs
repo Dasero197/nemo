@@ -4,11 +4,12 @@ use super::preflight::is_supported_asr_engine;
 use super::*;
 
 impl NemoApp {
-    /// Résout la transcription ASR la plus récente d'une ressource audio.
-    pub fn resolve_transcription_for_material(
+    /// Runs de transcription réussis d'une ressource audio, du plus récent au
+    /// plus ancien, tous jobs confondus.
+    fn successful_transcription_runs(
         &self,
         material_reference: &str,
-    ) -> Result<(String, String), AppError> {
+    ) -> Result<Vec<(ProcessingJob, ProcessingRun)>, AppError> {
         let material = self.resolve_audio_material(material_reference)?;
         let jobs = self.repository.list_processing_jobs_for_target(
             ProcessingTarget::Material(material.id),
@@ -29,10 +30,21 @@ impl NemoApp {
             }
         }
         candidates.sort_by_key(|left| std::cmp::Reverse(left.1.created_at));
-        let (job, run) = candidates.into_iter().next().ok_or_else(|| CoreError::NotFound {
-            entity: "transcription",
-            reference: material_reference.to_owned(),
-        })?;
+        Ok(candidates)
+    }
+
+    /// Résout la transcription ASR la plus récente d'une ressource audio.
+    pub fn resolve_transcription_for_material(
+        &self,
+        material_reference: &str,
+    ) -> Result<(String, String), AppError> {
+        let (job, run) =
+            self.successful_transcription_runs(material_reference)?.into_iter().next().ok_or_else(
+                || CoreError::NotFound {
+                    entity: "transcription",
+                    reference: material_reference.to_owned(),
+                },
+            )?;
         Ok((job.id.short_ref(), run.id.short_ref()))
     }
 
@@ -43,31 +55,31 @@ impl NemoApp {
         &self,
         material_reference: &str,
     ) -> Result<Option<ExistingTranscription>, AppError> {
-        let (job_reference, run_reference) =
-            match self.resolve_transcription_for_material(material_reference) {
-                Ok(found) => found,
-                Err(AppError::Core(CoreError::NotFound { entity: "transcription", .. })) => {
-                    return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
-        let details = self.show_processing_job(&job_reference)?;
-        let Some(run) = details.runs.into_iter().find(|run| run.id.short_ref() == run_reference)
-        else {
+        let candidates = self.successful_transcription_runs(material_reference)?;
+        let Some((job, run)) = candidates.first() else {
             return Ok(None);
         };
+        let job_reference = job.id.short_ref();
+        let run_reference = run.id.short_ref();
         // Un artefact illisible n'empêche pas l'avertissement : il compte comme
         // non approuvé.
-        let approved = self
-            .load_transcription_edit_draft(&job_reference, &run_reference)
-            .is_ok_and(|draft| draft.parent_revision_id.is_some());
+        let is_approved = |job: &ProcessingJob, run: &ProcessingRun| {
+            self.load_transcription_edit_draft(&job.id.short_ref(), &run.id.short_ref())
+                .is_ok_and(|draft| draft.parent_revision_id.is_some())
+        };
+        let approved = is_approved(job, run);
+        // Les digests lisent la révision approuvée de n'importe quel run, pas
+        // seulement du plus récent : un run plus ancien approuvé compte aussi.
+        let approved_in_any_run =
+            approved || candidates.iter().skip(1).any(|(job, run)| is_approved(job, run));
         Ok(Some(ExistingTranscription {
             job_reference,
             run_reference,
-            engine: run.engine,
-            model: run.model_id,
+            engine: run.engine.clone(),
+            model: run.model_id.clone(),
             created_at: run.created_at,
             approved,
+            approved_in_any_run,
         }))
     }
 
@@ -108,7 +120,10 @@ impl NemoApp {
         }
         let wanted_run = run_reference.trim();
         if wanted_run.is_empty() {
-            return Err(CoreError::Conflict("référence de run vide".to_owned()).into());
+            return Err(CoreError::InvalidArgument(
+                "la référence du run est vide ; donne la référence courte d'un run".to_owned(),
+            )
+            .into());
         }
         let run = details
             .runs
@@ -118,7 +133,7 @@ impl NemoApp {
                     || candidate.id.to_string().eq_ignore_ascii_case(wanted_run)
             })
             .ok_or_else(|| CoreError::NotFound {
-                entity: "run",
+                entity: "run de transcription",
                 reference: wanted_run.to_owned(),
             })?;
         if run.state != ProcessingRunState::Succeeded {
@@ -143,7 +158,7 @@ impl NemoApp {
         let transcript_absolute = self.vault.resolve_relative(transcript_relative)?;
         let transcript_bytes =
             read_regular_file_limited(&transcript_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
-        let transcript_sha256 = format!("{:x}", Sha256::digest(&transcript_bytes));
+        let transcript_sha256 = hex::encode(Sha256::digest(&transcript_bytes));
         let transcript_size_bytes = u64::try_from(transcript_bytes.len()).map_err(|error| {
             CoreError::Persistence(format!("taille du transcript non représentable : {error}"))
         })?;
@@ -284,12 +299,74 @@ impl NemoApp {
         })
     }
 
+    /// Segments retirés automatiquement dont la quarantaine attend encore une
+    /// décision (`decision: null` d'un document v2). Ils ne figureraient pas
+    /// dans une révision approuvée.
+    pub fn pending_transcription_removals(
+        &self,
+        draft: &TranscriptionEditDraft,
+    ) -> Result<PendingTranscriptionRemovals, AppError> {
+        let quarantine_relative = Path::new(&draft.transcript_path)
+            .parent()
+            .ok_or_else(|| {
+                CoreError::Conflict("chemin du transcript sans dossier parent".to_owned())
+            })?
+            .join("transcript-quarantine.json");
+        let quarantine_absolute = self.vault.resolve_relative(&quarantine_relative)?;
+        if !safe_regular_file_exists(&quarantine_absolute) {
+            return Ok(PendingTranscriptionRemovals::default());
+        }
+        let bytes =
+            read_regular_file_limited(&quarantine_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
+        let quarantine: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+            CoreError::Conflict(format!("document de quarantaine illisible : {error}"))
+        })?;
+        // En v1, `null` réintègre : rien n'y attend de décision.
+        if quarantine.get("schema_version").and_then(serde_json::Value::as_u64) != Some(2) {
+            return Ok(PendingTranscriptionRemovals::default());
+        }
+        let mut pending = PendingTranscriptionRemovals::default();
+        for entry in quarantine
+            .get("entries")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.get("decision").is_none_or(serde_json::Value::is_null))
+        {
+            let detector = entry
+                .get("proposal")
+                .and_then(|proposal| proposal.get("detector"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("other");
+            pending.total += 1;
+            *pending.by_detector.entry(detector.to_owned()).or_default() += 1;
+        }
+        Ok(pending)
+    }
+
     /// Crée une nouvelle révision approuvée sans modifier le transcript brut ni les révisions précédentes.
+    ///
+    /// Tant que des segments retirés automatiquement attendent une décision,
+    /// la révision les laisserait de côté sans le dire : elle est refusée,
+    /// sauf si l'appelant a fait confirmer qu'ils restent hors de la révision
+    /// (`leave_pending_removals_out`).
     pub fn save_transcription_revision(
         &self,
         draft: &TranscriptionEditDraft,
         edits: Vec<TranscriptionSegmentEdit>,
+        leave_pending_removals_out: bool,
     ) -> Result<TranscriptionRevisionOutcome, AppError> {
+        let pending = self.pending_transcription_removals(draft)?;
+        if pending.total > 0 && !leave_pending_removals_out {
+            return Err(CoreError::Conflict(format!(
+                "{} segment(s) retiré(s) automatiquement attendent une décision dans la \
+                 quarantaine ({}) et ne figureraient pas dans la révision approuvée ; \
+                 décide-les, ou confirme la validation sans eux",
+                pending.total,
+                pending.summary()
+            ))
+            .into());
+        }
         let _guard = nemo_shutdown::protect("enregistrement de la révision de transcription");
         // Première vérification optimiste, puis verrouillage exclusif du run.
         let initial_current =
@@ -349,7 +426,7 @@ impl NemoApp {
             )
             .into());
         }
-        let revision_sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let revision_sha256 = hex::encode(Sha256::digest(&bytes));
         self.vault.write_atomic(&revision_relative, &bytes)?;
         let revision_path = revision_relative.to_string_lossy().replace('\\', "/");
 
@@ -425,7 +502,11 @@ impl NemoApp {
         &self,
         input: &crate::SaveTranscriptionRevisionInput,
     ) -> Result<ApplicationResult<TranscriptionRevisionOutcome>, AppError> {
-        self.save_transcription_revision(&input.draft, input.edits.clone())
-            .map(ApplicationResult::ok)
+        self.save_transcription_revision(
+            &input.draft,
+            input.edits.clone(),
+            input.leave_pending_removals_out,
+        )
+        .map(ApplicationResult::ok)
     }
 }

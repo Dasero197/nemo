@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompactionMode {
-    /// Déterministe : espaces, césures, lignes, hésitations, répétitions.
+    /// Déterministe : espaces, lignes, césures prouvées par le texte, hésitations.
     Normalisation,
     /// IA : retire disfluences et bruit, garde tout le contenu.
     Nettoyage,

@@ -60,6 +60,9 @@ pub struct TranscriptionOutcome {
     pub transcription: TranscriptionOutput,
     /// Corrections déterministes appliquées par la couche applicative Nemo.
     pub automatic_repairs: Vec<TranscriptionAutomaticRepair>,
+    /// Bilan du nettoyage automatique ; absent pour un résultat construit
+    /// hors d'un run.
+    pub cleanup: Option<nemo_core::TranscriptCleanupReport>,
     /// Présent lorsque Nemo a reconstruit un résultat depuis un job ASR en échec.
     pub recovery_report: Option<TranscriptionRecoveryReport>,
 }
@@ -84,6 +87,10 @@ pub struct AsrPreflight {
     pub(super) engine_options: serde_json::Value,
     pub(super) model: AsrModelRequirement,
     pub(super) engine_version: String,
+    /// Fichiers que le moteur lit à côté du modèle (VAD de whisper.cpp),
+    /// vérifiés au préflight.
+    #[serde(default)]
+    pub(super) auxiliary_files: Vec<nemo_core::AuxiliaryFile>,
     /// Jeton privé liant le snapshot à l'instance NemoApp qui l'a prévalidé.
     /// Il n'est pas sérialisé : un snapshot recréé depuis du JSON ne peut pas être rejoué.
     #[serde(skip)]
@@ -97,7 +104,7 @@ impl AsrPreflight {
         &self.preferences
     }
 
-    /// Transcribe Set chargé et validé avant toute transformation audio.
+    /// Profil technique chargé et validé avant toute transformation audio.
     #[must_use]
     pub const fn transcribe_set(&self) -> &TranscribeSet {
         &self.transcribe_set
@@ -134,6 +141,9 @@ pub struct ExistingTranscription {
     /// Une révision de cette transcription a été approuvée ; sinon elle attend
     /// sa validation.
     pub approved: bool,
+    /// Une révision a été approuvée sur l'un des runs de la ressource, pas
+    /// forcément le plus récent : les digests lisent celle-là.
+    pub approved_in_any_run: bool,
 }
 
 /// Brouillon chargé depuis le run brut ou sa dernière révision approuvée.
@@ -165,8 +175,39 @@ pub struct TranscriptionQuarantineReconciliationOutcome {
     pub quarantine: serde_json::Value,
     pub imported_count: usize,
     pub discarded_count: usize,
+    /// Entrées laissées en attente de décision (v2, `decision: null`).
+    pub pending_decision_count: usize,
+    /// Entrées encore en quarantaine : à corriger ou en attente de décision.
     pub remaining_count: usize,
     pub automatic_repairs: Vec<TranscriptionAutomaticRepair>,
+}
+
+/// Segments retirés automatiquement qui attendent une décision dans la
+/// quarantaine d'une transcription.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PendingTranscriptionRemovals {
+    pub total: usize,
+    /// Nombre par détecteur (`prompt_echo`, `unexpected_script`, `other`).
+    pub by_detector: std::collections::BTreeMap<String, usize>,
+}
+
+impl PendingTranscriptionRemovals {
+    /// « écho du prompt : 2, écriture inattendue : 1 ».
+    #[must_use]
+    pub fn summary(&self) -> String {
+        self.by_detector
+            .iter()
+            .map(|(detector, count)| {
+                let label = match detector.as_str() {
+                    "prompt_echo" => "écho du prompt",
+                    "unexpected_script" => "écriture inattendue",
+                    _ => "autre",
+                };
+                format!("{label} : {count}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 /// Résultat de la création d'une révision de transcription immuable.

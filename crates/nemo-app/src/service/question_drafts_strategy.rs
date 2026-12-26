@@ -7,6 +7,7 @@
 //! propres éléments avant checkpoint, puis les lots sont consolidés localement
 //! et tronqués au plafond global.
 
+use super::strategy_error::ai_error;
 use super::*;
 use crate::ai_contracts::{
     QUESTION_DRAFT_GENERATION_PROMPT_VERSION, QUESTION_DRAFT_GENERATION_SCHEMA_VERSION,
@@ -14,14 +15,14 @@ use crate::ai_contracts::{
 };
 use nemo_ai::{
     AiCapability, AiError, AiOperationStrategy, AiPromptTemplate, AiReduction, AiStageContext,
-    AiStageInput, AiStageResult, AiWorkItem, LlmError,
+    AiStageInput, AiStageResult, AiWorkItem,
 };
 use serde::Deserialize;
 
 /// Type d'opération IA dans le registre `nemo-ai`.
 pub(crate) const QUESTION_DRAFTS_OPERATION_TYPE: &str = "question_drafts";
 /// Version sémantique : prompt, schéma, règles de lots et de validation.
-pub(crate) const QUESTION_DRAFTS_SEMANTIC_VERSION: &str = "question-drafts-v3+strategy-1";
+pub(crate) const QUESTION_DRAFTS_SEMANTIC_VERSION: &str = "question-drafts-v4+strategy-1";
 
 /// Topic accepté transmis au modèle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,13 +208,17 @@ impl AiOperationStrategy for QuestionDraftsStrategy {
     /// Concatène les lots dans l'ordre, puis applique le plafond global.
     fn reduce_locally(&self, children: Vec<AiStageResult>) -> Result<serde_json::Value, AiError> {
         let mut questions = Vec::new();
+        let mut dropped = Vec::new();
         for child in children {
-            questions.extend(stage_batch(&child.value)?.questions);
+            let batch = stage_batch(&child.value)?;
+            questions.extend(batch.questions);
+            dropped.extend(batch.dropped);
         }
         questions.truncate(self.input.max_questions);
         serde_json::to_value(QuestionDraftBatch {
             schema_version: QUESTION_DRAFT_GENERATION_SCHEMA_VERSION,
             questions,
+            dropped,
         })
         .map_err(|error| AiError::Strategy(format!("consolidation des questions : {error}")))
     }
@@ -242,13 +247,6 @@ fn item_ids(items: &[AiWorkItem]) -> Vec<String> {
     items.iter().map(|item| item.id.clone()).collect()
 }
 
-fn ai_error(error: LlmError) -> AiError {
-    match error {
-        LlmError::ModelOutcomeIssue(issue) => AiError::ModelOutcome(issue),
-        other => AiError::InvalidResult(other.to_string()),
-    }
-}
-
 pub(super) fn stage_batch(value: &serde_json::Value) -> Result<QuestionDraftBatch, AiError> {
     QuestionDraftBatch::deserialize(value).map_err(|error| {
         AiError::Strategy(format!("lot de questions checkpointé illisible : {error}"))
@@ -257,10 +255,19 @@ pub(super) fn stage_batch(value: &serde_json::Value) -> Result<QuestionDraftBatc
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn semantic_version_follows_the_shipped_prompt_version() {
+        assert!(
+            super::QUESTION_DRAFTS_SEMANTIC_VERSION
+                .starts_with(crate::ai_contracts::QUESTION_DRAFT_GENERATION_PROMPT_VERSION)
+        );
+        assert!(!super::QUESTION_DRAFTS_SEMANTIC_VERSION.starts_with("question-drafts-v3"));
+    }
+
     use super::*;
     use nemo_ai::{
-        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, NoopAiEventSink,
-        ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
+        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, LlmError,
+        NoopAiEventSink, ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
     };
     use nemo_domain::digest::{
         DigestEvidence, DigestImportance, DigestItemKind, DigestPurpose, DigestReviewState,

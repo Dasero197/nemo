@@ -5,12 +5,12 @@
 //! dans le thread writer.
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::BufWriter,
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -41,6 +41,8 @@ struct CaptureSignals {
     writer_failed: AtomicBool,
     abort: AtomicBool,
     frames_written: AtomicU64,
+    /// Plus grande amplitude absolue écrite jusqu'ici.
+    peak_amplitude: AtomicU16,
 }
 
 mod convert;
@@ -149,6 +151,53 @@ mod tests {
         assert_eq!(consumer.pop(), Ok(3));
     }
 
+    /// Un microphone refusé par le système fournit des zéros sans erreur : la capture est
+    /// reconnue muette, y compris pour le plus grand échantillon négatif.
+    #[test]
+    fn writer_reports_a_silent_capture_and_the_true_peak() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (samples, peak, silent) in
+            [(vec![0_i16; 64], 0_u16, true), (vec![0, 0, i16::MIN, 0], 32_768, false)]
+        {
+            let directory = tempfile::tempdir()?;
+            let partial = directory.path().join("c.partial.wav");
+            let ready = directory.path().join("c.ready.wav");
+            let file = fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
+            let sync_file = file.try_clone()?;
+            let writer = WavWriter::new(
+                BufWriter::new(file),
+                WavSpec {
+                    channels: 1,
+                    sample_rate: 16_000,
+                    bits_per_sample: 16,
+                    sample_format: SampleFormat::Int,
+                },
+            )?;
+            let (mut producer, consumer) = RingBuffer::<i16>::new(128);
+            assert!(producer.push_entire_slice(&samples).is_ok());
+            drop(producer);
+            let signals = Arc::new(CaptureSignals::default());
+            let result = writer_loop(
+                consumer,
+                writer,
+                sync_file,
+                Arc::clone(&signals),
+                partial,
+                ready,
+                None,
+                "Microphone test".to_owned(),
+                "F32".to_owned(),
+                16_000,
+                1,
+                Duration::from_millis(100),
+            )?;
+            assert_eq!(result.peak_amplitude, Some(peak));
+            assert_eq!(result.is_silent(), silent);
+            assert_eq!(signals.peak_amplitude.load(Ordering::Acquire), peak);
+        }
+        Ok(())
+    }
+
     #[test]
     fn writer_checkpoints_partial_and_publishes_final_wav() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -195,6 +244,8 @@ mod tests {
         let samples = reader.samples::<i16>().collect::<Result<Vec<_>, _>>()?;
         assert_eq!(samples, vec![1, -1, 2, -2, 3, -3, 4, -4]);
         assert_eq!(signals.frames_written.load(Ordering::Acquire), 4);
+        assert_eq!(result.peak_amplitude, Some(4));
+        assert!(!result.is_silent());
         Ok(())
     }
 
@@ -241,11 +292,11 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let mut checkpoint_observed = false;
         while std::time::Instant::now() < deadline {
-            if let Ok(reader) = WavReader::open(&partial) {
-                if reader.duration() >= 8 {
-                    checkpoint_observed = true;
-                    break;
-                }
+            if let Ok(reader) = WavReader::open(&partial)
+                && reader.duration() >= 8
+            {
+                checkpoint_observed = true;
+                break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }

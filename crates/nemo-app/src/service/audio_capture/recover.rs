@@ -29,23 +29,30 @@ impl NemoApp {
         let manifest_relative = relative_directory.join("capture.json");
         let manifest_path = self.vault.resolve_relative(&manifest_relative)?;
         if manifest_path.is_file() {
-            let bytes = fs::read(&manifest_path).map_err(|error| {
-                CoreError::Persistence(format!("lecture du manifeste de capture : {error}"))
-            })?;
-            let manifest: AudioCaptureManifest =
-                serde_json::from_slice(&bytes).map_err(|error| {
-                    CoreError::Persistence(format!("manifeste de capture invalide : {error}"))
-                })?;
-            if manifest.capture_id != capture_id {
-                return Err(CoreError::Conflict(
-                    "le manifeste ne correspond pas à l'identifiant de capture demandé".to_owned(),
-                )
-                .into());
-            }
-            if manifest.material_id.is_some() {
-                return Err(CoreError::Conflict(
-                    "capture déjà importée comme ressource ; utilise `nemo doc remove <resource-ref>`".to_owned(),
-                ).into());
+            // Un manifeste illisible ou invalide ne prouve aucun import : le staging reste
+            // supprimable, sinon la capture serait bloquée à jamais.
+            let manifest =
+                nemo_fs::read_bounded_required(&manifest_path, MAX_CAPTURE_MANIFEST_BYTES)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<AudioCaptureManifest>(&bytes).ok());
+            if let Some(manifest) = manifest {
+                if manifest.capture_id != capture_id {
+                    return Err(CoreError::Conflict(
+                        "le manifeste ne correspond pas à l'identifiant de capture demandé"
+                            .to_owned(),
+                    )
+                    .into());
+                }
+                if manifest.material_id.is_some() {
+                    return Err(CoreError::Conflict(
+                        "capture déjà importée comme ressource ; utilise `nemo doc remove <resource-ref>`".to_owned(),
+                    ).into());
+                }
+                ensure_creator_not_alive(
+                    &manifest.state,
+                    manifest.process_id,
+                    capture_process_is_running_nemo,
+                )?;
             }
         }
 
@@ -81,11 +88,14 @@ impl NemoApp {
         let directory_relative = Path::new(".nemo").join("captures").join(capture_id);
         let manifest_relative = directory_relative.join("capture.json");
         let manifest_path = self.vault.resolve_relative(&manifest_relative)?;
-        let manifest_bytes = fs::read(&manifest_path).map_err(|error| CoreError::External {
-            component: "audio-capture-recovery",
-            operation: "read_manifest_for_import",
-            message: error.to_string(),
-        })?;
+        let manifest_bytes =
+            nemo_fs::read_bounded_required(&manifest_path, MAX_CAPTURE_MANIFEST_BYTES).map_err(
+                |error| CoreError::External {
+                    component: "audio-capture-recovery",
+                    operation: "read_manifest_for_import",
+                    message: error.to_string(),
+                },
+            )?;
         let mut manifest: AudioCaptureManifest =
             serde_json::from_slice(&manifest_bytes).map_err(|error| {
                 CoreError::Persistence(format!("manifeste de capture invalide : {error}"))
@@ -112,13 +122,17 @@ impl NemoApp {
         }
         SourceKind::from_str(&manifest.source_kind)?;
         let session = self.resolve_session(&manifest.session_id)?;
-        if session.course_id.to_string() != manifest.course_id
-            || session.status == SessionStatus::Archived
-        {
+        if session.course_id.to_string() != manifest.course_id {
             return Err(CoreError::Conflict(
-                "la séance du manifeste ne correspond plus au cours ou est archivée".to_owned(),
+                "la séance du manifeste ne correspond plus au cours".to_owned(),
             )
             .into());
+        }
+        if session.status == SessionStatus::Archived {
+            return Err(super::super::resource_helpers::archived_session_refusal(
+                &session,
+                "la reprise de l'enregistrement y est impossible",
+            ));
         }
         let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
             CoreError::NotFound { entity: "cours", reference: manifest.course_id.clone() }
@@ -189,28 +203,27 @@ impl NemoApp {
                     message: error.to_string(),
                 }
             })?;
-            if let Some(parent) = ready_path.parent() {
-                if let Ok(directory) = fs::File::open(parent) {
-                    directory.sync_all().map_err(|error| CoreError::External {
-                        component: "audio-capture-recovery",
-                        operation: "sync_recovered_directory",
-                        message: error.to_string(),
-                    })?;
-                }
+            if let Some(parent) = ready_path.parent()
+                && let Ok(directory) = fs::File::open(parent)
+            {
+                directory.sync_all().map_err(|error| CoreError::External {
+                    component: "audio-capture-recovery",
+                    operation: "sync_recovered_directory",
+                    message: error.to_string(),
+                })?;
             }
         }
 
         let wav_info = inspect_recovery_pcm16_wav(&ready_path, false)?;
         let fingerprint = Vault::fingerprint_file(&ready_path)?;
-        if !recovered_from_partial {
-            if let Some(expected_hash) = manifest.sha256.as_deref() {
-                if expected_hash != fingerprint.sha256 {
-                    return Err(CoreError::Conflict(
-                        "empreinte du fichier ready différente de celle du manifeste".to_owned(),
-                    )
-                    .into());
-                }
-            }
+        if !recovered_from_partial
+            && let Some(expected_hash) = manifest.sha256.as_deref()
+            && expected_hash != fingerprint.sha256
+        {
+            return Err(CoreError::Conflict(
+                "empreinte du fichier ready différente de celle du manifeste".to_owned(),
+            )
+            .into());
         }
         manifest.state = "importing".to_owned();
         manifest.frames_written = wav_info.frames;
@@ -242,6 +255,9 @@ impl NemoApp {
                 return Err(error);
             }
         };
+        if manifest.sensitive {
+            self.set_material_sensitive(&ingest.material.id.short_ref(), true)?;
+        }
         manifest.state = "imported".to_owned();
         manifest.process_id = 0;
         manifest.failure = None;
@@ -289,5 +305,34 @@ impl NemoApp {
         let outcome = self.recover_audio_capture(&input.capture_id)?;
         progress(ExecutionProgress::percentage(100, "Capture récupérée et importée"));
         Ok(ApplicationResult::ok(outcome))
+    }
+}
+
+/// Refuse de supprimer le staging d'un enregistrement dont le processus créateur tourne encore.
+fn ensure_creator_not_alive(
+    state: &str,
+    process_id: u32,
+    is_running: impl Fn(u32) -> bool,
+) -> Result<(), AppError> {
+    let may_be_live = matches!(state, "recording" | "paused" | "interrupted" | "importing");
+    if may_be_live && is_running(process_id) {
+        return Err(CoreError::Conflict(
+            "le processus Nemo créateur est encore actif ; aucune récupération concurrente n'est autorisée".to_owned(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod discard_tests {
+    use super::*;
+
+    #[test]
+    fn live_creator_blocks_discard_only_in_live_states() {
+        assert!(ensure_creator_not_alive("recording", 42, |_| true).is_err());
+        assert!(ensure_creator_not_alive("paused", 42, |_| true).is_err());
+        assert!(ensure_creator_not_alive("recording", 42, |_| false).is_ok());
+        assert!(ensure_creator_not_alive("ready", 42, |_| true).is_ok());
     }
 }

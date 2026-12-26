@@ -81,7 +81,7 @@ pub(super) fn output_retry_cap_for_request(
     let mut cap = stage_output_cap.min(usable.safe_output_tokens);
     if profile.model_contract.context_accounting == crate::ProviderContextAccounting::SharedWindow {
         let context = profile.max_context_tokens.ok_or_else(|| {
-            AiError::Configuration("max_context_tokens requis pour un contexte partagé".to_owned())
+            AiError::Configuration(profile.missing_limit_error("max_context_tokens"))
         })?;
         let usable_context = (u64::from(context)
             .saturating_mul(u64::from(profile.model_contract.context_utilization_percent))

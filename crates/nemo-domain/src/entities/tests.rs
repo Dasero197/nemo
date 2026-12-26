@@ -95,7 +95,8 @@ fn topic_rename_preserves_previous_name_as_an_alias() -> Result<(), crate::Domai
     )?;
     topic.rename("Régularisation L2", "regularisation-l2")?;
     assert_eq!(topic.name, "Régularisation L2");
-    assert_eq!(topic.aliases, vec!["pénalisation", "Régularisation", "regularisation"]);
+    // Le slug précédent ne diffère du nom précédent que par l'accent : un seul alias.
+    assert_eq!(topic.aliases, vec!["pénalisation", "Régularisation"]);
     Ok(())
 }
 
@@ -115,6 +116,88 @@ fn topic_aliases_are_bounded_and_case_insensitively_unique() -> Result<(), crate
         super::Topic::new(topic.course_id, "Autre notion", "autre-notion", None, too_many, None,)
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn renaming_past_the_alias_cap_drops_the_oldest_aliases() -> Result<(), crate::DomainError> {
+    let mut topic =
+        super::Topic::new(crate::CourseId::new(), "Nom 0", "nom-0", None, Vec::new(), None)?;
+    for index in 1..=40 {
+        topic.rename(format!("Nom {index}"), format!("nom-{index}"))?;
+    }
+    assert_eq!(topic.name, "Nom 40");
+    assert_eq!(topic.aliases.len(), 32);
+    // Le plus récent est gardé, le plus ancien a cédé la place.
+    assert!(topic.aliases.iter().any(|alias| alias == "Nom 39"));
+    assert!(!topic.aliases.iter().any(|alias| alias == "Nom 0"));
+    Ok(())
+}
+
+#[test]
+fn merging_two_topics_full_of_aliases_keeps_the_source_name_and_stays_bounded()
+-> Result<(), crate::DomainError> {
+    let course = crate::CourseId::new();
+    let many = |prefix: &str| (0..20).map(|index| format!("{prefix}{index}")).collect::<Vec<_>>();
+    let mut target = super::Topic::new(course, "Cible", "cible", None, many("t"), None)?;
+    let source = super::Topic::new(course, "Source", "source", None, many("s"), None)?;
+    target.absorb_aliases_from(&source)?;
+    assert_eq!(target.aliases.len(), 32);
+    assert!(target.aliases.iter().any(|alias| alias == "Source"));
+    assert!(target.aliases.iter().any(|alias| alias == "s19"));
+    Ok(())
+}
+
+#[test]
+fn adding_an_alias_past_the_cap_is_refused_with_the_removal_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let aliases = (0..32).map(|index| format!("alias-{index}")).collect();
+    let mut topic =
+        super::Topic::new(crate::CourseId::new(), "Notion", "notion", None, aliases, None)?;
+    let message = topic.add_alias("trente-troisième").err().ok_or("plafond attendu")?.to_string();
+    assert!(message.contains("nemo topics alias remove"), "{message}");
+    assert!(topic.remove_alias("ALIAS-3"));
+    assert!(!topic.remove_alias("alias-3"));
+    assert!(topic.add_alias("trente-troisième").is_ok());
+    Ok(())
+}
+
+#[test]
+fn merging_a_topic_whose_stored_terms_hold_invisible_marks_cleans_them()
+-> Result<(), crate::DomainError> {
+    let course = crate::CourseId::new();
+    let mut target = super::Topic::new(course, "Cible", "cible", None, Vec::new(), None)?;
+    let mut source = super::Topic::new(course, "Source", "source", None, Vec::new(), None)?;
+    // Créée avant le durcissement de la saisie : alias avec marque d'orientation et saut de ligne.
+    source.aliases =
+        vec!["ri\u{200e}dge".to_owned(), "deux\nlignes".to_owned(), "\u{202e}".to_owned()];
+    target.absorb_aliases_from(&source)?;
+    assert!(target.aliases.iter().any(|alias| alias == "ridge"), "{:?}", target.aliases);
+    assert!(target.aliases.iter().any(|alias| alias == "deux lignes"), "{:?}", target.aliases);
+    assert!(target.aliases.iter().all(|alias| !alias.is_empty()));
+    Ok(())
+}
+
+#[test]
+fn topic_names_and_aliases_compare_without_case_or_accents() -> Result<(), crate::DomainError> {
+    let course = crate::CourseId::new();
+    let mut topic = super::Topic::new(course, "Équation", "equation", None, Vec::new(), None)?;
+    // Un renommage qui ne change que la casse ou les accents ne garde pas l'ancien nom.
+    topic.rename("équation", "equation")?;
+    assert!(topic.aliases.is_empty());
+    topic.add_alias("equations")?;
+    topic.add_alias("équations")?;
+    topic.add_alias("e\u{301}quation")?;
+    assert_eq!(topic.aliases, vec!["equations"]);
+    let other = super::Topic::new(
+        course,
+        "Autre",
+        "autre",
+        None,
+        vec!["e\u{301}quations".to_owned()],
+        None,
+    )?;
+    assert!(topic.term_collision(&other).is_some());
     Ok(())
 }
 
@@ -403,4 +486,196 @@ fn course_lifecycle_freezes_sources_when_ended_and_everything_when_archived()
     assert_eq!(course.status, CourseStatus::Active);
     assert_eq!("ended".parse::<CourseStatus>()?, CourseStatus::Ended);
     Ok(())
+}
+
+#[test]
+fn titles_refuse_control_and_invisible_characters_but_prompts_keep_line_breaks()
+-> Result<(), crate::DomainError> {
+    let date = NaiveDate::from_ymd_opt(2026, 11, 6)
+        .ok_or_else(|| crate::DomainError::invalid_field("date", "invalide"))?;
+    let course = Course::new(YearId::new(), "IA", "ia")?;
+    for bad in ["a\nb", "a\u{0}b", "a\u{1b}[31mb", "a\u{202e}b", "a\u{200b}b"] {
+        assert!(Session::new(course.id, date, Some(bad.to_owned())).is_err(), "{bad:?}");
+        assert!(Course::new(YearId::new(), bad, "ia").is_err(), "{bad:?}");
+    }
+    let mut session = Session::new(course.id, date, Some("Réseaux".to_owned()))?;
+    assert!(session.rename("deux\nlignes").is_err());
+    assert!(crate::QuestionOption::new("a", "a\u{0}b", true).is_err());
+    assert!(crate::QuestionOption::new("a", "a\u{202e}b", true).is_err());
+    assert!(crate::QuestionOption::new("a", "a\nb", true).is_ok());
+    Ok(())
+}
+
+#[test]
+fn stored_question_text_with_invisible_marks_stays_readable_but_new_input_is_refused()
+-> Result<(), crate::DomainError> {
+    let material = crate::MaterialId::new();
+    let make = |prompt: &str, option: &str, quote: &str| -> Result<_, crate::DomainError> {
+        let mut payload = crate::QuestionPayload::new(
+            crate::QuestionType::SingleChoice,
+            "Question valide",
+            vec![
+                crate::QuestionOption::new("a", "Oui", true)?,
+                crate::QuestionOption::new("b", "Non", false)?,
+            ],
+            "Explication",
+            vec![crate::TopicId::new()],
+            vec![crate::QuestionEvidence::new(material, Some(1), None, None, None)?],
+        )?;
+        payload.prompt = prompt.to_owned();
+        payload.options[0].text = option.to_owned();
+        payload.explanation = Some(format!("exp{quote}"));
+        payload.evidence[0].quote_or_excerpt = Some(format!("cite{quote}"));
+        Ok(payload)
+    };
+    let stored = make("Énoncé\u{200e}", "Oui\u{0}", "\u{202e}")?;
+    assert!(stored.validate().is_ok(), "an old stored question must still load");
+    assert!(stored.validate_new().is_err());
+    assert!(
+        crate::QuestionEvidence::new(material, None, None, None, Some("a\u{0}b".into())).is_err()
+    );
+    let clean = make("Énoncé", "Oui", "")?;
+    assert!(clean.validate_new().is_ok());
+    Ok(())
+}
+
+#[test]
+fn rename_and_merge_report_the_aliases_the_cap_dropped() -> Result<(), crate::DomainError> {
+    let course = crate::CourseId::new();
+    let aliases = (0..32).map(|index| format!("alias-{index:02}")).collect::<Vec<_>>();
+    let mut topic = super::Topic::new(course, "Nom 0", "nom-0", None, aliases, None)?;
+    // Le renommage ajoute l'ancien nom et l'ancien slug : deux alias de trop, les plus anciens.
+    let dropped = topic.rename("Nom 1", "nom-1")?;
+    assert_eq!(dropped, vec!["alias-00".to_owned(), "alias-01".to_owned()]);
+    assert_eq!(topic.aliases.len(), 32);
+    // Sous le plafond, rien n'est retiré.
+    let mut small = super::Topic::new(course, "Petit", "petit", None, Vec::new(), None)?;
+    assert!(small.rename("Petit 2", "petit-2")?.is_empty());
+
+    let source = super::Topic::new(course, "Source", "source", None, Vec::new(), None)?;
+    let dropped = topic.absorb_aliases_from(&source)?;
+    // Le nom de la source (son slug lui est équivalent) entre : un alias de trop.
+    assert_eq!(dropped, vec!["alias-02".to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn an_unknown_relation_kind_or_suggestion_state_lists_the_valid_values() {
+    let message = "PartOf".parse::<crate::TopicRelationKind>().err().map(|e| e.to_string());
+    let message = message.unwrap_or_default();
+    for value in ["related_to", "prerequisite_of", "part_of", "contrasts_with", "PartOf"] {
+        assert!(message.contains(value), "{value} absent de : {message}");
+    }
+    let message = "done".parse::<crate::TopicSuggestionState>().err().map(|e| e.to_string());
+    let message = message.unwrap_or_default();
+    for value in ["pending", "accepted", "rejected"] {
+        assert!(message.contains(value), "{value} absent de : {message}");
+    }
+}
+
+#[test]
+fn new_evidence_refuses_an_incoherent_position_even_with_an_excerpt() {
+    let material = crate::MaterialId::new();
+    let quote = || Some("extrait".to_owned());
+    for (page, start, end) in [
+        (Some(0), None, None),
+        (None, Some(5), Some(3)),
+        (None, Some(9), Some(9)),
+        (Some(1), Some(0), Some(5)),
+        (None, Some(1), None),
+    ] {
+        assert!(
+            crate::QuestionEvidence::new(material, page, start, end, quote()).is_err(),
+            "{page:?} {start:?} {end:?}"
+        );
+    }
+    assert!(crate::QuestionEvidence::new(material, Some(2), None, None, quote()).is_ok());
+    assert!(crate::QuestionEvidence::new(material, None, Some(0), Some(5), quote()).is_ok());
+    assert!(crate::QuestionEvidence::new(material, None, None, None, quote()).is_ok());
+}
+
+#[test]
+fn authored_question_needs_a_position_but_stored_excerpt_only_evidence_still_loads()
+-> Result<(), crate::DomainError> {
+    let material = crate::MaterialId::new();
+    let build = |evidence| {
+        crate::QuestionPayload::new(
+            crate::QuestionType::SingleChoice,
+            "Question valide",
+            vec![
+                crate::QuestionOption::new("a", "Oui", true)?,
+                crate::QuestionOption::new("b", "Non", false)?,
+            ],
+            "Explication",
+            vec![crate::TopicId::new()],
+            vec![evidence],
+        )
+    };
+    let excerpt_only =
+        crate::QuestionEvidence::new(material, None, None, None, Some("extrait".to_owned()))?;
+    assert!(build(excerpt_only.clone()).is_err());
+    let mut stored = build(crate::QuestionEvidence::new(material, Some(1), None, None, None)?)?;
+    stored.evidence = vec![excerpt_only];
+    assert!(stored.validate().is_ok(), "an old stored question must still load");
+    assert!(stored.validate_new().is_err());
+    Ok(())
+}
+
+#[test]
+fn authored_question_rule_violations_each_get_their_own_message() -> Result<(), crate::DomainError>
+{
+    let material = crate::MaterialId::new();
+    let evidence = || {
+        crate::QuestionEvidence::new(material, Some(1), None, None, None).map(|proof| vec![proof])
+    };
+    let message = |kind, options: Vec<(&str, bool)>, topics: Vec<crate::TopicId>| {
+        let options = options
+            .into_iter()
+            .map(|(key, correct)| crate::QuestionOption::new(key, "Texte", correct))
+            .collect::<Result<Vec<_>, _>>()?;
+        match crate::QuestionPayload::new(kind, "Q ?", options, "Expl", topics, evidence()?) {
+            Ok(_) => Ok(String::new()),
+            Err(error) => Ok::<_, crate::DomainError>(error.to_string()),
+        }
+    };
+    let topic = || vec![crate::TopicId::new()];
+    let two_correct =
+        message(crate::QuestionType::SingleChoice, vec![("a", true), ("b", true)], topic())?;
+    assert!(two_correct.contains("exactement une option correcte, 2 trouvée"), "{two_correct}");
+    let none_correct =
+        message(crate::QuestionType::SingleChoice, vec![("a", false), ("b", false)], topic())?;
+    assert!(none_correct.contains("exactement une option correcte, 0 trouvée"), "{none_correct}");
+    let multi =
+        message(crate::QuestionType::MultiSelect, vec![("a", false), ("b", false)], topic())?;
+    assert!(multi.contains("multi_select : au moins une option correcte"), "{multi}");
+    let keys =
+        message(crate::QuestionType::TrueFalse, vec![("yes", true), ("no", false)], topic())?;
+    assert!(keys.contains("`true` et `false`"), "{keys}");
+    let no_topic =
+        message(crate::QuestionType::SingleChoice, vec![("a", true), ("b", false)], vec![])?;
+    assert!(no_topic.contains("au moins une notion"), "{no_topic}");
+    for text in [&two_correct, &none_correct, &multi, &keys, &no_topic] {
+        assert!(!text.contains("QCM corrigibles"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn every_source_kind_is_listed_once_and_round_trips() {
+    // Le `match` sans branche générique impose de mettre `ALL` à jour avec l'énumération.
+    for kind in super::SourceKind::ALL {
+        match kind {
+            super::SourceKind::ProfessorLecture
+            | super::SourceKind::ProfessorMaterial
+            | super::SourceKind::Exercise
+            | super::SourceKind::LabReport
+            | super::SourceKind::PersonalNote
+            | super::SourceKind::ExternalReference
+            | super::SourceKind::Other => {}
+        }
+        assert_eq!(kind.as_str().parse::<super::SourceKind>().ok(), Some(kind));
+    }
+    let names: std::collections::BTreeSet<_> =
+        super::SourceKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    assert_eq!(names.len(), super::SourceKind::ALL.len());
 }

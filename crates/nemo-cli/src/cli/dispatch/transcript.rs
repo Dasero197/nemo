@@ -12,6 +12,8 @@ use crate::cli::{
         write_json_atomically, write_json_atomically_with_limit,
     },
 };
+use nemo_app::{PendingTranscriptionRemovals, TranscriptionRevisionOutcome};
+use nemo_fs::ReadablePath;
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -55,7 +57,7 @@ pub(super) fn dispatch(
                     let opened = args.open && try_open_created_file(path, cli.json);
                     let result = serde_json::json!({
                         "status": "exported",
-                        "path": path.display().to_string(),
+                        "path": path.readable(),
                         "format": file_format.as_str(),
                         "segments": draft.segments.len(),
                         "run_reference": draft.run_reference,
@@ -66,7 +68,7 @@ pub(super) fn dispatch(
                             .with_badge(PresentationBadge::success("Export terminé"));
                         let mut details = KeyValueGroup::new();
                         details
-                            .add("Fichier", path.display().to_string())
+                            .add("Fichier", path.readable())
                             .add("Format", file_format.as_str())
                             .add("Segments", draft.segments.len().to_string());
                         model.add_key_values(details);
@@ -104,16 +106,27 @@ pub(super) fn dispatch(
 
             let editor = resolve_transcript_editor(args.editor, args.editor_args)?;
             let opened = if let Some((program, arguments)) = editor {
+                let program = crate::cli::editor::locate_editor_program(&program)?;
                 // `OsString` peut contenir des octets non UTF-8 sur Unix ; convertir
                 // uniquement pour le message d'erreur, sans altérer l'argument passé au processus.
                 let program_display = program.to_string_lossy();
-                let status = std::process::Command::new(&program)
-                    .args(&arguments)
-                    .arg(&path)
-                    .status()
-                    .with_context(|| format!("lancement de l'éditeur {program_display}"))?;
-                if !status.success() {
-                    bail!("l'éditeur {program_display} s'est terminé avec le statut {status}");
+                let mut command = std::process::Command::new(&program);
+                command.args(&arguments).arg(&path);
+                nemo_shutdown::process::scrub_secrets(&mut command);
+                // Au premier plan : l'éditeur garde le terminal et son Ctrl+C.
+                match nemo_shutdown::process::foreground_child(
+                    format!("éditeur {program_display}"),
+                    &mut command,
+                )
+                .with_context(|| format!("lancement de l'éditeur {program_display}"))?
+                {
+                    nemo_shutdown::process::ChildOutcome::Success => {}
+                    nemo_shutdown::process::ChildOutcome::Interrupted => {
+                        return Err(nemo_shutdown::Interrupted.into());
+                    }
+                    nemo_shutdown::process::ChildOutcome::Failed(code) => {
+                        bail!("l'éditeur {program_display} s'est terminé avec le code {code}");
+                    }
                 }
                 true
             } else if !cli.no_interactive && io::stdin().is_terminal() {
@@ -191,7 +204,7 @@ pub(super) fn dispatch(
             let main_document_bytes = read_bounded_transcript_edit_file(&main_path)?;
             let mut main_document: serde_json::Value = serde_json::from_slice(&main_document_bytes)
                 .context("le document principal doit être un JSON valide")?;
-            verify_transcript_edit_document_source(&main_document, &draft)?;
+            verify_transcript_edit_document_source(&main_document, &draft, &main_path)?;
             let main_segments: Vec<nemo_app::TranscriptionSegmentEdit> = serde_json::from_value(
                 main_document
                     .get("segments")
@@ -236,14 +249,17 @@ pub(super) fn dispatch(
                 MAX_TRANSCRIPT_RECONCILIATION_JOURNAL_BYTES,
             )?;
             complete_pending_transcript_reconciliation(app, &draft)?;
+            let to_correct = outcome.remaining_count.saturating_sub(outcome.pending_decision_count);
             let result = serde_json::json!({
                 "status": "reconciled_pending_validation",
                 "imported_segments": outcome.imported_count,
                 "discarded_segments": outcome.discarded_count,
                 "remaining_quarantine_segments": outcome.remaining_count,
+                "segments_to_correct": to_correct,
+                "pending_decision_segments": outcome.pending_decision_count,
                 "automatic_repairs": &outcome.automatic_repairs,
-                "main_document": main_path.display().to_string(),
-                "quarantine_document": quarantine_path.display().to_string(),
+                "main_document": main_path.readable(),
+                "quarantine_document": quarantine_path.readable(),
                 "validated": false,
             });
             if !cli.json {
@@ -253,12 +269,16 @@ pub(super) fn dispatch(
                 details
                     .add("Segments réintégrés", outcome.imported_count.to_string())
                     .add("Segments supprimés", outcome.discarded_count.to_string())
-                    .add("Encore en quarantaine", outcome.remaining_count.to_string())
+                    .add("À corriger", to_correct.to_string())
+                    .add("En attente de ta décision", outcome.pending_decision_count.to_string())
                     .add("Corrections automatiques", outcome.automatic_repairs.len().to_string())
-                    .add("Document principal", main_path.display().to_string())
-                    .add("Quarantaine", quarantine_path.display().to_string());
+                    .add("Document principal", main_path.readable())
+                    .add("Quarantaine", quarantine_path.readable());
                 model.add_key_values(details);
                 model.add_paragraph("Les segments valides ont été réintégrés. La transcription n'est pas encore approuvée : vérifie le document puis lance `nemo transcript validate`.");
+                if outcome.pending_decision_count > 0 {
+                    model.add_paragraph("Une entrée en attente garde `\"decision\": null` : mets `\"reintegrate\"` pour la remettre dans le transcript ou `\"discard\"` pour l'écarter, puis relance `nemo transcript reconcile`.");
+                }
                 emit_presentation(false, &model)?;
             } else {
                 emit(true, &result)?;
@@ -304,10 +324,10 @@ fn complete_pending_transcript_reconciliation(
     let quarantine_document = journal
         .get("quarantine_document")
         .context("document de quarantaine absent du journal de réconciliation")?;
-    verify_transcript_edit_document_source(main_document, draft)?;
+    let main_path = transcript_workspace_document_path(app, draft)?;
+    verify_transcript_edit_document_source(main_document, draft, &main_path)?;
     verify_quarantine_journal_document(app, draft, quarantine_document)?;
 
-    let main_path = transcript_workspace_document_path(app, draft)?;
     let quarantine_path = main_path
         .parent()
         .context("répertoire du document de travail absent")?
@@ -317,7 +337,7 @@ fn complete_pending_transcript_reconciliation(
     write_json_atomically(&quarantine_path, quarantine_document)?;
     write_json_atomically(&canonical_quarantine_path, quarantine_document)?;
     fs::remove_file(&journal_path).with_context(|| {
-        format!("suppression du journal de réconciliation terminé {}", journal_path.display())
+        format!("suppression du journal de réconciliation terminé {}", journal_path.readable())
     })?;
     Ok(())
 }
@@ -341,11 +361,11 @@ fn ensure_transcript_quarantine_edit_document(
     let canonical_path = canonical_transcript_quarantine_path(app, draft)?;
     let canonical_bytes =
         read_bounded_transcript_edit_file(&canonical_path).with_context(|| {
-            format!("aucun fichier de quarantaine exploitable : {}", canonical_path.display())
+            format!("aucun fichier de quarantaine exploitable : {}", canonical_path.readable())
         })?;
     let canonical: serde_json::Value = serde_json::from_slice(&canonical_bytes)
         .context("le fichier de quarantaine source doit être un JSON valide")?;
-    if canonical.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1)
+    if !matches!(canonical.get("schema_version").and_then(serde_json::Value::as_u64), Some(1 | 2))
         || canonical.get("artifact_kind").and_then(serde_json::Value::as_str)
             != Some("transcription_quarantine")
     {
@@ -362,17 +382,17 @@ fn ensure_transcript_quarantine_edit_document(
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 bail!(
                     "le document de quarantaine éditable n'est pas un fichier régulier : {}",
-                    path.display()
+                    path.readable()
                 );
             }
             Ok(path)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            write_new_export(&path, &canonical_bytes)?;
+            write_new_workspace_document(&path, &canonical_bytes)?;
             Ok(path)
         }
         Err(error) => Err(error).with_context(|| {
-            format!("inspection du document de quarantaine éditable {}", path.display())
+            format!("inspection du document de quarantaine éditable {}", path.readable())
         }),
     }
 }
@@ -403,7 +423,9 @@ fn verify_quarantine_document_identity(
     let canonical_bytes = read_bounded_transcript_edit_file(&canonical_path)?;
     let canonical: serde_json::Value = serde_json::from_slice(&canonical_bytes)
         .context("le fichier de quarantaine source doit rester un JSON valide")?;
-    if edited.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1)
+    let schema_version = canonical.get("schema_version").and_then(serde_json::Value::as_u64);
+    if !matches!(schema_version, Some(1 | 2))
+        || edited.get("schema_version").and_then(serde_json::Value::as_u64) != schema_version
         || edited.get("artifact_kind").and_then(serde_json::Value::as_str)
             != Some("transcription_quarantine")
         || edited.get("source_raw_output_sha256") != canonical.get("source_raw_output_sha256")
@@ -456,16 +478,7 @@ fn verify_quarantine_document_identity(
             let original = source_by_id
                 .get(id)
                 .with_context(|| format!("entrée de quarantaine inconnue : {id}"))?;
-            for field in ["quarantine_id", "source_segment_index", "original", "issues"] {
-                if edited_entry.get(field) != original.get(field) {
-                    bail!("le champ source `{field}` de l'entrée `{id}` est en lecture seule");
-                }
-            }
-            match edited_entry.get("decision") {
-                None | Some(serde_json::Value::Null) => {}
-                Some(serde_json::Value::String(decision)) if decision == "discard" => {}
-                _ => bail!("la décision de l'entrée `{id}` doit être `discard` ou `null`"),
-            }
+            verify_quarantine_entry_edit(schema_version, id, edited_entry, original)?;
         }
         Ok(())
     };
@@ -479,6 +492,34 @@ fn verify_quarantine_document_identity(
         }
     }
     Ok(())
+}
+
+/// Contrôle une entrée éditée : ses champs source sont en lecture seule et
+/// sa décision appartient à la version du document. v1 : `discard` ou `null`
+/// (qui réintègre). v2 : `reintegrate`, `discard` ou `null` (en attente de
+/// décision).
+fn verify_quarantine_entry_edit(
+    schema_version: Option<u64>,
+    id: &str,
+    edited_entry: &serde_json::Value,
+    original: &serde_json::Value,
+) -> Result<()> {
+    for field in
+        ["quarantine_id", "source_segment_index", "repetition", "original", "issues", "proposal"]
+    {
+        if edited_entry.get(field) != original.get(field) {
+            bail!("le champ source `{field}` de l'entrée `{id}` est en lecture seule");
+        }
+    }
+    match (schema_version, edited_entry.get("decision")) {
+        (_, None | Some(serde_json::Value::Null)) => Ok(()),
+        (_, Some(serde_json::Value::String(decision))) if decision == "discard" => Ok(()),
+        (Some(2), Some(serde_json::Value::String(decision))) if decision == "reintegrate" => Ok(()),
+        (Some(2), _) => {
+            bail!("la décision de l'entrée `{id}` doit être `reintegrate`, `discard` ou `null`")
+        }
+        _ => bail!("la décision de l'entrée `{id}` doit être `discard` ou `null`"),
+    }
 }
 
 fn record_removed_quarantine_entries(
@@ -533,7 +574,7 @@ fn ensure_transcript_edit_document(
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 bail!(
                     "le document de travail existe mais n'est pas un fichier régulier : {}",
-                    path.display()
+                    path.readable()
                 );
             }
             Ok(path)
@@ -542,11 +583,11 @@ fn ensure_transcript_edit_document(
             let document = transcript_edit_document_value(draft);
             let bytes = serde_json::to_vec_pretty(&document)
                 .context("sérialisation du document de travail de transcription")?;
-            write_new_export(&path, &bytes)?;
+            write_new_workspace_document(&path, &bytes)?;
             Ok(path)
         }
         Err(error) => Err(error)
-            .with_context(|| format!("inspection du document de travail {}", path.display())),
+            .with_context(|| format!("inspection du document de travail {}", path.readable())),
     }
 }
 
@@ -559,7 +600,7 @@ fn emit_transcript_document_path(
     let result = serde_json::json!({
         "status": "editing",
         "document_kind": document_kind,
-        "path": path.display().to_string(),
+        "path": path.readable(),
         "opened": opened,
         "validated": false,
     });
@@ -569,7 +610,7 @@ fn emit_transcript_document_path(
         let mut model = PresentationModel::with_title("Document de transcription prêt à éditer")
             .with_badge(PresentationBadge::warning("Validation en attente"));
         let mut details = KeyValueGroup::new();
-        details.add("Type", document_kind).add("Chemin complet", path.display().to_string());
+        details.add("Type", document_kind).add("Chemin complet", path.readable());
         model.add_key_values(details);
         model.add_paragraph(if opened {
             "L'éditeur est terminé ou a été lancé. Le document reste un brouillon ; aucun enregistrement ni fermeture ne vaut validation."
@@ -590,6 +631,23 @@ fn validate_transcript(
     legacy_run_reference: Option<&String>,
     document: Option<&std::path::Path>,
 ) -> Result<()> {
+    let (revision, path, pending) =
+        create_validated_revision(app, cli, reference, legacy_run_reference, document)?;
+    if cli.json {
+        return emit(true, &validation_json(&revision, &path, &pending));
+    }
+    emit_presentation(false, &validation_model(&revision, &path, &pending))
+}
+
+/// Crée la révision approuvée et rend avec elle le document relu et les
+/// segments retirés laissés hors de la révision.
+fn create_validated_revision(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    reference: &str,
+    legacy_run_reference: Option<&String>,
+    document: Option<&std::path::Path>,
+) -> Result<(TranscriptionRevisionOutcome, PathBuf, PendingTranscriptionRemovals)> {
     let (job_reference, run_reference) =
         resolve_transcript_references(app, reference, legacy_run_reference.map(String::as_str))?;
     let draft = app
@@ -599,31 +657,234 @@ fn validate_transcript(
         })?
         .data;
     let default_path = ensure_transcript_edit_document(app, &draft)?;
-    let path = document.unwrap_or(default_path.as_path());
-    let edits = read_transcript_edit_document(path, &draft)?;
+    let path = document.map_or(default_path, std::path::Path::to_path_buf);
+    let edits = read_transcript_edit_document(&path, &draft)?;
+    // Des segments retirés automatiquement attendent une décision : la
+    // révision les laisserait de côté. En terminal, demander ; sinon, --yes.
+    let pending = app.pending_transcription_removals(&draft)?;
+    confirm_pending_removals(cli, reference, &pending)?;
     let revision = app
-        .save_transcription_revision_use_case(&SaveTranscriptionRevisionInput { draft, edits })?
+        .save_transcription_revision_use_case(&SaveTranscriptionRevisionInput {
+            draft,
+            edits,
+            leave_pending_removals_out: pending.total > 0,
+        })?
         .data;
-    if cli.json {
-        return emit(
-            true,
-            &serde_json::json!({
-                "status": "validated",
-                "revision": &revision,
-                "document": path.display().to_string(),
-            }),
-        );
+    Ok((revision, path, pending))
+}
+
+/// Refuse (ou demande confirmation) quand des segments retirés attendent
+/// encore une décision : la révision approuvée les laisserait de côté.
+fn confirm_pending_removals(
+    cli: &DispatchOptions,
+    reference: &str,
+    pending: &PendingTranscriptionRemovals,
+) -> Result<()> {
+    if pending.total == 0 {
+        return Ok(());
     }
+    let situation = format!(
+        "{} segment(s) retiré(s) automatiquement attendent ta décision ({}) et ne figureront pas dans la révision approuvée. Décide-les avec `{}` puis `{}`",
+        pending.total,
+        pending.summary(),
+        crate::cli::hints::transcript_quarantine_edit(reference),
+        crate::cli::hints::transcript_reconcile(reference),
+    );
+    batch::confirm(
+        cli,
+        &format!("{situation}. Valider maintenant sans eux ?"),
+        &format!("{situation}, ou valide sans eux avec --yes."),
+        "Validation annulée : la révision n'a pas été créée.",
+    )
+}
+
+fn validation_json(
+    revision: &TranscriptionRevisionOutcome,
+    path: &std::path::Path,
+    pending: &PendingTranscriptionRemovals,
+) -> serde_json::Value {
+    serde_json::json!({
+        "status": "validated",
+        "revision": revision,
+        "document": path.readable(),
+        "pending_removals": pending,
+    })
+}
+
+fn validation_model(
+    revision: &TranscriptionRevisionOutcome,
+    path: &std::path::Path,
+    pending: &PendingTranscriptionRemovals,
+) -> PresentationModel {
     let mut model = PresentationModel::with_title("Transcription validée")
         .with_badge(PresentationBadge::success("Révision approuvée"));
     let mut details = KeyValueGroup::new();
     details
         .add("Révision", revision.revision_id.clone())
         .add("Segments", revision.segment_count.to_string())
-        .add("Document", path.display().to_string());
+        .add("Document", path.readable());
+    if pending.total > 0 {
+        details.add(
+            "Laissés hors de la révision",
+            format!("{} en attente de décision ({})", pending.total, pending.summary()),
+        );
+    }
     model.add_key_values(details);
     model.add_paragraph(
         "Le document de travail est conservé. La validation a créé une nouvelle révision immuable.",
     );
-    emit_presentation(false, &model)
+    model
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DispatchOptions, PendingTranscriptionRemovals, TranscriptionRevisionOutcome,
+        confirm_pending_removals, create_validated_revision, validation_json, validation_model,
+        verify_quarantine_entry_edit,
+    };
+
+    fn pending(total: usize) -> PendingTranscriptionRemovals {
+        let by_detector = if total == 0 {
+            std::collections::BTreeMap::new()
+        } else {
+            std::collections::BTreeMap::from([("unexpected_script".to_owned(), total)])
+        };
+        PendingTranscriptionRemovals { total, by_detector }
+    }
+
+    fn revision() -> TranscriptionRevisionOutcome {
+        TranscriptionRevisionOutcome {
+            revision_id: "rev-1".to_owned(),
+            parent_revision_id: None,
+            run_id: "run-1".to_owned(),
+            revision_path: "revisions/rev-1.json".to_owned(),
+            revision_sha256: "0".repeat(64),
+            revision_size_bytes: 10,
+            segment_count: 1,
+            review_state: "approved".to_owned(),
+        }
+    }
+
+    #[test]
+    fn validation_with_pending_removals_needs_yes_and_names_the_decision_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let cli = |yes| DispatchOptions { json: true, no_interactive: true, yes };
+        let error = confirm_pending_removals(&cli(false), "01a2c816", &pending(1))
+            .err()
+            .ok_or("refus attendu sans --yes")?
+            .to_string();
+        assert!(error.contains("1 segment(s) retiré(s) automatiquement"), "{error}");
+        assert!(error.contains("écriture inattendue : 1"), "{error}");
+        assert!(error.contains("`nemo transcript edit 01a2c816 --quarantine`"), "{error}");
+        assert!(error.contains("`nemo transcript reconcile 01a2c816`"), "{error}");
+        assert!(error.contains("--yes"), "{error}");
+        assert!(confirm_pending_removals(&cli(true), "01a2c816", &pending(1)).is_ok());
+        // Rien n'attend : aucune confirmation n'est demandée.
+        assert!(confirm_pending_removals(&cli(false), "01a2c816", &pending(0)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn the_validation_report_says_what_was_left_out() {
+        let path = std::path::Path::new("/vault/draft.json");
+        let json = validation_json(&revision(), path, &pending(2));
+        assert_eq!(json["status"], "validated");
+        assert_eq!(json["pending_removals"]["total"], 2, "{json}");
+        assert_eq!(json["pending_removals"]["by_detector"]["unexpected_script"], 2, "{json}");
+        let json = validation_json(&revision(), path, &pending(0));
+        assert_eq!(json["pending_removals"]["total"], 0, "{json}");
+
+        let rendered = |pending: &PendingTranscriptionRemovals| {
+            format!("{:?}", validation_model(&revision(), path, pending))
+        };
+        assert!(rendered(&pending(2)).contains("Laissés hors de la révision"));
+        assert!(!rendered(&pending(0)).contains("Laissés hors de la révision"));
+    }
+
+    #[test]
+    fn a_quarantine_edit_keeps_its_sources_and_the_decisions_of_its_version() {
+        let original = serde_json::json!({
+            "quarantine_id": "source-segment-2",
+            "source_segment_index": 2,
+            "original": {"text": " Доверяй, но проверяй."},
+            "issues": [{"code": "unexpected_script"}],
+            "proposal": {"action": "discard", "detector": "unexpected_script"},
+            "decision": null,
+        });
+        let with = |decision: serde_json::Value| {
+            let mut edited = original.clone();
+            edited["decision"] = decision;
+            edited
+        };
+        let check = |version, edited: &serde_json::Value| {
+            verify_quarantine_entry_edit(Some(version), "source-segment-2", edited, &original)
+        };
+        for decision in [serde_json::json!("reintegrate"), serde_json::json!("discard")] {
+            assert!(check(2, &with(decision)).is_ok());
+        }
+        assert!(check(2, &with(serde_json::Value::Null)).is_ok());
+        assert!(check(2, &with(serde_json::json!("keep"))).is_err());
+        // En v1, seul `discard` ou `null` existe.
+        assert!(check(1, &with(serde_json::json!("reintegrate"))).is_err());
+        // La proposition du détecteur est en lecture seule.
+        let mut edited = with(serde_json::json!("discard"));
+        edited["proposal"] = serde_json::json!({"action": "reintegrate"});
+        let error = check(2, &edited).err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(error.contains("`proposal`"), "{error}");
+    }
+
+    /// Câblage de bout en bout dans le processus : un segment retiré
+    /// automatiquement attend une décision, la validation le refuse sans
+    /// `--yes`, nomme les deux commandes de décision, ne crée aucune révision,
+    /// puis avec `--yes` crée la révision et rapporte le segment laissé hors.
+    #[test]
+    fn validating_with_a_quarantined_removal_is_refused_then_confirmed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let raw = serde_json::json!({"result": {"language": "fr"}, "transcription": [
+            {"offsets": {"from": 0, "to": 3000},
+             "text": " Le professeur cite un proverbe russe pour illustrer la réplication."},
+            {"offsets": {"from": 3000, "to": 5000}, "text": " Доверяй, но проверяй."}
+        ]});
+        let fixture = nemo_app::test_support::transcribe_raw_json(dir.path(), raw)?;
+        let app = &fixture.app;
+        let reference = fixture.material_reference.as_str();
+        let latest_revision = || -> Result<Option<String>, Box<dyn std::error::Error>> {
+            Ok(app
+                .load_transcription_edit_draft(&fixture.job_reference, &fixture.run_reference)?
+                .parent_revision_id)
+        };
+
+        let refusing = DispatchOptions { json: true, no_interactive: true, yes: false };
+        let error = create_validated_revision(app, &refusing, reference, None, None)
+            .err()
+            .ok_or("validation acceptée malgré une décision en attente")?
+            .to_string();
+        assert!(error.contains("transcript edit"), "{error}");
+        assert!(error.contains("transcript reconcile"), "{error}");
+        // Le refus nomme les segments en attente et les commandes exactes à lancer.
+        assert!(error.contains("1 segment(s) retiré(s) automatiquement"), "{error}");
+        assert!(error.contains(&format!("`nemo transcript edit {reference} --quarantine`")));
+        assert!(error.contains(&format!("`nemo transcript reconcile {reference}`")), "{error}");
+        assert!(error.contains("--yes"), "{error}");
+        assert_eq!(latest_revision()?, None, "aucune révision ne devait exister");
+
+        let confirming = DispatchOptions { yes: true, ..refusing };
+        let (revision, path, pending) =
+            create_validated_revision(app, &confirming, reference, None, None)?;
+        assert_eq!(pending.total, 1);
+        assert_eq!(revision.segment_count, 1);
+        assert_eq!(latest_revision()?, Some(revision.revision_id.clone()));
+        let json = validation_json(&revision, &path, &pending);
+        assert_eq!(json["pending_removals"]["total"], 1, "{json}");
+        assert_eq!(json["status"], "validated", "{json}");
+        assert_eq!(json["revision"]["revision_id"], revision.revision_id, "{json}");
+        // Rapport en texte : la révision validée et ce qui reste hors d'elle.
+        let rendered = format!("{:?}", validation_model(&revision, &path, &pending));
+        assert!(rendered.contains("Transcription validée"), "{rendered}");
+        assert!(rendered.contains(&revision.revision_id), "{rendered}");
+        assert!(rendered.contains("Laissés hors de la révision"), "{rendered}");
+        Ok(())
+    }
 }

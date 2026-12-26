@@ -1,4 +1,52 @@
 use super::*;
+use nemo_fs::ReadablePath;
+
+/// Complète une erreur de sélection d'export (`--include`, `--exclude`, profil)
+/// par la commande qui donne les noms valides ou qui approuve des éléments :
+/// la crate d'export ne connaît aucune commande.
+pub(crate) fn with_export_hint(error: anyhow::Error) -> anyhow::Error {
+    let hint = error.chain().find_map(|cause| {
+        let export = cause.downcast_ref::<nemo_export::ExportError>().or_else(|| {
+            match cause.downcast_ref::<nemo_app::AppError>() {
+                Some(nemo_app::AppError::Export(export)) => Some(export),
+                _ => None,
+            }
+        })?;
+        match export {
+            nemo_export::ExportError::UnknownCategory(_)
+            | nemo_export::ExportError::CategoryUnavailable(_) => {
+                Some("liste les catégories de ce digest avec `nemo build list-elements`")
+            }
+            nemo_export::ExportError::EmptySelection => Some(
+                "vérifie les catégories avec `nemo build list-elements`, ou approuve des éléments avec `nemo review <run> approve <item-id>`",
+            ),
+            nemo_export::ExportError::EmptyCategoryList
+            | nemo_export::ExportError::MalformedCategoryList => Some(
+                "donne des noms de catégories séparés par des virgules, sans élément vide (par exemple `--include definition,formula`) ; liste les noms valides avec `nemo build list-elements`",
+            ),
+            nemo_export::ExportError::TooManyCategories => Some(
+                "garde au plus 64 catégories (il en existe moins que cela) ; liste les noms valides avec `nemo build list-elements`",
+            ),
+            nemo_export::ExportError::DuplicateCategory(_) => Some(
+                "donne chaque catégorie une seule fois ; liste les noms valides avec `nemo build list-elements`",
+            ),
+            nemo_export::ExportError::MutuallyExclusiveFilters => Some(
+                "garde une seule des deux options : `--include` pour ne prendre que ces catégories, `--exclude` pour retirer celles-ci",
+            ),
+            nemo_export::ExportError::TooManyItems => Some(
+                "réduis la sélection avec `--include`, `--exclude` ou un profil plus court (`--profile essential`), ou construis plusieurs documents (voir `nemo build --help`)",
+            ),
+            nemo_export::ExportError::InvalidMetadata(_) => Some(
+                "corrige le titre avec `nemo session rename <session> <titre>` ou `nemo course rename <course> <nom>` si c'est lui qui est en cause",
+            ),
+            _ => None,
+        }
+    });
+    match hint {
+        Some(hint) => anyhow::anyhow!("{} ; {hint}", error_text(&error)),
+        None => error,
+    }
+}
 
 pub(crate) fn emit_pdf_export_catalog(
     json: bool,
@@ -28,14 +76,21 @@ pub(crate) fn emit_pdf_export_catalog(
         .add(
             "Éléments",
             format!(
-                "{} approuvés · {} en attente · {} rejetés · {} non pris en charge",
-                catalog.catalog.approved_item_count,
+                "{} · {} en attente · {} · {}",
+                count_noun(catalog.catalog.approved_item_count as u64, "approuvé", "approuvés"),
                 catalog.catalog.pending_item_count,
-                catalog.catalog.rejected_item_count,
-                catalog.catalog.unsupported_item_count
+                count_noun(catalog.catalog.rejected_item_count as u64, "rejeté", "rejetés"),
+                count_noun(
+                    catalog.catalog.unsupported_item_count as u64,
+                    "non pris en charge",
+                    "non pris en charge"
+                )
             ),
         )
-        .add("Sélection", format!("profil {} · détail {}", profile.as_str(), detail_level));
+        .add(
+            "Sélection",
+            format!("profil {} · détail {}", profile.as_str(), detail_level_label(detail_level)),
+        );
     model.add_key_values(summary);
 
     if catalog.catalog.entries.is_empty() {
@@ -75,7 +130,7 @@ pub(crate) fn record_pdf_build(
     manifest_path: Option<&Path>,
 ) -> Result<PathBuf> {
     let output_path = fs::canonicalize(output_path)
-        .with_context(|| format!("résolution du fichier construit {}", output_path.display()))?;
+        .with_context(|| format!("résolution du fichier construit {}", output_path.readable()))?;
     let manifest_path = manifest_path
         .map(fs::canonicalize)
         .transpose()
@@ -98,8 +153,8 @@ pub(crate) fn record_pdf_build(
             .clone()
             .unwrap_or_else(|| session.title.clone()),
         format: format.to_owned(),
-        output_path: output_path.display().to_string(),
-        manifest_path: manifest_path.map(|path| path.display().to_string()),
+        output_path: output_path.readable(),
+        manifest_path: manifest_path.map(|path| path.readable()),
         digest_run_reference: document.metadata.digest_run_ref.clone(),
         review_revision: document.metadata.review_revision,
         profile: document.profile.as_str().to_owned(),
@@ -122,49 +177,65 @@ pub(crate) fn record_pdf_build(
         serde_json::to_vec_pretty(&record).context("sérialisation du catalogue de builds")?;
     app.vault()
         .write_atomic(&record_path, &bytes)
-        .with_context(|| format!("enregistrement du build dans {}", record_path.display()))?;
+        .with_context(|| format!("enregistrement du build dans {}", record_path.readable()))?;
     Ok(record_path)
 }
 
-pub(crate) fn list_pdf_builds(
-    app: &NemoApp,
-    course_id: &str,
-) -> Result<Vec<PdfBuildCatalogRecord>> {
+/// Enregistrements de build lisibles d'un cours, et fichiers du catalogue écartés.
+pub(crate) struct PdfBuildListing {
+    pub(crate) records: Vec<PdfBuildCatalogRecord>,
+    /// Entrées illisibles, trop grosses, invalides ou liens symboliques : jamais
+    /// suivies ni listées, signalées à l'utilisateur.
+    pub(crate) skipped: Vec<PathBuf>,
+}
+
+/// Liste les builds d'un cours. Un enregistrement abîmé n'empêche pas de lister
+/// les autres : seul un dossier de catalogue invalide est une erreur.
+pub(crate) fn list_pdf_builds(app: &NemoApp, course_id: &str) -> Result<PdfBuildListing> {
     let relative_directory = PathBuf::from(PDF_BUILD_CATALOG_DIRECTORY).join(course_id);
     let directory = app.vault().resolve_relative(&relative_directory)?;
     let metadata = match fs::symlink_metadata(&directory) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(PdfBuildListing { records: Vec::new(), skipped: Vec::new() });
+        }
         Err(error) => {
             return Err(error)
-                .with_context(|| format!("lecture du catalogue {}", directory.display()));
+                .with_context(|| format!("lecture du catalogue {}", directory.readable()));
         }
     };
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        bail!("le catalogue de builds doit être un dossier régulier : {}", directory.display());
+        bail!("le catalogue de builds doit être un dossier régulier : {}", directory.readable());
     }
 
     let mut records = Vec::new();
+    let mut skipped = Vec::new();
     for entry in fs::read_dir(&directory)
-        .with_context(|| format!("lecture du catalogue {}", directory.display()))?
+        .with_context(|| format!("lecture du catalogue {}", directory.readable()))?
     {
         let entry = entry.context("lecture d'une entrée du catalogue de builds")?;
         let entry_path = entry.path();
         let metadata = fs::symlink_metadata(&entry_path)
-            .with_context(|| format!("lecture des métadonnées de {}", entry_path.display()))?;
+            .with_context(|| format!("lecture des métadonnées de {}", entry_path.readable()))?;
         if metadata.file_type().is_symlink() {
-            bail!("lien symbolique interdit dans le catalogue : {}", entry_path.display());
+            skipped.push(entry_path);
+            continue;
         }
         if !metadata.is_file() || entry_path.extension().and_then(OsStr::to_str) != Some("json") {
             continue;
         }
         if metadata.len() > MAX_PDF_BUILD_RECORD_BYTES {
-            bail!("entrée de catalogue trop volumineuse : {}", entry_path.display());
+            skipped.push(entry_path);
+            continue;
         }
-        let bytes = fs::read(&entry_path)
-            .with_context(|| format!("lecture de {}", entry_path.display()))?;
-        let record: PdfBuildCatalogRecord = serde_json::from_slice(&bytes)
-            .with_context(|| format!("catalogue invalide : {}", entry_path.display()))?;
+        let Ok(bytes) = fs::read(&entry_path) else {
+            skipped.push(entry_path);
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<PdfBuildCatalogRecord>(&bytes) else {
+            skipped.push(entry_path);
+            continue;
+        };
         if record.schema_version != 1
             || record.artifact_kind != "nemo_build"
             || record.course_id != course_id
@@ -173,12 +244,24 @@ pub(crate) fn list_pdf_builds(
             || record.session_id.trim().is_empty()
             || record.session_title.trim().is_empty()
         {
-            bail!("entrée de build invalide : {}", entry_path.display());
+            skipped.push(entry_path);
+            continue;
         }
         records.push(record);
     }
     records.sort_by(|left, right| right.generated_at.cmp(&left.generated_at));
-    Ok(records)
+    skipped.sort_unstable();
+    Ok(PdfBuildListing { records, skipped })
+}
+
+/// Signale sur la sortie d'erreur les enregistrements de build écartés.
+pub(crate) fn warn_skipped_builds(skipped: &[PathBuf]) {
+    for path in skipped {
+        crate::nemo_eprintln!(
+            "Avertissement : enregistrement de build ignoré, illisible ou invalide : {} ; supprime-le s'il est abîmé.",
+            path.readable()
+        );
+    }
 }
 
 pub(crate) fn build_file_exists(path: &str) -> Result<bool> {
@@ -190,17 +273,7 @@ pub(crate) fn build_file_exists(path: &str) -> Result<bool> {
 }
 
 pub(crate) fn open_command(path: &Path) -> String {
-    format!("nemo open {}", quote_shell_argument(&path.display().to_string()))
-}
-
-#[cfg(windows)]
-pub(crate) fn quote_shell_argument(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\\\""))
-}
-
-#[cfg(not(windows))]
-pub(crate) fn quote_shell_argument(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+    crate::cli::hints::open(&path.readable()).to_string()
 }
 
 pub(crate) fn emit_pdf_builds(
@@ -262,7 +335,7 @@ pub(crate) fn emit_pdf_builds(
             if available { "présent" } else { "introuvable" }.to_owned(),
             record.review_revision.to_string(),
             record.profile.clone(),
-            record.detail_level.clone(),
+            detail_level_label(&record.detail_level),
             record.output_path.clone(),
             record.manifest_path.clone().unwrap_or_else(|| "—".to_owned()),
             command,

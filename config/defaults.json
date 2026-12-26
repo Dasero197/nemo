@@ -11,7 +11,6 @@
     "quiz_sessions_limit": 20,
     "question_list_limit": 50,
     "review_history_limit": 10,
-    "audio_enhancement": "speech",
     "pdf_build_format": "pdf",
     "pdf_build_profile": "understanding",
     "pdf_detail_level": "standard",
@@ -21,6 +20,7 @@
   "user_defaults": {
     "digest.detail_level": "detailed",
     "digest.enrichment": "false",
+    "transcript.hesitations": "euh,heu,hum,hmm,mmh,uh,erm",
     "question_generation.max_questions": "50",
     "quiz.count": "5",
     "quiz.repeat_after_days": "0",
@@ -32,13 +32,24 @@
     "asr.whisper_cpp_program": "whisper-cli",
     "asr.local.engine": "faster-whisper",
     "asr.remote.segment_seconds": "420",
+    "audio.profile": "speech",
+    "audio.voice_enhancement": "none",
+    "audio.rnnoise.model": "sh",
+    "audio.rnnoise.mix_percent": "50",
+    "audio.deep_filter.attenuation_limit_db": "6",
+    "audio.deep_filter.post_filter": "false",
     "notifications.enabled": "true",
     "notifications.events": "task_completed,task_failed,input_required",
     "notifications.min_task_seconds": "30",
     "notifications.input_wait_seconds": "20",
     "notifications.when_focus_unknown": "notify",
     "notifications.backend": "auto",
-    "notifications.focus_detection": "true"
+    "notifications.focus_detection": "true",
+    "onboarding.postpone_hours": "24",
+    "workload.warn_calls": "40",
+    "workload.confirm_calls": "500",
+    "workload.warn_amplification": "8",
+    "workload.confirm_amplification": "20"
   },
   "quiz": {
     "count": 5,
@@ -47,10 +58,10 @@
   "audio": {
     "probe_timeout_seconds": 30,
     "normalization_timeout_seconds": 7200,
+    "deep_filter_timeout_realtime_factor": 2,
     "normalization": {
       "sample_rate_hz": 16000,
-      "channels": 1,
-      "enhancement": "speech"
+      "channels": 1
     },
     "ffmpeg_program": "ffmpeg",
     "ffprobe_program": "ffprobe"
@@ -77,6 +88,20 @@
       "openai_compatible": "https://api.openai.com/v1",
       "ollama": "http://127.0.0.1:11434",
       "llama_cpp": "http://127.0.0.1:8080"
+    },
+    "provider_pages": {
+      "gemini": {
+        "api_keys": "https://aistudio.google.com/apikey",
+        "rate_limits": "https://aistudio.google.com/usage?tab=rate-limit"
+      },
+      "anthropic": {
+        "api_keys": "https://platform.claude.com/settings/keys",
+        "rate_limits": "https://platform.claude.com/usage/limits"
+      },
+      "openai": {
+        "api_keys": "https://platform.openai.com/api-keys",
+        "rate_limits": "https://platform.openai.com/settings/organization/limits"
+      }
     },
     "runtime": {
       "max_requests_per_minute": null,
@@ -127,6 +152,15 @@
       "max_retry_after_seconds": 60,
       "jitter_percent": 20
     },
+    "discovery": {
+      "local_details_budget_seconds": 60
+    },
+    "registry": {
+      "backups_kept": 5
+    },
+    "ollama": {
+      "context_window_presets": [8192, 32768]
+    },
     "generation": {
       "timeout_seconds": 120,
       "temperature": 0.2
@@ -144,80 +178,6 @@
       "reduce_fan_in_divisor": 2,
       "tokens_per_byte_numerator": 1,
       "tokens_per_byte_denominator": 3
-    }
-  },
-  "llm": {
-    "base_urls": {
-      "anthropic": "https://api.anthropic.com",
-      "gemini": "https://generativelanguage.googleapis.com/v1beta",
-      "openai": "https://api.openai.com/v1",
-      "openai_compatible": "https://api.openai.com/v1",
-      "ollama": "http://127.0.0.1:11434",
-      "llama_cpp": "http://127.0.0.1:8080"
-    },
-    "runtime": {
-      "max_requests_per_minute": null,
-      "max_tokens_per_minute": null,
-      "max_concurrent_requests": 1,
-      "cooldown_base_seconds": 30,
-      "cooldown_max_seconds": 300
-    },
-    "tokenizer": {
-      "backend": "provider_estimate",
-      "encoding": null,
-      "tokenizer_file": null,
-      "revision": null,
-      "sha256": null,
-      "counting_scope": "text_only",
-      "allow_estimator_fallback": true,
-      "uncertainty_percent": 20
-    },
-    "request_accounting": {
-      "fixed_overhead_tokens": 0,
-      "per_message_overhead_tokens": 0,
-      "per_tool_overhead_tokens": 0
-    },
-    "output_estimation": {
-      "single_shot_output_percent": 50,
-      "map_output_percent": 20,
-      "reduce_output_percent": 35,
-      "expected_output_percent_of_input": 25,
-      "output_escalation_multiplier": 2,
-      "reduce_group_shrink_percent": 25
-    },
-    "model_contract": {
-      "schema_version": 1,
-      "context_accounting": "shared_window",
-      "context_utilization_percent": 85,
-      "output_utilization_percent": 85,
-      "max_estimation_error_percent": 20,
-      "context_safety_reserve_tokens": 0,
-      "output_safety_reserve_tokens": 0
-    },
-    "digest_budget": {
-      "context_overhead_divisor": 256,
-      "single_shot_input_context_divisor": 8,
-      "single_shot_output_capacity_divisor": 2,
-      "single_shot_output_compression_divisor": 4,
-      "map_input_context_divisor": 32,
-      "map_output_capacity_divisor": 16,
-      "reduce_input_context_divisor": 4,
-      "reduce_output_capacity_divisor": 4,
-      "reduce_fan_in_multiplier": 2,
-      "reduce_fan_in_divisor": 2,
-      "tokens_per_byte_numerator": 1,
-      "tokens_per_byte_denominator": 3
-    },
-    "retry": {
-      "max_attempts": 3,
-      "base_delay_ms": 500,
-      "max_delay_ms": 8000,
-      "max_retry_after_seconds": 60,
-      "jitter_percent": 20
-    },
-    "generation": {
-      "timeout_seconds": 120,
-      "temperature": 0.2
     }
   },
   "pdf": {

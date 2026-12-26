@@ -78,7 +78,10 @@ impl NemoApp {
                     continue;
                 }
             };
-            let manifest_bytes = match fs::read(&manifest_path) {
+            let manifest_bytes = match nemo_fs::read_bounded_required(
+                &manifest_path,
+                super::MAX_CAPTURE_MANIFEST_BYTES,
+            ) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     report.issues.push(AudioCaptureRecoveryIssue {
@@ -154,10 +157,10 @@ impl NemoApp {
                 });
                 continue;
             }
-            if let Some(session_id) = &session_filter {
-                if &manifest.session_id != session_id {
-                    continue;
-                }
+            if let Some(session_id) = &session_filter
+                && &manifest.session_id != session_id
+            {
+                continue;
             }
 
             let mut warning = None;
@@ -261,8 +264,8 @@ impl NemoApp {
                         Some(course) if course.status == CourseStatus::Ended => {
                             warning.get_or_insert_with(|| {
                                 format!(
-                                    "le cours associé est terminé ; rouvre-le avec `nemo course reopen {}` pour importer cette capture",
-                                    course.id.short_ref()
+                                    "le cours associé est terminé ; rouvre-le avec `nemo course reopen {course_ref}` pour importer cette capture",
+                                    course_ref = course.id.short_ref()
                                 )
                             });
                         }
@@ -335,20 +338,20 @@ impl NemoApp {
                 };
 
             let expected_manifest_sha = manifest.sha256.as_deref();
-            if artifact_kind == "ready" {
-                if let Some(expected) = expected_manifest_sha {
-                    match Vault::fingerprint_file(&artifact_path) {
-                        Ok(fingerprint) if fingerprint.sha256 == expected => {}
-                        Ok(_) => {
-                            warning.get_or_insert_with(|| {
-                                "empreinte du fichier ready différente du manifeste".to_owned()
-                            });
-                        }
-                        Err(error) => {
-                            warning.get_or_insert_with(|| {
-                                format!("empreinte impossible à vérifier : {error}")
-                            });
-                        }
+            if artifact_kind == "ready"
+                && let Some(expected) = expected_manifest_sha
+            {
+                match Vault::fingerprint_file(&artifact_path) {
+                    Ok(fingerprint) if fingerprint.sha256 == expected => {}
+                    Ok(_) => {
+                        warning.get_or_insert_with(|| {
+                            "empreinte du fichier ready différente du manifeste".to_owned()
+                        });
+                    }
+                    Err(error) => {
+                        warning.get_or_insert_with(|| {
+                            format!("empreinte impossible à vérifier : {error}")
+                        });
                     }
                 }
             }
@@ -373,6 +376,7 @@ impl NemoApp {
                 job_reference,
                 job_state,
                 recoverable,
+                creator_alive: creator_is_alive,
                 warning,
             });
         }

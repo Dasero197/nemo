@@ -8,6 +8,7 @@ mod ids;
 mod page_ranges;
 mod processing;
 mod review;
+mod text;
 
 pub use entities::{
     AcademicYear, Course, CourseStatus, CourseTranscriptionProfile, JobState, Material, MediaKind,
@@ -30,3 +31,8 @@ pub use processing::{
     ProcessingStage, ProcessingTarget, RunMetadata, RunValidationState,
 };
 pub use review::{ReviewIteration, ReviewIterationItem, ReviewIterationState, ReviewOption};
+pub use text::{
+    MAX_LEXICON_TERM_CHARS, clean_lexicon_term, has_disallowed_text_char, is_invisible_format,
+    is_joiner_or_selector, is_usable_lexicon_term, is_without_glyph, lexicon_key,
+    strip_invisible_format,
+};

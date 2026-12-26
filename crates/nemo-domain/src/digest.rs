@@ -100,6 +100,48 @@ pub enum DigestItemKind {
     CommonPitfall,
 }
 
+impl DigestItemKind {
+    /// Libellé français du type d'élément.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CourseOutline => "Plan du cours",
+            Self::Section => "Section",
+            Self::Summary => "Résumé",
+            Self::Definition => "Définition",
+            Self::Formula => "Formule",
+            Self::Example => "Exemple",
+            Self::Exercise => "Exercice",
+            Self::ProfessorEmphasis => "Point souligné par le professeur",
+            Self::Uncertainty => "Point à clarifier",
+            Self::GlossaryEntry => "Entrée de glossaire",
+            Self::FlashcardDraft => "Carte mémoire proposée",
+            Self::QuestionDraft => "Question proposée",
+            Self::EssentialPoint => "Point essentiel",
+            Self::ComprehensionQuestion => "Question de compréhension",
+            Self::Application => "Application pratique",
+            Self::KeyCommand => "Commande clé",
+            Self::Comparison => "Comparaison",
+            Self::ExamGuidance => "Préparation à l'évaluation",
+            Self::RevisionChecklist => "Liste de révision",
+            Self::Principle => "Principe",
+            Self::Prerequisite => "Prérequis",
+            Self::TheoremOrLaw => "Théorème ou loi",
+            Self::Assumption => "Hypothèse",
+            Self::ProofOutline => "Ébauche de démonstration",
+            Self::Algorithm => "Algorithme",
+            Self::Procedure => "Procédure",
+            Self::WorkflowStep => "Étape de workflow",
+            Self::CaseStudy => "Étude de cas",
+            Self::Counterexample => "Contre-exemple",
+            Self::Analogy => "Analogie",
+            Self::Limitation => "Limite",
+            Self::TradeOff => "Compromis",
+            Self::CommonPitfall => "Piège courant",
+        }
+    }
+}
+
 /// Provenance épistémique d'un élément du Digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -219,7 +261,11 @@ impl DigestDraft {
                 "la réponse dépasse la limite de {MAX_DIGEST_DRAFT_BYTES} octets"
             )));
         }
-        let draft: Self = serde_json::from_str(raw_json).map_err(|error| {
+        let mut value: serde_json::Value = serde_json::from_str(raw_json).map_err(|error| {
+            DigestValidationError::new(format!("JSON non conforme au contrat : {error}"))
+        })?;
+        strip_invisible_format_from_display_text(&mut value);
+        let draft: Self = serde_json::from_value(value).map_err(|error| {
             DigestValidationError::new(format!("JSON non conforme au contrat : {error}"))
         })?;
         draft.validate(sources)?;
@@ -287,6 +333,18 @@ fn validate_item(
             "contenu vide ou trop long pour l'élément `{}`",
             item.id
         )));
+    }
+    for (field, value) in [
+        ("content", Some(item.content.as_str())),
+        ("latex", item.latex.as_deref()),
+        ("explanation", item.explanation.as_deref()),
+    ] {
+        if value.is_some_and(has_forbidden_control_char) {
+            return Err(DigestValidationError::new(format!(
+                "le champ {field} de l'élément `{}` contient un caractère de contrôle interdit",
+                item.id
+            )));
+        }
     }
     if item.topic_ids.len() > MAX_TOPIC_IDS {
         return Err(DigestValidationError::new(format!(
@@ -358,18 +416,15 @@ fn validate_v2_pedagogy(item: &DigestItem) -> Result<(), DigestValidationError> 
         ("compact", presentation.compact.as_deref(), 4_000_usize),
         ("detailed", presentation.detailed.as_deref(), MAX_ITEM_CONTENT_CHARS),
     ] {
-        if let Some(value) = value {
-            if value.trim().is_empty()
+        if let Some(value) = value
+            && (value.trim().is_empty()
                 || value.chars().count() > max_chars
-                || value.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
-            {
-                return Err(DigestValidationError::new(format!(
-                    "représentation {field} vide, trop longue ou contenant des caractères de contrôle pour `{}`",
-                    item.id
-                )));
-            }
+                || has_forbidden_control_char(value))
+        {
+            return Err(DigestValidationError::new(format!(
+                "représentation {field} vide, trop longue ou contenant des caractères de contrôle pour `{}`",
+                item.id
+            )));
         }
     }
     Ok(())
@@ -441,6 +496,54 @@ fn validate_v3_provenance(
     Ok(())
 }
 
+/// Indique si un texte produit par un modèle contient un caractère de contrôle autre que
+/// le saut de ligne, le retour chariot et la tabulation. Règle unique de tous les contrats
+/// Digest (éléments, fragments, enrichissements) : un ESC ou un NUL arrivé dans un texte
+/// de digest serait recopié tel quel dans les notes Markdown adoptées.
+#[must_use]
+pub fn has_forbidden_control_char(value: &str) -> bool {
+    value
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
+/// Champs de texte affiché (fiches, notes, PDF) d'une sortie de modèle Digest :
+/// éléments, fragments et enrichissements. Les identifiants, références de
+/// preuve et extraits exacts n'en font pas partie : ils se comparent aux sources
+/// et un identifiant altéré doit rester refusé.
+const DIGEST_DISPLAY_TEXT_KEYS: [&str; 6] =
+    ["content", "latex", "explanation", "subtype", "compact", "detailed"];
+
+/// Retire des champs de texte affiché d'une sortie de modèle Digest les
+/// caractères invisibles qui faussent l'affichage (inversion bidirectionnelle,
+/// largeur nulle, marque d'ordre des octets). Une sortie déjà payée n'est pas
+/// refusée pour si peu ; les liants `U+200C` et `U+200D` restent. Règle unique des
+/// contrats Digest (One-Shot, Map, Reduce, enrichissement).
+pub fn strip_invisible_format_from_display_text(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                match entry {
+                    serde_json::Value::String(text)
+                        if DIGEST_DISPLAY_TEXT_KEYS.contains(&key.as_str()) =>
+                    {
+                        if text.chars().any(crate::is_invisible_format) {
+                            text.retain(|character| !crate::is_invisible_format(character));
+                        }
+                    }
+                    other => strip_invisible_format_from_display_text(other),
+                }
+            }
+        }
+        serde_json::Value::Array(entries) => {
+            for entry in entries {
+                strip_invisible_format_from_display_text(entry);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn validate_short_label(
     value: &str,
     max_chars: usize,
@@ -449,10 +552,12 @@ pub fn validate_short_label(
 ) -> Result<(), DigestValidationError> {
     if value.trim().is_empty()
         || value.chars().count() > max_chars
-        || value.chars().any(char::is_control)
+        || value
+            .chars()
+            .any(|character| character.is_control() || crate::is_invisible_format(character))
     {
         return Err(DigestValidationError::new(format!(
-            "champ {field} vide, trop long ou contenant des caractères de contrôle pour `{item_id}`"
+            "champ {field} vide, trop long ou contenant des caractères de contrôle ou invisibles pour `{item_id}`"
         )));
     }
     Ok(())
@@ -491,4 +596,16 @@ fn validate_derived_ids(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::DigestItemKind;
+
+    #[test]
+    fn an_item_kind_has_a_french_label_never_the_rust_variant_name() {
+        assert_eq!(DigestItemKind::Definition.label(), "Définition");
+        assert_eq!(DigestItemKind::ProfessorEmphasis.label(), "Point souligné par le professeur");
+        assert_ne!(DigestItemKind::GlossaryEntry.label(), "GlossaryEntry");
+    }
 }

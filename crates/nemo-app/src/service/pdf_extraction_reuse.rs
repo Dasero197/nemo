@@ -55,7 +55,7 @@ impl NemoApp {
         )?;
         let material_directory = Path::new(&material.stored_path)
             .parent()
-            .ok_or_else(|| CoreError::Conflict("chemin de stockage PDF invalide".to_owned()))?;
+            .ok_or_else(|| CoreError::Conflict("le chemin de stockage du PDF est invalide ; lance `nemo doctor` pour le diagnostiquer".to_owned()))?;
         let expected_extractions_directory = material_directory.join("derived").join("extractions");
         let required_pages = self.extraction_page_selection(material.id)?;
 

@@ -25,6 +25,8 @@ pub struct QuestionDraftGenerationOutcome {
     pub max_questions: usize,
     pub generated_count: usize,
     pub duplicate_count: usize,
+    /// Motif de chaque question de la réponse écartée car invalide (liste vide si aucune).
+    pub dropped_reasons: Vec<String>,
     pub questions: Vec<GeneratedQuestionDraftSummary>,
     pub manifest_path: String,
     /// Vrai lorsque des entrées identiques ont renvoyé la génération précédente, sans appel IA.

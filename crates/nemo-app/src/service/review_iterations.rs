@@ -2,6 +2,63 @@
 
 use super::*;
 
+/// Retrouve un élément par sa référence complète ou courte ; l'erreur liste les références valides.
+fn find_review_item_index(
+    iteration: &ReviewIteration,
+    reference: &str,
+) -> Result<usize, CoreError> {
+    iteration
+        .items
+        .iter()
+        .position(|item| {
+            item.item_ref == reference
+                || nemo_domain::short_ref_from_str(&item.item_ref).as_deref() == Some(reference)
+        })
+        .ok_or_else(|| {
+            let valid = iteration
+                .items
+                .iter()
+                .take(8)
+                .map(|item| {
+                    nemo_domain::short_ref_from_str(&item.item_ref)
+                        .unwrap_or_else(|| item.item_ref.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = if iteration.items.len() > 8 { ", …" } else { "" };
+            CoreError::NotFound {
+                entity: "élément de revue",
+                reference: format!(
+                    "{reference} (références valides : {valid}{more} ; `nemo iter` affiche la référence de chaque élément)"
+                ),
+            }
+        })
+}
+
+/// Refus de démarrer une revue quand une itération est déjà ouverte : une seule à la fois
+/// dans le vault. Même message quel que soit le type de revue ; l'état est dit en français
+/// et la commande proposée correspond à cet état.
+pub(super) fn review_iteration_already_open(current: &ReviewIteration) -> CoreError {
+    let (state, way_out) = match current.state {
+        ReviewIterationState::Suspended => (
+            "en pause",
+            "reprends-la avec `nemo iter resume`, ou annule-la avec `nemo iter cancel`",
+        ),
+        ReviewIterationState::AwaitingConfirmation => (
+            "en attente de confirmation",
+            "valide-la avec `nemo iter confirm --yes`, ou annule-la avec `nemo iter cancel`",
+        ),
+        _ => (
+            "en cours",
+            "réponds aux éléments restants (`nemo iter show` les liste, `nemo iter choose` ou `nemo iter all` répondent), puis valide avec `nemo iter confirm --yes`, ou annule-la avec `nemo iter cancel`",
+        ),
+    };
+    CoreError::Conflict(format!(
+        "une revue ({}) est déjà {state} ; {way_out} avant d'en démarrer une autre",
+        current.id.short_ref()
+    ))
+}
+
 impl NemoApp {
     /// Cas d'usage typé de choix provisoire sur un élément d'une itération de revue.
     #[tracing::instrument(skip_all, fields(operation = "topics.choose_review_item"))]
@@ -165,19 +222,8 @@ impl NemoApp {
                 entity: "itération de revue courante",
                 reference: "aucune".to_owned(),
             })?;
-        let item_ref = iteration
-            .items
-            .iter()
-            .find(|item| {
-                item.item_ref == item_reference
-                    || nemo_domain::short_ref_from_str(&item.item_ref).as_deref()
-                        == Some(item_reference)
-            })
-            .map(|item| item.item_ref.clone())
-            .ok_or_else(|| CoreError::NotFound {
-                entity: "élément de revue",
-                reference: item_reference.to_owned(),
-            })?;
+        let item_ref =
+            iteration.items[find_review_item_index(&iteration, item_reference)?].item_ref.clone();
         iteration.choose(&item_ref, option_key, payload)?;
         Ok(self.repository.save_review_iteration(&iteration)?)
     }
@@ -191,12 +237,10 @@ impl NemoApp {
         let response = response.trim();
         if response.is_empty()
             || response.chars().count() > 8_000
-            || response
-                .chars()
-                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+            || nemo_domain::has_disallowed_text_char(response, true)
         {
             return Err(CoreError::Conflict(
-                "la réponse doit contenir entre 1 et 8000 caractères".to_owned(),
+                "la réponse doit contenir entre 1 et 8000 caractères, sans caractère de contrôle ni invisible".to_owned(),
             )
             .into());
         }
@@ -230,12 +274,10 @@ impl NemoApp {
                 let value = value.trim();
                 if value.is_empty()
                     || value.chars().count() > maximum
-                    || value.chars().any(|character| {
-                        character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                    })
+                    || nemo_domain::has_disallowed_text_char(value, true)
                 {
                     return Err(CoreError::Conflict(format!(
-                        "le champ `{name}` doit contenir entre 1 et {maximum} caractères"
+                        "le champ `{name}` doit contenir entre 1 et {maximum} caractères, sans caractère de contrôle ni invisible"
                     ))
                     .into());
                 }
@@ -282,20 +324,7 @@ impl NemoApp {
                 reference: "aucune".to_owned(),
             })?;
         let cursor = item_reference
-            .map(|reference| {
-                iteration
-                    .items
-                    .iter()
-                    .position(|item| {
-                        item.item_ref == reference
-                            || nemo_domain::short_ref_from_str(&item.item_ref).as_deref()
-                                == Some(reference)
-                    })
-                    .ok_or_else(|| CoreError::NotFound {
-                        entity: "élément de revue",
-                        reference: reference.to_owned(),
-                    })
-            })
+            .map(|reference| find_review_item_index(&iteration, reference))
             .transpose()?;
         iteration.reopen_for_revision(cursor)?;
         Ok(self.repository.save_review_iteration(&iteration)?)
@@ -364,5 +393,51 @@ impl NemoApp {
         }
         iteration.complete()?;
         Ok(self.repository.save_review_iteration(&iteration)?)
+    }
+}
+
+#[cfg(test)]
+mod already_open_tests {
+    use super::*;
+
+    fn iteration_in(
+        state: ReviewIterationState,
+    ) -> Result<ReviewIteration, Box<dyn std::error::Error>> {
+        let options = vec![
+            ReviewOption::new("approve", "Approuver", None, true)?,
+            ReviewOption::new("reject", "Rejeter", None, false)?,
+        ];
+        let item = ReviewIterationItem::new(
+            "a",
+            "question",
+            "Titre",
+            "Résumé",
+            serde_json::Value::Null,
+            options,
+        )?;
+        let mut iteration =
+            ReviewIteration::new("question_drafts", "course", "c", "Revue", vec![item])?;
+        iteration.state = state;
+        Ok(iteration)
+    }
+
+    #[test]
+    fn message_is_french_tutoiement_and_names_the_command_for_the_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (state, label, command) in [
+            (ReviewIterationState::Suspended, "en pause", "nemo iter resume"),
+            (ReviewIterationState::InProgress, "en cours", "nemo iter show"),
+            (
+                ReviewIterationState::AwaitingConfirmation,
+                "en attente de confirmation",
+                "nemo iter confirm --yes",
+            ),
+        ] {
+            let text = review_iteration_already_open(&iteration_in(state)?).to_string();
+            assert!(text.contains(label) && text.contains(command), "{text}");
+            assert!(text.contains("nemo iter cancel") && !text.contains("reprenez"), "{text}");
+            assert!(!text.contains("suspended") && !text.contains("in_progress"), "{text}");
+        }
+        Ok(())
     }
 }

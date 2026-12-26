@@ -9,6 +9,8 @@ pub use nemo_core::{
 };
 use serde_json::Value;
 
+pub(crate) mod vocabulary;
+
 pub fn presentation_model(value: &Value) -> PresentationModel {
     let mut model = PresentationModel::new().with_data(value.clone());
     match value {
@@ -47,7 +49,9 @@ pub fn presentation_model(value: &Value) -> PresentationModel {
                     .collect();
                 for item in items {
                     table.add_row(columns.iter().map(|(key, _)| {
-                        item.get(*key).map(human_value).unwrap_or_else(|| "—".to_owned())
+                        item.get(*key)
+                            .map(|value| human_field(key, value))
+                            .unwrap_or_else(|| "—".to_owned())
                     }));
                 }
                 model.add_table(table);
@@ -65,14 +69,12 @@ pub fn presentation_model(value: &Value) -> PresentationModel {
         }
         Value::Object(fields) => {
             let mut rows = Vec::new();
-            for (key, child) in fields {
-                flatten_value(&human_label(key), child, &mut rows);
+            flatten_object(&[], fields, &mut rows);
+            let mut group = KeyValueGroup::new();
+            for (label, value) in rows {
+                group.add(label, value);
             }
-            let mut table = PresentationTable::new(["Champ", "Valeur"]).with_status_columns([1]);
-            for row in rows {
-                table.add_row(row);
-            }
-            model.add_table(table);
+            model.add_key_values(group);
         }
         scalar => {
             model.add_paragraph(human_value(scalar));
@@ -133,51 +135,172 @@ fn human_summary(value: &Value) -> String {
         parts.push(format!("réf. {reference}"));
     }
     if let Some(status) = status {
-        parts.push(format!("état {status}"));
+        parts.push(format!("état {}", vocabulary::state_label(status).unwrap_or(status)));
     }
     if parts.is_empty() { human_value(value) } else { parts.join(" — ") }
 }
 
-fn flatten_value(path: &str, value: &Value, rows: &mut Vec<Vec<String>>) {
+/// Un segment du chemin d'une valeur imbriquée : clé d'objet ou rang dans un tableau.
+#[derive(Clone)]
+enum Segment<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+/// Aplatit un objet en lignes « libellé français : valeur lisible ». Une référence courte
+/// remplace l'identifiant complet (jamais deux lignes « Référence »), les tableaux de
+/// scalaires tiennent sur une ligne, les tableaux d'objets donnent une ligne numérotée par
+/// champ.
+fn flatten_object(
+    path: &[Segment<'_>],
+    fields: &serde_json::Map<String, Value>,
+    rows: &mut Vec<(String, String)>,
+) {
+    let has_reference = fields.get("ref").is_some_and(Value::is_string);
+    for (key, child) in fields {
+        if key == "id" && has_reference {
+            continue;
+        }
+        let mut next = path.to_vec();
+        next.push(Segment::Key(key));
+        flatten_value(&next, key, child, rows);
+    }
+}
+
+fn flatten_value(path: &[Segment<'_>], key: &str, value: &Value, rows: &mut Vec<(String, String)>) {
     match value {
-        Value::Object(fields) if !fields.is_empty() => {
-            for (key, child) in fields {
-                flatten_value(&format!("{path}.{key}"), child, rows);
-            }
+        Value::Object(fields) if !fields.is_empty() => flatten_object(path, fields, rows),
+        Value::Array(items) if !items.is_empty() && items.iter().all(is_scalar) => {
+            let joined = items.iter().map(|item| human_field(key, item)).collect::<Vec<_>>();
+            rows.push((path_label(path), joined.join(", ")));
         }
         Value::Array(items) if !items.is_empty() => {
             for (index, child) in items.iter().enumerate() {
-                flatten_value(&format!("{path}[{index}]"), child, rows);
+                let mut next = path.to_vec();
+                next.push(Segment::Index(index));
+                flatten_value(&next, key, child, rows);
             }
         }
-        _ => rows.push(vec![path.to_owned(), human_value(value)]),
+        _ => rows.push((path_label(path), human_field(key, value))),
     }
+}
+
+/// Libellé d'un chemin : « Séances récentes 1 · Titre ».
+fn path_label(path: &[Segment<'_>]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for segment in path {
+        match segment {
+            Segment::Key(key) => parts.push(human_label(key)),
+            Segment::Index(index) => {
+                if let Some(last) = parts.last_mut() {
+                    last.push_str(&format!(" {}", index + 1));
+                }
+            }
+        }
+    }
+    parts.join(" · ")
+}
+
+/// Décimal lisible : au plus quatre décimales (un `f32` sérialisé en `f64` traîne du bruit),
+/// zéros inutiles retirés mais une décimale conservée, virgule décimale.
+fn decimal_text(number: f64) -> String {
+    let text = format!("{number:.4}");
+    let trimmed = text.trim_end_matches('0');
+    let trimmed = if trimmed.ends_with('.') { format!("{trimmed}0") } else { trimmed.to_owned() };
+    trimmed.replace('.', ",")
 }
 
 fn human_value(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Null => "—".to_owned(),
+        Value::Bool(true) => "oui".to_owned(),
+        Value::Bool(false) => "non".to_owned(),
+        Value::Number(number) if number.is_f64() => {
+            decimal_text(number.as_f64().unwrap_or_default())
+        }
+        Value::Array(items) if items.is_empty() => "—".to_owned(),
+        Value::Object(fields) if fields.is_empty() => "—".to_owned(),
         Value::Object(_) | Value::Array(_) => value.to_string(),
         scalar => scalar.to_string(),
     }
 }
 
-fn human_label(key: &str) -> String {
-    match key {
-        "id" | "ref" => "Référence".to_owned(),
-        "name" => "Nom".to_owned(),
-        "title" => "Titre".to_owned(),
-        "status" | "state" | "review_state" => "État".to_owned(),
-        "created_at" => "Créé le".to_owned(),
-        "updated_at" => "Modifié le".to_owned(),
-        "session_date" => "Date de séance".to_owned(),
-        "kind" | "question_type" => "Type".to_owned(),
-        "source_kind" => "Provenance".to_owned(),
-        "media_kind" => "Média".to_owned(),
-        "size_bytes" | "total_bytes" => "Taille (octets)".to_owned(),
-        _ => key.replace('_', " "),
+/// Valeur d'un champ nommé : états traduits, identifiants réduits à leur référence courte,
+/// horodatages au format commun, tailles et durées lisibles.
+fn human_field(key: &str, value: &Value) -> String {
+    match value {
+        Value::String(text) => {
+            if let Some(reference) = nemo_domain::short_ref_from_str(text) {
+                return reference;
+            }
+            if let Ok(instant) = chrono::DateTime::parse_from_rfc3339(text) {
+                return crate::cli::format_instant(&instant);
+            }
+            if key == "failure_code" {
+                return vocabulary::failure_code_label(text);
+            }
+            if is_vocabulary_key(key)
+                && let Some(label) = vocabulary::state_label(text)
+            {
+                return label.to_owned();
+            }
+            text.clone()
+        }
+        Value::Number(number) if key.ends_with("_bytes") && number.is_u64() => {
+            crate::cli::format_size_bytes(number.as_u64().unwrap_or_default())
+        }
+        Value::Number(number) if key.ends_with("_ms") && number.is_u64() => {
+            format!("{} ms", number.as_u64().unwrap_or_default())
+        }
+        other => human_value(other),
     }
+}
+
+/// Les clés dont la valeur est un état ou un type tiré d'un vocabulaire fermé de Nemo ;
+/// un titre ou un nom saisi par l'utilisateur n'est jamais traduit.
+fn is_vocabulary_key(key: &str) -> bool {
+    matches!(
+        key,
+        "status"
+            | "state"
+            | "review_state"
+            | "outcome"
+            | "kind"
+            | "media_kind"
+            | "source_kind"
+            | "relation_kind"
+            | "origin"
+            | "question_type"
+            | "imported_from"
+            | "context_accounting"
+            | "backend"
+            | "counting_scope"
+            | "structured_output_mode"
+            | "capabilities"
+            | "job_state"
+            | "run_state"
+            | "ai_operation_state"
+            | "generation_mode"
+            | "mode"
+            | "transport"
+    )
+}
+
+fn human_label(key: &str) -> String {
+    if let Some(label) = vocabulary::key_label(key) {
+        return label.to_owned();
+    }
+    if let Some(base) = key.strip_suffix("_id") {
+        return format!("{} (réf.)", human_label_text(base));
+    }
+    human_label_text(key)
+}
+
+fn human_label_text(key: &str) -> String {
+    let text = key.replace('_', " ");
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 #[cfg(test)]
@@ -194,6 +317,63 @@ mod tests {
         let model = presentation_model(&value);
         assert_eq!(model.data(), Some(&value));
         assert!(matches!(model.sections.first(), Some(nemo_core::PresentationSection::Table(_))));
+    }
+
+    fn rendered(value: &serde_json::Value) -> Result<String, Box<dyn std::error::Error>> {
+        let mut output = std::io::Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut output, false, &presentation_model(value), false)?;
+        Ok(String::from_utf8(output.into_inner())?)
+    }
+
+    #[test]
+    fn a_generic_object_reads_as_french_pairs_without_internal_keys_or_ids()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let value = json!({
+            "id": "01a2a112-5547-71fa-b33b-a48c06f4b450",
+            "ref": "01a2a48c06f4b450",
+            "status": "unlinked",
+            "created_at": "2026-12-22T09:26:35.168454188Z",
+            "course_id": "01a2a112-416a-72a6-ae6a-62e8db10f416",
+            "material": {"metadata": {"noise_sample_duration_ms": 5000}, "size_bytes": 2048},
+            "aliases": ["equations", "eq"],
+            "cooldowns": [],
+            "progress": 1.0,
+            "done": true,
+            "recent_sessions": [{"title": "Intro", "status": "sources_added"}]
+        });
+        let text = rendered(&value)?;
+        for banned in
+            ["Champ", "Valeur", "[0]", "unlinked", "initialized", "01a2a112-", "_ms", "created_at"]
+        {
+            assert!(!text.contains(banned), "{banned} dans :\n{text}");
+        }
+        assert_eq!(text.matches("Référence").count(), 1, "{text}");
+        for expected in [
+            "détaché",
+            "2026-12-22 09:26 UTC",
+            "Cours                                                : 01a262e8db10f416",
+            "Durée de l'échantillon de bruit : 5000 ms",
+            "2 Kio",
+            "equations, eq",
+            "Pauses                                               : —",
+            "1,0",
+            "oui",
+            "Séances récentes 1 · Titre : Intro",
+            "sources ajoutées",
+        ] {
+            let found = expected.split_whitespace().all(|word| text.contains(word));
+            assert!(found, "« {expected} » absent de :\n{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_key_is_never_cut_in_the_middle_of_a_word() -> Result<(), Box<dyn std::error::Error>> {
+        let value = json!({"model_contract": {"context_accounting": "shared_window"}});
+        let text = rendered(&value)?;
+        let line = text.lines().find(|line| line.contains("fenêtre partagée")).unwrap_or_default();
+        assert!(line.contains("Contrat du modèle · Comptabilisation du contexte"), "{text}");
+        Ok(())
     }
 
     #[test]

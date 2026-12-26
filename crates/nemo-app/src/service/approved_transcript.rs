@@ -1,6 +1,7 @@
 //! Chargement de la dernière transcription approuvée d'une séance (Digest et compaction).
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl NemoApp {
     pub(super) fn load_approved_transcription(
@@ -73,7 +74,7 @@ impl NemoApp {
                 Err(error) => {
                     return Err(CoreError::Persistence(format!(
                         "inspection du transcript {} : {error}",
-                        transcript_path.display()
+                        transcript_path.readable()
                     ))
                     .into());
                 }
@@ -81,7 +82,7 @@ impl NemoApp {
             if !transcript_metadata.is_file() || transcript_metadata.file_type().is_symlink() {
                 return Err(CoreError::Conflict(format!(
                     "le transcript du run n'est pas un fichier régulier : {}",
-                    transcript_path.display()
+                    transcript_path.readable()
                 ))
                 .into());
             }
@@ -139,7 +140,7 @@ impl NemoApp {
             }
             let raw_bytes =
                 read_regular_file_limited(&transcript_path, MAX_DIGEST_TRANSCRIPT_BYTES)?;
-            let raw_sha256 = format!("{:x}", Sha256::digest(&raw_bytes));
+            let raw_sha256 = hex::encode(Sha256::digest(&raw_bytes));
             let metadata_after_read = fs::symlink_metadata(&transcript_path).map_err(|error| {
                 CoreError::Persistence(format!(
                     "réinspection du transcript pendant le digest impossible : {error}"
@@ -183,27 +184,7 @@ impl NemoApp {
             }
             let audio_duration_ms =
                 artifact.get("audio_duration_ms").and_then(serde_json::Value::as_u64);
-            let mut terms = Vec::new();
-            if let Some(values) = artifact
-                .get("options")
-                .and_then(|options| options.get("lexicon_terms"))
-                .and_then(serde_json::Value::as_array)
-            {
-                for value in values {
-                    if let Some(term) = value.as_str() {
-                        let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
-                        if !term.is_empty()
-                            && term.chars().count() <= 64
-                            && !term.chars().any(char::is_control)
-                            && !terms
-                                .iter()
-                                .any(|current: &String| current.eq_ignore_ascii_case(&term))
-                        {
-                            terms.push(term);
-                        }
-                    }
-                }
-            }
+            let terms = approved_lexicon_terms(&artifact);
             let created_at =
                 DateTime::parse_from_rfc3339(&revision.created_at).map_err(|error| {
                     CoreError::Persistence(format!("date de révision invalide : {error}"))
@@ -221,5 +202,51 @@ impl NemoApp {
         };
         validate_stored_transcription_revision(&context.revision, context.audio_duration_ms)?;
         Ok(Some(context))
+    }
+}
+
+/// Termes du lexique enregistrés dans un transcript brut, relus avec la règle
+/// commune des lexiques : invisibles retirés, termes sans caractère
+/// alphanumérique, trop longs ou à caractère de contrôle écartés, doublons
+/// ignorés sans tenir compte de la casse.
+fn approved_lexicon_terms(artifact: &serde_json::Value) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    let values = artifact
+        .get("options")
+        .and_then(|options| options.get("lexicon_terms"))
+        .and_then(serde_json::Value::as_array);
+    for term in values.into_iter().flatten().filter_map(serde_json::Value::as_str) {
+        let term = nemo_domain::clean_lexicon_term(term);
+        if nemo_domain::is_usable_lexicon_term(&term)
+            && term.chars().count() <= nemo_domain::MAX_LEXICON_TERM_CHARS
+            && !term.chars().any(char::is_control)
+            && !terms
+                .iter()
+                .any(|current| nemo_domain::lexicon_key(current) == nemo_domain::lexicon_key(&term))
+        {
+            terms.push(term);
+        }
+    }
+    terms
+}
+
+#[cfg(test)]
+mod lexicon_tests {
+    use super::approved_lexicon_terms;
+
+    #[test]
+    fn stored_terms_follow_the_shared_lexicon_rule() {
+        let artifact = serde_json::json!({"options": {"lexicon_terms": [
+            "\u{feff}Réseau\u{200b} de  neurones", "réseau de neurones", "---", "\u{200b}",
+            "terme\u{202e}caché",
+            "a\u{0}b", "NoSQL"
+        ]}});
+        assert_eq!(
+            approved_lexicon_terms(&artifact),
+            ["Réseau de neurones", "termecaché", "NoSQL"]
+        );
+        assert!(approved_lexicon_terms(&serde_json::json!({})).is_empty());
+        let forms = serde_json::json!({"options": {"lexicon_terms": ["ﬂux", "Ｆlux", "flux"]}});
+        assert_eq!(approved_lexicon_terms(&forms), ["ﬂux"]);
     }
 }

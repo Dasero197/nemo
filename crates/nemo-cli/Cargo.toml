@@ -2,6 +2,7 @@
 name = "nemo-cli"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
@@ -26,6 +27,9 @@ nemo-docs = { path = "../nemo-docs" }
 nemo-domain = { path = "../nemo-domain" }
 nemo-export = { path = "../nemo-export" }
 nemo-ai.workspace = true
+nemo-onboarding.workspace = true
+nemo-fs.workspace = true
+nemo-vault = { path = "../nemo-vault" }
 nemo-web = { path = "../nemo-web" }
 rpassword.workspace = true
 zeroize.workspace = true
@@ -39,8 +43,14 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 toml.workspace = true
 tempfile.workspace = true
+terminal_size = "0.4.4"
+
+[target.'cfg(windows)'.dependencies]
+anstyle-query = "1.1"
 
 [dev-dependencies]
+nemo-app = { path = "../nemo-app", features = ["test-support"] }
+nemo-ai = { workspace = true, features = ["test-support"] }
 zip.workspace = true
 
 [lints]

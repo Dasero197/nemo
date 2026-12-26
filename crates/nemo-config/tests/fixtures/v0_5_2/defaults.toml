@@ -1,0 +1,6 @@
+schema_version = 2
+
+[values]
+"asr.language" = "fr"
+"asr.timeout_seconds" = "3600"
+"vault.path" = "/home/test/vault"

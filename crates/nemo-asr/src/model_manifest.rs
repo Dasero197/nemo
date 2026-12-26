@@ -1,10 +1,7 @@
 //! Manifeste d'un snapshot de modèle : métadonnées Hugging Face, empreintes et reçu.
 
-use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    path::Path,
-};
+use nemo_fs::ReadablePath;
+use std::{fs, path::Path};
 
 use nemo_core::{CoreResult, ModelArtifactFormat};
 use nemo_deps::{RetryPolicy, integrity::Digest as ResourceDigest, transfer::HttpClient};
@@ -171,14 +168,19 @@ pub(crate) fn resolve_manifest(
         )));
     }
     files.sort_by(|left, right| left.name.cmp(&right.name));
+    let sha256 = manifest_sha256(&files);
+    Ok(ResolvedManifest { files, total_size_bytes, sha256 })
+}
+
+/// Empreinte canonique d'un manifeste, triée par nom de fichier.
+pub(crate) fn manifest_sha256(files: &[ManifestFile]) -> String {
     let canonical = files
         .iter()
         .map(|file| {
             format!("{}\0{}\0{:?}\0{}\n", file.name, file.size, file.digest_kind, file.digest)
         })
         .collect::<String>();
-    let sha256 = hex::encode(Sha256::digest(canonical.as_bytes()));
-    Ok(ResolvedManifest { files, total_size_bytes, sha256 })
+    hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
 pub(crate) fn expected_digest(expected: &ManifestFile) -> CoreResult<ResourceDigest> {
@@ -191,44 +193,31 @@ pub(crate) fn expected_digest(expected: &ManifestFile) -> CoreResult<ResourceDig
 
 pub(crate) fn verify_file(path: &Path, expected: &ManifestFile) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        model_error(format!("fichier {} absent ou inaccessible : {error}", path.display()))
+        model_error(format!("fichier {} absent ou inaccessible : {error}", path.readable()))
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != expected.size {
         return Err(model_error(format!(
             "taille ou type de fichier invalide : {}",
-            path.display()
+            path.readable()
         )));
     }
     nemo_deps::integrity::verify_file(path, &expected_digest(expected)?, Some(expected.size))
-        .map_err(|_| model_error(format!("empreinte invalide pour {}", path.display())))
+        .map_err(|_| model_error(format!("empreinte invalide pour {}", path.readable())))
 }
 
 pub(crate) fn write_receipt(directory: &Path, receipt: &ManifestReceipt) -> CoreResult<()> {
     let path = directory.join(RECEIPT_NAME);
-    if path_exists_no_follow(&path)? {
-        remove_regular_file(&path)?;
-    }
-    let temporary = directory.join(format!("{RECEIPT_NAME}.tmp"));
-    if path_exists_no_follow(&temporary)? {
-        remove_regular_file(&temporary)?;
-    }
     let bytes = serde_json::to_vec_pretty(receipt)
         .map_err(|error| model_error(format!("sérialisation du reçu de modèle : {error}")))?;
-    let mut receipt_options = OpenOptions::new();
-    receipt_options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        receipt_options.mode(0o600);
-    }
-    let mut file = receipt_options
-        .open(&temporary)
-        .map_err(|error| model_error(format!("création du reçu de modèle : {error}")))?;
-    file.write_all(&bytes)
-        .map_err(|error| model_error(format!("écriture du reçu de modèle : {error}")))?;
-    file.sync_all()
-        .map_err(|error| model_error(format!("synchronisation du reçu de modèle : {error}")))?;
-    fs::rename(&temporary, &path)
+    // Le reçu précédent reste en place jusqu'au renommage : un arrêt pendant
+    // l'écriture ne laisse jamais un modèle vérifié sans reçu.
+    nemo_fs::write_atomic(&path, &bytes, nemo_fs::Mode::Private)
         .map_err(|error| model_error(format!("publication du reçu de modèle : {error}")))?;
+    // Temporaire à nom fixe des versions précédentes, laissé par une écriture
+    // interrompue.
+    let legacy_temporary = directory.join(format!("{RECEIPT_NAME}.tmp"));
+    if path_exists_no_follow(&legacy_temporary)? {
+        remove_regular_file(&legacy_temporary)?;
+    }
     Ok(())
 }

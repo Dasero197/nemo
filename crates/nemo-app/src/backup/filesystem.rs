@@ -28,6 +28,16 @@ pub(super) fn validate_restore_destination(
     if destination.starts_with(&source) {
         return Err(BackupError::DestinationInsideBackup(destination));
     }
+    // Un vault restauré dans un vault serait recopié en entier par chaque
+    // sauvegarde de l'autre : aucune destination ne doit se trouver dans un vault.
+    if let Some(vault_root) =
+        parent.ancestors().find(|directory| directory.join("nemo-vault.toml").is_file())
+    {
+        return Err(BackupError::DestinationInsideVault {
+            destination,
+            vault: vault_root.to_path_buf(),
+        });
+    }
     Ok(destination)
 }
 
@@ -39,7 +49,7 @@ pub(super) fn copy_restore_directory(
     let source_directory = source_root.join(relative_directory);
     if !relative_directory.as_os_str().is_empty() {
         let destination_directory = destination_root.join(relative_directory);
-        fs::create_dir(&destination_directory)
+        create_private_directory(&destination_directory)
             .map_err(|error| io_error(&destination_directory, error))?;
     }
     let mut entries = fs::read_dir(&source_directory)
@@ -93,6 +103,19 @@ pub(super) fn verify_payload_tree(
     Ok(())
 }
 
+/// Entrées de la racine du vault laissées hors du payload. `.nemo` est
+/// parcouru, mais seuls les sous-dossiers de données utilisateur et résultats
+/// payants ([`BACKUP_INCLUDED_INTERNAL_DIRS`]) sont retenus : la base y est
+/// ajoutée par l'API Backup de SQLite, et les sauvegardes, journaux et
+/// fichiers de travail n'ont pas à être copiés.
+fn is_excluded_from_backup(relative: &Path, name: &str, depth: usize) -> bool {
+    match depth {
+        1 => matches!(name, ".git" | ".cache" | "models"),
+        2 => relative.starts_with(".nemo") && !BACKUP_INCLUDED_INTERNAL_DIRS.contains(&name),
+        _ => false,
+    }
+}
+
 pub(super) fn copy_directory(
     source_root: &Path,
     relative_directory: &Path,
@@ -100,11 +123,12 @@ pub(super) fn copy_directory(
     options: BackupOptions,
     files: &mut Vec<BackupFileEntry>,
     excluded_media_count: &mut usize,
+    sensitive: &mut SensitiveExclusion,
 ) -> Result<(), BackupError> {
     let source_directory = source_root.join(relative_directory);
     if !relative_directory.as_os_str().is_empty() {
         let destination_directory = payload_root.join(relative_directory);
-        fs::create_dir_all(&destination_directory)
+        create_private_directory_all(&destination_directory)
             .map_err(|source| io_error(&destination_directory, source))?;
     }
     let mut entries = fs::read_dir(&source_directory)
@@ -120,10 +144,14 @@ pub(super) fn copy_directory(
             .map_err(|_| BackupError::UnsafeEntry(source_path.clone()))?;
         let name = source_path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
         let depth = relative.components().count();
-        if depth == 1 && matches!(name, ".nemo" | ".git" | ".cache" | "models") {
+        if is_excluded_from_backup(relative, name, depth) {
             continue;
         }
         if name == ".env" || (name.starts_with(".env.") && name != ".env.example") {
+            continue;
+        }
+        // Fichiers de travail (dossiers compris) : jamais dans une sauvegarde.
+        if nemo_vault::is_scratch_path(relative) {
             continue;
         }
 
@@ -140,6 +168,7 @@ pub(super) fn copy_directory(
                 options,
                 files,
                 excluded_media_count,
+                sensitive,
             )?;
             continue;
         }
@@ -151,6 +180,10 @@ pub(super) fn copy_directory(
         }
         if options.exclude_media && is_media_file(relative) {
             *excluded_media_count = (*excluded_media_count).saturating_add(1);
+            continue;
+        }
+        if options.exclude_sensitive && is_sensitive_backup_file(relative, &sensitive.paths) {
+            sensitive.count = sensitive.count.saturating_add(1);
             continue;
         }
 
@@ -165,6 +198,7 @@ pub(super) fn estimate_backup_payload(
     source_root: &Path,
     relative_directory: &Path,
     options: BackupOptions,
+    excluded_sensitive_paths: &std::collections::BTreeSet<PathBuf>,
 ) -> Result<(u64, usize), BackupError> {
     let source_directory = source_root.join(relative_directory);
     let mut entries = fs::read_dir(&source_directory)
@@ -182,10 +216,14 @@ pub(super) fn estimate_backup_payload(
             .map_err(|_| BackupError::UnsafeEntry(source_path.clone()))?;
         let name = source_path.file_name().and_then(|value| value.to_str()).unwrap_or_default();
         let depth = relative.components().count();
-        if depth == 1 && matches!(name, ".nemo" | ".git" | ".cache" | "models") {
+        if is_excluded_from_backup(relative, name, depth) {
             continue;
         }
         if name == ".env" || (name.starts_with(".env.") && name != ".env.example") {
+            continue;
+        }
+        // Fichiers de travail (dossiers compris) : jamais dans une sauvegarde.
+        if nemo_vault::is_scratch_path(relative) {
             continue;
         }
 
@@ -196,7 +234,7 @@ pub(super) fn estimate_backup_payload(
         }
         if metadata.is_dir() {
             let (directory_bytes, directory_files) =
-                estimate_backup_payload(source_root, relative, options)?;
+                estimate_backup_payload(source_root, relative, options, excluded_sensitive_paths)?;
             total_bytes = total_bytes.checked_add(directory_bytes).ok_or_else(|| {
                 BackupError::InvalidManifest("taille estimée hors limites".to_owned())
             })?;
@@ -214,6 +252,10 @@ pub(super) fn estimate_backup_payload(
         if options.exclude_media && is_media_file(relative) {
             continue;
         }
+        if options.exclude_sensitive && is_sensitive_backup_file(relative, excluded_sensitive_paths)
+        {
+            continue;
+        }
         total_bytes = total_bytes.checked_add(metadata.len()).ok_or_else(|| {
             BackupError::InvalidManifest("taille estimée hors limites".to_owned())
         })?;
@@ -223,6 +265,32 @@ pub(super) fn estimate_backup_payload(
     }
 
     Ok((total_bytes, files_count))
+}
+
+pub(super) struct SensitiveExclusion {
+    pub(super) paths: std::collections::BTreeSet<PathBuf>,
+    pub(super) count: usize,
+}
+
+fn is_sensitive_backup_file(
+    relative: &Path,
+    excluded: &std::collections::BTreeSet<PathBuf>,
+) -> bool {
+    if excluded.contains(relative) {
+        return true;
+    }
+    excluded.iter().any(|directory| relative.starts_with(directory) && is_audio_file(relative))
+}
+
+fn is_audio_file(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "wma" | "aiff" | "aif"
+    )
 }
 
 pub(super) fn optional_file_size(path: &Path) -> Result<u64, BackupError> {
@@ -262,13 +330,14 @@ pub(super) fn copy_and_fingerprint(
     let before = fs::metadata(source).map_err(|error| io_error(source, error))?;
     let parent =
         destination.parent().ok_or_else(|| BackupError::UnsafeEntry(destination.to_path_buf()))?;
-    fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+    create_private_directory_all(parent).map_err(|error| io_error(parent, error))?;
 
     let result = (|| {
         let mut input = File::open(source).map_err(|error| io_error(source, error))?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        // Une sauvegarde est au moins aussi privée que le vault : le prompt
+        // complet d'une opération IA (0600 à la source) ne devient jamais lisible
+        // par les autres comptes.
+        let mut output = nemo_fs::private_create_new()
             .open(destination)
             .map_err(|error| io_error(destination, error))?;
         let mut hasher = Sha256::new();
@@ -441,4 +510,14 @@ pub(super) fn is_media_file(path: &Path) -> bool {
             | "webp"
             | "wma"
     )
+}
+
+/// Crée un dossier privé (0700 sous Unix ; le dossier parent doit exister).
+pub(super) fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    nemo_fs::create_dir_private(path)
+}
+
+/// Comme `create_private_directory`, en créant aussi les parents manquants.
+pub(super) fn create_private_directory_all(path: &Path) -> std::io::Result<()> {
+    nemo_fs::create_dir_all_private(path)
 }

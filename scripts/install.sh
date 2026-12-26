@@ -188,8 +188,26 @@ DEFAULTS_TMP="$(mktemp "$DATA_DIR/.defaults.XXXXXX")"
 install -m 0644 "$DEFAULTS_FILE" "$DEFAULTS_TMP"
 mv -f -- "$DEFAULTS_TMP" "$DATA_DIR/defaults.json"
 
+# Licences des polices intégrées au binaire (Inter, DejaVu) : copiées à côté de
+# defaults.json pour que l'installation reste conforme sans garder l'archive.
+LICENSES_SOURCE="$TEMP_DIR/nemo/licenses/fonts"
+if [[ -d "$LICENSES_SOURCE" ]]; then
+  LICENSES_DIR="$DATA_DIR/font-licenses"
+  if [[ -L "$LICENSES_DIR" || ( -e "$LICENSES_DIR" && ! -d "$LICENSES_DIR" ) ]]; then
+    printf 'ATTENTION: dossier des licences de polices ignoré (lien ou fichier) : %s\n' "$LICENSES_DIR" >&2
+  else
+    mkdir -p -- "$LICENSES_DIR"
+    for license in "$LICENSES_SOURCE"/*; do
+      [[ -f "$license" && ! -L "$license" ]] || continue
+      LICENSE_TMP="$(mktemp "$LICENSES_DIR/.license.XXXXXX")"
+      install -m 0644 "$license" "$LICENSE_TMP"
+      mv -f -- "$LICENSE_TMP" "$LICENSES_DIR/$(basename -- "$license")"
+    done
+  fi
+fi
+
 # Les versions antérieures copiaient des scripts d'installation de dépendances.
-# Nemo installe désormais ses dépendances lui-même (`nemo deps install`).
+# Nemo installe désormais ses dépendances lui-même (`nemo deps tools install`).
 if [[ -d "$DATA_DIR/dependency-scripts" && ! -L "$DATA_DIR/dependency-scripts" ]]; then
   rm -rf -- "$DATA_DIR/dependency-scripts"
 fi

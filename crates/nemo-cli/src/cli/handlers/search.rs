@@ -1,7 +1,5 @@
 //! Commande `nemo search` : recherche, rendu par type et sélection du contexte.
 
-use std::io::IsTerminal;
-
 use nemo_app::{SearchKind, SearchProximity, SearchResultItem, SearchResults, SearchSelection};
 
 use super::*;
@@ -30,19 +28,19 @@ pub(crate) fn run_search(
     let Some(requested) = args.use_result else {
         return Ok(());
     };
-    let item = if requested == 0 {
-        if json || no_interactive || !std::io::stdin().is_terminal() {
-            anyhow::bail!(
-                "--use sans numéro demande un terminal interactif ; indique le numéro du résultat, par exemple --use 3"
-            );
-        }
-        choose_result(&results)?
-    } else {
+    let item = if let Some(requested) = requested {
         results.items.iter().find(|item| item.rank == requested).ok_or_else(|| {
             anyhow::anyhow!(
                 "le résultat n°{requested} n'est pas sur cette page ; relance avec la page qui le contient"
             )
         })?
+    } else {
+        if !can_ask(json, no_interactive) {
+            anyhow::bail!(
+                "--use sans numéro demande un terminal interactif ; indique le numéro du résultat, par exemple --use 3"
+            );
+        }
+        choose_result(&results)?
     };
     let selected = select_result(app, item)?;
     if json {
@@ -188,7 +186,7 @@ pub(crate) fn search_model(results: &SearchResults) -> nemo_core::PresentationMo
     if results.total == 0 {
         model.add_paragraph("Aucun résultat.");
         model.add_paragraph(
-            "Essaie moins de termes, un autre type (--type) ou `nemo index rebuild` si le texte d'un document manque.",
+            "Essaie moins de termes, un autre type (--type) ou `nemo index rebuild` si le texte d'un document manque ; le texte d'un fichier qui n'est pas en UTF-8 ou qui dépasse 2 Mio n'est pas indexé.",
         );
         return model;
     }
@@ -218,12 +216,7 @@ pub(crate) fn search_model(results: &SearchResults) -> nemo_core::PresentationMo
         model.add_paragraph(format!("Par type : {}.", breakdown.join(", ")));
     }
     if results.page < results.total_pages {
-        model.add_paragraph(format!(
-            "Page suivante : nemo search {} --page {}{}",
-            quoted(&results.query),
-            results.page + 1,
-            options_suffix(results)
-        ));
+        model.add_paragraph(format!("Page suivante : `{}`", next_page(results)));
     }
     model.add_paragraph(
         "Réutilise une réf. dans une autre commande, ou fais d'un résultat le contexte avec --use N.",
@@ -231,20 +224,14 @@ pub(crate) fn search_model(results: &SearchResults) -> nemo_core::PresentationMo
     model
 }
 
-fn quoted(query: &str) -> String {
-    if query.contains(char::is_whitespace) { format!("\"{query}\"") } else { query.to_owned() }
-}
-
-fn options_suffix(results: &SearchResults) -> String {
-    let mut suffix = String::new();
-    if results.kinds.len() < SearchKind::ALL.len() {
-        let kinds: Vec<&str> = results.kinds.iter().map(|kind| kind.as_str()).collect();
-        suffix.push_str(&format!(" --type {}", kinds.join(",")));
-    }
-    if results.per_page != nemo_config::defaults().cli.search_limit {
-        suffix.push_str(&format!(" --limit {}", results.per_page));
-    }
-    suffix
+/// La même recherche à la page suivante, types et taille de page compris. Une
+/// liste à virgules est un tableau pour PowerShell : le catalogue la cite.
+fn next_page(results: &SearchResults) -> crate::cli::hints::NemoCommand {
+    let kinds = (results.kinds.len() < SearchKind::ALL.len())
+        .then(|| results.kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join(","));
+    let limit =
+        (results.per_page != nemo_config::defaults().cli.search_limit).then_some(results.per_page);
+    crate::cli::hints::search_page(&results.query, results.page + 1, kinds.as_deref(), limit)
 }
 
 fn block_table(kind: SearchKind, items: &[&SearchResultItem]) -> nemo_core::PresentationTable {
@@ -268,7 +255,21 @@ fn block_table(kind: SearchKind, items: &[&SearchResultItem]) -> nemo_core::Pres
         let rank = item.rank.to_string();
         let reference = short(&item.id);
         let proximity = proximity_label(item.proximity).to_owned();
-        let detail = or_dash(item.detail.as_deref());
+        let mut detail = or_dash(item.detail.as_deref());
+        match kind {
+            SearchKind::Course => {
+                // La valeur stockée est anglaise : le terminal affiche le libellé de `course list`.
+                if let Ok(status) =
+                    item.detail.as_deref().unwrap_or_default().parse::<nemo_domain::CourseStatus>()
+                {
+                    detail = status.label().to_owned();
+                }
+            }
+            SearchKind::Session if item.status.as_deref() == Some("archived") => {
+                detail = format!("{detail} (archivée)");
+            }
+            _ => {}
+        }
         let path = or_dash(Some(&item.context.path()));
         match kind {
             SearchKind::Year => {

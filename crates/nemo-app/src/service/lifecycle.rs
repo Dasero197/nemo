@@ -1,17 +1,17 @@
 //! Initialisation du vault, composition des adaptateurs et sauvegardes.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
-/// Répertoires utilisateur (configuration, cache) d'une instance. Pendant les tests du
-/// crate, ils sont remplacés par un dossier voisin du vault du test, détruit avec lui :
-/// aucun test ne lit, ne migre ni n'écrit la configuration ou le cache réels.
-#[cfg(not(test))]
-fn user_directories(_vault_root: &Path) -> Result<(PathBuf, PathBuf), AppError> {
-    Ok((nemo_config::user_config_directory()?, nemo_config::user_cache_directory()?))
-}
-
-#[cfg(test)]
-fn user_directories(vault_root: &Path) -> Result<(PathBuf, PathBuf), AppError> {
+/// Répertoires utilisateur (configuration, cache) d'une instance. Une instance
+/// construite pour les tests (ceux du crate, ou ceux d'un autre crate par la
+/// fonctionnalité `test-support`) reçoit à la place un dossier voisin du vault,
+/// détruit avec lui : aucun test ne lit, ne migre ni n'écrit la configuration,
+/// le cache ou les ressources réels, verrous de modèles compris.
+fn user_directories(vault_root: &Path, sandboxed: bool) -> Result<(PathBuf, PathBuf), AppError> {
+    if !sandboxed {
+        return Ok((nemo_config::user_config_directory()?, nemo_config::user_cache_directory()?));
+    }
     let name =
         vault_root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let sandbox = vault_root
@@ -24,11 +24,13 @@ fn user_directories(vault_root: &Path) -> Result<(PathBuf, PathBuf), AppError> {
 /// Racine des modèles ASR, dans le magasin de ressources de l'utilisateur.
 /// Les modèles d'un ancien cache y sont déplacés une fois ; un échec (autre
 /// volume) n'empêche pas d'ouvrir le vault et reste signalé par `nemo doctor`.
-#[cfg(not(test))]
-fn asr_models_root(_cache_directory: &Path) -> Result<PathBuf, AppError> {
+fn asr_models_root(cache_directory: &Path, sandboxed: bool) -> Result<PathBuf, AppError> {
+    if sandboxed {
+        return Ok(cache_directory.join("models").join("asr"));
+    }
     match nemo_asr::migrate_legacy_models() {
         Ok(nemo_asr::LegacyModels::Moved { from, to }) => {
-            tracing::info!(from = %from.display(), to = %to.display(), "modèles ASR déplacés");
+            tracing::info!(from = %from.readable(), to = %to.readable(), "modèles ASR déplacés");
         }
         Ok(_) => {}
         Err(error) => tracing::warn!(%error, "déplacement des anciens modèles ASR impossible"),
@@ -37,21 +39,19 @@ fn asr_models_root(_cache_directory: &Path) -> Result<PathBuf, AppError> {
 }
 
 #[cfg(test)]
-fn asr_models_root(cache_directory: &Path) -> Result<PathBuf, AppError> {
-    Ok(cache_directory.join("models").join("asr"))
-}
-
-#[cfg(test)]
 fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
     let builtin_defaults = nemo_config::initialize()?;
     AsrPreferences::from_layers(&builtin_defaults.user_defaults, &BTreeMap::new())
-        .map_err(|error| CoreError::Conflict(error.to_string()).into())
+        .map_err(|error| CoreError::InvalidArgument(error.to_string()).into())
 }
 
 #[cfg(not(test))]
 fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
     let config_directory = nemo_config::user_config_directory()?;
     let defaults_path = config_directory.join("defaults.toml");
+    // Syntaxe d'abord : la migration relit le fichier et nommerait mal une faute.
+    nemo_config::check_user_defaults_syntax(&defaults_path)
+        .map_err(nemo_config::DefaultsError::from)?;
     let migration = nemo_asr::migrate_legacy_configuration(&config_directory, &defaults_path)
         .map_err(|error| CoreError::Persistence(format!("migration ASR : {error}")))?;
     for field in migration.migrated_fields {
@@ -64,11 +64,31 @@ fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
     {
         tracing::warn!(
             target: "nemo::asr::migration",
-            "ancienne référence de modèle conservée mais inactive ; choisis un ID du catalogue avec `nemo config asr local model set-default`"
+            "ancienne référence de modèle conservée mais inactive ; choisis un ID du catalogue avec `nemo config asr local set-model`"
         );
     }
     AsrPreferences::from_layers(defaults, &overrides)
-        .map_err(|error| CoreError::Conflict(error.to_string()).into())
+        .map_err(|error| CoreError::InvalidArgument(error.to_string()).into())
+}
+
+/// Une base absente ou vide dans un vault qui contient des données est un accident
+/// (fichier supprimé ou tronqué) : l'ouvrir en la recréant ferait passer le vault
+/// pour vide. Seul `nemo init` crée une base ; un vault dont la base n'a jamais été
+/// créée (initialisation interrompue) peut encore la recréer.
+fn refuse_missing_database(vault: &Vault) -> Result<(), AppError> {
+    let database = vault.database_path();
+    let empty = match std::fs::metadata(&database) {
+        Ok(metadata) if metadata.len() > 0 => return Ok(()),
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(source) => {
+            return Err(nemo_store::StoreError::Io { path: database, cause: source }.into());
+        }
+    };
+    if vault.holds_content()? {
+        return Err(nemo_store::StoreError::MissingDatabase { path: database, empty }.into());
+    }
+    Ok(())
 }
 
 impl NemoApp {
@@ -86,15 +106,54 @@ impl NemoApp {
     }
 
     /// Ouvre un vault et applique les migrations nécessaires.
+    ///
+    /// Les restes d'un arrêt brutal sont retirés ; le parcours de tout le vault n'a lieu
+    /// qu'à intervalle (voir [`Vault::sweep_crash_leftovers_if_due`]) pour ne pas coûter
+    /// à chaque commande sur un gros vault.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
+        Self::open_sweeping(path, false)
+    }
+
+    /// Comme [`NemoApp::open`], mais le parcours de tout le vault a toujours lieu :
+    /// pour `nemo doctor`, qui rend compte de ce qui a été retiré.
+    pub fn open_with_full_sweep(path: impl AsRef<Path>) -> Result<Self, AppError> {
+        Self::open_sweeping(path, true)
+    }
+
+    fn open_sweeping(path: impl AsRef<Path>, full_sweep: bool) -> Result<Self, AppError> {
         nemo_config::initialize()?;
-        Self::from_vault(Vault::open(path)?)
+        let vault = Vault::open(path)?;
+        refuse_missing_database(&vault)?;
+        // Un arrêt brutal (kill -9, coupure) laisse des fichiers de travail dont l'auteur est
+        // mort : la commande suivante les retire, `nemo doctor` en rend compte.
+        let swept = if full_sweep {
+            vault.sweep_crash_leftovers()
+        } else {
+            vault.sweep_crash_leftovers_if_due()
+        };
+        if swept.removed > 0 {
+            tracing::info!(
+                target: "nemo::vault",
+                removed = swept.removed,
+                bytes = swept.bytes,
+                "restes d'un arrêt brutal retirés"
+            );
+        }
+        // Les points de reprise d'une transcription distante abandonnée portent du texte
+        // transcrit : ils ne survivent pas à leur délai, même sans nouvelle transcription.
+        nemo_asr::purge_stale_remote_work(&vault.root().join(".nemo").join("asr-remote"));
+        let mut app = Self::from_vault(vault)?;
+        app.swept_crash_leftovers = swept;
+        Ok(app)
     }
 
     pub(super) fn from_vault(vault: Vault) -> Result<Self, AppError> {
+        // Les fichiers de travail de la normalisation vivent sous `.nemo/work`,
+        // hors des dossiers de ressources que sauvegardes et exports parcourent.
+        let audio_engine = FfmpegAudioEngine::new().with_work_root(vault.scratch_root("audio"));
         Self::from_vault_with_asr_runtime(
             vault,
-            Arc::new(FfmpegAudioEngine::new()),
+            Arc::new(audio_engine),
             Arc::new(CpalAudioCaptureEngine::new()),
             None,
         )
@@ -108,7 +167,7 @@ impl NemoApp {
         Self::from_vault_with_engines(vault, audio_engine, Arc::new(WhisperCliEngine::new()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn from_vault_with_engines(
         vault: Vault,
         audio_engine: Arc<dyn AudioEngine>,
@@ -122,7 +181,7 @@ impl NemoApp {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn from_vault_with_all_engines(
         vault: Vault,
         audio_engine: Arc<dyn AudioEngine>,
@@ -138,7 +197,7 @@ impl NemoApp {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn from_vault_with_test_asr_engine(
         vault: Vault,
         audio_engine: Arc<dyn AudioEngine>,
@@ -149,12 +208,12 @@ impl NemoApp {
         // Les constructeurs réservés aux tests ne doivent ni lire ni migrer la
         // configuration de l'utilisateur sur la machine qui exécute la suite.
         // Sinon une ancienne préférence réelle (par exemple transcription.threads=8)
-        // change le Transcribe Set actif et rend les tests dépendants de l'environnement.
+        // change le profil technique actif et rend les tests dépendants de l'environnement.
         // La migration réelle est couverte séparément dans nemo-asr::migration.
         let builtin_defaults = nemo_config::initialize()?;
         let mut preferences =
             AsrPreferences::from_layers(&builtin_defaults.user_defaults, &BTreeMap::new())
-                .map_err(|error| CoreError::Conflict(error.to_string()))?;
+                .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         // L'adaptateur injecté remplace le binaire externe, sans modifier les contrats
         // de modèle, de set ou de persistance du moteur choisi par le test.
         preferences.default_engine = engine_id;
@@ -175,12 +234,16 @@ impl NemoApp {
         injected: Option<(AsrPreferences, Arc<dyn TranscriptionEngine>)>,
     ) -> Result<Self, AppError> {
         nemo_config::initialize()?;
-        let store = Arc::new(SqliteStore::open(vault.database_path())?);
+        let store = Arc::new(SqliteStore::open_or_create(vault.database_path())?);
+        // Les années et les cours n'existent que dans la base : ce témoin permet
+        // de reconnaître plus tard un vault dont la base a disparu.
+        if let Err(error) = vault.record_database_witness() {
+            tracing::warn!(target: "nemo::vault", "témoin de base non écrit : {error}");
+        }
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
-        let (config_directory, user_cache_directory) = user_directories(vault.root())?;
-        let transcribe_set_store =
-            TranscribeSetStore::new(config_directory.join("transcribe-sets"));
+        let (user_config_directory, user_cache_directory) =
+            user_directories(vault.root(), cfg!(test) || injected.is_some())?;
         let asr_preflight_token = Uuid::now_v7();
         let app = Self {
             vault,
@@ -191,11 +254,13 @@ impl NemoApp {
             audio_capture_engine,
             asr_runtime: std::sync::OnceLock::new(),
             user_cache_directory,
-            transcribe_set_store,
+            user_config_directory,
             asr_preflight_token,
             context_usage: std::sync::Mutex::default(),
             context_observer: std::sync::Mutex::new(None),
             pdf_page_counter: poppler_page_counter(),
+            swept_crash_leftovers: nemo_fs::scratch::SweepReport::default(),
+            spoken_hesitations: std::sync::RwLock::new(compaction::shipped_spoken_hesitations()),
         };
         if let Some((preferences, engine)) = injected {
             let runtime = app.build_asr_runtime(preferences, Some(engine))?;
@@ -209,14 +274,23 @@ impl NemoApp {
         preferences: AsrPreferences,
         engine: Option<Arc<dyn TranscriptionEngine>>,
     ) -> Result<AsrRuntime, AppError> {
-        preferences.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        preferences.validate().map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
+        let model_cache_root =
+            asr_models_root(&self.user_cache_directory, cfg!(test) || engine.is_some())?;
         let engine = engine.unwrap_or_else(|| {
             // Morceaux déjà transcrits par le moteur distant, pour la reprise.
             let remote_work_root = self.vault.root().join(".nemo").join("asr-remote");
-            AsrEngineFactory::create(&preferences, &remote_work_root)
+            AsrEngineFactory::create(&preferences, &remote_work_root, &model_cache_root)
         });
-        let model_cache_root = asr_models_root(&self.user_cache_directory)?;
-        Ok(AsrRuntime { preferences, engine, model_cache_root })
+        let (transcribe_sets, set_upgrades) = TranscribeSetStore::open(&self.user_config_directory);
+        Ok(AsrRuntime {
+            preferences,
+            engine,
+            model_cache_root,
+            transcribe_sets,
+            set_upgrades,
+            set_upgrades_announced: std::sync::atomic::AtomicBool::new(false),
+        })
     }
 
     /// Runtime ASR de l'instance. Les préférences sont lues, migrées et validées au
@@ -232,7 +306,7 @@ impl NemoApp {
     /// Utilise un autre moteur ASR pour cette instance seulement (une commande),
     /// sans toucher à la configuration. À appeler avant tout autre emploi de
     /// l'ASR : le runtime est alors construit avec ce moteur, et toutes les
-    /// vérifications (préflight, verrous de modèle, Transcribe Set) portent
+    /// vérifications (préflight, verrous de modèle, profil technique) portent
     /// sur lui. Retourne le moteur retenu.
     pub fn use_asr_engine_for_this_run(
         &self,
@@ -266,11 +340,13 @@ impl NemoApp {
         Ok(&self.asr()?.preferences)
     }
 
-    /// Charge le Transcribe Set par défaut et valide sa compatibilité moteur.
+    /// Charge le profil technique par défaut et valide sa compatibilité moteur.
     pub fn default_transcribe_set(&self) -> Result<TranscribeSet, AppError> {
-        self.transcribe_set_store
-            .load(&self.asr()?.preferences.default_transcribe_set)
-            .map_err(|error| CoreError::Conflict(error.to_string()).into())
+        let runtime = self.asr()?;
+        runtime
+            .transcribe_sets
+            .load(&runtime.preferences.default_transcribe_set)
+            .map_err(|error| CoreError::InvalidArgument(error.to_string()).into())
     }
 
     /// Résout un ID logique du catalogue vers le fichier GGML ou le répertoire CTranslate2 attendu.
@@ -287,8 +363,22 @@ impl NemoApp {
             | nemo_core::ResolvedModelArtifact::Directory { path, .. } => path,
         };
         descriptor.validate_path(&path).map_err(|error| {
+            let download = format!("nemo deps asr-models download {model}");
+            let remove = format!("nemo deps asr-models remove {model}");
+            if std::fs::symlink_metadata(&path)
+                .is_err_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+            {
+                return CoreError::Conflict(format!(
+                    "le modèle `{model}` n'est pas installé ; Nemo ne le télécharge jamais automatiquement : lance `{download}`."
+                ));
+            }
+            // `validate_path` renvoie déjà un conflit : on reprend son message, sans le préfixer deux fois.
+            let detail = match error {
+                CoreError::Conflict(message) => message,
+                other => other.to_string(),
+            };
             CoreError::Conflict(format!(
-                "{error} ; le modèle `{model}` doit être installé ; Nemo ne le télécharge jamais automatiquement : lance `nemo config asr local model download {model}`."
+                "{detail} ; le modèle `{model}` est incomplet ou altéré : retire-le avec `{remove}`, puis télécharge-le de nouveau avec `{download}`."
             ))
         })?;
         Ok(path)
@@ -341,6 +431,57 @@ impl NemoApp {
     ) -> Result<crate::backup::BackupRestoreReport, AppError> {
         let _guard = (!dry_run).then(|| nemo_shutdown::protect("restauration du vault"));
         crate::backup::restore_backup(backup_path, destination, dry_run).map_err(AppError::from)
+    }
+
+    /// Liste les sauvegardes d'un vault sans ouvrir sa base : le catalogue doit rester
+    /// consultable quand la base manque ou est abîmée, c'est lui qui permet de restaurer.
+    pub fn list_backups_at(
+        vault_path: impl AsRef<Path>,
+    ) -> Result<Vec<crate::backup::BackupListEntry>, AppError> {
+        let vault = Vault::open(vault_path)?;
+        crate::backup::list_backups(&vault).map_err(AppError::from)
+    }
+
+    /// Vérifie une sauvegarde locale (UUID ou préfixe) sans ouvrir la base du vault.
+    pub fn verify_backup_reference_at(
+        vault_path: impl AsRef<Path>,
+        reference: &str,
+    ) -> Result<crate::backup::BackupVerification, AppError> {
+        let vault = Vault::open(vault_path)?;
+        let path = crate::backup::resolve_backup_reference(&vault, reference)?;
+        crate::backup::verify_backup(path).map_err(AppError::from)
+    }
+
+    /// Prévisualise ou applique la rétention des sauvegardes ; garde au moins la plus récente vérifiée.
+    pub fn prune_backups_at(
+        vault_path: impl AsRef<Path>,
+        keep_verified: usize,
+        apply: bool,
+    ) -> Result<crate::BackupPruneReport, AppError> {
+        let _guard = apply.then(|| nemo_shutdown::protect("purge des sauvegardes"));
+        let vault = Vault::open(vault_path)?;
+        crate::backup::prune_backups(&vault, keep_verified, apply).map_err(AppError::from)
+    }
+
+    /// Retire une sauvegarde locale après avoir vérifié que la dernière copie saine reste présente.
+    pub fn remove_backup_at(
+        vault_path: impl AsRef<Path>,
+        reference: &str,
+        apply: bool,
+    ) -> Result<crate::BackupRemoveReport, AppError> {
+        let _guard = apply.then(|| nemo_shutdown::protect("suppression d'une sauvegarde"));
+        let vault = Vault::open(vault_path)?;
+        crate::backup::remove_backup(&vault, reference, apply).map_err(AppError::from)
+    }
+
+    /// Chemin de la sauvegarde locale désignée par son UUID ou un préfixe unique, sans
+    /// ouvrir la base du vault.
+    pub fn resolve_backup_path_at(
+        vault_path: impl AsRef<Path>,
+        reference: &str,
+    ) -> Result<PathBuf, AppError> {
+        let vault = Vault::open(vault_path)?;
+        crate::backup::resolve_backup_reference(&vault, reference).map_err(AppError::from)
     }
 
     /// Crée une sauvegarde cohérente du vault et de sa base SQLite.
@@ -399,8 +540,11 @@ impl NemoApp {
         &self,
         input: &crate::CreateBackupInput,
     ) -> Result<ApplicationResult<crate::BackupSummary>, AppError> {
-        self.create_backup(crate::BackupOptions { exclude_media: input.exclude_media })
-            .map(ApplicationResult::ok)
+        self.create_backup(crate::BackupOptions {
+            exclude_media: input.exclude_media,
+            exclude_sensitive: input.exclude_sensitive,
+        })
+        .map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé de vérification d'une sauvegarde locale par référence.

@@ -10,6 +10,10 @@ const SEGMENT_PAUSE_MS: u64 = 800;
 /// Durée maximale d'un segment de sortie.
 pub(super) const SEGMENT_MAX_MS: u64 = 30_000;
 
+/// Écart toléré entre le début d'un mot et la fin de son morceau (arrondis du fournisseur) ;
+/// au-delà, le mot n'existe pas dans l'audio du morceau et il est écarté.
+const TIMESTAMP_TOLERANCE_MS: u64 = 250;
+
 /// Mots de tous les morceaux, recalés sur l'audio complet et sans doublon
 /// dans les recouvrements.
 pub(super) fn merge_pieces(
@@ -28,6 +32,11 @@ pub(super) fn merge_pieces(
         for word in &transcript.words {
             let text = word.text.trim();
             if text.is_empty() {
+                continue;
+            }
+            // Un mot horodaté après la fin du morceau ne vient pas de l'audio : il est écarté
+            // pour tous les morceaux, le dernier compris (où rien ne le coupe autrement).
+            if word.start_ms > piece_duration.saturating_add(TIMESTAMP_TOLERANCE_MS) {
                 continue;
             }
             let start = piece.start_ms.saturating_add(word.start_ms.min(piece_duration));

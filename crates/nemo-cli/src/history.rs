@@ -1,7 +1,7 @@
 //! Commande `nemo history` : historique Git du vault, avec politique de versionnement.
 use std::{
     fs,
-    io::{self, IsTerminal, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Output, Stdio},
 };
@@ -22,6 +22,7 @@ use policy::*;
 
 pub(crate) use git::run_git_history;
 #[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use git::run_git_history_with_binary;
 
 #[derive(Debug, Args)]
@@ -96,7 +97,7 @@ fn render_captured_stderr(output: &Output) -> Result<()> {
             &mut stderr.lock(),
             &String::from_utf8_lossy(&output.stderr),
             false,
-            stderr.is_terminal(),
+            crate::cli::output::stderr_color(),
         )?;
     }
     Ok(())
@@ -109,7 +110,7 @@ fn render_captured_stdout(output: &Output) -> Result<()> {
             &mut stdout.lock(),
             &String::from_utf8_lossy(&output.stdout),
             false,
-            stdout.is_terminal(),
+            crate::cli::output::stdout_color(),
         )?;
     }
     Ok(())
@@ -121,7 +122,9 @@ mod tests {
 
     use anyhow::Result;
 
-    use super::{checkpoint, is_versionable_path, parse_log, parse_status, restore, sync};
+    use super::{
+        checkpoint, diff, is_versionable_path, log, parse_log, parse_status, restore, sync,
+    };
 
     fn init_repo(root: &Path) -> Result<()> {
         fs::create_dir_all(root)?;
@@ -301,6 +304,93 @@ mod tests {
         let remote_log =
             run_git(directory.path(), ["--git-dir", &remote_text, "log", "--format=%s", "main"])?;
         assert!(remote_log.lines().any(|line| line == "notes"));
+        Ok(())
+    }
+
+    fn notes_file(vault: &Path) -> Result<&'static str> {
+        let relative = "academic-years/2026-2027/courses/c1/sessions/s1/notes/digest.md";
+        let note = vault.join(relative);
+        fs::create_dir_all(note.parent().ok_or_else(|| anyhow::anyhow!("notes parent missing"))?)?;
+        fs::write(&note, "# Notes\n")?;
+        Ok(relative)
+    }
+
+    #[test]
+    fn checkpoint_without_identity_stages_nothing_and_names_the_setting() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vault = directory.path().join("vault");
+        init_repo(&vault)?;
+        // Une identité vide en local l'emporte sur toute configuration globale.
+        run_git(&vault, ["config", "user.name", ""])?;
+        run_git(&vault, ["config", "user.email", ""])?;
+        notes_file(&vault)?;
+
+        let error = checkpoint(&vault, Some("x"), false, true, true)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("le checkpoint aurait dû échouer"))?;
+        let text = format!("{error:#}");
+        assert!(text.contains("nemo history -- config user.name"), "{text}");
+        assert!(run_git(&vault, ["diff", "--cached", "--name-only"])?.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_commit_leaves_the_index_as_it_was() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir()?;
+        let vault = directory.path().join("vault");
+        init_repo(&vault)?;
+        let hook = vault.join(".git/hooks/pre-commit");
+        fs::create_dir_all(hook.parent().ok_or_else(|| anyhow::anyhow!("hooks parent"))?)?;
+        fs::write(&hook, "#!/bin/sh\nexit 1\n")?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        notes_file(&vault)?;
+
+        assert!(checkpoint(&vault, Some("x"), false, true, true).is_err());
+        assert!(run_git(&vault, ["diff", "--cached", "--name-only"])?.is_empty());
+        // Le hook retiré, le checkpoint suivant n'est plus refusé pour un index modifié.
+        fs::remove_file(&hook)?;
+        let _ = checkpoint(&vault, Some("x"), false, true, true)?;
+        assert!(run_git(&vault, ["log", "--format=%s"])?.contains('x'));
+        Ok(())
+    }
+
+    #[test]
+    fn empty_repository_and_unknown_revisions_name_the_command_that_helps() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vault = directory.path().join("vault");
+        init_repo(&vault)?;
+        // Un dépôt sans checkpoint a un historique vide, pas une erreur Git.
+        let _ = log(&vault, 10, true)?;
+        let error = diff(&vault, None, true)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("diff aurait dû échouer"))?;
+        assert!(error.to_string().contains("`nemo history checkpoint`"), "{error}");
+        let error = sync(&vault, true, true, true)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("sync aurait dû échouer"))?;
+        assert!(error.to_string().contains("`nemo history checkpoint`"), "{error}");
+
+        let relative = notes_file(&vault)?;
+        let _ = checkpoint(&vault, Some("notes"), false, true, true)?;
+        let error = sync(&vault, true, true, true)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("sync aurait dû échouer"))?;
+        assert!(error.to_string().contains("nemo history -- remote add origin"), "{error}");
+        let error = diff(&vault, Some("NOPE"), true)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("diff aurait dû échouer"))?;
+        assert!(error.to_string().contains("`nemo history log`"), "{error}");
+        let destination = directory.path().join("restored.md");
+        let error = restore(&vault, "NOPE", relative, &destination, false)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("restore aurait dû échouer"))?;
+        assert!(error.to_string().contains("`nemo history log`"), "{error}");
+        let error = restore(&vault, "HEAD", "nemo-vault.toml", &destination, false)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("restore aurait dû échouer"))?;
+        assert!(error.to_string().contains("ls-tree"), "{error}");
         Ok(())
     }
 }

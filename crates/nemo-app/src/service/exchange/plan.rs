@@ -6,7 +6,8 @@
 //! l'application est refusée.
 use aho_corasick::{AhoCorasick, MatchKind};
 use nemo_core::{EntityOrigin, exchange_row_key};
-use nemo_domain::{TopicId, YearId};
+use nemo_domain::{AcademicYear, TopicId, YearId};
+use nemo_fs::ReadablePath;
 use nemo_package::{ExtractedPackage, PackageRecord, RecordFile};
 
 use super::export::{FOREIGN_KEYS, origin_id};
@@ -22,6 +23,7 @@ mod validate;
 pub(super) use files::{FileAction, FileActionKind, FileSource};
 use materials::MaterialFate;
 use rewrite::{MAX_REWRITE_BYTES, Rewriter, rewrite_contents};
+pub(super) use validate::check_material_original;
 use validate::{IMPORT_ZONES, index_package, is_parent_column};
 
 /// Plan complet, recalculable à l'identique tant que le vault ne change pas.
@@ -31,6 +33,8 @@ pub(super) struct ComputedPlan {
     pub(super) origins: Vec<EntityOrigin>,
     pub(super) files: Vec<FileAction>,
     pub(super) reactivate: Vec<String>,
+    /// Documents retirés localement dont un package apporte à nouveau l'original complet.
+    pub(super) restore_material_originals: Vec<String>,
     pub(super) target_key: String,
     pub(super) root_origin_id: String,
     pub(super) fingerprint: String,
@@ -40,12 +44,127 @@ fn object(record: &PackageRecord) -> ExchangeRow {
     record.data.as_object().cloned().unwrap_or_default()
 }
 
+/// Deux lignes portent le même nom pour l'utilisateur (règle commune des noms : casse,
+/// accents, ligatures et caractères invisibles ignorés), même quand leurs slugs diffèrent.
+fn same_name(left: &ExchangeRow, right: &ExchangeRow) -> bool {
+    match (column_text(left, "name"), column_text(right, "name")) {
+        (Some(left), Some(right)) => nemo_search::same_term(&left, &right),
+        _ => false,
+    }
+}
+
+/// Un manifeste peut différer uniquement parce que le retrait a modifié les deux
+/// marqueurs de confidentialité. L'import restaure ensuite ces marqueurs avec la ligne
+/// du document; toutes les autres différences restent des conflits ordinaires.
+fn metadata_matches_except_privacy(local: &Path, incoming: &Path) -> bool {
+    fn read(path: &Path) -> Option<serde_json::Value> {
+        let metadata = fs::symlink_metadata(path).ok()?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.len() > 4 * 1024 * 1024
+        {
+            return None;
+        }
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+    let (Some(mut local), Some(mut incoming)) = (read(local), read(incoming)) else {
+        return false;
+    };
+    for value in [&mut local, &mut incoming] {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("sensitive");
+            object.remove("original_removed");
+        }
+    }
+    local == incoming
+}
+
 fn origin_of(record_id: &str) -> &str {
     record_id.split_once('/').map_or(record_id, |(_, origin)| origin)
 }
 
 pub(super) fn refuse(message: impl Into<String>) -> AppError {
     CoreError::Conflict(format!("package refusé : {}", message.into())).into()
+}
+
+/// Clés d'unicité (en plus de l'identifiant) que la base impose aux lignes d'une table.
+const fn unique_columns(table: ExchangeTable) -> Option<(&'static [&'static str], &'static str)> {
+    match table {
+        ExchangeTable::Courses => {
+            Some((&["academic_year_id", "slug"], "deux cours de la même année ont le même dossier"))
+        }
+        ExchangeTable::Topics => {
+            Some((&["course_id", "slug"], "deux notions du même cours ont le même nom simplifié"))
+        }
+        ExchangeTable::Materials => {
+            Some((&["course_id", "sha256"], "deux documents du même cours ont la même empreinte"))
+        }
+        ExchangeTable::QuestionVersions => Some((
+            &["question_id", "version_no"],
+            "deux versions d'une même question ont le même numéro",
+        )),
+        ExchangeTable::QuizOptions => Some((
+            &["question_version_id", "option_key"],
+            "deux options d'une même version ont la même lettre",
+        )),
+        _ => None,
+    }
+}
+
+/// Texte lisible désignant une ligne dans un message : le dossier, le nom simplifié, l'empreinte
+/// ou la lettre plutôt qu'un identifiant interne.
+fn describe_row(table: ExchangeTable, row: &ExchangeRow) -> String {
+    let text = |column: &str| match row.get(column) {
+        Some(serde_json::Value::String(value)) => value.clone(),
+        Some(serde_json::Value::Null) | None => "-".to_owned(),
+        Some(other) => other.to_string(),
+    };
+    match table {
+        ExchangeTable::Courses => format!("dossier « {} »", text("slug")),
+        ExchangeTable::Topics => format!("notion « {} »", text("slug")),
+        ExchangeTable::Materials => {
+            let sha = text("sha256");
+            format!("document d'empreinte {}", sha.get(..12).unwrap_or(&sha))
+        }
+        ExchangeTable::QuestionVersions => format!("version n° {}", text("version_no")),
+        ExchangeTable::QuizOptions => format!("option « {} »", text("option_key")),
+        _ => exchange_row_key(table, row),
+    }
+}
+
+/// Refuse dès le plan un package dont les lignes à créer enfreignent entre elles une
+/// contrainte d'unicité : sans ce contrôle, l'erreur n'apparaîtrait qu'à l'application.
+fn refuse_duplicate_unique_keys(
+    rows: &[(ExchangeTable, ExchangeRow)],
+    existing: &BTreeMap<ExchangeTable, BTreeMap<String, ExchangeRow>>,
+) -> Result<(), AppError> {
+    let mut seen: BTreeMap<(ExchangeTable, String), (String, String)> = BTreeMap::new();
+    for (table, row) in rows {
+        let Some((columns, problem)) = unique_columns(*table) else { continue };
+        let id = exchange_row_key(*table, row);
+        if existing.get(table).is_some_and(|keys| keys.contains_key(&id)) {
+            continue;
+        }
+        let key = columns
+            .iter()
+            .map(|column| match row.get(*column) {
+                Some(serde_json::Value::String(value)) => value.clone(),
+                Some(serde_json::Value::Null) | None => "-".to_owned(),
+                Some(other) => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\u{1f}");
+        let label = describe_row(*table, row);
+        if let Some((other_id, other_label)) =
+            seen.insert((*table, key), (id.clone(), label.clone()))
+            && other_id != id
+        {
+            return Err(refuse(format!(
+                "{problem} ({other_label} et {label}) ; demande un package corrigé à la personne qui l'a exporté"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Identifiant stable d'un élément copié sous une nouvelle identité (son identifiant
@@ -127,7 +246,8 @@ impl NemoApp {
             for record in indexed.records(ExchangeTable::Courses) {
                 let row = object(record);
                 if let Some(local) = local.iter().find(|course| {
-                    column_text(course, "slug") == column_text(&row, "slug")
+                    (column_text(course, "slug") == column_text(&row, "slug")
+                        || same_name(course, &row))
                         && column_text(course, "id") != Some(record.origin_id.clone())
                 }) {
                     tokens.insert(
@@ -137,7 +257,7 @@ impl NemoApp {
                     skip.insert(record.id.clone());
                     merges.push(format!(
                         "cours « {} » fusionné avec le cours local du même nom",
-                        column_text(&row, "name").unwrap_or_default()
+                        column_label(&row, "name").unwrap_or_default()
                     ));
                 }
             }
@@ -157,7 +277,8 @@ impl NemoApp {
             let course = final_course(record, &tokens);
             if let Some(local) = local_topics.iter().find(|topic| {
                 column_text(topic, "course_id") == course
-                    && column_text(topic, "slug") == column_text(&row, "slug")
+                    && (column_text(topic, "slug") == column_text(&row, "slug")
+                        || same_name(topic, &row))
                     && column_text(topic, "id") != Some(record.origin_id.clone())
             }) {
                 tokens
@@ -165,7 +286,7 @@ impl NemoApp {
                 skip.insert(record.id.clone());
                 merges.push(format!(
                     "notion « {} » rapprochée de la notion locale du même nom",
-                    column_text(&row, "name").unwrap_or_default()
+                    column_label(&row, "name").unwrap_or_default()
                 ));
             }
         }
@@ -192,11 +313,11 @@ impl NemoApp {
                 .chain(record.files.iter().filter_map(|file| file.name.clone()));
             for path in paths {
                 let Some(prefix) = course_prefix(&path) else { continue };
-                let (year_label, slug, short) =
+                let (year_directory, slug, short) =
                     self.course_path_parts(&indexed, &course, &destination)?;
                 let directory = format!(
                     "academic-years/{}/courses/{short}_{}/",
-                    super::super::resource_helpers::safe_path_segment(&year_label),
+                    year_directory,
                     super::super::resource_helpers::safe_path_segment(&slug)
                 );
                 if let Some(previous) = course_dirs.insert(prefix.clone(), directory.clone())
@@ -222,6 +343,8 @@ impl NemoApp {
         let local_by_sha = exchange.exchange_rows(ExchangeTable::Materials, "sha256", &shas)?;
         let mut fates: BTreeMap<String, MaterialFate> = BTreeMap::new();
         let mut reactivate = Vec::new();
+        let mut restore_material_originals = Vec::new();
+        let mut restore_metadata_paths = BTreeSet::new();
         let mut skipped_files: BTreeSet<(String, String)> = BTreeSet::new();
         let mut reanchored = 0_usize;
         for record in &material_records {
@@ -230,7 +353,7 @@ impl NemoApp {
             let course = final_course(record, &tokens).unwrap_or_default();
             let sha = column_text(&row, "sha256").unwrap_or_default();
             let stored = column_text(&row, "stored_path").unwrap_or_default();
-            let name = column_text(&row, "original_name").unwrap_or_default();
+            let name = column_label(&row, "original_name").unwrap_or_default();
             let same_content = local_by_sha.iter().find(|local| {
                 column_text(local, "course_id").as_deref() == Some(course.as_str())
                     && column_text(local, "sha256").as_deref() == Some(sha.as_str())
@@ -240,6 +363,27 @@ impl NemoApp {
                 .find(|local| column_text(local, "id").as_deref() == Some(origin.as_str()));
             let fate = if let Some(local) = same_content {
                 let local_id = column_text(local, "id").unwrap_or_default();
+                let local_removed = local.get("original_removed").is_some_and(|value| {
+                    value
+                        .as_bool()
+                        .unwrap_or_else(|| value.as_i64().is_some_and(|number| number != 0))
+                });
+                let incoming_removed = row.get("original_removed").is_some_and(|value| {
+                    value
+                        .as_bool()
+                        .unwrap_or_else(|| value.as_i64().is_some_and(|number| number != 0))
+                });
+                let package_has_original = record.files.iter().any(|file| file.role == "original");
+                if local_removed && !incoming_removed && package_has_original {
+                    restore_material_originals.push(local_id.clone());
+                    if let Some(stored) = column_text(local, "stored_path")
+                        && let Some(parent) = Path::new(&stored).parent()
+                    {
+                        restore_metadata_paths.insert(
+                            parent.join("metadata.json").to_string_lossy().replace('\\', "/"),
+                        );
+                    }
+                }
                 if local.get("archived_at").is_some_and(|value| !value.is_null()) {
                     reactivate.push(local_id.clone());
                     merges.push(format!("document « {name} » retiré localement : il est restauré"));
@@ -260,10 +404,10 @@ impl NemoApp {
                     ));
                 }
                 let id = derived_id(&origin, &course);
-                let (year_label, course_slug, course_short) =
+                let (year_directory, course_slug, course_short) =
                     self.course_path_parts(&indexed, &course, &destination)?;
                 let stored_path = super::super::resource_helpers::material_storage_path(
-                    &year_label,
+                    &year_directory,
                     &course_slug,
                     &course_short,
                     &id,
@@ -372,9 +516,10 @@ impl NemoApp {
                     });
                 if differs {
                     if table == ExchangeTable::Sessions {
-                        return Err(CoreError::Conflict(
-                            "une séance du package existe déjà dans un autre cours de ce vault ; import refusé".to_owned(),
-                        )
+                        let holder = self.course_label_of(column_text(local, "course_id"))?;
+                        return Err(CoreError::Conflict(format!(
+                            "une séance du package existe déjà dans {holder} ; importe le package sans --into-course ni --into-year pour la compléter à sa place, ou exclus cette séance avec --only"
+                        ))
                         .into());
                     }
                     tokens.insert(record.origin_id.clone(), derived_id(&record.origin_id, &seed));
@@ -404,12 +549,11 @@ impl NemoApp {
                 if record.refs.contains_key(column) {
                     continue;
                 }
-                if let Some(origin_parent) = column_text(&object(record), column) {
-                    if origin_parent != *destination_id
-                        && uuid::Uuid::parse_str(&origin_parent).is_ok()
-                    {
-                        tokens.entry(origin_parent).or_insert_with(|| destination_id.clone());
-                    }
+                if let Some(origin_parent) = column_text(&object(record), column)
+                    && origin_parent != *destination_id
+                    && uuid::Uuid::parse_str(&origin_parent).is_ok()
+                {
+                    tokens.entry(origin_parent).or_insert_with(|| destination_id.clone());
                 }
             }
         }
@@ -428,6 +572,7 @@ impl NemoApp {
                     || matches!(fates.get(&record.origin_id), Some(MaterialFate::Reanchor { .. }))
             })
             .flat_map(|record| record.files.iter().map(move |file| (record, file)))
+            .filter(|(_, file)| !file.withheld)
             .filter(|(record, file)| {
                 !skipped_files.contains(&(record.id.clone(), file.name.clone().unwrap_or_default()))
             })
@@ -591,6 +736,8 @@ impl NemoApp {
             }
         }
 
+        refuse_duplicate_unique_keys(&rows, &existing_keys)?;
+
         // Cycle de vie des cours locaux touchés : un cours terminé n'accepte aucune
         // nouvelle source (ni réactivation), un cours archivé aucune écriture.
         self.ensure_import_respects_course_lifecycle(&rows, &existing_keys)?;
@@ -637,7 +784,12 @@ impl NemoApp {
             let absolute = self.vault.resolve_relative(&path)?;
             let kind = match fs::symlink_metadata(&absolute) {
                 Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                    if Vault::fingerprint_file(&absolute)?.sha256 == sha256 {
+                    let same_bytes = Vault::fingerprint_file(&absolute)?.sha256 == sha256;
+                    let privacy_metadata_only = restore_metadata_paths.contains(&path)
+                        && package
+                            .blob_path(&file.sha256)
+                            .is_some_and(|blob| metadata_matches_except_privacy(&absolute, &blob));
+                    if same_bytes || privacy_metadata_only {
                         FileActionKind::Identical
                     } else {
                         FileActionKind::Conflict
@@ -678,7 +830,7 @@ impl NemoApp {
             plan_id: String::new(),
             package_id: manifest.package_id.clone(),
             scope,
-            label: manifest.scope.label.clone(),
+            label: manifest.scope.label.as_deref().map(super::display_line),
             selection,
             destination: destination.description,
             creates,
@@ -718,6 +870,7 @@ impl NemoApp {
             origins,
             files,
             reactivate,
+            restore_material_originals,
             target_key: destination.target_key,
             root_origin_id: origin_of(&manifest.scope.root).to_owned(),
             fingerprint,
@@ -734,20 +887,15 @@ impl NemoApp {
     ) -> Result<ImportPlanReport, AppError> {
         let _activity = nemo_shutdown::activity("préparation de l'import");
         let shutdown = nemo_shutdown::token();
-        let path = fs::canonicalize(path).map_err(|_| CoreError::NotFound {
-            entity: "package",
-            reference: path.display().to_string(),
-        })?;
+        let path = fs::canonicalize(path)
+            .map_err(|_| CoreError::NotFound { entity: "package", reference: path.readable() })?;
         let (archive_sha256, _) = nemo_package::sha256_file(&path)
             .map_err(|error| package_error(nemo_package::PackageError::Io(error)))?;
         let check_code = nemo_package::check_code(&archive_sha256);
         if let Some(expected) = &options.expect_code
             && !nemo_package::check_code_matches(expected, &check_code)
         {
-            return Err(CoreError::Conflict(format!(
-                "code de contrôle différent : attendu {expected}, package {check_code}. Ce fichier n'est pas celui qui a été annoncé ; ne l'importe pas"
-            ))
-            .into());
+            return Err(super::check_code_mismatch(expected, &check_code));
         }
         let reader = nemo_package::PackageReader::open(&path)
             .map_err(package_error)?
@@ -755,12 +903,19 @@ impl NemoApp {
         let encrypted = reader.is_encrypted().map_err(package_error)?;
         // Avec `--only`, la sélection est contrôlée avant toute extraction, sur les seuls
         // enregistrements (début de l'archive), et seuls ses contenus seront écrits.
-        let needed_bytes = if target.only.is_empty() {
-            reader.manifest().map_err(package_error)?.uncompressed_bytes()
+        // La destination l'est aussi : une faute de frappe ne coûte pas la
+        // vérification complète d'un gros package.
+        let (scope_kind, needed_bytes) = if target.only.is_empty() {
+            let manifest = reader.manifest().map_err(package_error)?;
+            (manifest.scope.kind.clone(), manifest.uncompressed_bytes())
         } else {
             let (manifest, records) = reader.records().map_err(package_error)?;
-            super::select::narrow(&manifest, &records, &target.only)?.manifest.uncompressed_bytes()
+            let narrowed = super::select::narrow(&manifest, &records, &target.only)?;
+            (narrowed.manifest.scope.kind.clone(), narrowed.manifest.uncompressed_bytes())
         };
+        if let Some(scope) = ExchangeScope::from_entity_type(&scope_kind) {
+            self.precheck_destination(scope, target)?;
+        }
         self.vault.ensure_available_space(needed_bytes.saturating_mul(2))?;
         let _lock = self.acquire_import_lock()?;
         self.recover_interrupted_imports(progress)?;
@@ -1039,5 +1194,55 @@ impl ImportedOwners {
             }
         }
         owners
+    }
+}
+
+#[cfg(test)]
+mod duplicate_key_tests {
+    use super::*;
+
+    type Case<'a> = (ExchangeTable, &'a [(&'a str, &'a str)], &'a str);
+
+    fn row(fields: &[(&str, &str)]) -> ExchangeRow {
+        fields.iter().map(|(k, v)| ((*k).to_owned(), serde_json::json!(v))).collect()
+    }
+
+    #[test]
+    fn every_unique_table_refuses_duplicates_naming_the_entity() {
+        let cases: [Case; 5] = [
+            (ExchangeTable::Courses, &[("academic_year_id", "y"), ("slug", "algebre")], "algebre"),
+            (ExchangeTable::Topics, &[("course_id", "c"), ("slug", "limites")], "limites"),
+            (
+                ExchangeTable::Materials,
+                &[("course_id", "c"), ("sha256", "abcdef0123456789")],
+                "abcdef012345",
+            ),
+            (ExchangeTable::QuestionVersions, &[("question_id", "q"), ("version_no", "2")], "n° 2"),
+            (
+                ExchangeTable::QuizOptions,
+                &[("question_version_id", "v"), ("option_key", "B")],
+                "« B »",
+            ),
+        ];
+        for (table, fields, expected) in cases {
+            let mut rows = Vec::new();
+            for index in 0..2 {
+                let mut value = row(fields);
+                for column in table.key_columns() {
+                    if !fields.iter().any(|(name, _)| name == column) {
+                        value
+                            .insert((*column).to_owned(), serde_json::json!(format!("id-{index}")));
+                    }
+                }
+                value.insert("id".to_owned(), serde_json::json!(format!("id-{index}")));
+                rows.push((table, value));
+            }
+            let message = refuse_duplicate_unique_keys(&rows, &BTreeMap::new())
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(message.contains(expected), "{table:?}: {message}");
+            assert!(!message.contains("id-"), "{table:?}: {message}");
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! Dispatch des commandes questions de Nemo.
 use super::*;
+use crate::cli::handlers::WorkloadOperation;
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -28,7 +29,39 @@ pub(super) fn dispatch(
                             no_fallback: args.no_fallback,
                         },
                     )?;
-                    let outcome = run_with_cli_operation_events(
+                    // Mesure sans appel : avertit, demande l'accord ou refuse un plan très gros.
+                    let thresholds = resolve_workload_thresholds(&defaults)?;
+                    if let Some(workload) = app
+                        .inspect_question_drafts_workload(
+                            &args.run,
+                            &args.topics,
+                            max_questions,
+                            args.recompute,
+                            route.as_route(),
+                        )
+                        .ok()
+                        .flatten()
+                        && !super::workload::guard_single_plan(
+                            cli,
+                            &workload,
+                            &thresholds,
+                            &super::workload::notice_context(
+                                WorkloadOperation::QuestionGeneration,
+                                &args.run,
+                                hints::questions_generate_yes(&args.run).to_string(),
+                                &route.profile,
+                                false,
+                                None,
+                            ),
+                        )?
+                    {
+                        return Ok(None);
+                    }
+                    // Après un arrêt confirmé, le processus attend que le conseil de reprise
+                    // soit affiché avant de quitter.
+                    let exit_hold =
+                        super::shutdown::ExitHold::arm("Annonce de la reprise des questions");
+                    let outcome = match run_with_cli_operation_events(
                         "questions.generate",
                         cli.json,
                         |progress| {
@@ -44,16 +77,43 @@ pub(super) fn dispatch(
                             )
                             .map(|result| result.data)
                         },
-                    )?;
+                    ) {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            if is_ai_cancelled(&error) {
+                                let advice = emit_cancelled_generation_advice(
+                                    cli.json,
+                                    "Génération des questions",
+                                    &hints::questions_generate(&args.run).to_string(),
+                                );
+                                exit_hold.release();
+                                advice?;
+                                return Err(interruption_after_cancellation(&error));
+                            }
+                            emit_ai_failure_advice(
+                                cli.json,
+                                &error,
+                                FailureContext::Restart,
+                                &route.profile.id,
+                                &hints::questions_generate(&args.run).to_string(),
+                            )?;
+                            return Err(error);
+                        }
+                    };
                     emit_questions_generated_outcome(cli.json, &outcome)?;
                 }
-                QuestionsCommand::Compare { course, limit } => emit(
-                    cli.json,
-                    &app.compare_question_formulations_use_case(
+                QuestionsCommand::Compare { course, limit } => {
+                    let result = app.compare_question_formulations_use_case(
                         &CompareQuestionFormulationsInput { course_reference: course, limit },
-                    )?
-                    .data,
-                )?,
+                    )?;
+                    emit_similarities(
+                        cli.json,
+                        "Questions proches",
+                        "Aucune paire de questions proches ou identiques.",
+                        &result.data,
+                    )?;
+                    emit_warning_notices(cli.json, "Comparaison partielle", &result.warnings)?;
+                }
                 QuestionsCommand::Accumulate { session, runs } => {
                     let resolved = app
                         .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
@@ -85,14 +145,13 @@ pub(super) fn dispatch(
                     }
                     let state = args.state.as_deref().map(str::parse::<QuestionState>).transpose()
                         .context("état de question invalide ; valeurs : draft, active, disabled, archived")?;
-                    let questions = app
-                        .list_questions_use_case(&ListQuestionsInput {
-                            course_reference: args.course.clone(),
-                            state,
-                            limit: args.limit,
-                        })?
-                        .data;
-                    emit_question_list(cli.json, &questions)?;
+                    let result = app.list_questions_use_case(&ListQuestionsInput {
+                        course_reference: args.course.clone(),
+                        state,
+                        limit: args.limit,
+                    })?;
+                    emit_question_list(cli.json, &result.data)?;
+                    emit_warning_notices(cli.json, "Liste tronquée", &result.warnings)?;
                 }
                 QuestionsCommand::Show { reference, course } => {
                     let details = app
@@ -128,18 +187,36 @@ pub(super) fn dispatch(
                 QuestionsCommand::Archive { references, course } => {
                     let references = batch::distinct(&references);
                     if !cli.yes {
-                        if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
+                        if !can_ask(cli.json, cli.no_interactive) {
                             bail!("l'archivage exige une confirmation interactive ou --yes");
                         }
-                        let question = match references.as_slice() {
-                            [_] => "Archiver cette question et toutes ses versions ?".to_owned(),
-                            many => format!(
-                                "Archiver {} questions ({}) et toutes leurs versions ?",
-                                many.len(),
+                        // Seules les questions qui peuvent vraiment être archivées sont
+                        // proposées à la confirmation.
+                        let valid = references
+                            .iter()
+                            .filter(|reference| {
+                                app.check_question_archivable(reference, course.as_deref()).is_ok()
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let question = match valid.as_slice() {
+                            [] => None,
+                            [_] => {
+                                Some("Archiver cette question et toutes ses versions ?".to_owned())
+                            }
+                            many => Some(format!(
+                                "Archiver {} ({}) et toutes leurs versions ?",
+                                crate::cli::handlers::count_noun(
+                                    many.len() as u64,
+                                    "question",
+                                    "questions"
+                                ),
                                 batch::listed(many)
-                            ),
+                            )),
                         };
-                        if !prompt_yes_no(&question)? {
+                        if let Some(question) = question
+                            && !prompt_yes_no(&question)?
+                        {
                             let mut model = PresentationModel::with_title("Archivage annulé")
                                 .with_badge(PresentationBadge::muted("ANNULÉ"));
                             model
@@ -155,7 +232,17 @@ pub(super) fn dispatch(
                                 course_reference: course.clone(),
                             })?
                             .data;
-                        emit(cli.json, &question)
+                        emit_outcome(
+                            cli.json,
+                            "Question archivée",
+                            nemo_core::PresentationBadge::success("ARCHIVÉE"),
+                            vec![format!(
+                                "La question {} ({}) est archivée ; ses versions restent consultables.",
+                                question.id.short_ref(),
+                                question.question_type.label()
+                            )],
+                            &question,
+                        )
                     })?;
                 }
             };

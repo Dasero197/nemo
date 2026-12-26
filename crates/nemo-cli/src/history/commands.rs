@@ -1,6 +1,7 @@
 //! Sous-commandes `nemo history` : état, journal, différences, jalons, synchronisation
 //! et restauration d'artefacts versionnés.
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(super) fn status(vault_root: &Path, json_output: bool) -> Result<ExitCode> {
     let output = git(vault_root, ["status", "--short", "--branch"], "lecture de l'état Git")?;
@@ -39,16 +40,23 @@ pub(super) fn status(vault_root: &Path, json_output: bool) -> Result<ExitCode> {
 }
 
 pub(super) fn log(vault_root: &Path, limit: usize, json_output: bool) -> Result<ExitCode> {
-    let output = git(
-        vault_root,
-        ["log", &format!("-{limit}"), "--date=short", "--format=%H%x00%h%x00%ad%x00%s%x00"],
-        "lecture de l'historique Git",
-    )?;
-    let commits = parse_log(&output.stdout)?;
+    // Un dépôt neuf n'a pas d'historique : ce n'est pas une panne de Git.
+    let commits = if has_commit(vault_root)? {
+        let output = git(
+            vault_root,
+            ["log", &format!("-{limit}"), "--date=short", "--format=%H%x00%h%x00%ad%x00%s%x00"],
+            "lecture de l'historique Git",
+        )?;
+        parse_log(&output.stdout)?
+    } else {
+        Vec::new()
+    };
     if json_output {
         emit_history_json("Historique Git", &commits)?;
     } else if commits.is_empty() {
-        crate::nemo_println!("Aucun checkpoint dans l'historique.");
+        crate::nemo_println!(
+            "Aucun checkpoint dans l'historique ; `nemo history checkpoint` en crée un."
+        );
     } else {
         crate::nemo_println!("{:<10}  {:<10}  MESSAGE", "RÉVISION", "DATE");
         for commit in commits {
@@ -73,8 +81,27 @@ pub(super) fn diff(
         if reference.starts_with('-') {
             bail!("REF ne peut pas commencer par `-`");
         }
+        if git_probe(
+            vault_root,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &format!("{reference}^{{tree}}"),
+            ],
+        )?
+        .is_none()
+        {
+            bail!(
+                "la révision `{reference}` est inconnue dans ce dépôt ; `nemo history log` liste les checkpoints"
+            );
+        }
         args.push(reference);
     } else {
+        if !has_commit(vault_root)? {
+            return Err(no_checkpoint_error("lecture des différences"));
+        }
         args.push("HEAD");
     }
     args.push("--");
@@ -115,7 +142,7 @@ pub(super) fn checkpoint(
         .collect::<Vec<_>>();
     if !staged.is_empty() {
         bail!(
-            "l'index Git contient déjà des changements ; crée ou annule ces changements manuellement avant `nemo history checkpoint`"
+            "l'index Git contient déjà des changements ; `nemo history -- status` les liste, `nemo history -- commit` les enregistre et `nemo history -- reset` les retire de l'index sans toucher aux fichiers, puis relance `nemo history checkpoint`"
         );
     }
 
@@ -196,11 +223,33 @@ pub(super) fn checkpoint(
         return Ok(ExitCode::SUCCESS);
     }
 
+    // Sans identité, le commit échouerait après l'ajout à l'index : on le sait avant.
+    if git_probe(vault_root, ["var", "GIT_COMMITTER_IDENT"])?.is_none() {
+        bail!(
+            "Git ne connaît pas ton identité d'auteur ; renseigne-la avec `nemo history -- config user.name <nom>` et `nemo history -- config user.email <adresse>`, puis relance `nemo history checkpoint`"
+        );
+    }
     let mut add_args = vec!["add", "--"];
     add_args.extend(candidates.iter().map(String::as_str));
     git(vault_root, add_args, "ajout des artefacts versionnables à l'index")?;
-    git(vault_root, ["diff", "--cached", "--check"], "vérification du checkpoint")?;
-    git(vault_root, ["commit", "-m", &commit_message], "création du checkpoint Git")?;
+    let committed = git(vault_root, ["diff", "--cached", "--check"], "vérification du checkpoint")
+        .and_then(|_| {
+            git(vault_root, ["commit", "-m", &commit_message], "création du checkpoint Git")
+        });
+    if let Err(error) = committed {
+        // Un échec ne doit pas laisser l'index modifié : le checkpoint suivant
+        // serait refusé. Seuls les chemins ajoutés par cette commande sont retirés.
+        let mut reset_args = vec!["reset", "--quiet", "--"];
+        reset_args.extend(candidates.iter().map(String::as_str));
+        let unstaged = git_probe(vault_root, reset_args)?.is_some();
+        return Err(if unstaged {
+            error.context("rien n'a été enregistré : l'index est revenu à son état d'avant")
+        } else {
+            error.context(
+                "l'index n'a pas pu être remis en état ; `nemo history -- reset` le vide sans toucher aux fichiers",
+            )
+        });
+    }
     if json_output {
         emit_history_json(
             "Checkpoint créé",
@@ -224,29 +273,43 @@ pub(super) fn sync(
     no_interactive: bool,
     yes: bool,
 ) -> Result<ExitCode> {
+    if !has_commit(vault_root)? {
+        return Err(no_checkpoint_error("synchronisation"));
+    }
     let branch_output =
         git(vault_root, ["branch", "--show-current"], "détection de la branche courante")?;
     let branch = output_text(&branch_output.stdout).trim().to_owned();
     if branch.is_empty() {
         bail!("`nemo history sync` exige une branche courante, pas un HEAD détaché");
     }
-    let remote_output = git(
-        vault_root,
-        ["config", "--get", &format!("branch.{branch}.remote")],
-        "détection du remote configuré",
-    )?;
-    let remote = output_text(&remote_output.stdout).trim().to_owned();
+    // `git config --get` sort avec 1 quand la clé n'existe pas : c'est une réponse.
+    let remote = git_probe(vault_root, ["config", "--get", &format!("branch.{branch}.remote")])?
+        .map(|output| output_text(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
     if remote.is_empty() || remote == "." {
-        bail!("aucun remote upstream n'est configuré pour `{branch}`");
+        let known = git_probe(vault_root, ["remote"])?
+            .map(|output| output_text(&output.stdout).lines().next().map(str::to_owned))
+            .unwrap_or_default();
+        match known {
+            Some(name) => bail!(
+                "aucun upstream n'est configuré pour `{branch}` ; configure-le avec `{}`",
+                crate::cli::hints::history_push_set_upstream(&name, &branch)
+            ),
+            None => bail!(
+                "aucun remote n'est configuré ; ajoute-le avec `nemo history -- remote add origin <url>`, puis `{}`",
+                crate::cli::hints::history_push_set_upstream("origin", &branch)
+            ),
+        }
     }
-    let upstream = Command::new("git")
+    let upstream = scrubbed(Command::new("git"))
         .args(["rev-parse", "--symbolic-full-name", "--verify", "HEAD@{upstream}"])
         .current_dir(vault_root)
         .output()
         .context("impossible de détecter la branche upstream")?;
     if !upstream.status.success() {
         bail!(
-            "aucune branche upstream n'est configurée ; configure-la avec `nemo history -- push --set-upstream {remote} {branch}`"
+            "aucune branche upstream n'est configurée ; configure-la avec `{}`",
+            crate::cli::hints::history_push_set_upstream(&remote, &branch)
         );
     }
     let upstream = output_text(&upstream.stdout).trim().to_owned();
@@ -357,7 +420,7 @@ pub(super) fn sync(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let push = Command::new("git")
+    let push = scrubbed(Command::new("git"))
         .args(["push", "--", &remote, &format!("{head}:{merge_ref}")])
         .current_dir(vault_root)
         .stdin(Stdio::inherit())
@@ -401,13 +464,29 @@ pub(super) fn restore(
     if reference.starts_with('-') {
         bail!("REF ne peut pas commencer par `-`");
     }
-    let commit = git(
+    let Some(commit) = git_probe(
         vault_root,
-        ["rev-parse", "--verify", "--end-of-options", &format!("{reference}^{{commit}}")],
-        "validation de la révision Git",
-    )?;
+        [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{reference}^{{commit}}"),
+        ],
+    )?
+    else {
+        bail!(
+            "la révision `{reference}` est inconnue dans ce dépôt ; `nemo history log` liste les checkpoints"
+        );
+    };
     let commit = output_text(&commit.stdout).trim().to_owned();
     let object = format!("{commit}:{versioned_path}");
+    if git_probe(vault_root, ["cat-file", "-e", &object])?.is_none() {
+        bail!(
+            "`{versioned_path}` n'existe pas dans la révision `{reference}` ; `{}` liste ses fichiers",
+            crate::cli::hints::history_files_of(reference)
+        );
+    }
     let content = git_bytes(vault_root, ["show", &object], "lecture de l'artefact versionné")?;
     if content.len() as u64 > MAX_VERSIONED_FILE_BYTES || content.contains(&0) {
         bail!("l'artefact est binaire ou dépasse la limite de taille autorisée");
@@ -419,7 +498,7 @@ pub(super) fn restore(
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let parent = fs::canonicalize(parent)
-        .with_context(|| format!("répertoire destination introuvable : {}", parent.display()))?;
+        .with_context(|| format!("répertoire destination introuvable : {}", parent.readable()))?;
     if parent.starts_with(vault_root) {
         bail!("la restauration Git doit copier l'artefact hors du vault");
     }
@@ -427,21 +506,26 @@ pub(super) fn restore(
     let destination = parent.join(filename);
     match fs::symlink_metadata(&destination) {
         Ok(_) => {
-            bail!("la destination existe déjà et ne sera pas écrasée : {}", destination.display())
+            bail!(
+                "la destination existe déjà et ne sera pas écrasée : {} ; choisis un autre nom avec `--to`, ou supprime ce fichier pour le remplacer",
+                destination.readable()
+            )
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
-            return Err(error).with_context(|| format!("inspection de {}", destination.display()));
+            return Err(error).with_context(|| format!("inspection de {}", destination.readable()));
         }
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(&parent)
-        .with_context(|| format!("création du fichier temporaire dans {}", parent.display()))?;
-    temporary.write_all(&content).context("écriture de l'artefact restauré")?;
-    temporary.as_file().sync_all().context("synchronisation de l'artefact restauré")?;
+    // Un arrêt brutal laisse un fichier partiel reconnaissable, retiré par le
+    // prochain export ou restauration dans ce dossier.
+    let _swept = nemo_fs::scratch::partial::sweep_kind(&parent, "restore");
+    let mut temporary = nemo_fs::scratch::partial::PartialFile::create(&parent, "restore")
+        .with_context(|| format!("création du fichier temporaire dans {}", parent.readable()))?;
+    temporary.file_mut().write_all(&content).context("écriture de l'artefact restauré")?;
+    temporary.sync().context("synchronisation de l'artefact restauré")?;
     temporary
-        .persist_noclobber(&destination)
-        .map_err(|error| error.error)
-        .with_context(|| format!("publication sans écrasement vers {}", destination.display()))?;
+        .publish_new(&destination)
+        .with_context(|| format!("publication sans écrasement vers {}", destination.readable()))?;
 
     if json_output {
         emit_history_json(
@@ -455,7 +539,7 @@ pub(super) fn restore(
             }),
         )?;
     } else {
-        crate::nemo_println!("Artefact restauré sans écrasement : {}", destination.display());
+        crate::nemo_println!("Artefact restauré sans écrasement : {}", destination.readable());
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -498,7 +582,10 @@ pub(super) fn emit_sync_preview(
         model.add_table(table);
     }
     if ahead_count > commits.len() {
-        model.add_paragraph(format!("Aperçu limité à {} commits.", commits.len()));
+        model.add_paragraph(format!(
+            "Aperçu limité à {}.",
+            nemo_core::count_noun(commits.len() as u64, "commit", "commits")
+        ));
     }
     crate::cli::output::emit_model(false, &model)
 }

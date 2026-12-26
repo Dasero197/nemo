@@ -44,6 +44,13 @@ pub struct AiCheckpoint {
     pub usage: Option<crate::TokenUsage>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReduceFanIn {
+    semantic_version: String,
+    max_children: u64,
+}
+
 /// Checkpoints immuables : un changement d'entrée produit une autre adresse,
 /// il n'écrase jamais silencieusement un résultat déjà validé.
 pub struct AiCheckpointStore {
@@ -136,7 +143,7 @@ impl AiCheckpointStore {
                             .to_owned(),
                     ));
                 }
-                let bytes = fs::read(&path)
+                let bytes = nemo_fs::read_bounded_required(&path, MAX_CHECKPOINT_BYTES)
                     .map_err(|error| persist_error("lecture du checkpoint", error))?;
                 let checkpoint: AiCheckpoint = serde_json::from_slice(&bytes).map_err(|error| {
                     AiStorageError::Persistence(format!("checkpoint IA illisible : {error}"))
@@ -151,6 +158,77 @@ impl AiCheckpointStore {
                 .cmp(&(right.stage.as_str(), right.checkpoint_key.as_str()))
         });
         Ok(checkpoints)
+    }
+
+    /// Fan-in Reduce retenu pour un niveau après une troncature persistante.
+    ///
+    /// Le fichier vit à la racine du dossier de l'opération : `list` ne lit que
+    /// les sous-dossiers d'étape, il n'est donc compté ni comme étape validée
+    /// ni comme usage, et `purge` l'emporte avec les checkpoints.
+    pub fn load_reduce_fan_in(
+        &self,
+        operation_id: &str,
+        stage: &str,
+        semantic_version: &str,
+    ) -> Result<Option<usize>, AiStorageError> {
+        let path = self.reduce_fan_in_path(operation_id, stage)?;
+        let bytes = match nemo_fs::read_bounded_required(&path, MAX_CHECKPOINT_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(persist_error("lecture du fan-in Reduce", error)),
+        };
+        // Un fichier illisible ou d'une autre version sémantique est ignoré : le
+        // moteur retrouve le fan-in en rejouant la troncature.
+        let Ok(record) = serde_json::from_slice::<ReduceFanIn>(&bytes) else {
+            return Ok(None);
+        };
+        Ok((record.semantic_version == semantic_version)
+            .then(|| usize::try_from(record.max_children).ok())
+            .flatten())
+    }
+
+    /// Retient le fan-in d'un niveau Reduce pour que la reprise ne rejoue pas
+    /// l'échelle de troncatures qui l'a fait baisser.
+    pub fn save_reduce_fan_in(
+        &self,
+        operation_id: &str,
+        stage: &str,
+        semantic_version: &str,
+        max_children: usize,
+    ) -> Result<(), AiStorageError> {
+        let path = self.reduce_fan_in_path(operation_id, stage)?;
+        let parent = path.parent().ok_or_else(|| {
+            AiStorageError::Conflict(
+                "le chemin du point de reprise de la réduction est invalide".to_owned(),
+            )
+        })?;
+        ensure_real_directory(parent)?;
+        nemo_fs::create_dir_all_private(parent)
+            .map_err(|error| persist_error("création du dossier de checkpoint", error))?;
+        let record = ReduceFanIn {
+            semantic_version: semantic_version.to_owned(),
+            max_children: u64::try_from(max_children).unwrap_or(u64::MAX),
+        };
+        let bytes = serde_json::to_vec_pretty(&record).map_err(|error| {
+            AiStorageError::Persistence(format!("sérialisation du fan-in Reduce : {error}"))
+        })?;
+        nemo_fs::write_atomic(&path, &bytes, nemo_fs::Mode::Private)
+            .map_err(|error| persist_error("publication du fan-in Reduce", error))
+    }
+
+    fn reduce_fan_in_path(
+        &self,
+        operation_id: &str,
+        stage: &str,
+    ) -> Result<PathBuf, AiStorageError> {
+        validate_operation_id(operation_id)?;
+        validate_stage(stage)?;
+        Ok(self
+            .vault_root
+            .join("ai")
+            .join("checkpoints")
+            .join(operation_id)
+            .join(format!("{stage}.fan-in.json")))
     }
 
     /// Supprime tous les checkpoints d'une opération (recalcul ou nettoyage
@@ -191,7 +269,7 @@ impl AiCheckpointStore {
             .parent()
             .ok_or_else(|| AiStorageError::Conflict("chemin de checkpoint invalide".to_owned()))?;
         ensure_real_directory(parent)?;
-        fs::create_dir_all(parent)
+        nemo_fs::create_dir_all_private(parent)
             .map_err(|error| persist_error("création du dossier de checkpoint", error))?;
         ensure_real_directory(parent)?;
 
@@ -201,49 +279,26 @@ impl AiCheckpointStore {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CHECKPOINT_BYTES {
             return Err(AiStorageError::Conflict("checkpoint IA trop volumineux".to_owned()));
         }
-        // Écriture complète dans un temporaire, puis publication : un arrêt en
-        // cours d'écriture ne laisse jamais un checkpoint partiel au nom final.
-        let temporary = parent.join(format!(".{}.tmp", Uuid::now_v7()));
-        let written = (|| {
-            use std::io::Write;
-            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()
-        })();
-        if let Err(error) = written {
-            let _removed = fs::remove_file(&temporary);
-            return Err(persist_error("écriture du checkpoint", error));
-        }
-        let existing = match fs::read(&path) {
+        let existing = match nemo_fs::read_bounded_required(&path, MAX_CHECKPOINT_BYTES) {
             Ok(existing) => Some(existing),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                let _removed = fs::remove_file(&temporary);
-                return Err(persist_error("lecture du checkpoint existant", error));
-            }
+            Err(error) => return Err(persist_error("lecture du checkpoint existant", error)),
         };
         match existing {
-            Some(existing) if existing == bytes => {
-                let _removed = fs::remove_file(&temporary);
-                return Ok(());
-            }
+            Some(existing) if existing == bytes => return Ok(()),
             // Un checkpoint valide et différent reste immuable ; un fichier
             // illisible (écriture interrompue d'une ancienne version) est remplacé.
             Some(existing) if serde_json::from_slice::<AiCheckpoint>(&existing).is_ok() => {
-                let _removed = fs::remove_file(&temporary);
                 return Err(AiStorageError::Conflict(
                     "un checkpoint immuable existe déjà avec un contenu différent".to_owned(),
                 ));
             }
             _ => {}
         }
-        if let Err(error) = fs::rename(&temporary, &path) {
-            let _removed = fs::remove_file(&temporary);
-            return Err(persist_error("publication du checkpoint", error));
-        }
-        if let Ok(handle) = fs::File::open(parent) {
-            let _synced = handle.sync_all();
-        }
+        // Un arrêt en cours d'écriture ne laisse jamais un checkpoint partiel au
+        // nom final.
+        nemo_fs::write_atomic(&path, &bytes, nemo_fs::Mode::Private)
+            .map_err(|error| persist_error("publication du checkpoint", error))?;
         Ok(())
     }
 
@@ -327,7 +382,8 @@ fn read_checkpoint(
         }
         Ok(_) => {}
     }
-    let bytes = fs::read(path).map_err(|error| persist_error("lecture du checkpoint", error))?;
+    let bytes = nemo_fs::read_bounded_required(path, MAX_CHECKPOINT_BYTES)
+        .map_err(|error| persist_error("lecture du checkpoint", error))?;
     // Un checkpoint illisible est traité comme absent : l'unité est recalculée
     // et le fichier remplacé, au lieu de bloquer toute reprise.
     let checkpoint: AiCheckpoint = match serde_json::from_slice(&bytes) {
@@ -370,7 +426,9 @@ fn validate_operation_id(value: &str) -> Result<(), AiStorageError> {
 fn validate_stage(value: &str) -> Result<(), AiStorageError> {
     validate_component(value, "étape")?;
     if value == "." || value == ".." || value.contains(['/', '\\']) {
-        return Err(AiStorageError::Conflict("étape IA invalide".to_owned()));
+        return Err(AiStorageError::Conflict(
+            "le nom de l'étape IA est invalide (ni séparateur ni point seul)".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -391,12 +449,12 @@ fn ensure_real_directory(path: &Path) -> Result<(), AiStorageError> {
             break;
         }
     }
-    if let Ok(metadata) = fs::symlink_metadata(&current) {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(AiStorageError::Conflict(
-                "un chemin de checkpoint traverse un élément non sûr".to_owned(),
-            ));
-        }
+    if let Ok(metadata) = fs::symlink_metadata(&current)
+        && (metadata.file_type().is_symlink() || !metadata.is_dir())
+    {
+        return Err(AiStorageError::Conflict(
+            "un chemin de checkpoint traverse un élément non sûr".to_owned(),
+        ));
     }
     for directory in missing.into_iter().rev() {
         if directory.exists() {

@@ -106,26 +106,134 @@ pub(crate) fn missing_credential_profiles(error: &anyhow::Error) -> Vec<String> 
     profiles
 }
 
-/// Ligne d'aide affichée après une erreur d'identifiant manquant.
+/// Ajoute à un refus d'HTTP en clair la façon de l'autoriser avec la commande
+/// qui échoue : `nemo-ai` ne nomme aucune option, parce que seule la commande
+/// sait laquelle elle accepte. Une autre erreur passe sans changement.
+pub(crate) fn explain_insecure_http(
+    error: anyhow::Error,
+    fix: impl FnOnce() -> String,
+) -> anyhow::Error {
+    let refused = error.chain().any(|cause| {
+        matches!(cause.downcast_ref(), Some(nemo_ai::ProviderConfigError::InsecureHttp))
+    });
+    if refused { anyhow::anyhow!("{} ; {}", error_text(&error), fix()) } else { error }
+}
+
+/// Pour `providers add`, `connections add`, `providers models` et `providers test`, qui acceptent l'option.
+pub(crate) fn insecure_http_flag_fix() -> String {
+    "pour autoriser HTTP sur un serveur de confiance, ajoute `--allow-insecure-http` à cette commande (trafic non chiffré)".to_owned()
+}
+
+/// Pour `setup`, qui n'a pas cette option : l'autorisation se donne à la
+/// connexion, que le profil reprend ensuite.
+pub(crate) fn insecure_http_setup_fix() -> String {
+    let connection = crate::cli::hints::connection_add(crate::cli::hints::ConnectionSpec {
+        id: "ma-connexion",
+        kind: "openai-compatible",
+        address: crate::cli::hints::ConnectionAddress::Placeholder,
+        allow_insecure_http: true,
+        api_key_env: None,
+    });
+    let profile = crate::cli::hints::provider_add(
+        Some("mon-profil"),
+        crate::cli::hints::ProfileSource::Connection("ma-connexion"),
+        None,
+        false,
+    );
+    let guided = crate::cli::hints::setup_section("ai");
+    format!(
+        "`nemo setup` n'a pas d'option pour autoriser HTTP ; pour un serveur de confiance, enregistre-le avec `{connection}` puis crée le profil avec `{profile}`, ou laisse `{guided}` te poser la question pour un serveur du réseau local (trafic non chiffré)"
+    )
+}
+
+/// Lignes d'aide affichées après une erreur d'identifiant manquant.
 pub(crate) fn missing_credential_hint(error: &anyhow::Error) -> Option<String> {
     let profiles = missing_credential_profiles(error);
-    (!profiles.is_empty())
-        .then(|| {
-            profiles
-                .iter()
-                .map(|profile_id| format!("nemo config providers set-credential {profile_id}"))
-                .collect::<Vec<_>>()
-                .join(" ; ")
-        })
-        .map(|commands| format!("aide : configure l'identifiant manquant avec `{commands}`"))
+    if profiles.is_empty() {
+        return None;
+    }
+    let known = crate::cli::provider_config_store().ok().and_then(|store| {
+        let registry = crate::cli::load_provider_registry(&store).ok()?;
+        Some((registry, store.credential_resolver()))
+    });
+    Some(credential_hint(
+        &profiles,
+        known.as_ref().map(|(registry, resolver)| (registry, resolver)),
+    ))
+}
+
+/// Une clé absente s'enregistre ; un trousseau injoignable refuserait aussi
+/// l'enregistrement : la variable d'environnement le remplace alors. Une clé
+/// saisie pour une autre adresse se remplace, ou se garde en connaissance de cause.
+fn credential_hint(
+    profiles: &[String],
+    known: Option<(&nemo_ai::ProviderRegistry, &nemo_ai::StoredCredentialResolver)>,
+) -> String {
+    let mut commands = Vec::with_capacity(profiles.len());
+    let mut keyring_causes: Vec<String> = Vec::new();
+    let mut variables = Vec::new();
+    let mut elsewhere = Vec::new();
+    for profile_id in profiles {
+        let registry = known.map(|(registry, _)| registry);
+        let profile = registry.and_then(|registry| registry.get(profile_id));
+        if let (Some((registry, resolver)), Some(profile)) = (known, profile) {
+            let inspection = resolver.inspect_profile(profile);
+            if inspection.keyring == nemo_ai::CredentialKeyringStatus::BoundElsewhere {
+                elsewhere.push(format!(
+                    "aide : la clé de `{profile_id}` a été saisie pour {}, pas pour {} ; {}",
+                    inspection.bound_url.as_deref().unwrap_or("une autre adresse"),
+                    profile.effective_base_url(),
+                    crate::cli::bound_elsewhere_advice(crate::cli::profile_key_commands(profile))
+                ));
+                continue;
+            }
+            if let (Some(failure), Some(error)) =
+                (inspection.keyring_failure, inspection.keyring_error)
+            {
+                if !keyring_causes.contains(&error) {
+                    keyring_causes.push(error);
+                }
+                // Doublons, entrée corrompue… : enregistrer la clé n'y change rien et
+                // le message du trousseau nomme déjà l'action ; la variable d'environnement
+                // n'est proposée que si le trousseau est injoignable.
+                if failure.is_unreachable() {
+                    variables.push(format!(
+                        "aide : pour `{profile_id}`, {}",
+                        crate::cli::environment_key_advice(registry, profile)
+                    ));
+                }
+                continue;
+            }
+        }
+        // Un profil rattaché lit la clé de sa connexion : c'est elle qu'il faut enregistrer.
+        let connection = profile.and_then(|profile| profile.connection.as_deref());
+        let command = crate::cli::hints::credential_command(profile_id, connection).to_string();
+        if !commands.contains(&command) {
+            commands.push(command);
+        }
+    }
+    let mut lines = Vec::new();
+    if !commands.is_empty() {
+        lines.push(format!(
+            "aide : configure l'identifiant manquant avec `{}`",
+            commands.join(" ; ")
+        ));
+    }
+    for error in keyring_causes {
+        lines.push(format!("aide : {error}"));
+    }
+    lines.append(&mut variables);
+    lines.append(&mut elsewhere);
+    lines.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        AiRouteChoice, ai_route_request, ensure_route_model, missing_credential_hint,
-        missing_credential_profiles,
+        AiRouteChoice, ai_route_request, credential_hint, ensure_route_model,
+        missing_credential_hint, missing_credential_profiles,
     };
+    use super::{explain_insecure_http, insecure_http_flag_fix, insecure_http_setup_fix};
     use crate::cli::{
         AiCapability, AiProfileSelection, AiRouteOverrides, ProviderKind, ProviderProfile,
     };
@@ -161,21 +269,76 @@ mod tests {
             profile_id: "cloud".to_owned(),
         })
         .context("génération des questions");
+        assert_eq!(missing_credential_profiles(&direct), ["cloud"],);
         assert_eq!(
-            missing_credential_hint(&direct).as_deref(),
-            Some(
-                "aide : configure l'identifiant manquant avec `nemo config providers set-credential cloud`"
-            )
+            credential_hint(&["cloud".to_owned()], None),
+            "aide : configure l'identifiant manquant avec `nemo config providers set-credential cloud`"
         );
         let exhausted = anyhow::Error::new(nemo_app::AppError::Llm(
             nemo_ai::LlmError::ProviderFallbackExhausted {
                 summary: "cloud (profil indisponible localement)".to_owned(),
                 missing_credential_profiles: vec!["cloud".to_owned(), "backup".to_owned()],
+                failures: Vec::new(),
             },
         ));
         assert_eq!(missing_credential_profiles(&exhausted), ["cloud", "backup"]);
         let unrelated = anyhow::anyhow!("autre erreur");
         assert!(missing_credential_hint(&unrelated).is_none());
+    }
+
+    /// Trousseau injoignable : enregistrer la clé échouerait, l'aide nomme la
+    /// variable ; un profil dont seule la clé manque garde `set-credential`.
+    #[test]
+    fn an_unreachable_keyring_turns_the_hint_into_a_variable() -> anyhow::Result<()> {
+        let mut registry = nemo_ai::ProviderRegistry::default();
+        for (id, kind) in [("cloud", ProviderKind::Anthropic), ("backup", ProviderKind::OpenAi)] {
+            let mut profile = ProviderProfile::new(id.to_owned(), kind, "model".to_owned());
+            profile.max_context_tokens = Some(8_192);
+            profile.max_supported_output_tokens = Some(1_024);
+            registry.upsert(profile)?;
+        }
+        let directory = tempfile::tempdir()?;
+        let secrets = std::sync::Arc::new(nemo_ai::MemorySecretStore::default());
+        secrets.fail_on("provider:cloud");
+        let resolver = nemo_ai::AiConfigStore::new(directory.path().join("providers.toml"))
+            .with_secret_store(secrets)
+            .credential_resolver();
+        let hint = credential_hint(
+            &["cloud".to_owned(), "backup".to_owned()],
+            Some((&registry, &resolver)),
+        );
+        let lines: Vec<&str> = hint.lines().collect();
+        assert_eq!(lines.len(), 3, "{hint}");
+        assert!(lines[0].ends_with("`nemo config providers set-credential backup`"), "{hint}");
+        assert!(lines[1].contains("coffre de test en panne"), "{hint}");
+        assert!(lines[2].starts_with("aide : pour `cloud`, "), "{hint}");
+        assert!(lines[2].contains("--api-key-env ANTHROPIC_API_KEY"), "{hint}");
+        Ok(())
+    }
+
+    /// Un trousseau en doublon n'est pas un identifiant absent : l'aide donne la
+    /// cause du trousseau, sans proposer d'enregistrer la clé ni une variable.
+    #[test]
+    fn an_ambiguous_keyring_names_its_cause_instead_of_a_missing_credential() -> anyhow::Result<()>
+    {
+        let mut registry = nemo_ai::ProviderRegistry::default();
+        let mut profile =
+            ProviderProfile::new("cloud".to_owned(), ProviderKind::Anthropic, "model".to_owned());
+        profile.max_context_tokens = Some(8_192);
+        profile.max_supported_output_tokens = Some(1_024);
+        registry.upsert(profile)?;
+        let directory = tempfile::tempdir()?;
+        let secrets = std::sync::Arc::new(nemo_ai::MemorySecretStore::default());
+        secrets.fail_on_with("provider:cloud", nemo_ai::SecretStoreFailure::Ambiguous);
+        let resolver = nemo_ai::AiConfigStore::new(directory.path().join("providers.toml"))
+            .with_secret_store(secrets)
+            .credential_resolver();
+        let hint = credential_hint(&["cloud".to_owned()], Some((&registry, &resolver)));
+        assert_eq!(hint.lines().count(), 1, "{hint}");
+        assert!(hint.contains("provider:cloud"), "{hint}");
+        assert!(!hint.contains("set-credential"), "{hint}");
+        assert!(!hint.contains("--api-key-env"), "{hint}");
+        Ok(())
     }
 
     #[test]
@@ -185,5 +348,23 @@ mod tests {
         assert!(ensure_route_model(&choice(None, Some("model-a")), &profile).is_ok());
         assert!(ensure_route_model(&choice(None, None), &profile).is_ok());
         assert!(ensure_route_model(&choice(None, Some("model-b")), &profile).is_err());
+    }
+
+    #[test]
+    fn a_refused_http_address_names_what_the_failing_command_accepts() {
+        let refused = || {
+            anyhow::Error::from(nemo_ai::ProviderConfigError::InsecureHttp)
+                .context("impossible d'ajouter le profil fournisseur")
+        };
+        let flag = explain_insecure_http(refused(), insecure_http_flag_fix);
+        assert!(format!("{flag:#}").contains("ajoute `--allow-insecure-http` à cette commande"));
+        let setup = format!("{:#}", explain_insecure_http(refused(), insecure_http_setup_fix));
+        assert!(setup.contains("`nemo setup` n'a pas d'option"), "{setup}");
+        assert!(setup.contains("nemo config providers connections add ma-connexion"), "{setup}");
+        assert!(setup.contains("--allow-insecure-http`"), "{setup}");
+        assert!(setup.contains("`nemo setup --section ai`"), "{setup}");
+        // Une autre erreur n'est pas commentée.
+        let other = explain_insecure_http(anyhow::anyhow!("disque plein"), insecure_http_flag_fix);
+        assert_eq!(format!("{other:#}"), "disque plein");
     }
 }

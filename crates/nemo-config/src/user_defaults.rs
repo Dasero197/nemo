@@ -49,6 +49,7 @@ impl DefaultsRegistry {
         "digest.max_output_tokens",
         "digest.timeout_seconds",
         "digest.compaction",
+        "transcript.hesitations",
         "question_generation.max_questions",
         "quiz.count",
         "quiz.repeat_after_days",
@@ -61,6 +62,12 @@ impl DefaultsRegistry {
         "asr.local.engine",
         "asr.legacy_model_reference",
         "asr.remote.segment_seconds",
+        "audio.profile",
+        "audio.voice_enhancement",
+        "audio.rnnoise.model",
+        "audio.rnnoise.mix_percent",
+        "audio.deep_filter.attenuation_limit_db",
+        "audio.deep_filter.post_filter",
         "extract.ocr",
         "extract.ocr_languages",
         "update.check",
@@ -71,6 +78,11 @@ impl DefaultsRegistry {
         "notifications.when_focus_unknown",
         "notifications.backend",
         "notifications.focus_detection",
+        "onboarding.postpone_hours",
+        "workload.warn_calls",
+        "workload.confirm_calls",
+        "workload.warn_amplification",
+        "workload.confirm_amplification",
     ];
 
     /// Clés retirées : le profil fournisseur d'une fonctionnalité est désormais
@@ -114,7 +126,7 @@ impl DefaultsRegistry {
                     Self::SUPPORTED_KEYS.join(", ")
                 )));
             }
-            if value.trim().is_empty()
+            if (value.trim().is_empty() && !Self::allows_empty(key))
                 || value.chars().count() > 2_048
                 || value.chars().any(char::is_control)
             {
@@ -122,256 +134,20 @@ impl DefaultsRegistry {
                     "valeur de default vide, trop longue ou invalide pour `{key}`"
                 )));
             }
-            match key.as_str() {
-                "extract.ocr" if !matches!(value.as_str(), "true" | "false") => {
-                    return Err(UserDefaultsError::Invalid(
-                        "extract.ocr doit valoir true ou false".to_owned(),
-                    ));
-                }
-                "digest.compaction"
-                    if !matches!(
-                        value.as_str(),
-                        "auto" | "normalisation" | "nettoyage" | "condensation"
-                    ) =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "digest.compaction doit valoir auto, normalisation, nettoyage ou condensation"
-                            .to_owned(),
-                    ));
-                }
-                "digest.enrichment" if !matches!(value.as_str(), "true" | "false") => {
-                    return Err(UserDefaultsError::Invalid(
-                        "digest.enrichment doit valoir true ou false".to_owned(),
-                    ));
-                }
-                "update.check" if !matches!(value.as_str(), "true" | "false") => {
-                    return Err(UserDefaultsError::Invalid(
-                        "update.check doit valoir true ou false".to_owned(),
-                    ));
-                }
-                "notifications.enabled" | "notifications.focus_detection"
-                    if !matches!(value.as_str(), "true" | "false") =>
-                {
-                    return Err(UserDefaultsError::Invalid(format!(
-                        "{key} doit valoir true ou false"
-                    )));
-                }
-                "notifications.min_task_seconds"
-                    if !value.parse::<u64>().is_ok_and(|seconds| seconds <= 86_400) =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "notifications.min_task_seconds doit être compris entre 0 et 86400"
-                            .to_owned(),
-                    ));
-                }
-                "notifications.input_wait_seconds"
-                    if !value.parse::<u64>().is_ok_and(|seconds| seconds <= 3_600) =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "notifications.input_wait_seconds doit être compris entre 0 et 3600"
-                            .to_owned(),
-                    ));
-                }
-                "notifications.when_focus_unknown"
-                    if !matches!(value.as_str(), "notify" | "skip") =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "notifications.when_focus_unknown doit valoir notify ou skip".to_owned(),
-                    ));
-                }
-                "notifications.backend"
-                    if !matches!(value.as_str(), "auto" | "terminal" | "system") =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "notifications.backend doit valoir auto, terminal ou system".to_owned(),
-                    ));
-                }
-                "notifications.events"
-                    if !value.split(',').map(str::trim).filter(|item| !item.is_empty()).all(
-                        |item| matches!(item, "task_completed" | "task_failed" | "input_required"),
-                    ) =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "notifications.events accepte task_completed, task_failed, input_required"
-                            .to_owned(),
-                    ));
-                }
-                "extract.ocr_languages" if !matches!(value.as_str(), "fra" | "eng" | "fra+eng") => {
-                    return Err(UserDefaultsError::Invalid(
-                        "extract.ocr_languages doit valoir fra, eng ou fra+eng".to_owned(),
-                    ));
-                }
-                "digest.temperature" => {
-                    let temperature = value.parse::<f32>().map_err(|_| {
-                        UserDefaultsError::Invalid(
-                            "digest.temperature doit être un nombre".to_owned(),
-                        )
-                    })?;
-                    if !temperature.is_finite() || !(0.0..=2.0).contains(&temperature) {
-                        return Err(UserDefaultsError::Invalid(
-                            "digest.temperature doit être comprise entre 0 et 2".to_owned(),
-                        ));
-                    }
-                }
-                "digest.detail_level"
-                    if !matches!(value.as_str(), "concise" | "standard" | "detailed") =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "digest.detail_level doit valoir concise, standard ou detailed".to_owned(),
-                    ));
-                }
-                "digest.max_output_tokens" => {
-                    let tokens = value.parse::<u32>().map_err(|_| {
-                        UserDefaultsError::Invalid(
-                            "digest.max_output_tokens doit être un entier".to_owned(),
-                        )
-                    })?;
-                    if tokens == 0 {
-                        return Err(UserDefaultsError::Invalid(
-                            "digest.max_output_tokens historique doit être strictement positif"
-                                .to_owned(),
-                        ));
-                    }
-                }
-                "digest.timeout_seconds" => {
-                    let seconds = value.parse::<u64>().map_err(|_| {
-                        UserDefaultsError::Invalid(
-                            "digest.timeout_seconds doit être un entier".to_owned(),
-                        )
-                    })?;
-                    if !(1..=600).contains(&seconds) {
-                        return Err(UserDefaultsError::Invalid(
-                            "digest.timeout_seconds doit être compris entre 1 et 600".to_owned(),
-                        ));
-                    }
-                }
-                "question_generation.max_questions" => {
-                    let count = value.parse::<usize>().map_err(|_| {
-                        UserDefaultsError::Invalid(
-                            "question_generation.max_questions doit être un entier".to_owned(),
-                        )
-                    })?;
-                    if !(1..=MAX_QUESTION_GENERATION_COUNT).contains(&count) {
-                        return Err(UserDefaultsError::Invalid(format!(
-                            "question_generation.max_questions doit être compris entre 1 et {}",
-                            MAX_QUESTION_GENERATION_COUNT
-                        )));
-                    }
-                }
-                "quiz.count" => {
-                    let count = value.parse::<usize>().map_err(|_| {
-                        UserDefaultsError::Invalid("quiz.count doit être un entier".to_owned())
-                    })?;
-                    if !(1..=100).contains(&count) {
-                        return Err(UserDefaultsError::Invalid(
-                            "quiz.count doit être compris entre 1 et 100".to_owned(),
-                        ));
-                    }
-                }
-                "quiz.repeat_after_days" => {
-                    value.parse::<u32>().map_err(|_| {
-                        UserDefaultsError::Invalid(
-                            "quiz.repeat_after_days doit être un entier non négatif".to_owned(),
-                        )
-                    })?;
-                }
-                "asr.default_engine"
-                    if !matches!(value.as_str(), "faster-whisper" | "whisper.cpp" | "remote") =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "asr.default_engine doit valoir faster-whisper, whisper.cpp ou remote"
-                            .to_owned(),
-                    ));
-                }
-                "asr.local.engine"
-                    if !matches!(value.as_str(), "faster-whisper" | "whisper.cpp") =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "asr.local.engine doit valoir faster-whisper ou whisper.cpp".to_owned(),
-                    ));
-                }
-                "asr.remote.segment_seconds" => {
-                    let seconds = value.trim().parse::<u64>().map_err(|_| {
-                        UserDefaultsError::Invalid(
-                            "asr.remote.segment_seconds doit être un entier".to_owned(),
-                        )
-                    })?;
-                    if !(60..=1_800).contains(&seconds) {
-                        return Err(UserDefaultsError::Invalid(
-                            "asr.remote.segment_seconds doit être compris entre 60 et 1800"
-                                .to_owned(),
-                        ));
-                    }
-                }
-                "asr.default_model"
-                    if !matches!(
-                        value.as_str(),
-                        "tiny" | "base" | "small" | "medium" | "large-v3"
-                    ) =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "asr.default_model doit être un ID du catalogue ASR".to_owned(),
-                    ));
-                }
-                "asr.default_transcribe_set" => {
-                    let valid = !value.is_empty()
-                        && value.len() <= 48
-                        && value.bytes().all(|byte| {
-                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
-                        })
-                        && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                        && value.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
-                    if !valid {
-                        return Err(UserDefaultsError::Invalid(
-                            "asr.default_transcribe_set doit être un identifiant slug valide"
-                                .to_owned(),
-                        ));
-                    }
-                }
-                "asr.language"
-                    if value != "auto"
-                        && (!(2..=3).contains(&value.len())
-                            || !value.bytes().all(|byte| byte.is_ascii_alphabetic())) =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "asr.language doit être auto ou un code alphanumérique court".to_owned(),
-                    ));
-                }
-                "asr.timeout_seconds" => {
-                    let seconds = value.trim().parse::<u64>().map_err(|_| {
-                        UserDefaultsError::Invalid(
-                            "asr.timeout_seconds doit être un entier".to_owned(),
-                        )
-                    })?;
-                    if !(1..=86_400).contains(&seconds) {
-                        return Err(UserDefaultsError::Invalid(
-                            "asr.timeout_seconds doit être compris entre 1 et 86400".to_owned(),
-                        ));
-                    }
-                }
-                "asr.whisper_cpp_program" => {
-                    if value.trim().is_empty()
-                        || value.chars().count() > 2_048
-                        || value.chars().any(char::is_control)
-                    {
-                        return Err(UserDefaultsError::Invalid(
-                            "asr.whisper_cpp_program doit être un nom ou chemin d’exécutable valide".to_owned(),
-                        ));
-                    }
-                }
-                "asr.legacy_model_reference"
-                    if value.trim().is_empty()
-                        || value.chars().count() > 2_048
-                        || value.chars().any(char::is_control) =>
-                {
-                    return Err(UserDefaultsError::Invalid(
-                        "asr.legacy_model_reference est invalide".to_owned(),
-                    ));
-                }
-                _ => {}
-            }
+            let Some(spec) = crate::key_spec(key) else {
+                return Err(UserDefaultsError::Invalid(format!("clé de default inconnue `{key}`")));
+            };
+            spec.check(value)?;
         }
         Ok(())
+    }
+
+    /// Vrai si `key` accepte une valeur vide (liste de mots : aucun mot).
+    fn allows_empty(key: &str) -> bool {
+        matches!(
+            crate::key_spec(key).map(|spec| spec.rule),
+            Some(crate::ValueRule::WordList { .. })
+        )
     }
 
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), UserDefaultsError> {
@@ -383,13 +159,28 @@ impl DefaultsRegistry {
                 Self::SUPPORTED_KEYS.join(", ")
             )));
         }
-        if value.is_empty() || value.chars().count() > 2_048 || value.chars().any(char::is_control)
+        if (value.is_empty() && !Self::allows_empty(key))
+            || value.chars().count() > 2_048
+            || value.chars().any(char::is_control)
         {
-            return Err(UserDefaultsError::Invalid(
-                "valeur de default vide ou invalide".to_owned(),
-            ));
+            return Err(UserDefaultsError::Invalid(format!(
+                "valeur de default vide, trop longue ou invalide pour `{key}`"
+            )));
         }
-        let previous = self.values.insert(key.to_owned(), value.to_owned());
+        // Un nombre décimal s'écrit toujours avec un point et sa plus courte forme : la virgule
+        // saisie par l'utilisateur et les écritures comme `1e0` ne sont pas gardées telles quelles.
+        // Une liste de mots s'écrit en minuscules, sans doublon, séparée par des virgules.
+        let stored = match crate::key_spec(key).map(|spec| spec.rule) {
+            Some(crate::ValueRule::Decimal { .. }) => {
+                crate::normalize_decimal(value).unwrap_or_else(|| value.to_owned())
+            }
+            Some(crate::ValueRule::WordList { max_words, max_chars }) => {
+                crate::parse_word_list(value, max_words, max_chars)
+                    .map_or_else(|_| value.to_owned(), |words| words.join(","))
+            }
+            _ => value.to_owned(),
+        };
+        let previous = self.values.insert(key.to_owned(), stored);
         if let Err(error) = self.validate() {
             match previous {
                 Some(previous) => {
@@ -407,12 +198,13 @@ impl DefaultsRegistry {
     pub fn reset(&mut self, key: Option<&str>) -> Result<(), UserDefaultsError> {
         match key {
             Some(key) => {
-                if !Self::SUPPORTED_KEYS.contains(&key) {
+                // Une clé présente dans le fichier se retire même si elle n'est plus
+                // prise en charge : c'est le remède que promet le message de chargement.
+                if self.values.remove(key).is_none() && !Self::SUPPORTED_KEYS.contains(&key) {
                     return Err(UserDefaultsError::Invalid(format!(
                         "clé de default inconnue `{key}`"
                     )));
                 }
-                self.values.remove(key);
             }
             None => self.values.clear(),
         }
@@ -423,6 +215,81 @@ impl DefaultsRegistry {
 #[cfg(test)]
 mod tests {
     use super::{DefaultsRegistry, UserDefaultsError};
+
+    #[test]
+    fn empty_value_error_names_the_key() {
+        let mut defaults = DefaultsRegistry::default();
+        let message = match defaults.set("audio.profile", "  ") {
+            Err(error) => error.to_string(),
+            Ok(()) => String::new(),
+        };
+        assert!(message.contains("`audio.profile`"), "{message}");
+    }
+
+    #[test]
+    fn every_value_error_names_the_key() {
+        let long = "x".repeat(3_000);
+        for (key, value) in [
+            ("audio.profile", ""),
+            ("audio.profile", "a\nb"),
+            ("audio.profile", long.as_str()),
+            ("quiz.count", "abc"),
+        ] {
+            let mut defaults = DefaultsRegistry::default();
+            defaults.values.insert(key.to_owned(), value.to_owned());
+            let message = defaults.validate().err().map(|error| error.to_string());
+            let expected = key.to_owned();
+            assert!(
+                message.as_deref().is_some_and(|text| text.contains(&expected)),
+                "validate {key}={value:.20}: {message:?}"
+            );
+            let mut defaults = DefaultsRegistry::default();
+            let message = defaults.set(key, value).err().map(|error| error.to_string());
+            assert!(
+                message.as_deref().is_some_and(|text| text.contains(&expected)),
+                "set {key}={value:.20}: {message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_preferences_are_checked_value_by_value() -> Result<(), UserDefaultsError> {
+        let mut defaults = DefaultsRegistry::default();
+        defaults.set("audio.voice_enhancement", "deep-filter")?;
+        defaults.set("audio.profile", "lecture-room")?;
+        defaults.set("audio.rnnoise.model", "bd")?;
+        defaults.set("audio.deep_filter.post_filter", "true")?;
+        for (key, value) in [
+            ("audio.voice_enhancement", "deepfilter"),
+            ("audio.profile", "broadcast"),
+            ("audio.rnnoise.model", "xx"),
+            ("audio.rnnoise.mix_percent", "0"),
+            ("audio.deep_filter.attenuation_limit_db", "200"),
+            ("audio.deep_filter.post_filter", "yes"),
+            ("audio.unknown", "1"),
+        ] {
+            assert!(defaults.set(key, value).is_err(), "{key}={value}");
+        }
+        assert_eq!(
+            defaults.values.get("audio.voice_enhancement").map(String::as_str),
+            Some("deep-filter")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reset_removes_an_unknown_key_present_in_the_file() -> Result<(), UserDefaultsError> {
+        let mut defaults = DefaultsRegistry::default();
+        defaults.values.insert("quiz.cout".to_owned(), "5".to_owned());
+        defaults.values.insert("quiz.count".to_owned(), "5".to_owned());
+        assert!(defaults.validate().is_err());
+        defaults.reset(Some("quiz.cout"))?;
+        assert!(!defaults.values.contains_key("quiz.cout"));
+        assert!(defaults.values.contains_key("quiz.count"));
+        // Absente du fichier et inconnue : toujours refusée.
+        assert!(defaults.reset(Some("quiz.cout")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn retired_provider_keys_are_readable_then_extracted() -> Result<(), UserDefaultsError> {
@@ -450,6 +317,21 @@ mod tests {
         assert!(defaults.set("digest.temperature", "2.1").is_err());
         assert!(defaults.set("digest.max_output_tokens", "0").is_err());
         assert!(defaults.set("digest.timeout_seconds", "601").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn workload_thresholds_are_bounded_and_zero_disables_them() -> Result<(), UserDefaultsError> {
+        let mut defaults = DefaultsRegistry::default();
+        defaults.set("workload.warn_calls", "40")?;
+        defaults.set("workload.confirm_calls", "0")?;
+        defaults.set("workload.warn_amplification", "1000")?;
+        defaults.set("workload.confirm_amplification", "0")?;
+        assert!(defaults.set("workload.warn_calls", "1000001").is_err());
+        assert!(defaults.set("workload.confirm_calls", "-1").is_err());
+        assert!(defaults.set("workload.warn_amplification", "1001").is_err());
+        assert!(defaults.set("workload.confirm_amplification", "beaucoup").is_err());
+        assert_eq!(defaults.values.get("workload.confirm_calls").map(String::as_str), Some("0"));
         Ok(())
     }
 
@@ -497,5 +379,41 @@ mod tests {
         assert!(defaults.set("notifications.when_focus_unknown", "skip").is_ok());
         assert!(defaults.set("notifications.backend", "dbus").is_err());
         assert!(defaults.set("notifications.focus_detection", "true").is_ok());
+    }
+
+    #[test]
+    fn the_hesitation_list_is_stored_normalised_and_may_be_empty() -> Result<(), UserDefaultsError>
+    {
+        let key = "transcript.hesitations";
+        let mut defaults = DefaultsRegistry::default();
+        defaults.set(key, " Euh, HUM ,euh,ben ")?;
+        assert_eq!(defaults.values.get(key).map(String::as_str), Some("euh,hum,ben"));
+        assert!(defaults.set(key, "euh,,hum").is_err());
+        assert!(defaults.set(key, "a1").is_err());
+        assert_eq!(defaults.values.get(key).map(String::as_str), Some("euh,hum,ben"));
+        // Liste vide : le filtre est désactivé, la valeur reste dans le fichier.
+        defaults.set(key, "")?;
+        assert_eq!(defaults.values.get(key).map(String::as_str), Some(""));
+        defaults.validate()?;
+        assert!(defaults.set("quiz.count", "").is_err());
+        defaults.reset(Some(key))?;
+        assert!(!defaults.values.contains_key(key));
+        Ok(())
+    }
+
+    #[test]
+    fn a_decimal_is_stored_with_a_point_whatever_the_way_it_was_typed() {
+        for (typed, stored) in [("0,5", "0.5"), ("1e0", "1"), ("0.50", "0.5"), ("2", "2")] {
+            let mut defaults = DefaultsRegistry::default();
+            assert!(defaults.set("digest.temperature", typed).is_ok(), "{typed}");
+            assert_eq!(
+                defaults.values.get("digest.temperature").map(String::as_str),
+                Some(stored),
+                "{typed}"
+            );
+        }
+        let mut defaults = DefaultsRegistry::default();
+        assert!(defaults.set("digest.temperature", "2,5").is_err());
+        assert!(!defaults.values.contains_key("digest.temperature"));
     }
 }

@@ -72,8 +72,12 @@ mod ai;
 mod ai_engine_call;
 mod approved_transcript;
 mod assistance_runs;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub use ai::{AiRunCheckpointSummary, AiRunInspection};
-pub use search::{SearchContext, SearchKind, SearchResultItem, SearchResults, SearchSelection};
+pub use search::{
+    SearchContext, SearchIndexRebuild, SearchKind, SearchResultItem, SearchResults, SearchSelection,
+};
 mod audio;
 mod audio_capture;
 mod compaction;
@@ -81,6 +85,7 @@ mod context_targets;
 pub use compaction::{
     ChunkCompaction, CompactionChecks, CompactionMode, CompactionRecord, CompactionRejection,
     CompactionSelection, SourceCompactionEntry, SourceCompactionOutcome, SourceCompactionStatus,
+    UnusableCompaction,
 };
 mod diagnostics;
 mod digest_artifact_io;
@@ -98,7 +103,7 @@ mod digest_run;
 mod digest_run_location;
 mod digest_source_questions;
 mod digest_sources;
-mod digest_strategy;
+pub(crate) mod digest_strategy;
 mod enrichment_strategy;
 mod exchange;
 mod pdf_extraction_reuse;
@@ -106,7 +111,7 @@ pub use exchange::{
     DocumentsExportFormat, ExchangeScope, ExportCompression, ExportDocumentsInput,
     ExportDocumentsReport, ExportPackageInput, ExportPackageReport, ImportConflict, ImportOutcome,
     ImportPackageOptions, ImportPlanReport, ImportTargetInput, PackageInspection,
-    PackageOutlineNode, PreviousImport, documents_by_folder, human_bytes,
+    PackageOutlineNode, PreviousImport, check_export_output, documents_by_folder, human_bytes,
 };
 mod ingest;
 mod lifecycle;
@@ -123,6 +128,7 @@ mod review_iterations;
 mod search;
 mod sessions;
 mod source_questions_strategy;
+mod strategy_error;
 mod topic_suggestions;
 mod topic_suggestions_strategy;
 mod topics;
@@ -154,25 +160,29 @@ pub use context_targets::{ContextNotice, ContextTarget};
 #[cfg(test)]
 use digest_types::TranscriptContextChunk;
 use digest_types::{
-    ApprovedTranscriptContext, DEFAULT_DIGEST_REVIEW_REJECTION_REASON, DigestResumeContext,
-    DigestRunLocation, LoadedDigestReviewSnapshot, MAX_ADOPTED_NOTES_BYTES,
-    MAX_DIGEST_LEXICON_TERMS, MAX_DIGEST_RESUME_JOB_SCAN, MAX_DIGEST_REVIEW_ARTIFACT_BYTES,
-    MAX_DIGEST_REVIEW_CONTENT_CHARS, MAX_DIGEST_REVIEW_REASON_CHARS, MAX_DIGEST_REVIEW_SCAN_BYTES,
-    MAX_DIGEST_REVIEW_SNAPSHOTS, MAX_DIGEST_RUN_DIRECTORIES, MAX_DIGEST_TEXT_SOURCE_BYTES,
+    ApprovedTranscriptContext, DEFAULT_DIGEST_REVIEW_REJECTION_REASON,
+    DIGEST_REVIEW_FULL_SNAPSHOT_EVERY, DigestResumeContext, DigestRunLocation,
+    LoadedDigestReviewSnapshot, MAX_ADOPTED_NOTES_BYTES, MAX_DIGEST_LEXICON_TERMS,
+    MAX_DIGEST_RESUME_JOB_SCAN, MAX_DIGEST_REVIEW_ARTIFACT_BYTES, MAX_DIGEST_REVIEW_CONTENT_CHARS,
+    MAX_DIGEST_REVIEW_REASON_CHARS, MAX_DIGEST_RUN_DIRECTORIES, MAX_DIGEST_TEXT_SOURCE_BYTES,
     MAX_DIGEST_TRANSCRIPT_BYTES, MAX_PREPARED_PACKET_BYTES, MAX_PREPARED_PACKET_FILES,
-    MAX_PREPARED_PACKET_SCAN_BYTES, PreparedDigestPacketCandidate, StoredDigestReviewItem,
-    StoredDigestReviewSnapshot,
+    MAX_PREPARED_PACKET_SCAN_BYTES, PreparedDigestPacketCandidate, StoredDigestReviewDelta,
+    StoredDigestReviewItem, StoredDigestReviewSnapshot,
 };
 pub use digest_types::{
     DigestContextChunk, DigestEvidenceCountDelta, DigestExistingRun, DigestExportCatalog,
     DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPlanningReport,
     DigestPreparation, DigestPreparedPacket, DigestResumableRunSummary, DigestReviewDecision,
-    DigestReviewDraft, DigestReviewItem, DigestReviewOutcome, DigestRunDiffOutcome,
-    DigestRunDisposition, DigestRunMode, DigestRunOutcome, DigestRunPreflight, DigestRunSummary,
+    DigestReviewDraft, DigestReviewItem, DigestReviewOutcome, DigestRunAssessment,
+    DigestRunDiffOutcome, DigestRunDisposition, DigestRunMode, DigestRunOutcome,
+    DigestRunPlanDecision, DigestRunPreflight, DigestRunReplacement, DigestRunSummary,
     DigestSourceCoverageDiff, DigestSourceCoverageSnapshot,
 };
-use fs_guard::{read_regular_file_limited, verify_material_fingerprint};
-pub use ingest_types::{IngestOutcome, PdfExtractionOutcome};
+use fs_guard::{
+    OriginalUse, changed_original_error, inspect_original, read_regular_file_limited,
+    verify_material_fingerprint,
+};
+pub use ingest_types::{IngestOutcome, MaterialRefresh, PdfExtractionOutcome};
 pub use question_types::{
     AccumulatedQuestionEntry, AccumulatedQuestionsOutcome, AnkiExportCard,
     GeneratedQuestionDraftSummary, QuestionDetails, QuestionDraftGenerationOutcome,
@@ -180,9 +190,10 @@ pub use question_types::{
 };
 pub use topic_types::{AccumulatedTopicEntry, AccumulatedTopicsOutcome, TopicSuggestionRunOutcome};
 pub use transcription_types::{
-    AsrModelRequirement, AsrPreflight, ExistingTranscription, TranscriptionAutomaticRepair,
-    TranscriptionEditDraft, TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
-    TranscriptionRecoveryReport, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
+    AsrModelRequirement, AsrPreflight, ExistingTranscription, PendingTranscriptionRemovals,
+    TranscriptionAutomaticRepair, TranscriptionEditDraft, TranscriptionOutcome,
+    TranscriptionQuarantineReconciliationOutcome, TranscriptionRecoveryReport,
+    TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
 };
 use transcription_types::{
     MAX_TRANSCRIPTION_ARTIFACT_BYTES, MAX_TRANSCRIPTION_REVISION_BYTES, StoredTranscriptionRevision,
@@ -193,10 +204,10 @@ pub use workspace_types::{
 };
 
 use audio_recovery::{
-    apply_transcription_audio_bounds, build_transcription_quarantine_artifact,
-    build_transcription_recovery_report, capture_process_is_running_nemo,
-    find_matching_audio_capture_run, inspect_recovery_pcm16_wav, parse_asr_output_for_recovery,
-    safe_regular_file_exists, validate_pcm_capture_wav,
+    RecordedCleanupContext, apply_transcription_audio_bounds,
+    build_transcription_quarantine_artifact, build_transcription_recovery_report,
+    capture_process_is_running_nemo, find_matching_audio_capture_run, inspect_recovery_pcm16_wav,
+    parse_asr_output_for_recovery, safe_regular_file_exists, validate_pcm_capture_wav,
 };
 use diagnostic_helpers::{error_check, ok_check};
 #[cfg(test)]
@@ -209,15 +220,16 @@ use digest_review_support::{
     diff_digest_items, diff_digest_source_coverage, digest_evidence_sources, digest_origin_label,
     digest_run_summary, export_reviewed_items, render_approved_digest_markdown,
     validate_digest_correction_fields, validate_digest_review_reason, validate_digest_topics,
-    validate_review_item_ids, validate_stored_review_items,
+    validate_fragment_topics, validate_review_item_ids, validate_stored_review_items,
 };
-use digest_storage::acquire_digest_run_lock;
+use digest_storage::{DIGEST_RUN_BUSY_REASON, acquire_digest_run_lock, is_digest_run_busy};
 #[cfg(test)]
 use resource_helpers::split_context_text;
 use resource_helpers::{
     ensure_course_accepts_operations, ensure_course_accepts_sessions,
     ensure_course_accepts_sources, ensure_pages_within, ensure_paginated, id_matches,
-    ingest_outcome, material_storage_path, safe_path_segment, slugify, truncate_failure_message,
+    ingest_outcome, material_storage_path, prefer_closest_name, safe_path_segment, slugify,
+    truncate_failure_message,
 };
 use transcription_revision::{
     acquire_transcription_revision_lock, apply_transcription_segment_edits,
@@ -245,7 +257,8 @@ pub struct NemoApp {
     asr_runtime: std::sync::OnceLock<AsrRuntime>,
     /// Cache utilisateur, d'où dérive la racine des modèles ASR.
     user_cache_directory: PathBuf,
-    transcribe_set_store: TranscribeSetStore,
+    /// Configuration utilisateur, où vivent les profils techniques.
+    user_config_directory: PathBuf,
     /// Empêche le rejeu ou la fabrication d'un snapshot ASR depuis une autre instance.
     asr_preflight_token: Uuid,
     /// Emplois du contexte annoncés et cible déduite pendant la commande.
@@ -255,6 +268,11 @@ pub struct NemoApp {
     /// Compte les pages d'un PDF (`pdfinfo`) pour valider `--pages` à l'import ;
     /// remplaçable dans les tests, qui ne disposent pas toujours de Poppler.
     pdf_page_counter: PdfPageCounter,
+    /// Restes d'un arrêt brutal retirés à l'ouverture du vault (`nemo doctor` les signale).
+    swept_crash_leftovers: nemo_fs::scratch::SweepReport,
+    /// Hésitations retirées des transcriptions d'oral (réglage `transcript.hesitations`,
+    /// posé par la CLI) : triées, en minuscules, sans doublon.
+    spoken_hesitations: std::sync::RwLock<Vec<String>>,
 }
 
 /// Compteur de pages d'un PDF.
@@ -272,6 +290,12 @@ struct AsrRuntime {
     /// chemin d'exécutable ; les tests peuvent injecter un faux moteur.
     engine: Arc<dyn TranscriptionEngine>,
     model_cache_root: PathBuf,
+    /// Magasin des profils techniques, ouvert avec le runtime : seules les
+    /// commandes ASR mettent à niveau les anciens sets.
+    transcribe_sets: TranscribeSetStore,
+    /// Bilan de cette mise à niveau, annoncé une fois par le premier préflight.
+    set_upgrades: nemo_asr::LegacySetUpgradeReport,
+    set_upgrades_announced: std::sync::atomic::AtomicBool,
 }
 
 /// Toute génération IA de l'application passe par une route nemo-ai
@@ -298,5 +322,7 @@ fn take_one<T>(mut values: Vec<T>, reference: &str, entity: &'static str) -> Res
 
 #[cfg(test)]
 mod digest_context_tests;
+#[cfg(test)]
+pub(crate) mod schema_check;
 #[cfg(test)]
 mod tests;

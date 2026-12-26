@@ -110,6 +110,12 @@ fn terminal_detection_uses_environment_markers() {
     assert_eq!(detect(&[("TERM", "foot")]), Some(TerminalProtocol::Osc777));
     assert_eq!(detect(&[("VTE_VERSION", "7600"), ("TMUX", "/tmp/s")]), None);
     assert_eq!(detect(&[("TERM", "xterm-256color")]), None);
+    assert_eq!(detect(&[("TERM", "dumb"), ("VTE_VERSION", "7000")]), None);
+    assert_eq!(detect(&[("TERM", "dumb"), ("KITTY_WINDOW_ID", "1")]), None);
+    assert_eq!(
+        detect(&[("TERM", "xterm-256color"), ("VTE_VERSION", "7000")]),
+        Some(TerminalProtocol::Osc777)
+    );
 }
 
 #[test]
@@ -202,4 +208,19 @@ fn durations_are_human_readable() {
     assert_eq!(format_duration(Duration::from_secs(45)), "45 s");
     assert_eq!(format_duration(Duration::from_secs(250)), "4 min 10 s");
     assert_eq!(format_duration(Duration::from_secs(3_900)), "1 h 05 min");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_system_command_is_prepared_before_it_is_launched() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PREPARED: AtomicBool = AtomicBool::new(false);
+    fn prepare(command: &mut std::process::Command) {
+        PREPARED.store(true, Ordering::SeqCst);
+        // Aucun programme n'est trouvé : le test n'affiche rien.
+        command.env("PATH", "/nonexistent");
+    }
+    let notice = Notice::new(NoticeKind::TaskCompleted, "titre", "corps");
+    assert!(system::show(&notice, Some(prepare)).is_err());
+    assert!(PREPARED.load(Ordering::SeqCst));
 }

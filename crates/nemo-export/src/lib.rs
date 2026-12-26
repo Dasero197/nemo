@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod catalog;
+mod coverage;
 mod document;
 mod error;
 mod fonts;
@@ -21,6 +22,7 @@ pub use catalog::{
     CatalogEntry, DetailLevel, ElementCatalog, ElementCategory, PdfProfile, ReviewState,
     ReviewedDigestItem,
 };
+pub use coverage::{FontCoverage, TextLocation, UncoveredText, uncovered_text};
 pub use document::{
     ApprovedDigestDocument, DocumentEvidence, DocumentItem, DocumentMetadata, DocumentSection,
 };
@@ -39,7 +41,7 @@ pub use typst::{
     typst_template_entry_point,
 };
 
-pub(crate) use catalog::ALL_CATEGORIES;
+pub use catalog::ALL_CATEGORIES;
 pub(crate) use document::validate_metadata;
 
 pub(crate) const MAX_FILTER_CATEGORIES: usize = 64;

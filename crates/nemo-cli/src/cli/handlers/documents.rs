@@ -1,4 +1,5 @@
 use super::*;
+use nemo_fs::ReadablePath;
 
 fn list_materials(
     app: &NemoApp,
@@ -13,7 +14,48 @@ fn list_materials(
         .data)
 }
 
+/// Ce que `nemo doc list` a listé : le titre et le message d'une liste vide
+/// doivent le dire, sinon « Documents du vault / Aucun document » laisse croire
+/// que le vault est vide alors que seule la séance courante l'est.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DocListScope {
+    Vault,
+    Course(String),
+    Session(String),
+}
+
+impl DocListScope {
+    pub(crate) fn title(&self) -> String {
+        match self {
+            Self::Vault => "Documents du vault".to_owned(),
+            Self::Course(name) => format!("Documents du cours « {name} »"),
+            Self::Session(title) => format!("Documents de la séance « {title} »"),
+        }
+    }
+
+    pub(crate) fn empty_message(&self) -> String {
+        match self {
+            Self::Vault => "Aucun document.".to_owned(),
+            Self::Course(_) | Self::Session(_) => {
+                let place =
+                    if matches!(self, Self::Course(_)) { "ce cours" } else { "cette séance" };
+                format!(
+                    "Aucun document dans {place}. `nemo doc list --all` liste aussi les documents non liés ; `nemo doc link <doc>` en associe un à une séance."
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<DocListEntry>> {
+    Ok(list_doc_entries_with_scope(app, args)?.0)
+}
+
+pub(crate) fn list_doc_entries_with_scope(
+    app: &NemoApp,
+    args: &DocListArgs,
+) -> Result<(Vec<DocListEntry>, DocListScope)> {
     // `doc list` lit le contexte sans filtre, ou avec un filtre vide
     // (`--session`, `--course` sans valeur) : cet emploi est annoncé.
     let empty_flag = |flag: Option<&str>| flag.is_some_and(|value| value.trim().is_empty());
@@ -50,7 +92,32 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
         )?),
         None => None,
     };
+    let session_scope = |reference: &str| -> Result<DocListScope> {
+        Ok(DocListScope::Session(
+            app.show_session_use_case(&ShowSessionInput {
+                session_reference: reference.to_owned(),
+            })?
+            .data
+            .title,
+        ))
+    };
+    let course_scope = |reference: &str| -> Result<DocListScope> {
+        Ok(DocListScope::Course(
+            app.show_course_use_case(&ShowCourseInput { course_reference: reference.to_owned() })?
+                .data
+                .name,
+        ))
+    };
+    let explicit_scope = |course: Option<&str>, session: Option<&str>| match (session, course) {
+        (Some(session), _) => session_scope(session).map(Some),
+        (None, Some(course)) => course_scope(course).map(Some),
+        (None, None) => Ok(None),
+    };
+    let mut scope = DocListScope::Vault;
     let materials = if args.archived {
+        if let Some(found) = explicit_scope(course_reference, session_reference)? {
+            scope = found;
+        }
         app.list_archived_materials_use_case(&ListArchivedMaterialsInput {
             course_reference: course_reference.map(str::to_owned),
             session_reference: session_reference.map(str::to_owned),
@@ -59,11 +126,20 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
     } else if args.all {
         list_materials(app, None, None)?
     } else if args.course.is_some() || args.session.is_some() {
+        if let Some(found) = explicit_scope(course_reference, session_reference)? {
+            scope = found;
+        }
         list_materials(app, course_reference, session_reference)?
     } else {
         match (current_session.as_deref(), current_course.as_deref()) {
-            (Some(session), _) => list_materials(app, None, Some(session))?,
-            (None, Some(course)) => list_materials(app, Some(course), None)?,
+            (Some(session), _) => {
+                scope = session_scope(session)?;
+                list_materials(app, None, Some(session))?
+            }
+            (None, Some(course)) => {
+                scope = course_scope(course)?;
+                list_materials(app, Some(course), None)?
+            }
             (None, None) => {
                 bail!(
                     "aucun cours ni séance courant ; utilise `nemo context use <cours|séance>`, `nemo doc list --all` ou `nemo doc list --archived`"
@@ -123,7 +199,7 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
         }
     }
 
-    materials
+    let entries = materials
         .into_iter()
         .map(|material| {
             let id = material.id.to_string();
@@ -153,13 +229,18 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
                 sha256: material.sha256,
                 size_bytes: material.size_bytes,
                 metadata: material.metadata,
+                sensitive: material.sensitive,
+                original_removed: material.original_removed,
                 created_at: material.created_at.to_rfc3339(),
                 sessions,
                 archived_at: archived_at.clone(),
-                open_command: archived_at.is_none().then(|| format!("nemo doc open {reference}")),
+                open_command: archived_at
+                    .is_none()
+                    .then(|| crate::cli::hints::doc_open(&reference).to_string()),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok((entries, scope))
 }
 
 pub(crate) fn emit_doc_list(
@@ -167,16 +248,19 @@ pub(crate) fn emit_doc_list(
     app: &NemoApp,
     entries: &[DocListEntry],
     archived_only: bool,
+    scope: &DocListScope,
 ) -> Result<()> {
-    let mut model = presentation_from_data(
-        if archived_only { "Ressources archivées" } else { "Documents du vault" },
-        entries,
-    )?;
+    let title = match (archived_only, scope) {
+        (true, DocListScope::Vault) => "Ressources archivées".to_owned(),
+        (true, other) => format!("Ressources archivées · {}", other.title()),
+        (false, other) => other.title(),
+    };
+    let mut model = presentation_from_data(&title, entries)?;
     if entries.is_empty() {
         model.add_paragraph(if archived_only {
-            "Aucune ressource archivée."
+            "Aucune ressource archivée.".to_owned()
         } else {
-            "Aucun document."
+            scope.empty_message()
         });
         return emit_presentation(json, &model);
     }
@@ -211,8 +295,8 @@ pub(crate) fn emit_doc_list(
             short_ref_from_str(&entry.id).unwrap_or_else(|| entry.id.clone()),
             entry.original_name.clone(),
             if entry.archived_at.is_some() { "Archivé" } else { "Actif" }.to_owned(),
-            entry.media_kind.clone(),
-            entry.source_kind.clone(),
+            media_kind_text(&entry.media_kind),
+            source_kind_text(&entry.source_kind),
             format_size_bytes(entry.size_bytes),
             entry.course_name.clone(),
             sessions,
@@ -234,21 +318,20 @@ pub(crate) fn emit_doc_list(
                     short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone())
                 ),
             )
-            .add("Ajouté le", entry.created_at.clone())
+            .add("Ajouté le", format_instant_text(&entry.created_at))
             .add("État", if archived { "Archivé" } else { "Actif" })
-            .add("Type", entry.media_kind.clone())
-            .add("Provenance", entry.source_kind.clone())
+            .add("Type", media_kind_text(&entry.media_kind))
+            .add("Provenance", source_kind_text(&entry.source_kind))
             .add("Taille", format_size_bytes(entry.size_bytes))
             .add("SHA-256", entry.sha256.clone());
         if let Some(archived_at) = &entry.archived_at {
-            metadata.add("Archivée le", archived_at.clone());
+            metadata.add("Archivée le", format_instant_text(archived_at));
             metadata.add(
                 "Ancien chemin",
-                app.vault().root().join(&entry.stored_path).display().to_string(),
+                app.vault().display_root().join(&entry.stored_path).readable(),
             );
         } else {
-            metadata
-                .add("Fichier", app.vault().root().join(&entry.stored_path).display().to_string());
+            metadata.add("Fichier", app.vault().display_root().join(&entry.stored_path).readable());
             if let Some(open_command) = &entry.open_command {
                 metadata.add("Ouvrir", open_command.clone());
             }
@@ -257,9 +340,11 @@ pub(crate) fn emit_doc_list(
 
         if archived {
             model.add_paragraph(format!(
-                "Le fichier source a été retiré du vault. Pour réactiver cette ressource avec le même identifiant et conserver sa provenance, réimporte le fichier original : `nemo ingest add <fichier> --source {} --course {}`. Son SHA-256 doit correspondre à {}.",
-                entry.source_kind,
-                short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone()),
+                "Le fichier source a été retiré du vault. Pour réactiver cette ressource avec le même identifiant et conserver sa provenance, réimporte le fichier original : `{}`. Son SHA-256 doit correspondre à {}.",
+                crate::cli::hints::ingest_add_again(
+                    &entry.source_kind,
+                    &short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone()),
+                ),
                 entry.sha256,
             ));
         }
@@ -279,7 +364,7 @@ pub(crate) fn emit_doc_list(
                 sessions.add_row([
                     session.title.clone(),
                     session.session_date.clone(),
-                    session.status.clone(),
+                    session_status_label(&session.status),
                     session.pages.clone().unwrap_or_else(|| "toutes".to_owned()),
                     short_ref_from_str(&session.id).unwrap_or_else(|| session.id.clone()),
                 ]);
@@ -291,56 +376,194 @@ pub(crate) fn emit_doc_list(
     emit_presentation(json, &model)
 }
 
+/// Résultat de `nemo doc refresh` : ce qui a changé, et ce qu'il reste à refaire.
+pub(crate) fn emit_material_refresh(json: bool, refresh: &nemo_app::MaterialRefresh) -> Result<()> {
+    let material = &refresh.material;
+    let reference = material.id.short_ref();
+    let name = &material.original_name;
+    let data = serde_json::json!({
+        "status": if refresh.changed { "refreshed" } else { "unchanged" },
+        "resource": material.id,
+        "original_name": name,
+        "sha256": material.sha256,
+        "size_bytes": material.size_bytes,
+        "previous_sha256": refresh.previous_sha256,
+        "previous_size_bytes": refresh.previous_size_bytes,
+    });
+    if !refresh.changed {
+        let model = outcome_model(
+            "Original déjà à jour",
+            presentation::PresentationBadge::success("À JOUR"),
+            [format!(
+                "L'original de « {name} » est identique à celui enregistré : rien n'a changé."
+            )],
+            &data,
+        )?;
+        return emit_presentation(json, &model);
+    }
+    let mut sentences = vec![format!(
+        "Le contenu actuel de l'original de « {name} » est enregistré ({}, contre {} avant). Les extractions, transcriptions et digests faits sur l'ancien contenu sont conservés mais ne sont plus réutilisés.",
+        format_size_bytes(material.size_bytes),
+        format_size_bytes(refresh.previous_size_bytes),
+    )];
+    sentences.push(match material.media_kind {
+        MediaKind::Pdf => format!(
+            "Pour le refaire : `{}`, puis `nemo digest prepare` pour les séances qui l'utilisent.",
+            crate::cli::hints::extract(&reference)
+        ),
+        MediaKind::Audio => format!(
+            "Pour le refaire : `{}`, puis `nemo digest prepare` pour les séances qui l'utilisent.",
+            crate::cli::hints::transcribe(&reference)
+        ),
+        _ => "Relance `nemo digest prepare` pour les séances qui l'utilisent.".to_owned(),
+    });
+    if let Some(warning) = &refresh.text_not_indexed {
+        sentences.push(capitalized_sentence(warning));
+    }
+    let model = outcome_model(
+        "Original actualisé",
+        presentation::PresentationBadge::success("ENREGISTRÉ"),
+        sentences,
+        &data,
+    )?;
+    emit_presentation(json, &model)
+}
+
 pub(crate) fn emit_ingest_next_actions(
     app: &NemoApp,
     material: &nemo_domain::Material,
 ) -> Result<()> {
     let reference = material.id.short_ref();
     let mut model = PresentationModel::with_title("Étape suivante");
-    let mut actions = vec![match material.media_kind {
-        MediaKind::Pdf => format!("Extraire ce PDF : nemo extract {reference}"),
-        MediaKind::Audio => format!("Transcrire cet audio : nemo transcribe {reference}"),
-        _ => format!("Consulter la ressource : nemo doc show {reference}"),
-    }];
+    let next_command = |reference: &str| match material.media_kind {
+        MediaKind::Pdf => crate::cli::hints::extract(reference),
+        MediaKind::Audio => crate::cli::hints::transcribe(reference),
+        _ => crate::cli::hints::doc_show(reference),
+    };
+    let main_action = match material.media_kind {
+        MediaKind::Pdf => format!("Extraire ce PDF : `{}`", next_command(&reference)),
+        MediaKind::Audio => format!("Transcrire cet audio : `{}`", next_command(&reference)),
+        _ => format!("Consulter la ressource : `{}`", next_command(&reference)),
+    };
+    // Toutes les étapes tiennent dans une seule liste à puces.
+    let mut actions = vec![main_action];
+    let mut others_section = None;
 
-    if let Ok(result) = app.current_context_use_case(&CurrentContextInput {}) {
-        if let Some(session_id) = result.data.session_id {
-            let session_reference = session_id.short_ref();
-            if let Ok(result) = app.list_materials_use_case(&ListMaterialsInput {
-                course_reference: None,
-                session_reference: Some(session_id.to_string()),
-            }) {
-                let remaining = result
-                    .data
-                    .iter()
-                    .filter(|candidate| candidate.id != material.id)
-                    .filter(|candidate| match material.media_kind {
-                        MediaKind::Audio => candidate.media_kind == MediaKind::Audio,
-                        MediaKind::Pdf => candidate.media_kind == MediaKind::Pdf,
-                        _ => false,
-                    })
-                    .take(5)
-                    .map(|candidate| {
-                        let command = match material.media_kind {
-                            MediaKind::Audio => "nemo transcribe",
-                            MediaKind::Pdf => "nemo extract",
-                            _ => "nemo doc show",
-                        };
-                        format!("{command} {}", candidate.id.short_ref())
-                    })
-                    .collect::<Vec<_>>();
-                if !remaining.is_empty() {
-                    model
-                        .add_heading(format!("Autres ressources de la séance {session_reference}"));
-                    actions.extend(remaining);
-                }
+    if let Ok(result) = app.current_context_use_case(&CurrentContextInput {})
+        && let Some(session_id) = result.data.session_id
+    {
+        let session_reference = session_id.short_ref();
+        actions.push(format!(
+            "Préparer le contexte de digest : `{}`",
+            crate::cli::hints::digest_prepare(&session_reference)
+        ));
+        if let Ok(result) = app.list_materials_use_case(&ListMaterialsInput {
+            course_reference: None,
+            session_reference: Some(session_id.to_string()),
+        }) {
+            let others = result
+                .data
+                .iter()
+                .filter(|candidate| candidate.id != material.id)
+                .filter(|candidate| match material.media_kind {
+                    MediaKind::Audio => candidate.media_kind == MediaKind::Audio,
+                    MediaKind::Pdf => candidate.media_kind == MediaKind::Pdf,
+                    _ => false,
+                })
+                .take(5)
+                .map(|candidate| {
+                    let verb = if material.media_kind == MediaKind::Audio {
+                        "Transcrire"
+                    } else {
+                        "Extraire"
+                    };
+                    format!(
+                        "{verb} « {} » ({}) : `{}`",
+                        candidate.original_name,
+                        candidate.id.short_ref(),
+                        next_command(&candidate.id.short_ref())
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !others.is_empty() {
+                others_section =
+                    Some((format!("Autres ressources de la séance {session_reference}"), others));
             }
-            model.add_paragraph(format!(
-                "Préparer le contexte de digest : nemo digest prepare {session_reference}"
-            ));
         }
     }
 
     model.add_list(PresentationList::bullet(actions));
+    if let Some((heading, others)) = others_section {
+        model.add_heading(heading);
+        model.add_list(PresentationList::bullet(others));
+    }
     emit_presentation(false, &model)
+}
+
+/// `nemo doc show` : rassemble le nom du cours et les séances liées avant d'afficher la fiche.
+pub(crate) fn emit_doc_show(
+    app: &NemoApp,
+    json: bool,
+    material: &nemo_domain::Material,
+) -> Result<()> {
+    let course_id = material.course_id.to_string();
+    let course_name = app
+        .show_course_use_case(&ShowCourseInput { course_reference: course_id.clone() })?
+        .data
+        .name;
+    let mut linked = Vec::new();
+    if material.archived_at.is_none() {
+        for session in app
+            .list_sessions_use_case(&ListSessionsInput { course_reference: Some(course_id) })?
+            .data
+        {
+            let session_id = session.id.to_string();
+            if list_materials(app, None, Some(&session_id))?
+                .iter()
+                .any(|candidate| candidate.id == material.id)
+            {
+                let pages = app
+                    .session_material_page_ranges(&session_id)?
+                    .into_iter()
+                    .find(|(id, _)| *id == material.id)
+                    .map(|(_, ranges)| ranges.to_string());
+                linked.push(LinkedSession {
+                    title: session.title,
+                    date: session.session_date.to_string(),
+                    pages,
+                });
+            }
+        }
+        linked.sort_by(|left, right| (&left.date, &left.title).cmp(&(&right.date, &right.title)));
+    }
+    emit_material_card(json, material, Some(&course_name), &linked)
+}
+
+fn media_kind_text(raw: &str) -> String {
+    raw.parse::<nemo_domain::MediaKind>()
+        .map_or_else(|_| raw.to_owned(), |kind| kind.label().to_owned())
+}
+
+fn source_kind_text(raw: &str) -> String {
+    raw.parse::<nemo_domain::SourceKind>()
+        .map_or_else(|_| raw.to_owned(), |kind| kind.label().to_owned())
+}
+
+/// Libellé français de l'état d'une séance (valeur stockée) ; le même que dans `nemo session list`.
+fn session_status_label(stored: &str) -> String {
+    stored
+        .parse::<nemo_domain::SessionStatus>()
+        .map_or_else(|_| stored.to_owned(), |status| status.label().to_owned())
+}
+
+#[cfg(test)]
+mod session_status_tests {
+    use super::session_status_label;
+
+    #[test]
+    fn a_session_state_reads_like_in_session_list() {
+        assert_eq!(session_status_label("sources_added"), "sources ajoutées");
+        assert_eq!(session_status_label("ready_for_revision"), "prête pour la révision");
+        assert_eq!(session_status_label("inconnu"), "inconnu");
+    }
 }

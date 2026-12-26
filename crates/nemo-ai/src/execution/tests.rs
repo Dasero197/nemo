@@ -3,6 +3,7 @@ use super::*;
 
 mod engine_extension;
 mod execution_planning;
+mod interrupt_resume;
 mod map_packing;
 mod output_escalation;
 mod stage_budget;

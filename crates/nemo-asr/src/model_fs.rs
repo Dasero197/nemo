@@ -1,5 +1,6 @@
 //! Chemins et fichiers du magasin de modèles ASR : validation sans suivre les liens symboliques.
 
+use nemo_fs::ReadablePath;
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -34,10 +35,10 @@ pub(crate) fn validate_cache_directory(root: &Path, target: &Path) -> CoreResult
         .strip_prefix(root)
         .map_err(|_| model_error("le répertoire du modèle sort du dossier des modèles ASR"))?;
     let root_metadata = fs::symlink_metadata(root).map_err(|error| {
-        model_error(format!("inspection du dossier des modèles ASR {} : {error}", root.display()))
+        model_error(format!("inspection du dossier des modèles ASR {} : {error}", root.readable()))
     })?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
-        return Err(model_error(format!("dossier des modèles ASR non sûr : {}", root.display())));
+        return Err(model_error(format!("dossier des modèles ASR non sûr : {}", root.readable())));
     }
     let mut current = root.to_path_buf();
     for component in relative.components() {
@@ -48,10 +49,10 @@ pub(crate) fn validate_cache_directory(root: &Path, target: &Path) -> CoreResult
         };
         current.push(part);
         let metadata = fs::symlink_metadata(&current).map_err(|error| {
-            model_error(format!("inspection du répertoire ASR {} : {error}", current.display()))
+            model_error(format!("inspection du répertoire ASR {} : {error}", current.readable()))
         })?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(model_error(format!("répertoire ASR non sûr : {}", current.display())));
+            return Err(model_error(format!("répertoire ASR non sûr : {}", current.readable())));
         }
     }
     Ok(())
@@ -62,12 +63,12 @@ pub(crate) fn ensure_directory_tree(root: &Path, target: &Path) -> CoreResult<()
         model_error("création de répertoire hors du dossier des modèles ASR refusée")
     })?;
     let root_metadata = fs::symlink_metadata(root).map_err(|error| {
-        model_error(format!("inspection du dossier des modèles ASR {} : {error}", root.display()))
+        model_error(format!("inspection du dossier des modèles ASR {} : {error}", root.readable()))
     })?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err(model_error(format!(
             "dossier des modèles ASR non répertoire ou symbolique : {}",
-            root.display()
+            root.readable()
         )));
     }
     let mut current = root.to_path_buf();
@@ -83,17 +84,16 @@ pub(crate) fn ensure_directory_tree(root: &Path, target: &Path) -> CoreResult<()
             Ok(_) => {
                 return Err(model_error(format!(
                     "répertoire non sûr dans le dossier des modèles ASR : {}",
-                    current.display()
+                    current.readable()
                 )));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current).map_err(|create_error| {
-                    model_error(format!("création de {} : {create_error}", current.display()))
+                nemo_fs::create_dir_private(&current).map_err(|create_error| {
+                    model_error(format!("création de {} : {create_error}", current.readable()))
                 })?;
-                set_private_directory_permissions(&current)?;
             }
             Err(error) => {
-                return Err(model_error(format!("inspection de {} : {error}", current.display())));
+                return Err(model_error(format!("inspection de {} : {error}", current.readable())));
             }
         }
     }
@@ -105,9 +105,11 @@ pub(crate) fn set_private_directory_permissions(path: &Path) -> CoreResult<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|error| {
-            model_error(format!("protection du répertoire {} : {error}", path.display()))
+            model_error(format!("protection du répertoire {} : {error}", path.readable()))
         })?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
@@ -115,21 +117,21 @@ pub(crate) fn path_exists_no_follow(path: &Path) -> CoreResult<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(model_error(format!("inspection de {} : {error}", path.display()))),
+        Err(error) => Err(model_error(format!("inspection de {} : {error}", path.readable()))),
     }
 }
 
 pub(crate) fn remove_regular_file(path: &Path) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path)
-        .map_err(|error| model_error(format!("inspection de {} : {error}", path.display())))?;
+        .map_err(|error| model_error(format!("inspection de {} : {error}", path.readable())))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(model_error(format!(
             "refus de supprimer un fichier non régulier : {}",
-            path.display()
+            path.readable()
         )));
     }
     fs::remove_file(path)
-        .map_err(|error| model_error(format!("suppression de {} : {error}", path.display())))
+        .map_err(|error| model_error(format!("suppression de {} : {error}", path.readable())))
 }
 
 pub(crate) fn validate_file_name(name: &str) -> CoreResult<()> {

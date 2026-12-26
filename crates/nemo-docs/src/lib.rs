@@ -1,6 +1,7 @@
 //! Extraction documentaire locale avec provenance par page et par bloc.
 #![forbid(unsafe_code)]
 
+use nemo_fs::ReadablePath;
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
@@ -21,6 +22,7 @@ mod tools;
 use assemble::{assemble_page, split_pages};
 use ocr::{OcrCandidate, native_text_needs_page_ocr, recognize_image, recognize_rendered_page};
 use poppler::{extract_embedded_images, parse_pdfimages_listing};
+pub use tools::PdfProblem;
 use tools::{run_command, validate_pdf};
 
 const MAX_PDF_SIZE: u64 = 1_073_741_824;
@@ -44,8 +46,11 @@ pub enum DocumentError {
     ExtractedImagesTooLarge,
     #[error("outil {tool} introuvable ou impossible à lancer: {source}")]
     ToolLaunch { tool: &'static str, source: std::io::Error },
-    #[error("outil {tool} a échoué (code {code:?}): {stderr}")]
-    ToolFailed { tool: &'static str, code: Option<i32>, stderr: String },
+    /// L'outil a échoué ; le message cite le début et la fin de son stderr.
+    #[error("{message}")]
+    ToolFailed { tool: &'static str, message: String },
+    #[error("la sortie de l'outil {tool} dépasse {max} octets")]
+    ToolOutputTooLarge { tool: &'static str, max: usize },
     #[error("la sortie de pdftotext ou tesseract n'est pas UTF-8")]
     InvalidUtf8,
     #[error("le PDF ne contient aucune page exploitable")]
@@ -58,14 +63,37 @@ pub enum DocumentError {
     Interrupted { tool: &'static str },
     #[error("outil {tool} arrêté après {seconds} s sans terminer")]
     ToolTimeout { tool: &'static str, seconds: u64 },
+    #[error("extraction arrêtée : le traitement a été annulé")]
+    Cancelled,
+}
+
+impl DocumentError {
+    /// Problème du PDF lui-même (protégé, vide, abîmé) quand c'est lui la cause de
+    /// l'échec, donc qu'aucune nouvelle tentative ne le corrigera ; `None` sinon.
+    #[must_use]
+    pub fn unusable_pdf_problem(&self) -> Option<PdfProblem> {
+        match self {
+            Self::ToolFailed { message, .. } => tools::pdf_failure_problem(message),
+            Self::EmptyDocument => Some(PdfProblem::NoPages),
+            _ => None,
+        }
+    }
+
+    /// Cause en français du problème du PDF (voir [`Self::unusable_pdf_problem`]).
+    #[must_use]
+    pub fn unusable_pdf_cause(&self) -> Option<&'static str> {
+        self.unusable_pdf_problem().map(PdfProblem::cause)
+    }
 }
 
 /// Délai maximal d'un outil qui parcourt tout le document (`pdftotext`, `pdfimages`).
 const DOCUMENT_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// Délai maximal d'un outil appliqué à une page ou une image (`pdftoppm`, `tesseract`).
 const PAGE_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-/// Part de la sortie d'erreur d'un outil conservée dans le message d'échec.
-const MAX_TOOL_STDERR_CHARS: usize = 4_096;
+/// Sortie standard d'un outil (texte de `pdftotext` ou de `tesseract`, listes de
+/// `pdfinfo` et `pdfimages`) gardée au plus : au-delà, l'extraction est refusée
+/// plutôt que lue à moitié.
+const MAX_TOOL_STDOUT_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractedBlock {
@@ -149,6 +177,11 @@ pub struct ExtractionOptions<'a> {
     /// tout le document. Le texte natif est lu en une passe (`pdftotext`, rapide) ;
     /// les autres pages ne sont ni traitées, ni rendues, ni passées à l'OCR.
     pub pages: Option<&'a [RangeInclusive<u32>]>,
+    /// Dossier où ranger le travail de l'OCR (rendus de pages, images extraites) :
+    /// un groupe verrouillé y est créé, que le balayage retire si le processus meurt
+    /// (le vault donne `.nemo/work/ocr`). `None` : dossier temporaire du système, retiré
+    /// à la fin de l'extraction seulement.
+    pub scratch_root: Option<&'a Path>,
 }
 
 impl Default for ExtractionOptions<'static> {
@@ -159,6 +192,33 @@ impl Default for ExtractionOptions<'static> {
             ocr_languages: defaults.ocr_languages.as_str(),
             tesseract: Path::new("tesseract"),
             pages: None,
+            scratch_root: None,
+        }
+    }
+}
+
+/// Dossier de travail de l'OCR : retiré à la destruction, ou par le balayage après un arrêt brutal.
+enum OcrScratch {
+    Group(nemo_fs::scratch::ScratchGroup),
+    Temporary(TempDir),
+}
+
+impl OcrScratch {
+    fn create(root: Option<&Path>) -> Result<Self, DocumentError> {
+        match root {
+            Some(root) => nemo_fs::scratch::ScratchGroup::create(root)
+                .map(Self::Group)
+                .map_err(|source| DocumentError::Io { path: root.to_path_buf(), source }),
+            None => nemo_fs::private_tempdir("nemo-ocr-")
+                .map(Self::Temporary)
+                .map_err(|source| DocumentError::Io { path: std::env::temp_dir(), source }),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Group(group) => group.path(),
+            Self::Temporary(directory) => directory.path(),
         }
     }
 }
@@ -182,17 +242,19 @@ impl PdfExtractor {
         input: &Path,
         options: ExtractionOptions<'_>,
     ) -> Result<ExtractionOutput, DocumentError> {
-        Self::extract_with_progress(input, options, |_, _| {})
+        Self::extract_with_progress(input, options, |_, _| std::ops::ControlFlow::Continue(()))
     }
 
     /// Extrait le document et signale chaque page terminée sans imposer de modèle de progression.
+    /// Le rappel rend `ControlFlow::Break(())` pour arrêter l'extraction à la fin de la page en
+    /// cours : le résultat est alors `DocumentError::Cancelled`.
     pub fn extract_with_progress<F>(
         input: &Path,
         options: ExtractionOptions<'_>,
         mut on_page_progress: F,
     ) -> Result<ExtractionOutput, DocumentError>
     where
-        F: FnMut(usize, usize),
+        F: FnMut(usize, usize) -> std::ops::ControlFlow<()>,
     {
         validate_pdf(input)?;
         let output = run_command(
@@ -235,14 +297,7 @@ impl PdfExtractor {
             (HashMap::new(), 0)
         };
 
-        let temp = if options.ocr {
-            Some(
-                TempDir::new()
-                    .map_err(|source| DocumentError::Io { path: std::env::temp_dir(), source })?,
-            )
-        } else {
-            None
-        };
+        let temp = if options.ocr { Some(OcrScratch::create(options.scratch_root)?) } else { None };
 
         let total_pages = (1..=document_pages).filter(|page| is_selected(*page)).count();
         let mut pages = Vec::with_capacity(total_pages);
@@ -262,7 +317,8 @@ impl PdfExtractor {
             if should_ocr {
                 let temp_dir = temp
                     .as_ref()
-                    .ok_or_else(|| DocumentError::InvalidInput(input.to_path_buf()))?;
+                    .ok_or_else(|| DocumentError::InvalidInput(input.to_path_buf()))?
+                    .path();
                 if has_embedded_images {
                     let images = match page_images {
                         Some(entries) => {
@@ -289,9 +345,15 @@ impl PdfExtractor {
                         let _ = std::fs::remove_file(image_path);
                         ocr_candidates.push(OcrCandidate { image_index: Some(*image_index), text });
                     }
-                    // If Poppler listed an image but could not publish every expected file,
-                    // OCR the rendered page as a completeness fallback instead of losing text.
-                    if images.len() != expected_image_count {
+                    // Page render fallback: Poppler could not publish every expected image,
+                    // or the page text is neither native nor in its images (vector or outlined
+                    // text drawn next to a logo): OCR the rendered page instead of losing it.
+                    if rendered_page_ocr_needed(
+                        &native_page,
+                        &ocr_candidates,
+                        images.len(),
+                        expected_image_count,
+                    ) {
                         ocr_candidates.push(OcrCandidate {
                             image_index: None,
                             text: recognize_rendered_page(input, page_number, temp_dir, options)?,
@@ -306,7 +368,9 @@ impl PdfExtractor {
             }
 
             pages.push(assemble_page(page_number, &native_page, ocr_candidates, should_ocr));
-            on_page_progress(pages.len(), total_pages);
+            if on_page_progress(pages.len(), total_pages).is_break() {
+                return Err(DocumentError::Cancelled);
+            }
         }
 
         let count_pages = |method: ExtractionMethod| {
@@ -338,7 +402,7 @@ impl PdfExtractor {
         let empty_pages = count_pages(ExtractionMethod::Empty);
 
         Ok(ExtractionOutput {
-            source_path: input.display().to_string(),
+            source_path: input.readable().to_string(),
             pages,
             native_pages: native_page_count,
             ocr_pages: ocr_page_count,
@@ -354,12 +418,49 @@ impl PdfExtractor {
     }
 }
 
+/// Faut-il aussi lire le rendu de la page quand elle contient des images ? Oui si Poppler n'a
+/// pas livré toutes les images, ou si le texte natif et celui des images ensemble restent sous
+/// le seuil : le texte de la page est alors dessiné autrement (vectoriel, courbes). Une page
+/// scannée, dont l'image donne assez de texte, n'est pas lue deux fois.
+fn rendered_page_ocr_needed(
+    native_text: &str,
+    image_candidates: &[OcrCandidate],
+    extracted_images: usize,
+    expected_images: usize,
+) -> bool {
+    if extracted_images != expected_images {
+        return true;
+    }
+    let mut combined = native_text.to_owned();
+    for candidate in image_candidates {
+        combined.push('\n');
+        combined.push_str(&candidate.text);
+    }
+    native_text_needs_page_ocr(&combined)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::poppler::{PageImageEntries, collect_extracted_images, extracted_image_file_index};
     use super::*;
+
+    #[test]
+    fn a_page_with_a_logo_and_outlined_text_is_also_read_from_its_rendering() {
+        let logo = [OcrCandidate { image_index: Some(1), text: "ACME".to_owned() }];
+        assert!(rendered_page_ocr_needed("", &logo, 1, 1));
+        // Une page scannée dont l'image donne assez de texte n'est pas lue deux fois.
+        let scan = [OcrCandidate {
+            image_index: Some(1),
+            text: "Un long texte reconnu dans l'image scannée de la page".to_owned(),
+        }];
+        assert!(!rendered_page_ocr_needed("", &scan, 1, 1));
+        // Texte natif suffisant : rien à ajouter ; image manquante : toujours le rendu.
+        let native = "Un texte natif assez long pour cette page";
+        assert!(!rendered_page_ocr_needed(native, &logo, 1, 1));
+        assert!(rendered_page_ocr_needed(native, &logo, 0, 1));
+    }
 
     #[test]
     fn splits_native_text_by_form_feed_and_keeps_page_numbers() {
@@ -382,6 +483,7 @@ mod tests {
                 ocr_languages: "fra+eng",
                 tesseract: Path::new("tesseract"),
                 pages: None,
+                scratch_root: None,
             }
         );
     }
@@ -408,7 +510,7 @@ mod tests {
         std::fs::write(&image, b"image").unwrap();
         std::fs::write(&mask, b"mask").unwrap();
         let entries = PageImageEntries { output_file_count: 2, image_output_indices: vec![(0, 1)] };
-        let images = collect_extracted_images(&temp, &prefix, &entries).unwrap();
+        let images = collect_extracted_images(temp.path(), &prefix, &entries).unwrap();
         assert_eq!(images, vec![(1, image)]);
     }
 
@@ -527,5 +629,34 @@ mod tests {
         std::fs::write(&target, b"%PDF-1.7").unwrap();
         symlink(&target, &link).unwrap();
         assert!(matches!(validate_pdf(&link), Err(DocumentError::InvalidInput(_))));
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    #[test]
+    fn the_ocr_scratch_is_a_locked_group_that_a_sweep_removes_once_its_owner_is_gone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let held = OcrScratch::create(Some(root.path()))?;
+        assert!(held.path().starts_with(root.path()));
+        std::fs::write(held.path().join("page-1-rendered.png"), b"png")?;
+        let dead = root.path().join("0198-dead");
+        std::fs::create_dir(&dead)?;
+        std::fs::write(dead.join("lock"), b"")?;
+        std::fs::write(dead.join("page-2-rendered.png"), b"png")?;
+
+        let report = nemo_fs::scratch::sweep(root.path(), nemo_fs::scratch::UNLOCKED_GROUP_MIN_AGE);
+
+        assert_eq!(report.removed, 1, "seul le groupe sans propriétaire part");
+        assert!(!dead.exists() && held.path().exists());
+        let path = held.path().to_path_buf();
+        drop(held);
+        assert!(!path.exists());
+        let temporary = OcrScratch::create(None)?;
+        assert!(temporary.path().is_dir());
+        Ok(())
     }
 }

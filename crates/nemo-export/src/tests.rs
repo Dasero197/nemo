@@ -49,6 +49,7 @@ fn metadata() -> DocumentMetadata {
         digest_run_ref: "run-123".to_owned(),
         digest_schema_version: 2,
         review_revision: 4,
+        digest_created_at: None,
     }
 }
 
@@ -175,7 +176,7 @@ fn resolve_revalidates_publicly_constructed_options() {
         exclude: None,
         detail_level: DetailLevel::Standard,
     };
-    assert_eq!(empty.resolve(&catalog), Err(ExportError::InvalidCategoryList));
+    assert_eq!(empty.resolve(&catalog), Err(ExportError::EmptyCategoryList));
 }
 
 #[test]
@@ -220,6 +221,26 @@ fn exclude_removes_categories_from_profile() {
 }
 
 #[test]
+fn excluding_a_category_absent_from_the_catalog_is_not_an_error() {
+    let items = vec![
+        reviewed("a", DigestItemKind::Definition, ReviewState::Approved),
+        reviewed("b", DigestItemKind::Formula, ReviewState::Approved),
+    ];
+    let catalog = ElementCatalog::from_reviewed_items(&items);
+    let options = SelectionOptions::parse(
+        PdfProfile::Complete,
+        None,
+        Some("exercise"),
+        DetailLevel::Standard,
+    )
+    .expect("valid selection");
+    assert_eq!(
+        options.resolve(&catalog).expect("resolved"),
+        vec![ElementCategory::Definition, ElementCategory::Formula]
+    );
+}
+
+#[test]
 fn include_and_exclude_are_mutually_exclusive() {
     assert_eq!(
         SelectionOptions::parse(
@@ -259,7 +280,7 @@ fn rejects_unknown_duplicate_empty_and_unavailable_categories() {
             None,
             DetailLevel::Standard
         ),
-        Err(ExportError::InvalidCategoryList)
+        Err(ExportError::MalformedCategoryList)
     );
     let catalog = ElementCatalog::from_reviewed_items(&[reviewed(
         "a",
@@ -281,7 +302,7 @@ fn rejects_filter_lists_over_limit_and_whitespace_only_entries() {
         std::iter::repeat_n("definition", MAX_FILTER_CATEGORIES + 1).collect::<Vec<_>>().join(",");
     assert_eq!(
         SelectionOptions::parse(PdfProfile::Complete, Some(&too_many), None, DetailLevel::Standard),
-        Err(ExportError::InvalidCategoryList)
+        Err(ExportError::TooManyCategories)
     );
     assert_eq!(
         SelectionOptions::parse(
@@ -290,7 +311,7 @@ fn rejects_filter_lists_over_limit_and_whitespace_only_entries() {
             None,
             DetailLevel::Standard
         ),
-        Err(ExportError::InvalidCategoryList)
+        Err(ExportError::MalformedCategoryList)
     );
 }
 
@@ -437,7 +458,9 @@ fn invalid_metadata_and_duplicate_item_ids_are_rejected() {
     let source = vec![reviewed("a", DigestItemKind::Definition, ReviewState::Approved)];
     assert_eq!(
         ApprovedDigestDocument::build(invalid, &source, &options),
-        Err(ExportError::InvalidMetadata)
+        Err(ExportError::InvalidMetadata(
+            "la version du schéma du digest n'est pas prise en charge par cette version de Nemo"
+        ))
     );
 }
 
@@ -458,4 +481,108 @@ fn document_item_limit_is_enforced() {
         ApprovedDigestDocument::build(metadata(), &items, &options),
         Err(ExportError::TooManyItems)
     );
+}
+
+#[test]
+fn bundled_coverage_knows_latin_math_and_rejects_cjk_devanagari_and_emoji_people() {
+    let coverage = FontCoverage::bundled();
+    for character in ['é', 'É', 'œ', '∈', '∀', 'ℝ', 'ж', 'ا', '😀'] {
+        assert!(coverage.contains(character), "{character} devrait être couvert");
+    }
+    for character in ['中', '한', 'ह', '👨', '🏽'] {
+        assert!(!coverage.contains(character), "{character} ne devrait pas être couvert");
+    }
+}
+
+#[test]
+fn font_coverage_rejects_files_that_are_not_fonts() {
+    assert!(FontCoverage::from_font_bytes(b"pas une police").is_none());
+    assert!(FontCoverage::from_font_bytes(&[]).is_none());
+    assert!(FontCoverage::from_font_bytes(&[0, 1, 0, 0, 0, 200, 0, 0, 0, 0, 0, 0]).is_none());
+}
+
+fn document_with(title: &str, content: &str) -> ApprovedDigestDocument {
+    let mut meta = metadata();
+    meta.session_title = Some(title.to_owned());
+    let mut reviewed_item = reviewed("a", DigestItemKind::Definition, ReviewState::Approved);
+    reviewed_item.item.content = content.to_owned();
+    let options = SelectionOptions {
+        profile: PdfProfile::Complete,
+        include: Some(vec![ElementCategory::Definition]),
+        exclude: None,
+        detail_level: DetailLevel::Standard,
+    };
+    ApprovedDigestDocument::build(meta, &[reviewed_item], &options).expect("document construit")
+}
+
+#[test]
+fn uncovered_text_names_the_element_and_the_characters() {
+    let coverage = FontCoverage::bundled();
+    let covered = document_with("Séance ∀ε", "Un ensemble ℝ, 😀 et ❤\u{fe0f}.");
+    assert_eq!(uncovered_text(&covered, coverage), Vec::new());
+
+    let document = document_with("Séance 中文", "Famille 👨\u{200d}👩\u{200d}👧 et हिन्दी 中");
+    let found = uncovered_text(&document, coverage);
+    assert_eq!(
+        found[0],
+        UncoveredText {
+            location: TextLocation::Document("titre de la séance"),
+            characters: vec!['中', '文'],
+        }
+    );
+    let item = found
+        .iter()
+        .find(|text| text.location == TextLocation::Item { id: "a".to_owned(), field: "contenu" });
+    let item = item.expect("le contenu de l'élément est signalé");
+    // Les liaisons ZWJ ne demandent aucun glyphe ; chaque caractère n'est cité qu'une fois.
+    assert_eq!(item.characters, vec!['👨', '👩', '👧', 'ह', 'ि', 'न', '्', 'द', 'ी', '中']);
+}
+
+/// Enveloppe une police TrueType dans une collection `ttcf` d'une seule police : les
+/// décalages des tables sont comptés depuis le début du fichier, ils sont donc décalés.
+fn single_font_collection(font: &[u8]) -> Vec<u8> {
+    const HEADER: usize = 16;
+    let mut collection = Vec::with_capacity(HEADER + font.len());
+    collection.extend_from_slice(b"ttcf");
+    collection.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+    collection.extend_from_slice(&1_u32.to_be_bytes());
+    collection.extend_from_slice(&u32::try_from(HEADER).expect("en-tête").to_be_bytes());
+    collection.extend_from_slice(font);
+    let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    for index in 0..tables {
+        let at = HEADER + 12 + index * 16 + 8;
+        let offset = u32::from_be_bytes(collection[at..at + 4].try_into().expect("décalage"));
+        let shifted = offset + u32::try_from(HEADER).expect("en-tête");
+        collection[at..at + 4].copy_from_slice(&shifted.to_be_bytes());
+    }
+    collection
+}
+
+#[test]
+fn a_font_collection_is_read_like_the_fonts_it_holds() {
+    let font = crate::BUNDLED_FONTS
+        .iter()
+        .find(|font| font.path.ends_with(".ttf"))
+        .expect("police fournie")
+        .bytes;
+    let single = FontCoverage::from_font_bytes(font).expect("police lisible");
+    let collection =
+        FontCoverage::from_font_bytes(&single_font_collection(font)).expect("collection lisible");
+    assert_eq!(collection, single);
+    // Une collection tronquée ou dont aucune police n'est lisible reste refusée.
+    assert!(FontCoverage::from_font_bytes(&single_font_collection(font)[..40]).is_none());
+    assert!(FontCoverage::from_font_bytes(b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10xxxx").is_none());
+}
+
+#[test]
+fn the_original_text_shown_by_the_glossary_helper_is_checked_too() {
+    let mut document = document_with("Séance", "Définition courte");
+    document.sections[0].items[0].canonical_content = "Définition 中 d'origine".to_owned();
+    let found = uncovered_text(&document, FontCoverage::bundled());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].location,
+        TextLocation::Item { id: "a".to_owned(), field: "contenu canonique" }
+    );
+    assert_eq!(found[0].characters, vec!['中']);
 }

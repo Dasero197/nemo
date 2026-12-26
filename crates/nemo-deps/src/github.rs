@@ -90,13 +90,13 @@ impl GithubApi {
                 "release GitHub en brouillon ignorée",
             ));
         }
-        if let Release::Tag(tag) = release.release {
-            if api.tag_name != tag {
-                return Err(DepsError::new(
-                    ErrorKind::SourceUnavailable,
-                    format!("GitHub a répondu {} au lieu du tag {tag}", api.tag_name),
-                ));
-            }
+        if let Release::Tag(tag) = release.release
+            && api.tag_name != tag
+        {
+            return Err(DepsError::new(
+                ErrorKind::SourceUnavailable,
+                format!("GitHub a répondu {} au lieu du tag {tag}", api.tag_name),
+            ));
         }
         let mut matching = api.assets.iter().filter(|asset| release.asset.matches(&asset.name));
         let asset = matching.next().ok_or_else(|| {

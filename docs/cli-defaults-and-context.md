@@ -20,8 +20,18 @@ nemo config defaults set extract.ocr true
 nemo config defaults set extract.ocr_languages fra+eng
 nemo config defaults set update.check false
 nemo config defaults reset extract.ocr
-nemo config defaults reset                 # efface tous les defaults
+nemo config defaults reset                 # efface tous les defaults (copie gardée)
 ```
+
+Le reset complet garde une copie de l'ancien fichier, `defaults.toml.<date>.bak`,
+dont il affiche le chemin. Si `defaults.toml` est illisible (faute de syntaxe,
+valeur refusée, format d'une version plus récente), une commande qui en a besoin
+s'arrête sur un message d'une ligne qui nomme le fichier et la réparation ; elle
+ne retombe jamais sur les valeurs livrées, qui pourraient désigner un autre
+vault. `nemo doctor`, `nemo guide`, `nemo discover`, `nemo upgrade` et
+`nemo config defaults list|reset` restent utilisables pour diagnostiquer et
+réparer : `nemo doctor` signale le fichier dans un contrôle `user_defaults` et
+mène les autres contrôles avec les valeurs livrées.
 
 Clés actuellement appliquées :
 
@@ -31,11 +41,12 @@ Clés actuellement appliquées :
 | `digest.detail_level` | Détail pédagogique des nouveaux digests (`concise`, `standard`, `detailed`; défaut livré : `detailed`) |
 | `digest.enrichment` | Active par défaut la passe d'enrichissement pédagogique hors sources (`true`/`false` ; défaut livré : `false`). Exemple : `nemo config defaults set digest.enrichment true`. `digest run --enrich`/`--no-enrich` l'emporte. L'enrichissement fait partie de l'empreinte des entrées : l'activer ou le désactiver produit un nouveau run au lieu de réutiliser le précédent |
 | `digest.compaction` | Compaction des extraits à la préparation (`auto`, `normalisation`, `nettoyage`, `condensation` ; défaut : `auto`). `digest prepare --compaction` l'emporte. Voir [Compaction des sources](./source-compaction.md) |
+| `transcript.hesitations` | Mots retirés d'une transcription quand ils sont isolés, à la préparation du Digest, à la compaction et à la suggestion de topics : liste de mots séparés par des virgules (lettres seulement ; trait d'union et apostrophe admis à l'intérieur ; 32 caractères et 64 mots au plus, enregistrés en minuscules et sans doublon ; liste vide : rien n'est retiré ; défaut livré : `euh,heu,hum,hmm,mmh,uh,erm`). `nemo config defaults add transcript.hesitations <mot>…` et `remove` ajoutent et retirent des mots, `reset` rétablit la liste livrée. Voir [Compaction des sources](./source-compaction.md) |
 | `digest.temperature` | Température LLM pour les digests (0 à 2, sinon profil fournisseur) |
 | `digest.timeout_seconds` | Timeout HTTP du digest (1 à 600 secondes, sinon profil fournisseur) |
 | `question_generation.max_questions` | Plafond de questions candidates par `nemo questions generate` (1 à 500 ; défaut livré : `50`) |
 | `quiz.count` | Nombre de questions d'un nouveau quiz, sauf `--count` (1 à 100 ; défaut livré : `5`) |
-| `quiz.repeat_after_days` | Délai anti-répétition d'un nouveau quiz, sauf `--repeat-after-days` (défaut livré : `0`) |
+| `quiz.repeat_after_days` | Délai anti-répétition d'un nouveau quiz, sauf `--repeat-after-days` (0 à 365 ; défaut livré : `0`) |
 | `extract.ocr` | Active/désactive l'OCR par défaut de `extract` et `digest prepare` (défaut intégré : `false`) |
 | `extract.ocr_languages` | Langues Tesseract (défaut intégré : `fra+eng`) |
 | `update.check` | Active/désactive la vérification des nouvelles releases au démarrage (défaut : `true`) |
@@ -46,6 +57,16 @@ Clés actuellement appliquées :
 | `notifications.when_focus_unknown` | `notify` ou `skip` quand le terminal ne rapporte pas son focus (défaut : `notify`) |
 | `notifications.backend` | `auto`, `terminal` ou `system` (défaut : `auto`) |
 | `notifications.focus_detection` | Active le *focus reporting* du terminal pendant les opérations longues (défaut : `true`) |
+| `onboarding.postpone_hours` | Heures avant que l'accueil soit reproposé après « Plus tard » (1 à 720 ; défaut livré : `24`) |
+| `workload.warn_calls` | Appels IA à partir desquels un digest, une suggestion de topics ou une génération de questions est signalé volumineux (0 à 1000000 ; `0` désactive ; défaut livré : `40`) |
+| `workload.confirm_calls` | Appels IA à partir desquels l'accord est demandé, ou `--yes` exigé hors terminal (0 à 1000000 ; `0` désactive ; défaut livré : `500`) |
+| `workload.warn_amplification` | Jetons envoyés, en multiple de la taille des sources, à partir duquel le traitement est signalé volumineux (0 à 1000 ; `0` désactive ; défaut livré : `8`) |
+| `workload.confirm_amplification` | Multiple à partir duquel l'accord est demandé (0 à 1000 ; `0` désactive ; défaut livré : `20`). Un seuil d'accord non nul ne peut pas être inférieur à son seuil d'avertissement : `config defaults set` refuse (sans rien enregistrer) un réglage qui rompt cette règle, il faut alors changer d'abord l'autre seuil de la paire |
+
+`nemo config defaults list` affiche ces clés et leurs valeurs acceptées. Elles
+sont déclarées une seule fois dans `nemo-config` (`KEY_SPECS`) : la validation
+de `config defaults set`, celle du fichier au chargement et cette liste en
+viennent.
 
 Les préférences ASR (`asr.*`) sont stockées dans le même fichier mais ne se
 règlent pas ici : `nemo config defaults set asr.…` est refusé et indique la
@@ -84,15 +105,15 @@ seule fois vers le schéma ASR v2, à la première commande qui utilise la
 transcription ou `nemo config defaults`. Les préférences ASR ne sont lues et
 validées qu'à ce moment : une valeur invalide ne bloque pas les autres commandes. La migration conserve une sauvegarde
 `defaults.toml.pre-asr-v2.bak`, déplace la langue et le timeout, et clone le
-Transcribe Set actif lorsque l'ancien nombre de threads diffère de `standard`.
+profil technique actif lorsque l'ancien nombre de threads diffère de `standard`.
 Un ancien ID de modèle reconnu est converti en ID logique. Un ancien chemin de
 modèle arbitraire est conservé dans `asr.legacy_model_reference`, uniquement comme
 référence inactive : Nemo ne le charge ni ne le télécharge. Choisis ensuite un
-modèle du catalogue avec `nemo config asr local model set-default`. Un ancien
+modèle du catalogue avec `nemo config asr local set-model`. Un ancien
 `transcription.program` explicite est conservé comme `asr.whisper_cpp_program` et
 sélectionne whisper.cpp, sauf si une préférence `asr.*` plus récente existe déjà.
-Les modèles ne sont plus des dépendances génériques `nemo deps` : leur gestion
-appartient exclusivement à `nemo config asr local model`.
+Les modèles ASR se téléchargent avec `nemo deps asr-models` ; le choix du modèle
+par défaut appartient à `nemo config asr local set-model`.
 
 Résolution du fournisseur d'une fonctionnalité IA (digest, questions, topics,
 compaction, transcription distante) :
@@ -181,13 +202,13 @@ nemo transcribe cours-1.m4a cours-2.m4a
 nemo transcript validate cours-1.m4a cours-2.m4a
 ```
 
-Commandes concernées : `doc link`, `doc unlink`, `doc remove`, `ingest discard`, `year archive`, `course archive`, `session archive`, `session unarchive`, `audio inspect`, `audio normalize`, `transcribe`, `transcript validate`, `extract`, `topics accept`, `topics reject`, `questions archive`, `quiz abandon`, `jobs retry` et `jobs cancel`.
+Commandes concernées : `doc link`, `doc unlink`, `doc refresh`, `doc remove`, `ingest discard`, `year archive`, `course end`, `course reopen`, `course archive`, `session archive`, `session unarchive`, `audio inspect`, `audio normalize`, `transcribe`, `transcript validate`, `extract`, `topics accept`, `topics reject`, `questions archive`, `quiz abandon`, `jobs retry` et `jobs cancel`.
 
 - Avec une seule référence, la commande se comporte et répond exactement comme avant.
 - Les éléments sont traités dans l'ordre donné ; une référence répétée n'est traitée qu'une fois.
 - Un élément en échec n'arrête pas les suivants. Un bilan termine la commande (« 2 sur 3 réussi(s) »), qui se termine en erreur si au moins un élément a échoué, en nommant ceux-ci.
 - En `--json`, un seul document réunit le lot : `action`, `total`, `succeeded`, `failed` et `items`, un élément par référence avec son `status` (`succeeded` ou `failed`) et ses `results` ou son `error`.
-- Une opération destructive (`doc remove`, `ingest discard`, `questions archive`) demande une seule confirmation pour toute la liste ; `--yes` la passe.
+- Une opération destructive ou qui rend des résultats inutilisables (`doc remove`, `doc refresh`, `ingest discard`, `questions archive`) demande une seule confirmation pour toute la liste ; `--yes` la passe.
 - Les réglages de la commande valent pour chaque élément (`--session` de `doc link`, `--model` de `transcribe`…). Les options qui désignent un seul fichier (`extract --output`, `transcript validate --document`) n'acceptent qu'une référence.
 - `transcribe` garde sa protection par élément : une ressource déjà transcrite n'est pas retranscrite sans `--recompute`.
 - Le contexte suit la cible commune du lot : la même séance pour tous les éléments la sélectionne ; des séances différentes d'un même cours sélectionnent ce cours ; sinon le contexte ne change pas. Un lot en échec ne change pas le contexte.

@@ -17,6 +17,9 @@ pub(crate) struct IngestAddArgs {
     /// Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other.
     #[arg(long)]
     pub(crate) source: String,
+    /// Marque la ressource et ses copies de même empreinte comme confidentielles dès l'import.
+    #[arg(long)]
+    pub(crate) sensitive: bool,
     /// Cours propriétaire ; facultatif si --session est fourni.
     #[arg(long)]
     pub(crate) course: Option<String>,
@@ -53,6 +56,9 @@ pub(crate) struct IngestRecordArgs {
     /// Provenance intellectuelle ; demandée interactivement si elle est absente.
     #[arg(long)]
     pub(crate) source: Option<String>,
+    /// Marque confidentiel le document capturé, y compris s'il est récupéré plus tard.
+    #[arg(long)]
+    pub(crate) sensitive: bool,
     /// Identifiant exact d'un périphérique listé par `nemo audio devices`.
     #[arg(long)]
     pub(crate) device: Option<String>,
@@ -159,6 +165,8 @@ pub(crate) struct DocListEntry {
     pub(crate) sha256: String,
     pub(crate) size_bytes: u64,
     pub(crate) metadata: serde_json::Value,
+    pub(crate) sensitive: bool,
+    pub(crate) original_removed: bool,
     pub(crate) created_at: String,
     pub(crate) sessions: Vec<DocListSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -194,6 +202,24 @@ pub(crate) enum DocCommand {
         /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
         reference: String,
     },
+    /// Marque une ressource et ses copies de même empreinte comme confidentielles.
+    Mark {
+        /// Ressource : nom de fichier original, identifiant complet ou court.
+        reference: String,
+        /// Confirme que la marque posée est « confidentiel ».
+        #[arg(long, required = true)]
+        sensitive: bool,
+    },
+    /// Retire l'étiquette confidentielle d'une ressource et de ses copies de même empreinte.
+    Unmark {
+        /// Ressource : nom de fichier original, identifiant complet ou court.
+        reference: String,
+    },
+    /// Supprime l'original d'une ressource confidentielle en gardant ses données dérivées.
+    Withhold {
+        /// Ressource confidentielle : nom de fichier original, identifiant complet ou court.
+        reference: String,
+    },
     /// Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours.
     Link {
         /// Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
@@ -216,6 +242,12 @@ pub(crate) enum DocCommand {
         /// Séance cible ; défaut : séance active.
         #[arg(long)]
         session: Option<String>,
+    },
+    /// Accepte un original modifié à la main : enregistre son contenu actuel ; extractions et digests faits sur l'ancien contenu ne sont plus réutilisés.
+    Refresh {
+        /// Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
+        #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
     /// Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés.
     Remove {

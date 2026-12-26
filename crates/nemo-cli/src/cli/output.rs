@@ -6,6 +6,7 @@
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use nemo_core::{
@@ -94,6 +95,21 @@ pub(crate) fn is_interactive_terminal() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
+/// Couleurs sur la sortie standard : terminal, `TERM` utilisable et `NO_COLOR` absent.
+pub(crate) fn stdout_color() -> bool {
+    super::terminal::detect().stdout_color
+}
+
+/// Couleurs sur la sortie d'erreur : terminal, `TERM` utilisable et `NO_COLOR` absent.
+pub(crate) fn stderr_color() -> bool {
+    super::terminal::detect().stderr_color
+}
+
+/// Lignes réécrites sur place sur la sortie d'erreur : terminal dont `TERM` n'est pas `dumb`.
+pub(crate) fn stderr_cursor_control() -> bool {
+    super::terminal::detect().cursor_control
+}
+
 fn renderer() -> CliRenderer {
     CLI_RENDERER
         .get()
@@ -123,17 +139,31 @@ fn write_formatted(
     match stream {
         OutputStream::Stdout => {
             let stdout = io::stdout();
-            let color = stdout.is_terminal();
+            let color = stdout_color();
             let mut lock = stdout.lock();
             render_paragraph_to(&mut lock, &text, newline, color)
         }
         OutputStream::Stderr => {
             let stderr = io::stderr();
-            let color = stderr.is_terminal();
+            let color = stderr_color();
             let mut lock = stderr.lock();
             render_paragraph_to(&mut lock, &text, newline, color)
         }
     }
+}
+
+/// Renderer des sorties lisibles : les tableaux s'adaptent à la largeur du terminal quand la
+/// sortie standard en est un ; redirigée, la sortie garde sa largeur naturelle.
+fn pretty_renderer(color: bool) -> PrettyRenderer {
+    PrettyRenderer::new(color).with_max_width(terminal_width())
+}
+
+fn terminal_width() -> Option<usize> {
+    // Les tests écrivent dans des tampons : leur rendu ne dépend pas du terminal du poste.
+    if cfg!(test) || !std::io::IsTerminal::is_terminal(&io::stdout()) {
+        return None;
+    }
+    terminal_size::terminal_size().map(|(terminal_size::Width(width), _)| usize::from(width))
 }
 
 /// Rend un bloc de texte au moyen du même modèle et du même renderer Pretty que les résultats.
@@ -145,7 +175,7 @@ pub(crate) fn render_paragraph_to<W: Write>(
 ) -> io::Result<()> {
     let mut model = PresentationModel::new();
     model.add_paragraph(text.to_owned());
-    let rendered = PrettyRenderer::new(color).render(&model).unwrap_or_else(|never| match never {});
+    let rendered = pretty_renderer(color).render(&model).unwrap_or_else(|never| match never {});
     write_rendered(writer, rendered, newline)
 }
 
@@ -153,8 +183,35 @@ fn write_rendered<W: Write>(writer: &mut W, mut rendered: String, newline: bool)
     if !newline && rendered.ends_with('\n') {
         rendered.pop();
     }
-    writer.write_all(rendered.as_bytes())?;
-    writer.flush()
+    writer.write_all(rendered.as_bytes()).and_then(|()| writer.flush()).map_err(mark_output_error)
+}
+
+/// Cause portée par une erreur d'écriture `BrokenPipe` de la présentation : seule
+/// une sortie fermée par son lecteur se tait, pas un tube cassé venu d'ailleurs
+/// (connexion réseau, entrée d'un processus fils).
+#[derive(Debug)]
+pub(crate) struct OutputClosed;
+
+impl fmt::Display for OutputClosed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("sortie fermée par son lecteur")
+    }
+}
+
+impl std::error::Error for OutputClosed {}
+
+/// Marque une erreur d'écriture de la présentation fermée par le lecteur.
+fn mark_output_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        io::Error::new(io::ErrorKind::BrokenPipe, OutputClosed)
+    } else {
+        error
+    }
+}
+
+/// Une erreur d'écriture de la présentation indique-t-elle une sortie fermée ?
+pub(crate) fn is_output_closed(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<OutputClosed>())
 }
 
 /// Émet un modèle complet vers stdout. Le choix Pretty/JSON ne change pas le modèle métier.
@@ -167,7 +224,7 @@ pub(crate) fn emit_model(json: bool, model: &PresentationModel) -> Result<()> {
     }
     let stdout = io::stdout();
     let mut lock = stdout.lock();
-    render_model_to(&mut lock, json, model, stdout.is_terminal())
+    render_model_to(&mut lock, json, model, stdout_color())
 }
 
 thread_local! {
@@ -208,7 +265,7 @@ pub(crate) fn emit_model_to_stderr(json: bool, model: &PresentationModel) -> Res
     }
     let stderr = io::stderr();
     let mut lock = stderr.lock();
-    render_model_to(&mut lock, json, model, stderr.is_terminal())
+    render_event_to(&mut lock, json, model, stderr_color())
 }
 
 /// Sérialise une donnée métier dans l'enveloppe de présentation commune et la rend une seule fois.
@@ -229,17 +286,44 @@ pub(crate) fn render_model_to<W: Write>(
     model: &PresentationModel,
     color: bool,
 ) -> Result<()> {
-    let rendered = if json {
-        JsonRenderer::new(true).render(model)?
-    } else {
-        PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {})
+    render_model_as(writer, json.then_some(JsonLayout::Indented), model, color)
+}
+
+/// Mise en forme d'un document JSON : les résultats sur stdout sont indentés pour la lecture,
+/// les événements sur stderr tiennent sur une seule ligne (NDJSON : un document par ligne).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonLayout {
+    Indented,
+    SingleLine,
+}
+
+/// Rend un modèle en JSON (`layout` donné) ou en texte lisible (`None`), terminé par un saut de ligne.
+fn render_model_as<W: Write>(
+    writer: &mut W,
+    layout: Option<JsonLayout>,
+    model: &PresentationModel,
+    color: bool,
+) -> Result<()> {
+    let rendered = match layout {
+        Some(layout) => JsonRenderer::new(layout == JsonLayout::Indented).render(model)?,
+        None => pretty_renderer(color).render(model).unwrap_or_else(|never| match never {}),
     };
-    writer.write_all(rendered.as_bytes())?;
-    if !rendered.ends_with('\n') {
-        writer.write_all(b"\n")?;
-    }
-    writer.flush()?;
+    let written = writer
+        .write_all(rendered.as_bytes())
+        .and_then(|()| if rendered.ends_with('\n') { Ok(()) } else { writer.write_all(b"\n") })
+        .and_then(|()| writer.flush());
+    written.map_err(mark_output_error)?;
     Ok(())
+}
+
+/// Rend un événement destiné à stderr : en JSON, un document par ligne.
+fn render_event_to<W: Write>(
+    writer: &mut W,
+    json: bool,
+    model: &PresentationModel,
+    color: bool,
+) -> Result<()> {
+    render_model_as(writer, json.then_some(JsonLayout::SingleLine), model, color)
 }
 
 /// Déduit la classe d'un modèle standard à partir de sa sémantique de présentation.
@@ -291,7 +375,7 @@ pub(crate) fn emit_event_to_stderr(
     }
     let stderr = io::stderr();
     let mut lock = stderr.lock();
-    render_model_to(&mut lock, json, model, stderr.is_terminal())
+    render_event_to(&mut lock, json, model, stderr_color())
 }
 
 /// Affiche un état transitoire de progression via PrettyRenderer.
@@ -310,35 +394,70 @@ pub(crate) fn render_transient_progress_stderr(
 
 fn render_transient_model_stderr(model: &PresentationModel, replace_line: bool) -> io::Result<()> {
     let stderr = io::stderr();
-    if replace_line && !stderr.is_terminal() {
+    let live = stderr_cursor_control();
+    if replace_line && !live {
         return Ok(());
     }
-    let color = stderr.is_terminal();
+    let color = stderr_color();
     let mut lock = stderr.lock();
-    let mut rendered =
-        PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {});
+    write_transient_model(&mut lock, model, replace_line, live, color)
+}
+
+/// Nombre de questions qui tiennent actuellement le terminal : tant qu'il est non nul,
+/// les états transitoires ne s'écrivent plus.
+static TRANSIENT_PAUSES: AtomicUsize = AtomicUsize::new(0);
+
+/// Garde qui suspend les états transitoires (la ligne de progression) tant qu'une
+/// question attend sa réponse : sans elle, le prochain rafraîchissement efface la
+/// question de l'écran. Les messages persistants restent affichés.
+pub(crate) struct TransientPause(());
+
+/// Suspend les états transitoires jusqu'à la libération de la garde retournée.
+pub(crate) fn pause_transient_stderr() -> TransientPause {
+    TRANSIENT_PAUSES.fetch_add(1, Ordering::SeqCst);
+    // Attend la fin d'une trame déjà en cours d'écriture : elle tient le verrou.
+    drop(io::stderr().lock());
+    TransientPause(())
+}
+
+impl Drop for TransientPause {
+    fn drop(&mut self) {
+        TRANSIENT_PAUSES.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn write_transient_model<W: Write>(
+    out: &mut W,
+    model: &PresentationModel,
+    replace_line: bool,
+    live: bool,
+    color: bool,
+) -> io::Result<()> {
+    if replace_line && TRANSIENT_PAUSES.load(Ordering::SeqCst) > 0 {
+        return Ok(());
+    }
+    let mut rendered = pretty_renderer(color).render(model).unwrap_or_else(|never| match never {});
     while rendered.ends_with('\n') {
         rendered.pop();
     }
-    if replace_line && stderr.is_terminal() {
-        lock.write_all(b"\r\x1b[2K")?;
+    if replace_line && live {
+        out.write_all(b"\r\x1b[2K")?;
     }
-    lock.write_all(rendered.as_bytes())?;
-    if !stderr.is_terminal() {
-        lock.write_all(b"\n")?;
+    out.write_all(rendered.as_bytes())?;
+    if !live {
+        out.write_all(b"\n")?;
     }
-    lock.flush()
+    out.flush()
 }
 
 pub(crate) fn finish_transient_stderr() -> io::Result<()> {
     if !should_render(PresentationEventClass::Progress) {
         return Ok(());
     }
-    let stderr = io::stderr();
-    if !stderr.is_terminal() {
+    if !stderr_cursor_control() {
         return Ok(());
     }
-    let mut lock = stderr.lock();
+    let mut lock = io::stderr().lock();
     lock.write_all(b"\r\x1b[2K\n")?;
     lock.flush()
 }
@@ -351,7 +470,34 @@ mod tests {
         BadgeTone, KeyValueGroup, PresentationModel, PresentationRenderer, PrettyRenderer,
     };
 
-    use super::{notice_model, render_model_to, render_paragraph_to};
+    use super::{
+        notice_model, pause_transient_stderr, render_model_to, render_paragraph_to,
+        write_transient_model,
+    };
+
+    #[test]
+    fn transient_frames_stay_silent_while_a_question_is_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let model = notice_model("| One-Shot", "Digest", BadgeTone::Info);
+        let mut before = Vec::new();
+        write_transient_model(&mut before, &model, true, true, false)?;
+        assert!(!before.is_empty());
+
+        let pause = pause_transient_stderr();
+        let mut during = Vec::new();
+        write_transient_model(&mut during, &model, true, true, false)?;
+        assert!(during.is_empty(), "le spinner a redessiné par-dessus la question");
+        // Un message persistant reste affiché.
+        let mut persistent = Vec::new();
+        write_transient_model(&mut persistent, &model, false, true, false)?;
+        assert!(!persistent.is_empty());
+
+        drop(pause);
+        let mut after = Vec::new();
+        write_transient_model(&mut after, &model, true, true, false)?;
+        assert!(!after.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn pretty_output_has_exactly_one_terminal_newline() -> Result<(), Box<dyn std::error::Error>> {
@@ -385,6 +531,25 @@ mod tests {
         assert_eq!(value["title"], "Cours");
         assert_eq!(value["data"]["id"], "c1");
         assert_eq!(value["sections"][0]["kind"], "key_values");
+        Ok(())
+    }
+
+    #[test]
+    fn json_events_on_stderr_are_one_document_per_line() -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = notice_model("Première ligne\nseconde ligne", "Info", BadgeTone::Info);
+        model.add_paragraph("détail\nsur deux lignes");
+        let mut output = Cursor::new(Vec::new());
+        super::render_event_to(&mut output, true, &model, false)?;
+        let rendered = String::from_utf8(output.into_inner())?;
+        assert_eq!(rendered.lines().count(), 1, "{rendered}");
+        assert!(rendered.ends_with('\n'));
+        let value: serde_json::Value = serde_json::from_str(rendered.trim_end())?;
+        assert_eq!(value["badge"]["tone"], "info");
+
+        // Les résultats sur stdout restent indentés.
+        let mut indented = Cursor::new(Vec::new());
+        render_model_to(&mut indented, true, &model, false)?;
+        assert!(String::from_utf8(indented.into_inner())?.lines().count() > 1);
         Ok(())
     }
 

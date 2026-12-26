@@ -21,9 +21,15 @@ impl TerminalProtocol {
     /// Reconnaît le terminal à ses variables d'environnement. `None` : terminal
     /// sans notification connue (Konsole, Alacritty, xterm…), ou multiplexeur
     /// (tmux, screen) qui ne relaie pas ces séquences sans configuration.
+    /// `TERM=dumb` annonce un terminal qui n'interprète aucune séquence : même si
+    /// une variable de terminal graphique traîne dans l'environnement, rien n'est
+    /// envoyé. Un `TERM` absent ou vide ne change rien (certains terminaux lancés
+    /// depuis le bureau ne le posent pas).
     pub fn detect(env: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let set = |name: &str| env(name).is_some_and(|value| !value.is_empty());
-        if set("TMUX") || env("TERM").is_some_and(|term| term.starts_with("screen")) {
+        if set("TMUX")
+            || env("TERM").is_some_and(|term| term.starts_with("screen") || term == "dumb")
+        {
             return None;
         }
         if set("KITTY_WINDOW_ID") {

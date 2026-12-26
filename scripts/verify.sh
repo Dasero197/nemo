@@ -15,7 +15,7 @@ Sans tâche, exécute la suite CI locale. Plusieurs tâches peuvent être combin
 
 Tâches:
   bootstrap        Vérifie les outils Rust et les prérequis locaux
-  contracts        Vérifie les contrats CLI, observabilité, niveaux des crates et architecture IA
+  contracts        Vérifie les contrats CLI, observabilité, niveaux des crates, écritures atomiques et architecture IA
   ai-architecture  Vérifie l'autonomie architecturale de nemo-ai
   lab              Teste le bundle local et l’orchestration du laboratoire Docker (Docker simulé)
   format           Vérifie rustfmt
@@ -24,6 +24,8 @@ Tâches:
   test             Exécute les tests du workspace
   docs             Construit la documentation Rust sans avertissements
   licenses         Vérifie les licences avec cargo-deny
+  advisories       Vérifie les avis de sécurité RustSec avec cargo-deny (Internet requis)
+  msrv             Compile le workspace avec la version minimale de Rust déclarée
   crate-names      Vérifie les noms de crates sur crates.io (Internet requis)
   diff             Vérifie les espaces et marqueurs de conflit du diff Git
   rust             Alias pour format, clippy, test et docs
@@ -44,7 +46,7 @@ if (($# == 1)); then
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --list)
-      printf '%s\n' bootstrap contracts ai-architecture lab format check clippy test docs licenses crate-names diff rust quality ci all
+      printf '%s\n' bootstrap contracts ai-architecture lab format check clippy test docs licenses advisories msrv crate-names diff rust quality ci all
       exit 0
       ;;
   esac
@@ -53,7 +55,7 @@ fi
 TASKS=()
 add_task() {
   local task="$1" existing
-  for existing in "${TASKS[@]}"; do
+  for existing in ${TASKS[@]+"${TASKS[@]}"}; do
     [[ "$existing" == "$task" ]] && return 0
   done
   TASKS+=("$task")
@@ -61,7 +63,7 @@ add_task() {
 
 add_group() {
   case "$1" in
-    bootstrap|ai-architecture|lab|format|check|clippy|test|docs|licenses|crate-names|diff)
+    bootstrap|ai-architecture|lab|format|check|clippy|test|docs|licenses|advisories|msrv|crate-names|diff)
       add_task "$1"
       ;;
     contracts)
@@ -109,10 +111,10 @@ fi
 needs_cargo=false
 needs_rustfmt=false
 needs_clippy=false
-for task in "${TASKS[@]}"; do
+for task in ${TASKS[@]+"${TASKS[@]}"}; do
   case "$task" in
     format) needs_cargo=true; needs_rustfmt=true ;;
-    ai-architecture|check|test|docs|licenses) needs_cargo=true ;;
+    ai-architecture|check|test|docs|licenses|advisories|msrv) needs_cargo=true ;;
     clippy) needs_cargo=true; needs_clippy=true ;;
   esac
 done
@@ -131,7 +133,7 @@ if [[ "$needs_clippy" == true ]]; then
   cargo clippy --version >/dev/null 2>&1 || fail "Clippy introuvable ; rustup component add clippy"
 fi
 
-for task in "${TASKS[@]}"; do
+for task in ${TASKS[@]+"${TASKS[@]}"}; do
   case "$task" in
     bootstrap)
       section "Prérequis locaux"
@@ -144,10 +146,20 @@ for task in "${TASKS[@]}"; do
       ./scripts/check-observability.sh
       section "Niveaux des crates"
       ./scripts/check-crate-levels.sh
+      section "Écritures atomiques"
+      ./scripts/check-atomic-writes.sh
+      section "Créations privées de fichiers et dossiers"
+      ./scripts/check-private-writes.sh
+      section "Accès protégés aux originaux"
+      ./scripts/check-original-access.sh
       section "Autonomie architecturale de nemo-ai"
       ./scripts/check-nemo-ai-architecture.sh
+      section "Isolation du trousseau des tests e2e"
+      ./scripts/check-e2e-keyring-isolation.sh
+      ./scripts/test-check-e2e-keyring-isolation.sh
       section "Développement local du worker faster-whisper"
       ./scripts/test-worker-source.sh
+      ./scripts/test-helper-scripts.sh
       ;;
     ai-architecture)
       section "Autonomie architecturale de nemo-ai"
@@ -203,6 +215,24 @@ for task in "${TASKS[@]}"; do
       command -v cargo-deny >/dev/null 2>&1 || fail "cargo-deny absent ; installe-le avec cargo install cargo-deny --locked --version 0.22.0"
       section "Licences des dépendances"
       cargo deny check licenses
+      ;;
+    advisories)
+      command -v cargo-deny >/dev/null 2>&1 || fail "cargo-deny absent ; installe-le avec cargo install cargo-deny --locked --version 0.22.0"
+      section "Avis de sécurité des dépendances"
+      # Une vulnérabilité bloque ; un avis toléré figure dans deny.toml avec sa raison.
+      cargo deny check advisories
+      ;;
+    msrv)
+      msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+      [[ -n "$msrv" ]] || fail "rust-version introuvable dans Cargo.toml"
+      # rustup distingue le canal « 1.89 » de la version « 1.89.0 » : on vise la
+      # première version de la série, celle que la rust-version promet.
+      [[ "$msrv" == *.*.* ]] || msrv="$msrv.0"
+      rustup run "$msrv" rustc --version >/dev/null 2>&1 \
+        || fail "Rust $msrv absent ; installe-le avec rustup toolchain install $msrv --profile minimal"
+      section "Version minimale de Rust ($msrv)"
+      # Cible séparée : la toolchain épinglée et la MSRV ne partagent pas d'artefacts.
+      CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/msrv" cargo "+$msrv" check --workspace --all-targets --locked
       ;;
     crate-names)
       section "Noms de crates sur crates.io"

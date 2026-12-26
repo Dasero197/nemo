@@ -25,15 +25,15 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 | Rust | Toolchain du workspace | Version épinglée dans `rust-toolchain.toml`, installée automatiquement par [rustup](https://rustup.rs) ; Dependabot propose chaque nouvelle stable |
 | cargo | Build, tests et packaging | Inclus avec Rust |
 | ALSA (Linux) | En-têtes requis pour compiler la capture audio CPAL | Paquet de développement de la distribution (par ex. `libasound2-dev` sur Debian/Ubuntu ou `alsa-lib-devel` sur Fedora) |
-| FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps install --needed` ou `nemo deps install --needed` |
-| Poppler | Extraction PDF | Même commande `nemo deps install --needed` |
-| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo config asr local model download` |
-| Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps install --all` |
+| FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps tools install --needed` ou `nemo deps tools install --needed` |
+| Poppler | Extraction PDF | Même commande `nemo deps tools install --needed` |
+| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper s'installe avec `nemo deps tools install`, les modèles se téléchargent avec `nemo deps asr-models download` |
+| Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps tools install tesseract typst` pour les deux premiers ; `nemo deps tools install --all` pour tout l'optionnel |
 | Git, CMake, Make et compilateur C++ | Construction de whisper.cpp | Prérequis conditionnels décrits par `nemo-deps` ; Windows utilise les composants C++ x64 de Visual Studio Build Tools, pas GNU Make |
 
 Les dépendances externes de runtime sont décrites dans [`dependencies.md`](./dependencies.md). Le guide [`asr.md`](./asr.md) distingue l'état des moteurs, des modèles et des profils techniques, y compris les composants qui ne sont pas encore publiés comme bundles automatisables.
 Une fois le binaire compilé, utilise `nemo doctor` (ou `cargo run --bin nemo -- doctor`)
-pour inspecter l'environnement, puis `nemo deps install --needed` pour préparer
+pour inspecter l'environnement, puis `nemo deps tools install --needed` pour préparer
 les outils requis. Les tests d'installation réelle doivent être réalisés sur
 les plateformes cibles ; les en-têtes ALSA restent un prérequis de compilation
 spécifique à Linux.
@@ -142,6 +142,9 @@ nemo/
 │   ├── nemo-notify/      # Notifications hors focus : politique, OSC, focus reporting (primitive)
 │   ├── nemo-redact/      # Masquage des secrets, partagé par nemo-core et nemo-ai (primitive)
 │   ├── nemo-export/      # Sélection documentaire, thèmes et rendu Typst/PDF
+│   ├── nemo-fs/          # Écritures atomiques, verrous et dossiers de travail (primitive)
+│   ├── nemo-onboarding/  # Pages du guide, étapes de configuration guidée, état de reprise (aucune dépendance Nemo)
+│   ├── nemo-package/     # Format d'échange `.nemo-pack` (primitive)
 │   ├── nemo-web/         # Serveur local de quiz et réception de fichiers
 │   └── nemo-quiz/        # Logique quiz pure
 ├── config/defaults.json  # Valeurs par défaut centralisées
@@ -163,7 +166,7 @@ commande.
 2. **Les cas d'usage de `nemo-app` consomment des ports (traits) déclarés dans `nemo-core`**, jamais des adaptateurs.
 3. **Les adaptateurs** (store, media, asr, docs…) **implémentent les ports** de `nemo-core`.
 4. **Le CLI** (`nemo-cli`) **ne contient pas de logique métier** — il délègue à `nemo-app`.
-5. **Toute IA passe par `nemo-ai`** : ce crate autonome ne dépend, côté Nemo, que des primitives `nemo-config`, `nemo-redact` et `nemo-vault`. Hors de `nemo-ai`, le code de production n'appelle jamais `.generate_structured(` ni `AiOperationStore` ; il exécute une stratégie via `AiRoute::execute`. `scripts/check-nemo-ai-architecture.sh` (tâche `ai-architecture` de `verify.sh`) le vérifie.
+5. **Toute IA passe par `nemo-ai`** : ce crate autonome ne dépend, côté Nemo, que des primitives `nemo-config`, `nemo-fs`, `nemo-redact` et `nemo-vault`. Hors de `nemo-ai`, le code de production n'appelle jamais `.generate_structured(` ni `AiOperationStore` ; il exécute une stratégie via `AiRoute::execute`. `scripts/check-nemo-ai-architecture.sh` (tâche `ai-architecture` de `verify.sh`) le vérifie.
 6. **Aucune dépendance vers un niveau supérieur** : primitives, modèle métier, ports et moteurs, adaptateurs d'entrée (voir `docs/architecture.md`). Une primitive ne dépend que de primitives. `scripts/check-crate-levels.sh` (tâche `contracts` de `verify.sh`) le vérifie ; une nouvelle crate doit y être rangée.
 
 ---
@@ -177,7 +180,7 @@ Issue → branche feature/xxx → commits atomiques → PR → revue → merge
 **Avant de commencer :**
 
 1. Ouvre (ou trouve) une Issue décrivant le problème/fonctionnalité.
-2. Crée une branche depuis `main` : `git checkout -b feat/ma-fonctionnalite`.
+2. Crée une branche depuis `develop` : `git checkout develop && git checkout -b feature/ma-fonctionnalite` (ou `fix/…` pour un correctif).
 3. Un patch = un objectif métier précis. Ne mélange pas refactorisation et fonctionnalité.
 
 ---
@@ -211,6 +214,9 @@ RUST_LOG=debug cargo test --workspace -- --nocapture
   Un test crée ses dossiers dans un répertoire temporaire, s'en sert, puis le
   détruit ; il injecte ses dépendances (`AiEngine::from_parts`, diagnostic
   système vide pour `setup`…) au lieu d'appeler les constructeurs « utilisateur ».
+  - Les clés d'API passent par le port `SecretStore` de `nemo-ai` : un test donne
+    un `MemorySecretStore` (feature `test-support` hors de `nemo-ai`), qui peut
+    simuler un trousseau en panne, et ne touche jamais le trousseau réel.
   - Dans `nemo-app`, pendant les tests du crate, configuration et cache sont
     redirigés vers un dossier voisin du vault du test (`<vault>.test-user`).
   - Un binaire lancé par un test e2e reçoit `HOME` et les `XDG_*` d'un dossier
@@ -230,8 +236,13 @@ un contrôle ciblé ou un lot complet :
 # Tâches disponibles
 ./scripts/verify.sh --list
 
-# Les mêmes contrôles de qualité que le job dédié de la CI
+# Les contrôles de qualité de la CI en local, sans les avis RustSec
 ./scripts/verify.sh quality
+
+# Avis RustSec (Internet requis) et version minimale de Rust (chaîne Rust
+# minimale requise) : ni `quality`, ni `all`, ni `prepare-release.sh` ne les
+# lancent ; la CI les vérifie (`quality advisories` et le job `msrv`)
+./scripts/verify.sh advisories msrv
 
 # Contrats, tests et contrôle des licences
 # (`contracts` inclut le contrôle d'architecture `ai-architecture`)
@@ -256,7 +267,11 @@ un contrôle ciblé ou un lot complet :
 > Si l'une de ces commandes échoue, corrige le problème localement avant de pousser.
 > `prepare-release.sh` exécute également les tests des installateurs/désinstallateurs,
 > le build `--release --locked` et un essai de packaging local. Les runners macOS
-> et Windows restent à valider sur GitHub Actions.
+> et Windows restent à valider sur GitHub Actions : le job `platform` y lance Clippy
+> (`-D warnings`) puis les tests sur chaque système. Le comportement à l'exécution du
+> code propre à Windows et à macOS (verrous et renommages de `nemo-fs`, signaux de
+> `nemo-shutdown`, trousseaux, notifications, `uninstall.ps1`) ne se vérifie pas depuis
+> Linux : il reste une vérification manuelle, confirmée par les retours des utilisateurs.
 > Pour installer l'outil de contrôle des licences : `cargo install cargo-deny --locked --version 0.22.0`.
 
 ---
@@ -396,6 +411,20 @@ let _subscription = nemo_shutdown::token().on_request(move || cancellation.cance
   si Nemo quitte avant lui : pas d'orphelin. Un enfant isolé ne doit pas lire le
   terminal. Les programmes interactifs (installateurs, `sudo`, éditeur, Git) ne sont
   donc pas isolés.
+- Un **processus enfant au premier plan** (installateur, éditeur, sous-commande
+  `nemo`) garde le terminal : `process::foreground_child(libellé, &mut commande)`.
+  Tant qu'il tourne, Ctrl+C lui appartient : Nemo ne pose aucune question et ne
+  quitte pas. SIGTERM et la fermeture du terminal lui sont transmis. L'issue vaut
+  `Success`, `Failed(code)` ou `Interrupted` ; sur `Interrupted`, l'appelant ne lance
+  pas la suite et renvoie `nemo_shutdown::Interrupted`, que le binaire traduit en
+  code 130 sans message d'erreur.
+- Ses flux se lisent avec `process::spawn_capture(flux, politique)`, qui les draine
+  en entier. Chaque flux choisit sa politique : `CapturePolicy::Complete { max }`
+  pour une sortie analysée (refusée au-delà), `Diagnostic` (début et fin) pour
+  stderr, `Discard { keep_tail }` pour une sortie bavarde qui ne doit jamais faire
+  échouer l'outil. Un échec se formule avec `process::failure_message(programme,
+  statut, &stderr)` : la dernière ligne de l'outil, souvent la vraie erreur, y
+  figure toujours.
 - Un traitement suivi par un job (transcription, normalisation, extraction) qui échoue
   après une demande d'arrêt est marqué **interrompu** (`interrupt_after_shutdown`),
   pas échoué.
@@ -460,6 +489,13 @@ appeler est toujours sûr.
 6. Ajoute les tests de parsing Clap, de dispatch et de comportement applicatif dans le crate concerné.
 7. Vérifie `nemo discover` : l'arbre est construit depuis les définitions Clap, pas depuis une liste manuelle.
 8. Mets à jour `docs/cli-reference.md` et les guides concernés.
+9. Une commande proposée à l'utilisateur (aide, message d'erreur, récapitulatif, téléchargement) qui porte une valeur connue à l'exécution se construit avec le catalogue `crates/nemo-cli/src/cli/hints.rs`, jamais par `format!` : il cite chaque valeur pour le shell, écrit `--option=valeur` quand la valeur commence par `-`, et son test fait passer chaque entrée par le parseur de la CLI. Une nouvelle entrée s'ajoute aussi à `catalogue()`, dans les tests du module.
+10. Une commande sans valeur s'écrit en toutes lettres, entre accents graves, ou seule sur sa ligne dans un exemple d'aide. `command_scan_tests` lit les chaînes du code et la documentation (`README.md` et `docs/`, hors `releases/` et `specification/`), et fait passer chaque commande par le parseur. Il refuse aussi une mention `nemo <commande>` hors accents graves, qu'il ne saurait pas délimiter, et un emplacement `{…}` : la valeur passe alors par le catalogue. Seule exception, une crate qui ne voit pas la CLI peut citer un identifiant qui n'a jamais besoin de guillemets (référence courte, mot-clé), déclaré dans la table `PLACEHOLDERS` du test.
+11. Un argument dont le domaine fixe les valeurs (outil, modèle ou moteur ASR, type de fournisseur, capacité) se déclare avec un parseur de `crates/nemo-cli/src/cli/commands/values.rs`, ou avec un `ValueEnum` pour une liste propre à la CLI. Le parseur reprend la règle du dispatch et son message : une valeur inconnue est refusée avant toute action, et les tests du catalogue et du scan la voient.
+12. Une commande déplacée garde son ancienne variante, cachée (`#[command(hide = true)]`, arguments `MovedArgs`), et ajoute le couple ancien chemin, nouveau chemin à la table `Moved` de `crates/nemo-cli/src/cli/moved.rs`, que `moved::of` route avant toute lecture des réglages. Les tests vérifient que chaque commande cachée figure dans la table, que chaque remplacement existe et que chaque ancienne forme nomme le sien. Le scan refuse l'ancienne forme dans le code et dans la documentation, sauf dans un paragraphe qui la présente comme ancienne.
+13. Une valeur saisie au clavier passe par `ask` (`crates/nemo-cli/src/cli/prompter.rs`) avec sa règle de validation. Une saisie que l'utilisateur peut corriger rend `Refusal::Invalid` : la raison s'affiche et la question revient, sans limite d'essais, et rien n'est enregistré. Seule une erreur indépendante de la saisie (`Refusal::Abort`, fin de l'entrée, Ctrl+C) arrête la commande. La question reçoit un `Prompter` : `Terminal` en production, `Script` dans les tests, qui rejouent une saisie refusée puis acceptée. Un texte libre sans règle (avis, motif) peut rester une simple ligne.
+14. Une commande qui modifie le registre des fournisseurs passe par `update_provider_registry` (`crates/nemo-cli/src/cli/configuration/providers.rs`), qui appelle `AiConfigStore::update` : verrou exclusif `ai/.providers.lock`, registre relu à jour, changement, validation, écriture atomique. La fermeture reçoit le registre frais, jamais la copie lue plus tôt, et ne fait ni saisie ni appel réseau : un flux long recueille d'abord les réponses, puis applique tout en une transaction. Une lecture (`load`) n'écrit jamais ; `save` n'est pas public.
+15. Toute opération sur une clé de fournisseur passe par `AiConfigStore` (`store_profile_credential`, `copy_*`, `delete_*`, `rebind`) ou par son `credential_resolver()` pour la lire : jamais par `SecretStore` directement. Le store tient le registre `ai/credential-bindings.toml`, qui lie chaque clé à l'adresse pour laquelle elle a été saisie ; `update` retire les clés que la modification rend sans objet et rend leur compte (`CredentialCleanup`), qu'`update_provider_registry` annonce. Une commande ne retire donc jamais elle-même la clé d'une cible qu'elle change, et n'appelle aucune méthode de clé dans la fermeture d'`update` : le verrou n'est pas réentrant. Les tests unitaires de la CLI reçoivent un coffre en mémoire par répertoire de configuration (`test_secret_store`) ; ceux de `nemo-ai` aussi, par défaut.
 
 ### Ajouter ou modifier une opération IA
 
@@ -487,12 +523,12 @@ Voir [Moteur IA `nemo-ai`](./nemo-ai-engine.md).
 
 ### Ajouter ou modifier une dépendance externe
 
-Le catalogue canonique se trouve dans `crates/nemo-deps/src/lib.rs` (`DEPENDENCY_CATALOG`).
+Le catalogue canonique se trouve dans `crates/nemo-deps/src/catalog.rs` (`RESOURCE_CATALOG`).
 Une modification de dépendance doit mettre à jour, selon le cas :
 
-1. `DependencyId` et son tableau exhaustif `DependencyId::ALL` ;
-2. `DependencySpec` : fonctionnalité, importance, stratégie de vérification et arguments ;
-3. les candidats par plateforme, leur capacité et leurs prérequis ;
+1. `ResourceId` et son tableau exhaustif `ResourceId::ALL` (`model.rs`) ;
+2. `ResourceSpec` : fonctionnalité, importance, stratégie de vérification (`Probe`) et arguments ;
+3. les `Candidate` par plateforme, leur capacité et leurs prérequis ;
 4. les tests de catalogue, de plateforme, d'unicité et de cohérence du graphe ;
 5. `docs/dependencies.md` et les guides utilisateur lorsque le comportement visible change.
 
@@ -502,8 +538,8 @@ gestionnaire) qui n'est contrôlé que s'il est atteignable depuis un candidat d
 résolution pertinent sur la plateforme courante. Ne crée pas de liste parallèle
 dans `nemo-cli`, `nemo-app` ou un guide utilisateur.
 
-Les stratégies `VerificationProbe` sont interprétées à la frontière CLI dans
-`crates/nemo-cli/src/cli/dependency_commands.rs`. Toute nouvelle variante doit
+Les stratégies `Probe` sont interprétées par `crates/nemo-deps/src/detect.rs`
+et, à la frontière CLI, par `crates/nemo-cli/src/cli/dependency_commands.rs`. Toute nouvelle variante doit
 être prise en charge dans les chemins de diagnostic et d'installation ; les
 matches exhaustifs doivent faire échouer la compilation tant que le traitement
 n'est pas complet. Un contrôle de Doctor doit être en lecture seule, borné,

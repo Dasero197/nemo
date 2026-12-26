@@ -246,6 +246,12 @@ impl NemoApp {
             digest_run_ref: review.run_reference,
             digest_schema_version: location.digest.schema_version,
             review_revision: review.review_revision,
+            digest_created_at: Some(
+                location
+                    .created_at
+                    .with_timezone(&chrono::Utc)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ),
         };
         let mut document =
             nemo_export::ApprovedDigestDocument::build(metadata, &reviewed_items, options)?;
@@ -304,14 +310,7 @@ impl NemoApp {
             DigestReviewDecision::Approve => ("approved", "approve", None),
             DigestReviewDecision::Reject => {
                 let reason = reason.unwrap_or(DEFAULT_DIGEST_REVIEW_REJECTION_REASON).trim();
-                if reason.is_empty()
-                    || reason.chars().count() > MAX_DIGEST_REVIEW_REASON_CHARS
-                    || reason.chars().any(char::is_control)
-                {
-                    return Err(CoreError::Conflict(format!(
-                        "le motif de rejet doit contenir entre 1 et {MAX_DIGEST_REVIEW_REASON_CHARS} caractères sans caractères de contrôle"
-                    )).into());
-                }
+                super::validate_digest_review_reason(reason)?;
                 ("rejected", "reject", Some(reason.to_owned()))
             }
         };
@@ -326,8 +325,9 @@ impl NemoApp {
         let existing = states.iter_mut().find(|state| state.item_id == item.id);
         if existing.as_ref().is_some_and(|state| state.review_state == review_state) {
             return Err(CoreError::Conflict(format!(
-                "l'élément `{}` est déjà `{review_state}`",
-                item.id
+                "l'élément `{}` est déjà {}",
+                item.id,
+                if review_state == "approved" { "approuvé" } else { "rejeté" }
             ))
             .into());
         }
@@ -496,7 +496,7 @@ impl NemoApp {
             )
             .into());
         }
-        let year_segment = safe_path_segment(&location.year.label);
+        let year_segment = self.year_directory(&location.year.label, &location.year.id.short_ref());
         let course_segment = format!(
             "{}_{}",
             location.course.id.short_ref(),

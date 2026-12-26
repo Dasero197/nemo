@@ -8,6 +8,7 @@
 //! le mode, regroupe ou subdivise les extraits, gère quotas, retries,
 //! fallbacks, reprise et usage.
 
+use super::strategy_error::ai_error;
 use super::*;
 use crate::ai_contracts::{
     SourceQuestionBatch, source_questions_schema, source_questions_system_prompt,
@@ -15,7 +16,7 @@ use crate::ai_contracts::{
 use crate::digest::segmentation::{overlap_start, split_point};
 use nemo_ai::{
     AiCapability, AiError, AiOperationStrategy, AiPromptTemplate, AiReduction, AiStageContext,
-    AiStageInput, AiStageResult, AiWorkItem, LlmError,
+    AiStageInput, AiStageResult, AiWorkItem,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -215,12 +216,16 @@ impl AiOperationStrategy for SourceQuestionsStrategy {
     /// par empreinte a lieu à la persistance.
     fn reduce_locally(&self, children: Vec<AiStageResult>) -> Result<serde_json::Value, AiError> {
         let mut questions = Vec::new();
+        let mut dropped = Vec::new();
         for child in children {
-            questions.extend(stage_batch(&child.value)?.questions);
+            let batch = stage_batch(&child.value)?;
+            questions.extend(batch.questions);
+            dropped.extend(batch.dropped);
         }
         serde_json::to_value(SourceQuestionBatch {
             schema_version: crate::ai_contracts::SOURCE_QUESTIONS_SCHEMA_VERSION,
             questions,
+            dropped,
         })
         .map_err(|error| AiError::Strategy(format!("consolidation des questions : {error}")))
     }
@@ -393,13 +398,6 @@ fn slice(chunk: &DigestContextChunk, start: usize, end: usize) -> Result<&str, A
     })
 }
 
-fn ai_error(error: LlmError) -> AiError {
-    match error {
-        LlmError::ModelOutcomeIssue(issue) => AiError::ModelOutcome(issue),
-        other => AiError::InvalidResult(other.to_string()),
-    }
-}
-
 pub(super) fn work_item(id: String, item: &ChunkSlice) -> Result<AiWorkItem, AiError> {
     let payload = serde_json::to_value(item).map_err(|error| {
         AiError::Strategy(format!("sérialisation d'un extrait à questionner : {error}"))
@@ -427,8 +425,8 @@ fn stage_batch(value: &serde_json::Value) -> Result<SourceQuestionBatch, AiError
 mod tests {
     use super::*;
     use nemo_ai::{
-        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, NoopAiEventSink,
-        ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
+        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, LlmError,
+        NoopAiEventSink, ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
     };
     use std::sync::Mutex;
 
@@ -684,10 +682,10 @@ mod tests {
             &provider,
             &input(vec![chunk("pdf-1", PDF_ID, Some(1), exercise_page(1))]),
         );
-        assert!(
-            matches!(result, Err(AiError::InvalidResult(_) | AiError::ModelOutcome(_))),
-            "{result:?}"
-        );
+        // La question aux preuves étrangères est écartée avant le checkpoint : rien de ce qui
+        // est conservé n'échappe à la vérification, et le reste de l'extraction n'échoue pas.
+        let (batch, _) = result?;
+        assert!(batch.questions.is_empty(), "{batch:?}");
         Ok(())
     }
 }

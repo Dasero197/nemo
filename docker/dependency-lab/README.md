@@ -9,7 +9,7 @@ pré-requis sur trois distributions Linux dans des conteneurs indépendants :
 
 Il est volontairement minimal, mais pas au point d'empêcher le binaire Nemo de
 démarrer. Les images incluent les bibliothèques natives runtime obligatoires
-du binaire Linux (`libasound` et `libdbus`). Elles installent aussi les outils
+du binaire Linux (`libasound`). Elles installent aussi les outils
 de bootstrap nécessaires pour télécharger Nemo et administrer le conteneur.
 
 En revanche, elles ne préinstallent pas les dépendances fonctionnelles que
@@ -137,7 +137,7 @@ préinstallé, mais les dépendances fonctionnelles (Git, CMake, Make, compilate
 FFmpeg, Poppler, Tesseract, Typst, Ollama, whisper.cpp et modèle Whisper)
 restent absentes pour tester leur détection et leur installation.
 
-Les bibliothèques runtime nécessaires au démarrage de Nemo (ALSA et D-Bus)
+Les bibliothèques runtime nécessaires au démarrage de Nemo (ALSA)
 sont présentes dans les images de test.
 
 Consulter l'état du bundle et des conteneurs, arrêter les conteneurs sans
@@ -156,7 +156,7 @@ compilation restent conservés.
 
 Pour les détails du builder, du bundle, de la vérification SHA-256 et des
 limites de compatibilité, voir le
-guide détaillé du mode Local Build.
+[guide détaillé du mode Local Build](../../docs/dependency-lab-local-build.md).
 
 
 ## Composition des images
@@ -167,9 +167,9 @@ uniquement, à ne jamais réutiliser sur une vraie machine).
 
 | Distribution | Outils de bootstrap ajoutés | Gestionnaire testé |
 |---|---|---|
-| Ubuntu 24.04 | outils de bootstrap + `libasound2t64`, `libdbus-1-3` | APT |
-| Fedora | outils de bootstrap + `alsa-lib`, `dbus-libs` | DNF |
-| Arch | outils de bootstrap + `alsa-lib`, `dbus` | Pacman |
+| Ubuntu 24.04 | outils de bootstrap + `libasound2t64` | APT |
+| Fedora | outils de bootstrap + `alsa-lib` | DNF |
+| Arch | outils de bootstrap + `alsa-lib` | Pacman |
 
 `git`, `cmake`, `make`, les compilateurs, `pkg-config`, les outils multimédias
 et les outils PDF/OCR sont volontairement absents. Cela permet de vérifier que
@@ -204,7 +204,7 @@ Dans chaque conteneur :
    ```
 
 3. Lancer `nemo doctor`, `nemo deps list`, puis essayer le plan d'installation
-   et `nemo deps install --needed`. Examiner particulièrement le choix APT/DNF/
+   et `nemo deps tools install --needed`. Examiner particulièrement le choix APT/DNF/
    Pacman, les prérequis conditionnels et les erreurs de permissions.
 
 4. Vérifier après installation que les outils sont disponibles et que `nemo
@@ -216,10 +216,10 @@ Les images installent les bibliothèques dont le binaire Linux publié a besoin
 pour être chargé :
 
 - `libasound.so.2`, fournie par `libasound2t64` (Ubuntu 24.04), `alsa-lib`
-  (Fedora et Arch) ; elle est utilisée par le backend ALSA de CPAL ;
-- `libdbus-1.so.3`, fournie par `libdbus-1-3` (Ubuntu), `dbus-libs` (Fedora)
-  ou `dbus` (Arch) ; elle est liée au backend Secret Service du trousseau
-  système utilisé par `keyring`.
+  (Fedora et Arch) ; elle est utilisée par le backend ALSA de CPAL.
+
+Le binaire ne demande plus `libdbus-1.so.3` : avec `keyring` 4, le trousseau
+Secret Service est joint sans bibliothèque C, et les images ne l'installent pas.
 
 Ces paquets sont des prérequis du binaire lui-même, pas des outils optionnels
 que `nemo-deps` doit installer. Ils sont donc présents dès la construction des

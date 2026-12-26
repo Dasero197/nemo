@@ -1,7 +1,9 @@
 //! Préparation et inspection du contexte destiné au Digest.
 
 use super::digest_packet_store::PREPARED_PACKET_ACTIVE_FILE;
-use super::digest_sources::{CollectedDigestSources, DigestPacketSourceFingerprint};
+use super::digest_sources::{
+    CollectedDigestSources, DigestPacketSourceFingerprint, ExclusionOffer,
+};
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -120,10 +122,17 @@ impl NemoApp {
             ocr,
             ocr_languages,
             excluded_material_references,
+            ExclusionOffer::Offered,
         )?;
         let raw_chunks = std::mem::take(&mut collected.chunks);
-        collected.chunks = compaction::apply_compaction(&self.vault, raw_chunks, selection)?;
-        self.publish_prepared_packet(collected, ocr, ocr_languages, true)
+        let (chunks, unusable_compactions) = compaction::apply_compaction(
+            &self.vault,
+            raw_chunks,
+            selection,
+            &self.spoken_hesitations(),
+        )?;
+        collected.chunks = chunks;
+        self.publish_prepared_packet(collected, ocr, ocr_languages, true, unusable_compactions)
     }
 
     /// Paquet de la séance pour un usage annexe (suggestion de topics) : il est
@@ -136,12 +145,22 @@ impl NemoApp {
         ocr: bool,
         ocr_languages: &str,
     ) -> Result<DigestPreparedPacket, AppError> {
-        let mut collected =
-            self.collect_digest_sources(session_reference, ocr, ocr_languages, &[])?;
+        let mut collected = self.collect_digest_sources(
+            session_reference,
+            ocr,
+            ocr_languages,
+            &[],
+            ExclusionOffer::NotOffered,
+        )?;
         let raw_chunks = std::mem::take(&mut collected.chunks);
-        collected.chunks =
-            compaction::apply_compaction(&self.vault, raw_chunks, CompactionSelection::Auto)?;
-        self.publish_prepared_packet(collected, ocr, ocr_languages, false)
+        collected.chunks = compaction::apply_compaction(
+            &self.vault,
+            raw_chunks,
+            CompactionSelection::Auto,
+            &self.spoken_hesitations(),
+        )?
+        .0;
+        self.publish_prepared_packet(collected, ocr, ocr_languages, false, Vec::new())
             .map(|preparation| preparation.packet)
     }
 
@@ -151,6 +170,7 @@ impl NemoApp {
         ocr: bool,
         ocr_languages: &str,
         activate: bool,
+        unusable_compactions: Vec<compaction::UnusableCompaction>,
     ) -> Result<DigestPreparation, AppError> {
         let CollectedDigestSources { session, sources, chunks, lexicon_terms, omitted_materials } =
             collected;
@@ -187,7 +207,11 @@ impl NemoApp {
                 packet_id = %existing.packet_id,
                 "sources inchangées : paquet digest existant réutilisé"
             );
-            return Ok(DigestPreparation { packet: existing, reused_existing: true });
+            return Ok(DigestPreparation {
+                packet: existing,
+                reused_existing: true,
+                unusable_compactions,
+            });
         }
 
         let packet_id = Uuid::now_v7().to_string();
@@ -226,6 +250,6 @@ impl NemoApp {
                 &input_fingerprint,
             )?;
         }
-        Ok(DigestPreparation { packet, reused_existing: false })
+        Ok(DigestPreparation { packet, reused_existing: false, unusable_compactions })
     }
 }

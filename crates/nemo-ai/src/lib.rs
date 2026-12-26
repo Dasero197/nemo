@@ -21,6 +21,7 @@ mod usage;
 
 pub mod adapters;
 pub mod adaptive;
+pub mod discovery;
 pub mod providers;
 pub mod retry;
 pub mod runtime;
@@ -33,7 +34,12 @@ mod security;
 pub use cancellation::AiCancellation;
 pub use capability::AiCapability;
 pub use checkpoints::{AiCheckpoint, AiCheckpointStore, fingerprint};
-pub use config::{AiConfig, AiConfigStore};
+pub use config::{
+    AiConfig, AiConfigStore, CredentialCleanup, DetachKey, DetachedCredential, FormerOwnKey,
+    KeptKey, KeyInventory, KeySlotOwner, KeyTarget, LedgerReport, LeftKey, Rebinding,
+    RegistryBackup, RemovedKey, StoredCredentialResolver, StoredKey, StoredKeyOrigin,
+    StoredKeyState, UpdateReport,
+};
 pub use engine::{
     AiEngine, AiEngineParts, AiOperationRequest, AiProfileAdjustment, AiProfileSelection,
     AiRouteOverrides, AiRouteRequest, AiStructuredRoute, AiTranscriptionInput,
@@ -44,7 +50,7 @@ pub use execution::{
     AiError, AiExecutionEngine, AiExecutionMode, AiExecutionPlan, AiExecutionReport,
     AiExecutionRequest, AiOperationStrategy, AiPlanDecision, AiPlannedMapUnit, AiPlannedReduce,
     AiPlannedRequest, AiPromptTemplate, AiReduction, AiRoute, AiRouteOperation, AiRunOptions,
-    AiStageContext, AiStageInput, AiStageKind, AiStageResult, AiWorkItem,
+    AiStageContext, AiStageInput, AiStageKind, AiStageResult, AiWorkItem, failure_code_label,
 };
 pub use operations::{
     AiOperationAttempt, AiOperationCorrectionArtifact, AiOperationError, AiOperationEvaluation,
@@ -69,25 +75,38 @@ pub use adaptive::{
     account_structured_request, estimate_utf8, percentile_stats,
 };
 pub use contracts::{
-    AiCallObserver, AttemptReport, FallbackNotice, LlmError, LlmProvider, NoopCallObserver,
-    ProviderCapabilities, QuotaKind, QuotaWaitNotice, RetryNotice, StructuredRequest,
-    StructuredResponse, TokenUsage,
+    AiCallObserver, AttemptReport, FallbackNotice, LlmError, LlmFailureKind, LlmProvider,
+    NoopCallObserver, ProfileFailure, ProviderCapabilities, QuotaKind, QuotaWaitNotice,
+    RetryNotice, StructuredRequest, StructuredResponse, TokenUsage,
+};
+pub use discovery::{
+    DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence, FieldUpdate,
+    ManualValue, ModelListing, ModelStatus, ModelSuggestion, ObservedRateLimits,
+    PROBE_MAX_OUTPUT_TOKENS, ProbeCost, ProbeOutcome, ProbeReport, ProfileRefresh,
+    ProviderDiscovery, QuotaWindow, RateLimitReporting, RefreshApplyError, RefreshField,
+    SuggestionReason, Support, TruncationReason, ValueOrigin, ValueSource, apply_refresh,
+    plan_profile_refresh, redirect_message, suggest_models,
 };
 pub use fallback::{FallbackProvider, ProviderRoute};
 pub use outcome::{
     MODEL_OUTCOME_SCHEMA_VERSION, ModelOutcomeIssue, ModelOutcomeIssueKind, model_outcome_schema,
     unwrap_model_outcome,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use providers::MemorySecretStore;
 pub use providers::{
-    CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource,
-    EnvironmentCredentialResolver, KeyringCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS,
-    ProviderConfigError, ProviderContextAccounting, ProviderKind, ProviderModelContract,
-    ProviderOutputEstimation, ProviderPricing, ProviderProfile, ProviderProtocol, ProviderRegistry,
-    ProviderRequestAccounting, ProviderRuntimeConfig, ProviderStructuredOutputMode,
-    ProviderTokenBudgetRatios, ProviderTokenBudgets, ProviderTokenCountingScope,
-    ProviderTokenizerBackend, ProviderTokenizerConfig, ResolvedDefault, ResolvedProvider,
-    delete_provider_credential, inspect_provider_credential, store_provider_credential,
+    BaseUrlSecurity, ConnectionChange, CredentialKeyringStatus, CredentialResolver,
+    CredentialSource, DefaultSource, EnvironmentCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS,
+    ModelBoundValue, ModelTarget, ProviderConfigError, ProviderConnection,
+    ProviderContextAccounting, ProviderCredentialInspection, ProviderDiscoveredValues,
+    ProviderKind, ProviderModelContract, ProviderOutputEstimation, ProviderPricing,
+    ProviderProfile, ProviderProtocol, ProviderRegistry, ProviderRequestAccounting,
+    ProviderRuntimeConfig, ProviderStructuredOutputMode, ProviderTokenBudgetRatios,
+    ProviderTokenBudgets, ProviderTokenCountingScope, ProviderTokenizerBackend,
+    ProviderTokenizerConfig, ResolvedDefault, ResolvedProvider, RetiredProfile, TargetChangeReport,
+    base_url_security, is_valid_environment_name, validate_base_url, validate_model_id,
 };
+pub use providers::{KeyringSecretStore, SecretStore, SecretStoreError, SecretStoreFailure};
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
 pub use runtime::{
     CooldownEntry, CooldownMode, ManagedProvider, PRIMARY_COOLDOWN_WAIT, ProviderRuntimeManager,

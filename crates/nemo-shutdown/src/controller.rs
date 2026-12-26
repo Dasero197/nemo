@@ -23,6 +23,9 @@ struct State {
     callbacks: Vec<(u64, Callback)>,
     /// Enfants supervisés : identifiant de la garde, PID du chef de groupe.
     children: Vec<(u64, u32)>,
+    /// Enfants au premier plan : identifiant de la garde, PID. Ils partagent le
+    /// terminal de Nemo et reçoivent eux-mêmes son Ctrl+C.
+    foreground: Vec<(u64, u32)>,
     wakers: Vec<Waker>,
 }
 
@@ -35,6 +38,8 @@ pub struct Controller {
     interrupts: AtomicU32,
     phase: AtomicU8,
     next_id: AtomicU64,
+    /// Ctrl+C reçus pendant qu'un enfant était au premier plan.
+    foreground_interrupts: AtomicU64,
 }
 
 /// Décision prise par le superviseur après un signal.
@@ -53,6 +58,9 @@ pub enum Immediate {
     Forward,
     /// Second Ctrl+C pendant la confirmation ou l'attente : arrêt forcé.
     Force(i32),
+    /// Ctrl+C pendant qu'un enfant est au premier plan : il le reçoit du
+    /// terminal et en décide ; Nemo attend sa fin.
+    Ignore,
 }
 
 #[derive(Clone, Copy)]
@@ -166,6 +174,10 @@ impl Controller {
         if signal != Signal::Interrupt {
             return Immediate::Forward;
         }
+        if !self.lock().foreground.is_empty() {
+            self.foreground_interrupts.fetch_add(1, Ordering::SeqCst);
+            return Immediate::Ignore;
+        }
         let count = self.interrupts.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         if count >= 2 && self.phase.load(Ordering::SeqCst) != PHASE_IDLE {
             Immediate::Force(signal.exit_code())
@@ -256,13 +268,38 @@ impl Controller {
         self.lock().children.retain(|(entry, _)| *entry != id);
     }
 
-    /// Termine les groupes des enfants encore supervisés. Appelé juste avant que
-    /// le processus quitte, pour ne laisser aucun orphelin.
+    /// Termine les groupes des enfants encore supervisés et les enfants au premier
+    /// plan. Appelé juste avant que le processus quitte, pour ne laisser aucun
+    /// orphelin.
     pub fn terminate_children(&self) {
-        let pids: Vec<u32> = self.lock().children.iter().map(|(_, pid)| *pid).collect();
-        for pid in pids {
+        let (groups, foreground): (Vec<u32>, Vec<u32>) = {
+            let state = self.lock();
+            (
+                state.children.iter().map(|(_, pid)| *pid).collect(),
+                state.foreground.iter().map(|(_, pid)| *pid).collect(),
+            )
+        };
+        for pid in groups {
             crate::process::terminate_group(pid);
         }
+        for pid in foreground {
+            crate::process::signal_process(pid, crate::process::ProcessSignal::Kill);
+        }
+    }
+
+    pub(crate) fn register_foreground(&self, pid: u32) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.lock().foreground.push((id, pid));
+        id
+    }
+
+    pub(crate) fn release_foreground(&self, id: u64) {
+        self.lock().foreground.retain(|(entry, _)| *entry != id);
+    }
+
+    /// Nombre de Ctrl+C reçus pendant qu'un enfant était au premier plan.
+    pub(crate) fn foreground_interrupts(&self) -> u64 {
+        self.foreground_interrupts.load(Ordering::SeqCst)
     }
 
     fn subscribe(self: &Arc<Self>, callback: Callback) -> Subscription {
@@ -328,6 +365,10 @@ impl ShutdownToken {
     /// `true` dès que l'arrêt est demandé.
     #[must_use]
     pub fn is_requested(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        if simulated::get() {
+            return true;
+        }
         self.controller.is_requested()
     }
 
@@ -359,5 +400,25 @@ impl Future for Requested {
         self.controller.lock().wakers.push(context.waker().clone());
         // Revérifie après l'enregistrement : la demande a pu arriver entre-temps.
         if self.controller.is_requested() { Poll::Ready(()) } else { Poll::Pending }
+    }
+}
+
+/// Demande d'arrêt simulée pour le fil courant : le drapeau global ne se réinitialise
+/// pas, et le positionner contaminerait les autres tests du même processus.
+#[cfg(feature = "test-support")]
+pub mod simulated {
+    use std::cell::Cell;
+
+    thread_local! {
+        static REQUESTED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn get() -> bool {
+        REQUESTED.with(Cell::get)
+    }
+
+    /// Fait répondre `true` (ou `false`) à [`super::ShutdownToken::is_requested`] sur ce fil.
+    pub fn set_on_this_thread(requested: bool) {
+        REQUESTED.with(|flag| flag.set(requested));
     }
 }

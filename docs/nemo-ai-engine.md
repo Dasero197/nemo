@@ -40,7 +40,7 @@ nemo-cli ──▶ nemo-app ─────────────────�
               ─ assemblage final (finalize)            ─ checkpoints, reprise, usage, événements
 ```
 
-`nemo-ai` ne dépend que des primitives `nemo-config`, `nemo-redact` et `nemo-vault`. Il ne connaît ni les
+`nemo-ai` ne dépend que des primitives `nemo-config`, `nemo-fs`, `nemo-redact` et `nemo-vault`. Il ne connaît ni les
 cours, ni les digests, ni les questions. `scripts/check-nemo-ai-architecture.sh`
 le vérifie à chaque `verify.sh`.
 
@@ -138,7 +138,11 @@ Le recalcul forcé s'obtient avec `nemo digest run --recompute`,
 `nemo questions generate --recompute` ou `nemo topics suggest --recompute`.
 Changer de profil ou de modèle change l'empreinte : l'opération est calculée à
 nouveau. Changer seulement un quota, une politique de retry, un timeout ou un
-tarif ne change pas l'empreinte.
+tarif ne change pas l'empreinte. Les limites du modèle déclarées sur le profil
+(`nemo config providers set-model-limits`) ne sont pas dans l'empreinte, mais
+elles fixent le découpage en unités : une reprise lancée après les avoir
+changées retrouve l'opération sans pouvoir réutiliser aucune étape validée, et
+rejoue tout. `nemo digest resume` le dit (« étapes rejouées »).
 
 Conséquences par fonctionnalité :
 
@@ -195,7 +199,9 @@ Cas d'usage :
   `nemo ai usage --operation <operation-id>` montrent qu'aucune nouvelle
   tentative HTTP n'a été enregistrée.
 - **Suivre sa consommation** : `nemo ai usage --by profile|kind|model|capability|operation|day`
-  agrège les tentatives sur tous les vaults de l'utilisateur.
+  agrège les tentatives sur tous les vaults de l'utilisateur ; `day` compte les
+  jours UTC et `operation` regroupe par type d'opération. Le coût n'apparaît que
+  pour un profil dont le tarif est déclaré (`nemo config providers set-pricing`).
 
 `nemo digest runs list` et `nemo digest runs show <run-ref>` présentent les mêmes
 informations du point de vue d'un run Digest.
@@ -296,10 +302,51 @@ Le budget d'entrée Map (`map_input_context_divisor`) dimensionne le
 **contenu** de chaque unité, c'est-à-dire son prompt utilisateur. Les
 instructions fixes de l'étape (prompt système, schéma de réponse, enveloppe)
 sont payées par chaque unité quelle que soit sa taille. Elles s'ajoutent donc
-au budget, sans que l'unité dépasse le budget d'entrée One-Shot. Il en va de
-même pour le budget Reduce. Sans cette règle, des instructions plus longues
-que le budget Map rendraient toute unité impossible, même réduite à quelques
-mots. `nemo digest plan` affiche la taille de contenu par unité.
+au budget, sans dépasser le budget One-Shot, ou la fenêtre d'entrée sûre du
+modèle quand les instructions fixes l'exigent. Il en va de même pour le
+budget Reduce. Sans cette règle, des instructions plus longues que le budget
+Map rendraient toute unité impossible, même réduite à quelques mots.
+`nemo digest plan` affiche la taille de contenu par unité.
+
+Avant de planifier, le moteur refuse la fenêtre qui ne laisse pas de place utile
+au contenu : la place restante d'une unité vide (budget d'entrée de l'unité
+moins les instructions fixes) doit atteindre au moins
+`max(budget d'entrée Map / 4, 128)` jetons. Sinon l'opération échoue avec
+« la fenêtre du modèle `X` est trop petite pour cette opération : les consignes
+fixes… », quelle que soit la taille des éléments, y compris
+quand toutes les sources sont courtes ; le message donne la taille des
+instructions fixes et, quand un regroupement d'essai en trouve une, une fenêtre
+vérifiée pour ce contenu (pas forcément la plus petite : le test n'est pas
+monotone en la fenêtre), sinon aucun nombre ; il nomme
+`nemo config providers set-model-limits` et l'option `--provider`. Le moteur ne
+construit aucune commande à l'exécution : le message garde un `N` à remplacer
+par la valeur qu'il annonce, et `<profil>` à remplacer par le profil cité. Un
+élément déjà au plus petit découpage qui ne tient pas reçoit le même message dès
+qu'une fenêtre plus grande le contient (fenêtres de 9 000 à 14 000 jetons), au
+lieu de « stratégie IA invalide ».
+
+Quand la fenêtre suffit mais que la **capacité de sortie** déclarée du profil est
+trop basse (budget de sortie d'une unité Map trop petit pour la réponse
+attendue, même sur le plus petit morceau de contenu), le moteur ne blâme pas la
+fenêtre : il refuse avec « la capacité de sortie déclarée du modèle `X` … est
+trop petite pour cette opération », donne une capacité vérifiée par un
+regroupement d'essai (« Une capacité de sortie de N jetons suffit ») et nomme
+`nemo config providers set-model-limits <profil> --max-output-capacity-tokens N`.
+`nemo digest run` planifie avant de créer la tâche : un plan impossible ne
+laisse aucun run listé comme reprenable.
+
+Ce seuil ne borne pas le coût. Chaque unité repaie les instructions fixes (le
+prompt Digest compte environ 3 800 jetons) : une fenêtre qui passe le seuil de
+justesse peut encore produire beaucoup d'unités pour une source modeste, soit
+autant d'appels et de jetons d'entrée répétés. C'est la charge, mesurée avant
+tout appel, qui le borne : `nemo digest plan` et `nemo digest estimate` la
+montrent (ligne « Charge »), `nemo digest run` et `nemo digest resume` avertissent
+à partir de 40 appels ou 8 × la taille des sources et demandent ton accord à
+partir de 500 appels ou 20 × (`--yes` hors terminal). Le tableau mesuré et les
+règles sont dans [Budgets adaptatifs](./digest-adaptive-budget.md#charge-dun-digest).
+`nemo compact run` ne demande pas de confirmation, et ces commandes ne
+s'appliquent pas à lui : il fait environ un appel par 300 jetons de source avec
+une grande fenêtre, davantage avec une petite (voir `docs/source-compaction.md`).
 
 ### Consolidation (Reduce)
 
@@ -350,7 +397,9 @@ repart de l'usage enregistré dans les checkpoints déjà validés (même versio
 sémantique) : la première unité rejouée n'est pas tronquée à nouveau.
 
 Si une unité Reduce reste tronquée après cette escalade, le moteur réduit le
-fan-in selon `reduce_group_shrink_percent` et replanifie le niveau. Les
+fan-in selon `reduce_group_shrink_percent` et replanifie le niveau. Le fan-in
+retenu est enregistré à la racine du dossier de checkpoints de l'opération : une
+reprise repart de lui et ne renvoie pas les groupes déjà tronqués. Les
 checkpoints validés restent immuables et ne sont réutilisés que si leur
 empreinte d'entrée correspond exactement au nouveau groupe. Le fan-in ne
 descend jamais sous deux : si une paire reste tronquée, l'opération échoue
@@ -391,7 +440,11 @@ Garanties couvertes par les tests de `nemo-ai` :
   est reprise. Une clé métier facultative peut relier les révisions
   successives d'une même source (seules les unités modifiées sont
   recalculées) ; les opérations actuelles de Nemo n'en utilisent pas. Un
-  recalcul complet n'a lieu que sur `AiRunPolicy::Recompute`.
+  recalcul complet n'a lieu que sur `AiRunPolicy::Recompute`, qui crée toujours
+  une nouvelle opération, ou sur `AiRunPolicy::RecomputeOrResume`, qui reprend
+  d'abord l'opération incomplète de mêmes entrées (la compaction des sources
+  l'utilise pour `--recompute`, afin qu'une relance ne repaie pas le travail
+  déjà fait).
 - **Exclusivité.** Un verrou par opération (transaction SQLite exclusive,
   libérée si le processus meurt) empêche deux exécutions simultanées, dans le
   même processus ou entre processus (`AiError::OperationInProgress`). Sans
@@ -455,7 +508,8 @@ Garanties couvertes par les tests de `nemo-ai` :
 - **Usage par tentative.** Chaque tentative HTTP envoyée produit une ligne
   `http_attempt` (entrée estimée, sortie réservée, étape, unité, numéro, code
   d'échec, attente, `finish_reason`). Le coût n'est calculé que depuis un
-  `pricing` versionné déclaré dans le profil ; sinon il reste inconnu.
+  `pricing` versionné déclaré dans le profil (`nemo config providers set-pricing`) ;
+  sinon il reste inconnu.
 - **Événements versionnés.** `AiEvent` porte `schema_version`,
   `operation_type`, le numéro d'`execution` et une `sequence` qui repart à 1 à
   chaque exécution. Les clients tolèrent les variantes inconnues.

@@ -30,7 +30,7 @@ impl Vault {
         let metadata = fs::symlink_metadata(path)
             .map_err(|source| VaultError::Io { path: path.to_path_buf(), source })?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err(VaultError::UnsafePath(path.display().to_string()));
+            return Err(VaultError::refused_source(path, &metadata));
         }
 
         let mut file = fs::File::open(path)
@@ -95,10 +95,10 @@ fn detect(bytes: &[u8], extension: &str) -> FileInspection {
     if bytes.len() >= 16 && &bytes[4..8] == b"ftyp" {
         let major_brand = &bytes[8..12];
         let compatible_audio_brand =
-            bytes[16..].chunks_exact(4).any(|brand| brand == b"M4A " || brand == b"M4B ");
+            bytes[16..].as_chunks::<4>().0.iter().any(|brand| brand == b"M4A " || brand == b"M4B ");
         if major_brand == b"M4A " || major_brand == b"M4B " || compatible_audio_brand {
-            let is_m4b =
-                major_brand == b"M4B " || bytes[16..].chunks_exact(4).any(|brand| brand == b"M4B ");
+            let is_m4b = major_brand == b"M4B "
+                || bytes[16..].as_chunks::<4>().0.iter().any(|brand| brand == b"M4B ");
             return result(
                 FileKind::Audio,
                 "audio/mp4",
@@ -210,8 +210,14 @@ mod tests {
         fs::write(&target, b"%PDF-1.7")?;
         let link = dir.path().join("link.pdf");
         std::os::unix::fs::symlink(&target, &link)?;
-        assert!(Vault::inspect_file(&link).is_err());
-        assert!(Vault::inspect_file(dir.path()).is_err());
+        let link_message = Vault::inspect_file(&link).err().map(|e| e.to_string());
+        let link_message = link_message.ok_or("lien accepté")?;
+        assert!(link_message.contains("lien symbolique"), "{link_message}");
+        assert!(!link_message.contains("relatif"), "{link_message}");
+        let dir_message = Vault::inspect_file(dir.path()).err().map(|e| e.to_string());
+        let dir_message = dir_message.ok_or("dossier accepté")?;
+        assert!(dir_message.contains("est un dossier"), "{dir_message}");
+        assert!(dir_message.contains("nemo ingest add"), "{dir_message}");
         Ok(())
     }
 }

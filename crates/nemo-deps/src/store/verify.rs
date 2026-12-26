@@ -1,6 +1,7 @@
 //! Manifeste des fichiers d'une version : parcours et empreintes.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 type Manifest = (Vec<ReceiptFile>, Vec<(String, String)>);
 
@@ -20,7 +21,7 @@ fn walk(
     links: &mut Vec<(String, String)>,
 ) -> Result<()> {
     let entries = std::fs::read_dir(directory)
-        .map_err(|error| DepsError::io(format!("lecture de {}", directory.display()), &error))?;
+        .map_err(|error| DepsError::io(format!("lecture de {}", directory.readable()), &error))?;
     for entry in entries {
         let entry = entry.map_err(|error| DepsError::io("lecture de l'arborescence", &error))?;
         let path = entry.path();
@@ -32,15 +33,15 @@ fn walk(
             .ok_or_else(|| {
                 DepsError::new(
                     ErrorKind::InvalidArchive,
-                    format!("nom de fichier non UTF-8 : {}", path.display()),
+                    format!("nom de fichier non UTF-8 : {}", path.readable()),
                 )
             })?;
         let kind = entry
             .file_type()
-            .map_err(|error| DepsError::io(format!("inspection de {}", path.display()), &error))?;
+            .map_err(|error| DepsError::io(format!("inspection de {}", path.readable()), &error))?;
         if kind.is_symlink() {
             let target = std::fs::read_link(&path).map_err(|error| {
-                DepsError::io(format!("lecture du lien {}", path.display()), &error)
+                DepsError::io(format!("lecture du lien {}", path.readable()), &error)
             })?;
             links.push((relative, target.to_string_lossy().into_owned()));
         } else if kind.is_dir() {
@@ -49,7 +50,7 @@ fn walk(
             let size = entry
                 .metadata()
                 .map_err(|error| {
-                    DepsError::io(format!("inspection de {}", path.display()), &error)
+                    DepsError::io(format!("inspection de {}", path.readable()), &error)
                 })?
                 .len();
             files.push(ReceiptFile {

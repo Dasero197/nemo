@@ -4,7 +4,10 @@ use crate::{
         BoundWebQuizServer, MAX_ANSWER_BODY_BYTES, WebState, authorize, build_quiz_view,
         build_router,
     },
-    shared::{QR_QUIET_ZONE_MODULES, constant_time_eq, render_qr_for_width, wait_for_shutdown},
+    shared::{
+        HEADER_READ_TIMEOUT, QR_QUIET_ZONE_MODULES, constant_time_eq, render_qr_for_width,
+        serve_until, wait_for_shutdown,
+    },
     upload::{
         DeviceUploadState, build_upload_router, decode_upload_filename, extract_trycloudflare_url,
     },
@@ -49,6 +52,14 @@ fn create_test_quiz_with_type(
     directory: &tempfile::TempDir,
     question_type: QuestionType,
 ) -> Result<(NemoApp, QuizSessionId), Box<dyn Error>> {
+    create_test_quiz_with_questions(directory, question_type, 1)
+}
+
+fn create_test_quiz_with_questions(
+    directory: &tempfile::TempDir,
+    question_type: QuestionType,
+    question_count: usize,
+) -> Result<(NemoApp, QuizSessionId), Box<dyn Error>> {
     let app = NemoApp::initialize(directory.path().join("vault"), None)?;
     let year = app.create_year("2026-2027", None, None, None)?;
     app.use_year(&year.label)?;
@@ -76,25 +87,36 @@ fn create_test_quiz_with_type(
         ],
         QuestionType::OpenQuestion => Vec::new(),
     };
-    let payload = nemo_app::QuestionPayload::new(
-        question_type,
-        "Quel est l'effet de la régularisation L2 ?",
-        options,
-        "La pénalité L2 limite l'amplitude des coefficients.",
-        vec![topic.id],
-        vec![nemo_app::QuestionEvidence::new(
-            material.material.id,
-            None,
-            Some(0),
-            Some(1_000),
-            Some("pénalise les coefficients élevés".to_owned()),
-        )?],
-    )?;
-    let (_question, version) = app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+    let mut versions = Vec::new();
+    for index in 0..question_count {
+        let payload = nemo_app::QuestionPayload::new(
+            question_type,
+            if question_count == 1 {
+                "Quel est l'effet de la régularisation L2 ?".to_owned()
+            } else {
+                format!("Quel est l'effet de la régularisation L2 ? ({index})")
+            },
+            options.clone(),
+            "La pénalité L2 limite l'amplitude des coefficients.",
+            vec![topic.id],
+            vec![nemo_app::QuestionEvidence::new(
+                material.material.id,
+                None,
+                Some(0),
+                Some(1_000),
+                Some("pénalise les coefficients élevés".to_owned()),
+            )?],
+        )?;
+        let (_question, version) =
+            app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+        versions.push(version);
+    }
     app.start_question_review_iteration(Some(&course.id.short_ref()))?;
-    app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
+    for version in &versions {
+        app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
+    }
     app.confirm_review_iteration()?;
-    let details = app.start_quiz(Some(&course.id.short_ref()), &[], 1, 0)?;
+    let details = app.start_quiz(Some(&course.id.short_ref()), &[], question_count, 0)?;
     Ok((app, details.session.id))
 }
 
@@ -151,6 +173,7 @@ fn upload_test_router(
         shutdown_sender,
         staging_directory: directory.path().to_path_buf(),
         max_bytes,
+        idle_timeout: crate::upload::UPLOAD_IDLE_TIMEOUT,
         upload_state: AtomicU8::new(0),
         uploaded_name: Mutex::new(None),
     });
@@ -160,21 +183,49 @@ fn upload_test_router(
 #[test]
 fn retaining_an_uploaded_file_keeps_it_after_the_upload_handle_is_dropped()
 -> Result<(), Box<dyn Error>> {
-    let temporary_directory = tempfile::tempdir()?;
-    let path = temporary_directory.path().join("rapport.txt");
+    let work = tempfile::tempdir()?;
+    let staging = nemo_fs::scratch::ScratchGroup::create(work.path())?;
+    let path = staging.path().join("rapport.txt");
     std::fs::write(&path, "rapport reçu")?;
-    let uploaded = UploadedFile {
-        path: path.clone(),
-        original_name: "rapport.txt".to_owned(),
-        _temporary_directory: temporary_directory,
-    };
+    let group_path = staging.path().to_path_buf();
+    let uploaded =
+        UploadedFile { path: path.clone(), original_name: "rapport.txt".to_owned(), staging };
 
     let retained_path = uploaded.retain();
     assert_eq!(std::fs::read_to_string(&retained_path)?, "rapport reçu");
+    assert!(!retained_path.starts_with(work.path()), "hors du dossier que le balayage parcourt");
+    assert!(!group_path.exists(), "le dossier de réception est retiré");
+    assert_eq!(nemo_fs::scratch::sweep(work.path(), std::time::Duration::ZERO).removed, 0);
     let retained_directory = retained_path
         .parent()
         .ok_or_else(|| io::Error::other("le chemin conservé n'a pas de dossier parent"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path).map(|meta| meta.permissions().mode() & 0o777)
+        };
+        assert_eq!(mode(retained_directory)?, 0o700, "le dossier conservé n'est pas listable");
+    }
     std::fs::remove_dir_all(retained_directory)?;
+    Ok(())
+}
+
+#[test]
+fn a_reception_folder_left_by_a_killed_command_is_swept_by_the_next_reception()
+-> Result<(), Box<dyn Error>> {
+    let work = tempfile::tempdir()?;
+    let dead = work.path().join("0198-dead");
+    std::fs::create_dir_all(dead.join("received"))?;
+    std::fs::write(dead.join("lock"), b"")?;
+    std::fs::write(dead.join("received/partiel.bin"), vec![1_u8; 5000])?;
+    let live = nemo_fs::scratch::ScratchGroup::create(work.path())?;
+
+    let (reception, received) = crate::upload::open_reception(work.path())?;
+
+    assert!(!dead.exists(), "le dossier d'une réception tuée est balayé");
+    assert!(live.path().exists(), "celui d'une réception vivante est gardé");
+    assert!(received.is_dir() && received.starts_with(reception.path()));
     Ok(())
 }
 
@@ -197,7 +248,26 @@ fn uploaded_filenames_are_decoded_but_cannot_escape_the_staging_directory() {
         decode_upload_filename("rapport%20de%20TP%20%C3%A9t%C3%A9.pdf").ok().as_deref(),
         Some("rapport de TP été.pdf")
     );
-    for invalid in ["", "%2e%2e%2Fsecret", "a%2Fb.pdf", "a%5Cb.pdf", "%00", "%ZZ"] {
+    for invalid in [
+        "",
+        "%2e%2e%2Fsecret",
+        "a%2Fb.pdf",
+        "a%5Cb.pdf",
+        "%00",
+        "%ZZ",
+        // Noms sans aucun caractère visible : espace, insécable, largeur nulle, BOM.
+        "%20",
+        "%20%20%20",
+        "%C2%A0",
+        "%E2%80%8B",
+        "%EF%BB%BF%E2%80%8B%20",
+        // Marque de direction au milieu d'un nom visible : « gpj.exe » s'afficherait
+        // « exe.jpg ».
+        "%E2%80%AEgpj.exe",
+        "rapport%E2%80%AEfdp.txt",
+        "a%E2%81%A6b.txt",
+        "a%C2%ADb.txt",
+    ] {
         assert!(decode_upload_filename(invalid).is_err(), "accepted invalid filename {invalid}");
     }
 }
@@ -222,6 +292,12 @@ async fn upload_api_requires_token_receives_one_file_and_stops_accepting_more()
     assert_eq!(response["filename"], "rapport TP.pdf");
     assert_eq!(response["size_bytes"], 11);
     assert_eq!(std::fs::read(directory.path().join("rapport TP.pdf"))?, b"contenu PDF");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(directory.path().join("rapport TP.pdf"))?.permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "le document reçu reste privé");
+    }
     assert_eq!(state.upload_state.load(Ordering::Acquire), 2);
     shutdown_receiver.changed().await?;
     assert!(*shutdown_receiver.borrow());
@@ -258,6 +334,78 @@ async fn oversized_upload_is_removed_and_the_same_link_can_be_retried() -> Resul
     Ok(())
 }
 
+#[tokio::test]
+async fn a_refused_file_name_says_how_to_repair_it() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (router, state, _shutdown_receiver) = upload_test_router(&directory, 1024);
+    let response = call(
+        router,
+        build_upload_request(Some(TEST_TOKEN), "rapport%E2%80%AEfdp.txt", Body::from("x"))?,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = read_json(response).await?;
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(message.contains("Renomme le fichier"), "{message}");
+    assert_eq!(state.upload_state.load(Ordering::Acquire), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_connection_frees_the_link_for_a_retry() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (router, state, _shutdown_receiver) = upload_test_router(&directory, 1024);
+    // Délai court pour le test : le comportement est celui de `UPLOAD_IDLE_TIMEOUT`.
+    let state = {
+        let (shutdown_sender, _receiver) = watch::channel(false);
+        Arc::new(DeviceUploadState {
+            token: state.token.clone(),
+            expires_at: state.expires_at,
+            shutdown_sender,
+            staging_directory: state.staging_directory.clone(),
+            max_bytes: state.max_bytes,
+            idle_timeout: Duration::from_millis(150),
+            upload_state: AtomicU8::new(0),
+            uploaded_name: Mutex::new(None),
+        })
+    };
+    drop(router);
+    let router = build_upload_router(Arc::clone(&state));
+
+    // Un morceau arrive, puis plus rien, sans que la connexion soit fermée.
+    let (mut sender, channel) = http_body_util::channel::Channel::<axum::body::Bytes>::new(4);
+    sender.send(hyper::body::Frame::data(axum::body::Bytes::from_static(b"debut"))).await?;
+    let stalled = call(
+        router.clone(),
+        build_upload_request(Some(TEST_TOKEN), "video.mp4", Body::new(channel))?,
+    )
+    .await;
+    assert_eq!(stalled.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(state.upload_state.load(Ordering::Acquire), 0, "le lien est libéré");
+    assert!(!directory.path().join("video.mp4").exists(), "le fichier partiel est retiré");
+    drop(sender);
+
+    let retry =
+        call(router, build_upload_request(Some(TEST_TOKEN), "video.mp4", Body::from("complet"))?)
+            .await;
+    assert_eq!(retry.status(), StatusCode::CREATED);
+    Ok(())
+}
+
+#[test]
+fn the_web_pages_and_errors_name_the_next_gesture() {
+    let quiz = include_str!("quiz.rs");
+    assert!(quiz.contains("Relance `nemo quiz web` et ouvre le nouveau lien."));
+    assert!(!quiz.contains("Le corps JSON"), "pas de jargon dans la page");
+    let app = include_str!("../assets/app.js");
+    assert!(
+        app.contains("le score est affiché dans le terminal Nemo"),
+        "une réponse perdue après la dernière question renvoie au terminal"
+    );
+    let upload = include_str!("../assets/upload.js");
+    assert!(upload.contains("la commande Nemo s’est arrêtée ou le lien a expiré"));
+}
+
 #[test]
 fn quick_tunnel_url_parser_accepts_trycloudflare_and_rejects_other_text() {
     assert_eq!(
@@ -269,6 +417,41 @@ fn quick_tunnel_url_parser_accepts_trycloudflare_and_rejects_other_text() {
         extract_trycloudflare_url("Waiting for https://random.trycloudflare.com"),
         Some("https://random.trycloudflare.com".to_owned()),
     );
+}
+
+/// Le tunnel est un programme tiers exposé au réseau : il ne reçoit pas les clés d'API
+/// de l'environnement de Nemo (variable de profil comprise) et ne garde que sa liste
+/// blanche : ni jeton ni variable ordinaire.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_tunnel_program_does_not_inherit_secrets() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Variable réellement héritée du processus de test, déclarée comme secret de profil.
+    let inherited = "CARGO_PKG_NAME";
+    assert!(std::env::var_os(inherited).is_some(), "cargo définit {inherited} pour les tests");
+    nemo_shutdown::process::register_secret_env(inherited);
+
+    let directory = tempfile::tempdir()?;
+    let log = directory.path().join("env.log");
+    let program = directory.path().join("fake-cloudflared");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nprintf 'secret=%s path=%s' \"${{{inherited}-absent}}\" \"${{PATH:+present}}\" > '{}'\nprintf ' other=%s' \"${{CARGO_MANIFEST_DIR-absent}}\" >> '{}'\necho 'https://calm.trycloudflare.com' >&2\nexec sleep 30\n",
+            log.display(),
+            log.display()
+        ),
+    )?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+
+    let mut started = crate::upload::start_tunnel_program(&program, 1).await?;
+    let _ = started.child.kill().await;
+    let _ = started.child.wait().await;
+
+    assert_eq!(started.url, "https://calm.trycloudflare.com");
+    assert_eq!(std::fs::read_to_string(&log)?, "secret=absent path=present other=absent");
+    Ok(())
 }
 
 #[tokio::test]
@@ -295,11 +478,15 @@ async fn live_upload_server_returns_the_file_and_stops_after_success() -> Result
     let address = listener.local_addr()?;
     let (router, state, mut shutdown_receiver) = upload_test_router(&directory, 100);
     let server_task = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
+        serve_until(
+            listener,
+            router,
+            async move {
                 let _ = shutdown_receiver.changed().await;
-            })
-            .await
+            },
+            Duration::from_secs(1),
+        )
+        .await
     });
 
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -704,6 +891,35 @@ async fn correct_answer_is_persisted_quiz_finishes_and_replay_is_rejected()
 }
 
 #[tokio::test]
+async fn an_absurd_answer_duration_is_capped_instead_of_refused_as_a_wrong_answer()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (app, session_id) = create_test_quiz(&directory)?;
+    let details = app.show_quiz_session(&session_id.to_string())?;
+    let question_id = details.plan.ordered_questions[0].question_id.to_string();
+    let router = test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
+    let payload = serde_json::json!({
+        "question_id": question_id,
+        "option_ids": ["a"],
+        "elapsed_ms": u64::MAX,
+    })
+    .to_string();
+    let response = call(
+        router,
+        build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from(payload))?,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    Ok(())
+}
+
+#[test]
+fn a_refused_answer_says_it_does_not_match() {
+    let refused = nemo_app::AppError::Refused("x".to_owned());
+    assert_eq!(crate::quiz::answer_error(refused).status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
 async fn simultaneous_submissions_for_one_question_are_serialized() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let (app, session_id) = create_test_quiz(&directory)?;
@@ -1049,4 +1265,215 @@ async fn expired_token_is_rejected_by_the_http_api() -> Result<(), Box<dyn Error
     .await;
     assert_eq!(response.status(), StatusCode::GONE);
     Ok(())
+}
+
+#[tokio::test]
+async fn a_half_sent_request_does_not_keep_the_server_alive_after_shutdown()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (router, _state, _shutdown_receiver) = upload_test_router(&directory, 100);
+    let (stop_sender, mut stop_receiver) = watch::channel(false);
+    let server_task = tokio::spawn(async move {
+        serve_until(
+            listener,
+            router,
+            async move {
+                let _ = stop_receiver.changed().await;
+            },
+            Duration::from_millis(300),
+        )
+        .await
+    });
+
+    // Un client du réseau local laisse ses en-têtes inachevés, et un second ne
+    // termine jamais le corps annoncé.
+    let mut half_headers = tokio::net::TcpStream::connect(address).await?;
+    half_headers.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nX-A: ").await?;
+    let mut half_body = tokio::net::TcpStream::connect(address).await?;
+    half_body
+        .write_all(
+            format!(
+                "POST /upload HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TEST_TOKEN}\r\nX-Nemo-Filename: a.txt\r\nContent-Length: 10\r\n\r\nab"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let _ = stop_sender.send(true);
+    // Avant le correctif, `axum::serve` attendait ces connexions sans limite.
+    tokio::time::timeout(Duration::from_secs(3), server_task).await???;
+    drop((half_headers, half_body));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn unfinished_headers_are_cut_after_the_header_delay_without_any_shutdown()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (router, _state, _shutdown_receiver) = upload_test_router(&directory, 100);
+    let server_task = tokio::spawn(async move {
+        serve_until(listener, router, std::future::pending::<()>(), Duration::from_secs(1)).await
+    });
+
+    let mut client = tokio::net::TcpStream::connect(address).await?;
+    client.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nX-A: ").await?;
+    let started = tokio::time::Instant::now();
+    // Le serveur doit fermer la connexion de lui-même : la lecture se termine.
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received).await?;
+    let waited = started.elapsed();
+    assert!(waited >= HEADER_READ_TIMEOUT, "fermée trop tôt : {waited:?}");
+    assert!(waited < HEADER_READ_TIMEOUT + Duration::from_secs(5), "fermée trop tard : {waited:?}");
+    assert!(!server_task.is_finished(), "le serveur continue de servir");
+    server_task.abort();
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_body_that_never_ends_is_refused_after_a_delay() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (app, session_id) = create_test_quiz(&directory)?;
+    let router =
+        test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(600));
+    let (_sender, channel) = http_body_util::channel::Channel::<axum::body::Bytes>::new(1);
+    let response = call(
+        router,
+        build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::new(channel))?,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    Ok(())
+}
+
+#[test]
+fn network_errors_name_the_cause_once_and_the_command_to_run() {
+    let io_error = io::Error::other("cause-unique");
+    let quiz = anyhow_like(&WebQuizError::from(io_error));
+    assert_eq!(quiz.matches("cause-unique").count(), 1, "{quiz}");
+    let upload = anyhow_like(&WebUploadError::from(io::Error::other("cause-unique")));
+    assert_eq!(upload.matches("cause-unique").count(), 1, "{upload}");
+
+    let no_network = WebQuizError::NoLocalNetwork.to_string();
+    assert!(no_network.contains("`nemo quiz web`"), "{no_network}");
+    let no_network = WebUploadError::NoLocalNetwork.to_string();
+    assert!(no_network.contains("--upload-tunnel"), "{no_network}");
+    let no_upload = WebUploadError::NoUpload.to_string();
+    assert!(no_upload.contains("`nemo ingest add --upload"), "{no_upload}");
+}
+
+/// Le message et la chaîne des causes, comme l'affiche la CLI (`{:#}` d'anyhow).
+fn anyhow_like(error: &(dyn Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+#[tokio::test]
+async fn answering_twice_names_the_real_cause_and_the_state_stays_readable()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (app, session_id) =
+        create_test_quiz_with_questions(&directory, QuestionType::SingleChoice, 2)?;
+    let details = app.show_quiz_session(&session_id.to_string())?;
+    let first = details.plan.ordered_questions[0].question_id.to_string();
+    let router = test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
+    let payload = serde_json::json!({ "question_id": first, "option_ids": ["a"] }).to_string();
+    let ok = call(
+        router.clone(),
+        build_test_request(
+            Method::POST,
+            "/api/answer",
+            Some(TEST_TOKEN),
+            Body::from(payload.clone()),
+        )?,
+    )
+    .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+
+    // Deuxième onglet : la session continue, le message ne doit pas la dire terminée.
+    let duplicate = call(
+        router.clone(),
+        build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from(payload))?,
+    )
+    .await;
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    let body = read_json(duplicate).await?;
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(message.contains("déjà reçu une réponse"), "{message}");
+    assert!(!message.contains("n'accepte plus"), "{message}");
+
+    let view = read_json(
+        call(
+            router,
+            build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
+        )
+        .await,
+    )
+    .await?;
+    assert_eq!(view["completed"].as_bool(), Some(false));
+    assert_eq!(view["answered_count"], 1);
+    Ok(())
+}
+
+#[test]
+fn quiz_page_survives_network_loss_reload_and_long_options() {
+    let script = include_str!("../assets/app.js");
+    assert!(script.contains("sessionStorage"), "le jeton doit survivre à un rechargement");
+    assert!(script.contains("error.network"), "les coupures réseau doivent être gérées");
+    assert!(script.contains("httpStatus === 409"), "une réponse déjà enregistrée relit l'état");
+    assert!(script.contains("function handleFailure"), "les échecs sont traités à part");
+    assert!(script.contains("Hors ligne") && script.contains("\"Connecté\""));
+    let send = script.split("async function sendAnswer").nth(1).unwrap_or("");
+    let (success, _) = send.split_once("catch (error)").unwrap_or(("", ""));
+    assert!(
+        success.contains("connection.textContent = \"Connecté\""),
+        "le badge est remis dans le chemin de succès"
+    );
+    assert!(include_str!("../assets/index.html").contains("id=\"retry\""));
+    assert!(
+        include_str!("../assets/style.css")
+            .contains(".option span { min-width: 0; overflow-wrap: anywhere;")
+    );
+}
+
+#[test]
+fn web_pages_use_the_decimal_comma_and_show_the_correct_answer() {
+    let quiz = include_str!("../assets/app.js");
+    assert!(!quiz.contains("bonne(s)"), "le pluriel s'accorde");
+    assert!(quiz.contains("replace(\".\", \",\")"), "virgule décimale dans les pourcentages");
+    assert!(quiz.contains("bonnes réponses") && quiz.contains("bonne réponse"));
+    assert!(
+        quiz.contains("correct_option_ids"),
+        "la bonne réponse envoyée par le serveur doit être affichée"
+    );
+    assert!(!quiz.contains("percentage.toFixed(1)"));
+    let upload = include_str!("../assets/upload.js");
+    assert!(upload.contains("toFixed(1).replace(\".\", \",\")"), "tailles avec virgule");
+}
+
+#[test]
+fn upload_page_keeps_the_link_and_lets_the_same_file_be_chosen_again() {
+    let script = include_str!("../assets/upload.js");
+    assert!(script.contains("sessionStorage"));
+    assert!(script.contains("fileInput.value = \"\""));
+    assert!(script.contains("nemo ingest add --upload --source <type>"));
+    assert!(!script.contains("add --upload`"), "la commande citée est complète");
+    assert!(!script.contains("pour obtenir un nouveau lien.\");\n    });"));
+    let handler = script.split("request.addEventListener(\"error\"").nth(1).unwrap_or("");
+    assert!(!handler.is_empty());
+    assert!(!handler.contains("nouveau lien"), "le même lien reste valable");
+    assert!(
+        handler.contains("choisis de nouveau le fichier")
+            || handler.contains("Choisis de nouveau le fichier")
+    );
 }

@@ -1,6 +1,7 @@
-//! Commande `nemo deps remove`.
+//! Commande `nemo deps tools remove`.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Supprime les ressources données, ou toutes celles installées par Nemo si la
 /// liste est vide (`--all`). Les paquets du système ne sont jamais touchés.
@@ -14,13 +15,13 @@ pub(super) fn remove_dependencies(
     let store = context.store();
     let all = ids.is_empty();
     let targets = if all { managed_resources(&context) } else { ids.to_vec() };
-    if let [id] = targets.as_slice() {
-        if std::fs::symlink_metadata(store.root().join(resource_key(*id).as_str())).is_err() {
-            bail!(
-                "{} n'est pas installé par Nemo ; Nemo ne désinstalle jamais les paquets du système",
-                id.display_name()
-            );
-        }
+    if let [id] = targets.as_slice()
+        && !store.is_managed(&resource_key(*id))
+    {
+        bail!(
+            "{} n'est pas installé par Nemo ; Nemo ne désinstalle jamais les paquets du système",
+            id.display_name()
+        );
     }
     if targets.is_empty() {
         if json {
@@ -41,17 +42,16 @@ pub(super) fn remove_dependencies(
     };
     if !yes {
         let names = targets.iter().map(describe).collect::<Vec<_>>().join(", ");
-        if !json && !no_interactive && std::io::stdin().is_terminal() {
+        if super::interactions::can_ask(json, no_interactive) {
             let mut model = PresentationModel::with_title("Suppression des dépendances");
             model.add_paragraph(format!(
                 "Seront retirés de {} : {names}. Les paquets du système et les modèles ASR ne sont jamais touchés.",
-                store.root().display()
+                store.root().readable()
             ));
             emit_presentation(false, &model)?;
         }
         if !confirm("Supprimer ?", &format!("supprimer {names}"), json, no_interactive)? {
-            crate::nemo_println!("Suppression annulée.");
-            return Ok(());
+            return emit_presentation(json, &removal_cancelled("Suppression des dépendances")?);
         }
     }
     let mut removed = Vec::new();
@@ -60,7 +60,7 @@ pub(super) fn remove_dependencies(
             removed.push(serde_json::json!({
                 "resource": id.as_str(),
                 "version": removal.version,
-                "directory": removal.directory.display().to_string(),
+                "directory": removal.directory.readable(),
             }));
         }
     }
@@ -71,10 +71,10 @@ pub(super) fn remove_dependencies(
     model.add_paragraph(format!(
         "{} ressource(s) retirée(s) de {}.",
         removed.len(),
-        store.root().display()
+        store.root().readable()
     ));
     if all {
-        model.add_paragraph("Réinstalle-les avec `nemo deps install --needed` ou `--all`.");
+        model.add_paragraph("Réinstalle-les avec `nemo deps tools install --needed` ou `--all`.");
     }
     emit_presentation(false, &model)
 }

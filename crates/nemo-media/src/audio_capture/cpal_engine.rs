@@ -3,12 +3,14 @@
 use super::convert::enqueue_cpal_data;
 use super::writer::{sync_parent_directory, writer_loop};
 use super::*;
+use nemo_fs::ReadablePath;
 
 /// Adaptateur CPAL : capture du périphérique jusqu'au WAV de staging.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CpalAudioCaptureEngine;
 
 impl CpalAudioCaptureEngine {
+    /// Moteur de capture sur les périphériques audio du système (cpal).
     #[must_use]
     pub const fn new() -> Self {
         Self
@@ -125,7 +127,7 @@ impl AudioCaptureEngine for CpalAudioCaptureEngine {
         if !parent.is_dir() {
             return Err(capture_error(
                 "prepare_output",
-                format!("répertoire de staging absent : {}", parent.display()),
+                format!("répertoire de staging absent : {}", parent.readable()),
             ));
         }
         if options.partial_path == options.ready_path {
@@ -149,13 +151,11 @@ impl AudioCaptureEngine for CpalAudioCaptureEngine {
         if options.ready_path.exists() {
             return Err(capture_error(
                 "prepare_output",
-                format!("la destination existe déjà : {}", options.ready_path.display()),
+                format!("la destination existe déjà : {}", options.ready_path.readable()),
             ));
         }
 
-        let partial_file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let partial_file = nemo_fs::private_create_new()
             .open(&options.partial_path)
             .map_err(|error| capture_error("create_partial", error.to_string()))?;
         let sync_file = partial_file
@@ -310,6 +310,10 @@ impl AudioCaptureSession for CpalAudioCaptureSession {
 
     fn frames_written(&self) -> u64 {
         self.signals.frames_written.load(Ordering::Acquire)
+    }
+
+    fn peak_amplitude(&self) -> Option<u16> {
+        Some(self.signals.peak_amplitude.load(Ordering::Acquire))
     }
 
     fn stop(mut self: Box<Self>) -> CoreResult<AudioCaptureResult> {

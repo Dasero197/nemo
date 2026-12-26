@@ -10,6 +10,7 @@
 //!   les fichiers et termine l'import.
 
 use nemo_core::{ExchangeBatch, ImportedPackage};
+use nemo_fs::ReadablePath;
 use nemo_package::ExtractedPackage;
 
 use super::plan::{FileActionKind, FileSource};
@@ -21,6 +22,10 @@ const LOCK_FILE: &str = ".lock";
 #[derive(Debug, Serialize, Deserialize)]
 struct JournalHeader {
     import_id: String,
+    #[serde(default)]
+    restore_material_originals: Vec<String>,
+    #[serde(default)]
+    privacy_sync_hashes: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -48,24 +53,34 @@ impl NemoApp {
     pub(super) fn acquire_import_lock(&self) -> Result<fs::File, AppError> {
         let directory = self.vault.ensure_directory(IMPORTS_DIRECTORY)?;
         let path = directory.join(LOCK_FILE);
-        let file = fs::OpenOptions::new()
+        let file = nemo_fs::private_append()
             .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
             .open(&path)
             .map_err(|error| CoreError::Persistence(format!("verrou d'import : {error}")))?;
-        file.try_lock_exclusive().map_err(|_| {
-            CoreError::Conflict(
+        let acquired = nemo_fs::lock::try_lock_file(&file)
+            .map_err(|error| CoreError::Persistence(format!("verrou d'import : {error}")))?;
+        if !acquired {
+            return Err(CoreError::Conflict(
                 "un autre import est en cours dans ce vault ; réessaie après sa fin".to_owned(),
             )
-        })?;
+            .into());
+        }
         Ok(file)
     }
 
     /// Reprend les imports interrompus de tous les plans.
     pub(super) fn recover_interrupted_imports(
         &self,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<(), AppError> {
+        self.recover_imports_except_unreadable(None, progress)
+    }
+
+    /// Comme `recover_interrupted_imports`, mais le journal illisible du plan `abandoned` est
+    /// supprimé au lieu d'arrêter la reprise : `nemo import abandon` sort ainsi d'une impasse.
+    pub(super) fn recover_imports_except_unreadable(
+        &self,
+        abandoned: Option<&str>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<(), AppError> {
         let directory = self.vault.resolve_relative(IMPORTS_DIRECTORY)?;
@@ -88,7 +103,15 @@ impl NemoApp {
                 })?;
                 continue;
             }
-            match self.recover_plan(&plan_id)? {
+            let recovery = match self.recover_plan(&plan_id) {
+                Ok(recovery) => recovery,
+                Err(_) if abandoned == Some(plan_id.as_str()) => {
+                    let _ = fs::remove_file(plan_directory.join(JOURNAL_FILE));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            match recovery {
                 Recovery::RolledBack(removed) if removed > 0 => {
                     progress(ExecutionProgress::warning(format!(
                         "Import interrompu (plan {plan_id}) : {removed} fichier(s) incomplet(s) retiré(s)"
@@ -107,17 +130,29 @@ impl NemoApp {
 
     fn recover_plan(&self, plan_id: &str) -> Result<Recovery, AppError> {
         let path = self.vault.resolve_relative(Self::journal_relative(plan_id))?;
-        let Ok(text) = fs::read_to_string(&path) else {
-            return Ok(Recovery::Clean);
+        let way_out = |problem: &str| {
+            AppError::from(CoreError::Persistence(format!(
+                "journal d'import {problem} ({}) ; lance `nemo doctor` pour vérifier le vault, puis lance `nemo import abandon <plan>` (plan `{}`) ou supprime le dossier `{}` du plan pour reprendre",
+                path.readable(),
+                plan_id,
+                path.parent().unwrap_or(&path).readable()
+            )))
+        };
+        // Une interruption peut couper le journal au milieu d'un caractère : la
+        // dernière ligne est alors tronquée, et ignorée comme toute ligne tronquée.
+        let text = match nemo_fs::read_bounded(&path, super::MAX_STORE_JSON_BYTES) {
+            Ok(Some(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+            Ok(None) => return Ok(Recovery::Clean),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(way_out("trop volumineux"));
+            }
+            Err(_) => return Ok(Recovery::Clean),
         };
         let mut lines = text.lines();
-        let header: JournalHeader =
-            lines.next().and_then(|line| serde_json::from_str(line).ok()).ok_or_else(|| {
-                CoreError::Persistence(format!(
-                    "journal d'import illisible ({}) ; vérifie le vault avant de continuer",
-                    path.display()
-                ))
-            })?;
+        let header: JournalHeader = lines
+            .next()
+            .and_then(|line| serde_json::from_str(line).ok())
+            .ok_or_else(|| way_out("illisible"))?;
         let lines = lines.collect::<Vec<_>>();
         let mut entries = Vec::new();
         for (index, line) in lines.iter().enumerate() {
@@ -126,15 +161,20 @@ impl NemoApp {
                 // Seule la dernière ligne peut être tronquée par une interruption.
                 Err(_) if index.saturating_add(1) == lines.len() => {}
                 Err(_) => {
-                    return Err(CoreError::Persistence(format!(
-                        "journal d'import corrompu ({}) ; vérifie le vault avant de continuer",
-                        path.display()
-                    ))
-                    .into());
+                    return Err(way_out("corrompu"));
                 }
             }
         }
         if self.exchange().imported_package(&header.import_id)?.is_some() {
+            for id in &header.restore_material_originals {
+                let mut material = self.show_material(id)?;
+                if material.original_removed {
+                    self.repository.set_material_original_removed(material.id, false)?;
+                    material.original_removed = false;
+                }
+                self.sync_material_manifest_privacy(&material)?;
+            }
+            self.sync_imported_material_privacy(&header.privacy_sync_hashes)?;
             if let Ok(mut stored) = self.load_plan(plan_id) {
                 stored.report.state = "applied".to_owned();
                 stored.import_id = Some(header.import_id);
@@ -182,6 +222,22 @@ impl NemoApp {
         Ok(())
     }
 
+    fn sync_imported_material_privacy(&self, hashes: &[String]) -> Result<(), AppError> {
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        for material in self
+            .repository
+            .list_materials(None)?
+            .into_iter()
+            .chain(self.repository.list_archived_materials(None, None)?)
+            .filter(|material| hashes.contains(&material.sha256))
+        {
+            self.sync_material_manifest_privacy(&material)?;
+        }
+        Ok(())
+    }
+
     fn append_journal(journal: &mut fs::File, line: &impl Serialize) -> Result<(), AppError> {
         let mut bytes =
             serde_json::to_vec(line).map_err(|error| CoreError::Persistence(error.to_string()))?;
@@ -200,6 +256,7 @@ impl NemoApp {
         keep_local: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ImportOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let plan_id = self.resolve_plan_id(reference)?;
         let _lock = self.acquire_import_lock()?;
         self.recover_interrupted_imports(progress)?;
@@ -244,14 +301,25 @@ impl NemoApp {
         let import_id = uuid::Uuid::now_v7().to_string();
         let conflicts_relative = imports_relative(&plan_id).join("conflicts");
         let journal_relative = Self::journal_relative(&plan_id);
+        let privacy_sync_hashes = computed
+            .rows
+            .iter()
+            .filter(|(table, _)| *table == ExchangeTable::Materials)
+            .filter_map(|(_, row)| column_text(row, "sha256"))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
         {
-            let mut header = serde_json::to_vec(&JournalHeader { import_id: import_id.clone() })
-                .map_err(|error| CoreError::Persistence(error.to_string()))?;
+            let mut header = serde_json::to_vec(&JournalHeader {
+                import_id: import_id.clone(),
+                restore_material_originals: computed.restore_material_originals.clone(),
+                privacy_sync_hashes: privacy_sync_hashes.clone(),
+            })
+            .map_err(|error| CoreError::Persistence(error.to_string()))?;
             header.push(b'\n');
             self.vault.write_atomic(&journal_relative, &header)?;
         }
-        let mut journal = fs::OpenOptions::new()
-            .append(true)
+        let mut journal = nemo_fs::private_append()
             .open(self.vault.resolve_relative(&journal_relative)?)
             .map_err(|error| CoreError::Persistence(format!("journal d'import : {error}")))?;
 
@@ -335,6 +403,7 @@ impl NemoApp {
 
         progress(ExecutionProgress::step_started("Enregistrement en base"));
         let manifest = &extracted.package.manifest;
+        let restore_material_originals = computed.restore_material_originals.clone();
         let batch = ExchangeBatch {
             rows: computed.rows,
             package: ImportedPackage {
@@ -355,14 +424,21 @@ impl NemoApp {
             },
             origins: computed.origins,
             reactivate_materials: computed.reactivate,
+            restore_material_originals: restore_material_originals.clone(),
         };
         let applied = match self.exchange().exchange_apply(&batch) {
             Ok(applied) => applied,
             Err(error) => {
                 self.recover_plan(&plan_id)?;
-                return Err(error.into());
+                return Err(with_abandon_hint(error, &plan_id).into());
             }
         };
+        for id in restore_material_originals {
+            let mut material = self.show_material(&id)?;
+            material.original_removed = false;
+            self.sync_material_manifest_privacy(&material)?;
+        }
+        self.sync_imported_material_privacy(&privacy_sync_hashes)?;
         stored.report.state = "applied".to_owned();
         stored.import_id = Some(import_id.clone());
         self.save_plan(&stored)?;
@@ -382,12 +458,23 @@ impl NemoApp {
     }
 }
 
+/// Un refus du package à l'application ne change rien : le plan reste « Planifié ». Le message
+/// dit comment le retirer de la liste.
+pub(super) fn with_abandon_hint(error: CoreError, plan_id: &str) -> CoreError {
+    match error {
+        CoreError::Conflict(message) => CoreError::Conflict(format!(
+            "{message} ; rien n'a été importé, le plan reste planifié : abandonne-le avec `nemo import abandon <plan>` (plan `{plan_id}`)"
+        )),
+        other => other,
+    }
+}
+
 /// Un fichier apparu entre le plan et l'écriture n'est jamais remplacé.
 fn appeared(error: nemo_vault::VaultError, destination: &Path) -> AppError {
     match error {
         nemo_vault::VaultError::FileExists(_) => CoreError::Conflict(format!(
             "{} est apparu pendant l'import ; rien n'a été écrasé",
-            destination.display()
+            destination.readable()
         ))
         .into(),
         other => other.into(),

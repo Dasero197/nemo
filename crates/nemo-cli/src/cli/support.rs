@@ -2,17 +2,22 @@
 //! des opérations longues et détection des terminaux.
 use super::*;
 
+mod ai_failure;
 mod ai_route;
 mod emit;
+mod error_text;
 mod progress;
 
+pub(crate) use ai_failure::*;
 pub(crate) use ai_route::*;
 pub(crate) use emit::*;
+pub(crate) use error_text::{error_text, typed_error_text};
 pub(crate) use progress::*;
 
-/// Vrai quand la sortie d'erreur est un terminal.
+/// Vrai quand la sortie d'erreur est un terminal capable de réécrire une ligne (donc pas
+/// `TERM=dumb`) : la progression se met alors à jour sur place.
 pub(crate) fn stderr_is_tty() -> bool {
-    io::stderr().is_terminal()
+    super::output::stderr_cursor_control()
 }
 
 /// Vrai quand l'entrée et la sortie standard sont toutes deux des terminaux.
@@ -20,7 +25,7 @@ pub(crate) fn stdin_and_stdout_are_ttys() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
-/// Sortie standard des outils lancés par `nemo deps install` (apt, brew,
+/// Sortie standard des outils lancés par `nemo deps tools install` (apt, brew,
 /// cmake…) : redirigée vers la sortie d'erreur, pour que la sortie standard de
 /// Nemo ne contienne que son résultat, JSON compris.
 pub(crate) fn tool_output() -> std::process::Stdio {

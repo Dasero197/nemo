@@ -49,13 +49,50 @@ impl AiOperationState {
         )
     }
 
+    /// Libellé français de l'état, pour les messages destinés à l'utilisateur.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Created => "créée",
+            Self::Preparing => "en préparation",
+            Self::Generating => "en génération",
+            Self::Generated => "générée",
+            Self::Parsing => "en lecture de la réponse",
+            Self::Validating => "en validation",
+            Self::Validated => "validée",
+            Self::Completed => "terminée",
+            Self::ValidationFailed => "validation échouée",
+            Self::Interrupted => "interrompue",
+            Self::RepairPending => "réparation en attente",
+            Self::RetryPending => "nouvelle tentative en attente",
+            Self::Failed => "échouée",
+        }
+    }
+
     pub(super) fn transition_to(self, next: Self) -> Result<Self, AiStorageError> {
         if self == next || self.can_transition_to(next) {
             Ok(next)
         } else {
             Err(AiStorageError::Conflict(format!(
-                "transition d'état d'opération IA interdite : {self:?} -> {next:?}"
+                "transition d'état d'opération IA interdite : {} -> {}",
+                self.label(),
+                next.label()
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::AiOperationState;
+
+    #[test]
+    fn the_transition_refusal_speaks_french_not_rust_debug() {
+        let message = AiOperationState::Completed
+            .transition_to(AiOperationState::Generating)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("terminée") && message.contains("en génération"), "{message}");
+        assert!(!message.contains("Completed") && !message.contains("Generating"), "{message}");
     }
 }

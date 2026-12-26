@@ -44,12 +44,37 @@ pub struct DigestPreparedPacket {
     pub input_fingerprint: Option<String>,
 }
 
+impl DigestPreparedPacket {
+    /// Cause et remède d'un paquet sans aucun extrait : une seule phrase pour tous les flux
+    /// qui en ont besoin (digest, plan, estimation, topics, préparation). Sans ressource liée,
+    /// elle nomme les commandes qui en ajoutent ; sinon elle liste les ressources ignorées
+    /// avec leur motif, qui dit déjà comment les rendre exploitables.
+    #[must_use]
+    pub fn empty_packet_advice(&self) -> String {
+        if self.omitted_materials.is_empty() {
+            return "la séance n'a aucune ressource exploitable : lie un document avec `nemo doc link` ou transcris un enregistrement avec `nemo transcribe`, puis relance `nemo digest prepare`".to_owned();
+        }
+        let ignored = self
+            .omitted_materials
+            .iter()
+            .map(|material| format!("{} ({})", material.title, material.reason))
+            .collect::<Vec<_>>()
+            .join(" ; ");
+        format!(
+            "toutes les ressources de la séance sont ignorées : {ignored} ; `nemo doc list` les liste, `nemo doc link` en lie une autre, puis relance `nemo digest prepare`"
+        )
+    }
+}
+
 /// Résultat de `digest prepare` : le paquet actif et le fait qu'il ait été
 /// réutilisé parce que rien n'a changé depuis sa préparation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DigestPreparation {
     pub packet: DigestPreparedPacket,
     pub reused_existing: bool,
+    /// Compactions IA enregistrées mais écartées (contrôles de fidélité non respectés) : les
+    /// extraits concernés ont gardé leur normalisation.
+    pub unusable_compactions: Vec<super::compaction::UnusableCompaction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +113,11 @@ pub struct DigestRunOutcome {
     pub item_count: usize,
     pub source_questions_created_count: usize,
     pub source_questions_revised_count: usize,
+    /// Motif de chaque question des sources écartée car invalide.
+    pub source_questions_dropped: Vec<String>,
+    /// Motif de chaque élément ou preuve du digest écarté parce que la source ne le confirme pas.
+    #[serde(default)]
+    pub digest_items_dropped: Vec<String>,
     pub enriched_item_count: usize,
     pub review_state: String,
     pub digest_path: String,
@@ -108,6 +138,11 @@ pub enum DigestRunDisposition {
     Generated,
     /// Run incomplet repris : seules ses étapes non validées ont été rejouées.
     Resumed,
+    /// Run incomplet repris, mais dont aucune étape validée n'a pu être
+    /// réutilisée (limites du profil changées depuis le premier lancement :
+    /// le découpage, donc les identifiants d'unités, a changé) : tout a été
+    /// rejoué.
+    ResumedReplayed,
     /// Run terminé aux mêmes entrées renvoyé tel quel, sans nouveau run ni appel IA.
     ReusedExisting,
 }
@@ -147,6 +182,10 @@ pub struct DigestExistingRun {
     pub legacy_pipeline: bool,
     pub validated_steps: usize,
     pub can_resume: bool,
+    /// Le run peut être abandonné : il est libre, même quand le reprendre est inutile.
+    pub abandonable: bool,
+    /// Le verrou du run est tenu par une autre commande : attendre sa fin suffit.
+    pub locked: bool,
     pub unavailable_reason: Option<String>,
 }
 
@@ -172,6 +211,80 @@ pub struct DigestPlanningReport {
     pub digest_input_fingerprint: String,
     /// Mode, budgets, unités Map et estimation Reduce, tels que l'exécution les appliquerait.
     pub plan: nemo_ai::AiExecutionPlan,
+    /// Plan de l'extraction des questions des sources, jouée à chaque `digest run` ;
+    /// absent si son calcul a échoué (le diagnostic `plan` ne doit pas échouer pour autant).
+    pub source_questions_plan: Option<nemo_ai::AiExecutionPlan>,
+    /// Appels et jetons annoncés par les deux plans.
+    pub workload: crate::AiWorkload,
+    /// Verdict de cette charge face aux seuils de l'entrée.
+    pub assessment: crate::WorkloadAssessment,
+}
+
+/// Ce que `digest run` ferait des runs existants, avant tout appel fournisseur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum DigestRunPlanDecision {
+    /// Nouveau run : tout le plan sera joué.
+    Generate,
+    /// Run terminé aux mêmes entrées renvoyé tel quel : aucun appel.
+    Reuse,
+    /// Reprise d'un run incomplet : seules les étapes non validées sont rejouées.
+    Resume {
+        run_reference: String,
+        validated_steps: u64,
+        /// Charge consignée par le run quand il a été accepté.
+        stored: Option<crate::WorkloadRecord>,
+    },
+}
+
+/// Charge d'un `digest run` ou d'une reprise, mesurée sans appel ni écriture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DigestRunAssessment {
+    pub decision: DigestRunPlanDecision,
+    /// Plan complet ; absent si la réutilisation n'appelle rien ou si le plan a échoué
+    /// (le vrai run rapportera lui-même cette erreur).
+    pub workload: Option<crate::AiWorkload>,
+    /// Verdict sur la charge restante (la charge entière hors reprise).
+    pub assessment: Option<crate::WorkloadAssessment>,
+}
+
+impl DigestRunAssessment {
+    /// Charge entière ou restante que ce run enverrait vraiment.
+    #[must_use]
+    pub fn effective_workload(&self) -> Option<crate::AiWorkload> {
+        let workload = self.workload.as_ref()?;
+        Some(match &self.decision {
+            DigestRunPlanDecision::Resume { validated_steps, .. } => {
+                workload.remaining(*validated_steps)
+            }
+            _ => workload.clone(),
+        })
+    }
+
+    /// Une reprise dont l'accord est déjà consigné et dont le plan n'a pas grandi
+    /// ne redemande rien.
+    #[must_use]
+    pub fn already_confirmed(&self) -> bool {
+        match (&self.decision, &self.workload) {
+            (DigestRunPlanDecision::Resume { stored: Some(stored), .. }, Some(workload)) => {
+                stored.confirmed && !stored.is_exceeded_by(workload)
+            }
+            _ => false,
+        }
+    }
+
+    /// Appels consignés à l'acceptation, quand le plan a grandi depuis.
+    #[must_use]
+    pub fn grown_from_calls(&self) -> Option<u64> {
+        match (&self.decision, &self.workload) {
+            (DigestRunPlanDecision::Resume { stored: Some(stored), .. }, Some(workload))
+                if stored.confirmed && stored.is_exceeded_by(workload) =>
+            {
+                Some(stored.total_calls)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Résumé d'un run Digest non abouti et de son opération nemo-ai.
@@ -200,10 +313,31 @@ pub struct DigestResumableRunSummary {
     /// Empreinte métier des entrées du run (absente pour l'ancien pipeline).
     pub digest_input_fingerprint: Option<String>,
     pub can_resume: bool,
+    /// Le run peut être abandonné : il est libre, même quand le reprendre est inutile.
+    pub abandonable: bool,
+    /// Le verrou du run est tenu par une autre commande : attendre sa fin suffit.
+    pub locked: bool,
     pub unavailable_reason: Option<String>,
+    /// Charge acceptée, consignée dans les options du job (absente si aucune
+    /// n'a été demandée) : un run non abouti n'a pas de manifeste qui la porte.
+    pub workload: Option<serde_json::Value>,
     /// Diagnostic de l'échec de la dernière tentative, exposé sans corps brut fournisseur.
     pub failure_code: Option<String>,
     pub failure_message: Option<String>,
+    /// La dernière tentative a échoué faute d'aucun élément dans le résultat : reprendre
+    /// rejouerait le même résultat, seul un nouveau run (`--abandon`) peut changer l'issue.
+    pub empty_result: bool,
+}
+
+/// Run Digest remplacé par une reprise plus récente du même job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DigestRunReplacement {
+    /// Référence courte du run désigné, qui n'est plus la dernière tentative.
+    pub replaced_reference: String,
+    /// Référence courte de la tentative la plus récente du même job.
+    pub newest_reference: String,
+    /// La tentative la plus récente a abouti : il n'y a plus rien à reprendre.
+    pub newest_succeeded: bool,
 }
 
 pub(super) struct DigestResumeContext {
@@ -393,6 +527,25 @@ pub(super) struct StoredDigestReviewSnapshot {
     pub(super) items: Vec<StoredDigestReviewItem>,
 }
 
+/// Enregistrement incrémental de la revue : seuls les éléments modifiés par l'action,
+/// à appliquer sur la révision précédente. Un instantané complet revient toutes les
+/// `DIGEST_REVIEW_FULL_SNAPSHOT_EVERY` actions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredDigestReviewDelta {
+    pub(super) schema_version: u32,
+    pub(super) artifact_kind: String,
+    pub(super) run_id: String,
+    pub(super) digest_sha256: String,
+    pub(super) revision: u64,
+    pub(super) previous_sha256: Option<String>,
+    pub(super) created_at: String,
+    pub(super) changes: Vec<StoredDigestReviewItem>,
+}
+
+/// Une action sur 50 écrit un instantané complet ; les autres écrivent un delta.
+pub(super) const DIGEST_REVIEW_FULL_SNAPSHOT_EVERY: u64 = 50;
+
 #[derive(Debug, Clone)]
 pub(super) struct LoadedDigestReviewSnapshot {
     pub(super) snapshot: StoredDigestReviewSnapshot,
@@ -405,10 +558,6 @@ pub(super) const MAX_PREPARED_PACKET_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const MAX_PREPARED_PACKET_FILES: usize = 500;
 
 pub(super) const MAX_PREPARED_PACKET_SCAN_BYTES: u64 = 512 * 1024 * 1024;
-
-pub(super) const MAX_DIGEST_REVIEW_SNAPSHOTS: usize = 1_000;
-
-pub(super) const MAX_DIGEST_REVIEW_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) const MAX_DIGEST_REVIEW_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
 

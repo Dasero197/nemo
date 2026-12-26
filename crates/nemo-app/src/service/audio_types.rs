@@ -80,6 +80,8 @@ pub struct AudioCaptureRecoveryCandidate {
     pub job_reference: String,
     pub job_state: Option<String>,
     pub recoverable: bool,
+    /// Vrai tant que le processus Nemo qui a créé la capture tourne encore.
+    pub creator_alive: bool,
     pub warning: Option<String>,
 }
 
@@ -111,6 +113,9 @@ pub(super) struct AudioCaptureManifest {
     pub(super) session_title: String,
     pub(super) course_id: String,
     pub(super) source_kind: String,
+    /// La ressource à importer après la capture doit rester confidentielle, même en reprise.
+    #[serde(default)]
+    pub(super) sensitive: bool,
     pub(super) started_at: String,
     pub(super) updated_at: String,
     pub(super) process_id: u32,

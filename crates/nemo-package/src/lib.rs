@@ -57,12 +57,13 @@ mod tests;
 pub use compression::{CompressionProfile, is_precompressed_name};
 pub use crypto::{
     DEFAULT_WORK_FACTOR, MAX_WORK_FACTOR, PackageEncryption, SecretString, check_code,
-    check_code_matches, is_encrypted,
+    check_code_matches, displayable_code, is_encrypted,
 };
 pub use hash::{is_sha256_hex, sha256_file};
 pub use manifest::{
     BlobEntry, CompressionInfo, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME, FormatVersion,
     KNOWN_FEATURES, PACKAGE_EXTENSION, PackageManifest, PackageScope, Producer, RecordSetEntry,
+    WithheldSummary,
 };
 pub use reader::{BlobSelector, ExtractedPackage, PackageReader, ReadLimits, VerifiedPackage};
 pub use record::{PackageRecord, RecordFile, record_id};
@@ -100,6 +101,13 @@ pub enum PackageError {
     Io(#[from] std::io::Error),
     #[error("JSON du package invalide : {0}")]
     Json(#[from] serde_json::Error),
+    /// Un fichier source à empaqueter n'a pas pu être ouvert : c'est le document
+    /// d'origine qui manque ou est illisible, pas le dossier de destination.
+    #[error(
+        "fichier à empaqueter illisible `{}` : {error}",
+        nemo_fs::ReadablePath::readable(path.as_path())
+    )]
+    Source { path: std::path::PathBuf, error: std::io::Error },
     #[error("package invalide : {0}")]
     Invalid(String),
     #[error(
@@ -116,7 +124,7 @@ pub enum PackageError {
     Cancelled,
     #[error("ce package est chiffré : indique sa phrase secrète")]
     PassphraseRequired,
-    #[error("phrase secrète incorrecte pour ce package")]
+    #[error("phrase secrète incorrecte pour ce package, ou en-tête du package altéré")]
     WrongPassphrase,
 }
 

@@ -1,5 +1,6 @@
 //! Commandes `config asr local` : moteurs locaux (faster-whisper, whisper.cpp),
-//! leurs modèles, leurs profils techniques, leur délai et l'exécutable whisper.cpp.
+//! leur modèle par défaut, leurs profils techniques, leur délai et l'exécutable
+//! whisper.cpp. Les modèles se téléchargent avec `nemo deps asr-models`.
 use super::*;
 
 /// Moteurs qui exécutent un modèle local, dans l'ordre d'affichage.
@@ -12,6 +13,14 @@ pub(super) fn local_engines_state(preferences: &AsrPreferences) -> Result<serde_
         .iter()
         .map(|engine| {
             let descriptor = descriptor_for(*engine, preferences.default_model)?;
+            let incomplete = is_incomplete(descriptor, &cache_root);
+            let repair = incomplete.then(|| {
+                model_repair_advice(
+                    &preferences.default_model.to_string(),
+                    Some(&engine.to_string()),
+                    true,
+                )
+            });
             Ok(serde_json::json!({
                 "engine":engine,
                 "active":*engine == preferences.default_engine,
@@ -19,6 +28,8 @@ pub(super) fn local_engines_state(preferences: &AsrPreferences) -> Result<serde_
                 "format":descriptor.format,
                 "path":artifact_path(descriptor, &cache_root),
                 "installed":artifact_is_structurally_installed(descriptor, &cache_root),
+                "incomplete":incomplete,
+                "repair":repair,
                 "qualification":descriptor.qualification,
             }))
         })
@@ -31,23 +42,18 @@ pub(super) fn local_engines_state(preferences: &AsrPreferences) -> Result<serde_
         "whisper_cpp_program":preferences.whisper_cpp_program,
         "engines":engines,
         "model_cache_directory":cache_root,
+        "model_cache_directory_problem":nemo_asr::models_root_refusal(&cache_root),
     }))
 }
 
-pub(super) fn run_asr_local_command(
-    command: AsrLocalCommand,
-    json: bool,
-    no_interactive: bool,
-    yes: bool,
-) -> Result<()> {
+pub(super) fn run_asr_local_command(command: AsrLocalCommand, json: bool) -> Result<()> {
     match command {
         AsrLocalCommand::Show => {
             let preferences = resolved_preferences(&defaults_registry()?)?;
-            emit(json, &local_engines_state(&preferences)?)
+            emit_presentation(json, &views::local(&local_engines_state(&preferences)?))
         }
-        AsrLocalCommand::Model { command } => {
-            run_asr_model_command(command, json, no_interactive, yes)
-        }
+        AsrLocalCommand::SetModel { model } => set_default_model(&model, json),
+        AsrLocalCommand::Model(moved) => Err(moved::asr_model(&moved.args)),
         AsrLocalCommand::TranscribeSet { command } => run_transcribe_set_command(command, json),
         AsrLocalCommand::SetEngine { engine } => set_local_engine(&engine, json),
         AsrLocalCommand::SetTimeout { seconds } => {
@@ -62,7 +68,7 @@ pub(super) fn run_asr_local_command(
 /// Choisit le moteur local. Quand le moteur par défaut est local, il devient
 /// ce moteur : les deux réglages ne se contredisent jamais.
 fn set_local_engine(engine: &str, json: bool) -> Result<()> {
-    let engine = parse_engine(engine)?;
+    let engine = parse_asr_engine(engine)?;
     if !engine.uses_local_model() {
         anyhow::bail!(
             "`{engine}` n'est pas un moteur local ; choisis faster-whisper ou whisper.cpp (le moteur distant se règle avec `nemo config asr engine set remote`)"
@@ -71,12 +77,13 @@ fn set_local_engine(engine: &str, json: bool) -> Result<()> {
     let path = defaults_config_path()?;
     let mut defaults = load_defaults(&path)?;
     let current = resolved_preferences(&defaults)?;
-    let set = transcribe_set_store()?.load(&current.default_transcribe_set).with_context(|| {
-        format!("chargement du Transcribe Set `{}`", current.default_transcribe_set)
-    })?;
+    let set =
+        load_transcribe_set(&transcribe_set_store()?, &current.default_transcribe_set, || {
+            format!("chargement du profil technique `{}`", current.default_transcribe_set)
+        })?;
     set.validate_for_engine(engine).with_context(|| {
         format!(
-            "impossible de choisir {engine} : le Transcribe Set `{}` ne contient pas ses options",
+            "impossible de choisir {engine} : le profil technique `{}` ne contient pas ses options",
             set.id
         )
     })?;
@@ -91,17 +98,20 @@ fn set_local_engine(engine: &str, json: bool) -> Result<()> {
     }
     resolved_preferences(&defaults)?.validate().context("préférences ASR refusées")?;
     save_defaults(&path, &defaults)?;
-    emit(
+    let note = if default_follows {
+        "le moteur par défaut étant local, il devient ce moteur"
+    } else {
+        "le moteur par défaut reste distant ; `nemo transcribe --engine local` utilisera ce moteur"
+    };
+    emit_saved(
         json,
+        "Moteur local enregistré",
+        vec![format!("Moteur local : {engine}."), capitalized_sentence(note)],
         &serde_json::json!({
             "status":"updated",
             "local_engine":engine,
             "default_engine": if default_follows { engine } else { current.default_engine },
-            "note": if default_follows {
-                "le moteur par défaut étant local, il devient ce moteur"
-            } else {
-                "le moteur par défaut reste distant ; `nemo transcribe --engine local` utilisera ce moteur"
-            },
+            "note": note,
         }),
     )
 }

@@ -11,7 +11,7 @@ use super::{
     LlmError,
 };
 use nemo_ai::unwrap_model_outcome;
-use nemo_domain::digest::validate_short_label;
+use nemo_domain::digest::{has_forbidden_control_char, validate_short_label};
 
 const MAX_ENRICHMENT_ITEMS: usize = 100;
 const MAX_ENRICHMENT_CONTENT_CHARS: usize = 20_000;
@@ -63,7 +63,11 @@ impl DigestEnrichmentBatch {
             source_items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
         let unwrapped = unwrap_model_outcome(raw_json, &allowed_input_refs)?;
         let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
-        let batch: Self = serde_json::from_str(raw_json).map_err(|error| {
+        let mut value: serde_json::Value = serde_json::from_str(raw_json).map_err(|error| {
+            LlmError::InvalidResult(format!("JSON d'enrichissement non conforme : {error}"))
+        })?;
+        nemo_domain::digest::strip_invisible_format_from_display_text(&mut value);
+        let batch: Self = serde_json::from_value(value).map_err(|error| {
             LlmError::InvalidResult(format!("JSON d'enrichissement non conforme : {error}"))
         })?;
         batch.validate(source_items, allowed_topic_ids)?;
@@ -120,11 +124,22 @@ impl DigestEnrichmentBatch {
             }
             if item.content.trim().is_empty()
                 || item.content.chars().count() > MAX_ENRICHMENT_CONTENT_CHARS
+                || has_forbidden_control_char(&item.content)
             {
                 return Err(LlmError::InvalidResult(format!(
-                    "contenu d'enrichissement vide ou trop long pour `{}`",
+                    "contenu d'enrichissement vide, trop long ou contenant un caractère de \
+                     contrôle pour `{}`",
                     item.id
                 )));
+            }
+            for (field, value) in [("latex", &item.latex), ("explanation", &item.explanation)] {
+                if value.as_deref().is_some_and(has_forbidden_control_char) {
+                    return Err(LlmError::InvalidResult(format!(
+                        "le champ {field} de l'enrichissement `{}` contient un caractère de \
+                         contrôle interdit",
+                        item.id
+                    )));
+                }
             }
             if item.derived_from_item_ids.is_empty() || item.derived_from_item_ids.len() > 32 {
                 return Err(LlmError::InvalidResult(format!(
@@ -186,18 +201,15 @@ impl DigestEnrichmentBatch {
                 ("compact", item.presentation.compact.as_deref(), 4_000_usize),
                 ("detailed", item.presentation.detailed.as_deref(), MAX_ENRICHMENT_CONTENT_CHARS),
             ] {
-                if let Some(value) = value {
-                    if value.trim().is_empty()
+                if let Some(value) = value
+                    && (value.trim().is_empty()
                         || value.chars().count() > max_chars
-                        || value.chars().any(|character| {
-                            character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                        })
-                    {
-                        return Err(LlmError::InvalidResult(format!(
-                            "représentation {field} invalide pour l'enrichissement `{}`",
-                            item.id
-                        )));
-                    }
+                        || has_forbidden_control_char(value))
+                {
+                    return Err(LlmError::InvalidResult(format!(
+                        "représentation {field} invalide pour l'enrichissement `{}`",
+                        item.id
+                    )));
                 }
             }
         }

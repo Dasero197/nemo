@@ -2,19 +2,36 @@
 #![forbid(unsafe_code)]
 
 mod ai_contracts;
+mod ai_workload;
 mod backup;
+mod cleanup;
 mod digest;
 mod error;
 pub mod external_resources;
 mod operations;
+mod privacy_lock;
+mod reference_match;
 mod resource_lifecycle;
 mod service;
+mod storage;
 mod use_cases;
+pub mod voice_enhancement;
 pub use resource_lifecycle::{ResourceSimilarity, compare_resource_text};
 
+pub use ai_workload::{
+    AiWorkload, DEFAULT_CONFIRM_AMPLIFICATION, DEFAULT_CONFIRM_CALLS, DEFAULT_WARN_AMPLIFICATION,
+    DEFAULT_WARN_CALLS, MIN_CALLS_FOR_AMPLIFICATION, WorkloadAssessment, WorkloadLevel,
+    WorkloadReason, WorkloadRecord, WorkloadThresholds,
+};
 pub use backup::{
-    BackupError, BackupListEntry, BackupManifestStatus, BackupOptions, BackupRestoreReport,
-    BackupSummary, BackupVerification,
+    BackupError, BackupListEntry, BackupManifestStatus, BackupOptions, BackupPruneReport,
+    BackupRemoveReport, BackupRestoreReport, BackupSummary, BackupVerification,
+};
+pub use cleanup::{
+    apply_audio_normalization_cleanup, apply_audio_normalization_l2,
+    audio_normalization_cleanup_inventory, quarantine_paid_ai_result,
+    restore_audio_normalization_l2, restore_quarantined_ai_result,
+    verify_audio_normalization_reproduction,
 };
 pub use digest::{DIGEST_REDUCE_PROMPT_VERSION, DigestDetailLevel};
 pub use error::AppError;
@@ -28,13 +45,18 @@ pub use nemo_domain::{
 pub use nemo_package::{SecretString, is_encrypted as package_is_encrypted};
 pub use nemo_quiz::{
     GradedAnswer, QuizAnswer, QuizGrade, QuizHistorySnapshot, QuizSession, QuizSessionDetails,
-    QuizSessionState,
+    QuizSessionState, selection_rule_problem,
 };
 pub use nemo_search::Proximity as SearchProximity;
+pub use nemo_store::AudioNormalizationCleanupRecord;
 pub use operations::{
     OperationActionCallback, OperationContext, OperationJournalRunError, run_with_events,
     run_with_interaction_events, run_with_operation_events, run_with_operation_journal,
 };
+/// Montages hors processus pour les tests des couches supérieures (activés par
+/// la fonctionnalité `test-support`, jamais dans le binaire livré).
+#[cfg(feature = "test-support")]
+pub use service::test_support;
 pub use service::{
     AccumulatedQuestionEntry, AccumulatedQuestionsOutcome, AccumulatedTopicEntry,
     AccumulatedTopicsOutcome, ActiveAudioCapture, AiRunCheckpointSummary, AiRunInspection,
@@ -47,20 +69,26 @@ pub use service::{
     DigestEvidenceCountDelta, DigestExistingRun, DigestExportCatalog, DigestItemChange,
     DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPlanningReport, DigestPreparation,
     DigestPreparedPacket, DigestResumableRunSummary, DigestReviewDecision, DigestReviewDraft,
-    DigestReviewItem, DigestReviewOutcome, DigestRunDiffOutcome, DigestRunDisposition,
-    DigestRunMode, DigestRunOutcome, DigestRunPreflight, DigestRunSummary,
-    DigestSourceCoverageDiff, DigestSourceCoverageSnapshot, DoctorCheck, DoctorReport,
-    DocumentsExportFormat, ExchangeScope, ExistingTranscription, ExportCompression,
-    ExportDocumentsInput, ExportDocumentsReport, ExportPackageInput, ExportPackageReport,
-    ImportConflict, ImportOutcome, ImportPackageOptions, ImportPlanReport, ImportTargetInput,
-    IngestOutcome, NemoApp, PackageInspection, PackageOutlineNode, PdfExtractionOutcome,
+    DigestReviewItem, DigestReviewOutcome, DigestRunAssessment, DigestRunDiffOutcome,
+    DigestRunDisposition, DigestRunMode, DigestRunOutcome, DigestRunPlanDecision,
+    DigestRunPreflight, DigestRunReplacement, DigestRunSummary, DigestSourceCoverageDiff,
+    DigestSourceCoverageSnapshot, DoctorCheck, DoctorReport, DocumentsExportFormat, ExchangeScope,
+    ExistingTranscription, ExportCompression, ExportDocumentsInput, ExportDocumentsReport,
+    ExportPackageInput, ExportPackageReport, ImportConflict, ImportOutcome, ImportPackageOptions,
+    ImportPlanReport, ImportTargetInput, IngestOutcome, MaterialRefresh, NemoApp,
+    PackageInspection, PackageOutlineNode, PdfExtractionOutcome, PendingTranscriptionRemovals,
     PreviousImport, ProcessingJobDetails, QuestionDetails, QuestionDraftGenerationOutcome,
-    QuestionListEntry, QuizStatistics, SearchContext, SearchKind, SearchResultItem, SearchResults,
-    SearchSelection, SourceCompactionEntry, SourceCompactionOutcome, SourceCompactionStatus,
-    TodaySummary, TopicSuggestionRunOutcome, TranscriptionAutomaticRepair, TranscriptionEditDraft,
-    TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
-    TranscriptionRecoveryReport, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
-    default_timezone, documents_by_folder, human_bytes,
+    QuestionListEntry, QuizStatistics, SearchContext, SearchIndexRebuild, SearchKind,
+    SearchResultItem, SearchResults, SearchSelection, SourceCompactionEntry,
+    SourceCompactionOutcome, SourceCompactionStatus, TodaySummary, TopicSuggestionRunOutcome,
+    TranscriptionAutomaticRepair, TranscriptionEditDraft, TranscriptionOutcome,
+    TranscriptionQuarantineReconciliationOutcome, TranscriptionRecoveryReport,
+    TranscriptionRevisionOutcome, TranscriptionSegmentEdit, UnusableCompaction,
+    check_export_output, default_timezone, documents_by_folder, human_bytes,
+};
+pub use storage::{
+    StorageCategory, StorageInput, StorageLocation, StorageReport, StorageUsage, StorageVault,
+    inspect_storage,
 };
 pub use use_cases::{
     // Quiz — mutations
@@ -69,6 +97,7 @@ pub use use_cases::{
     AccumulateQuestionsInput,
     AccumulateTopicsInput,
     ActiveJobsOnArchive,
+    AddTopicAliasInput,
     AdoptDigestNotesInput,
     AnswerQuizInput,
     // Cycle de vie académique et contexte
@@ -151,8 +180,10 @@ pub use use_cases::{
     ReconcileTranscriptionQuarantineInput,
     RecoverAudioCaptureInput,
     RecoverTranscriptionInput,
+    RefreshMaterialInput,
     RelateTopicsInput,
     RemoveMaterialInput,
+    RemoveTopicAliasInput,
     RenameCourseInput,
     RenameSessionInput,
     RenameTopicInput,
@@ -172,6 +203,7 @@ pub use use_cases::{
     SaveTranscriptionRevisionInput,
     SearchInput,
     SelectDigestRunInput,
+    SetContextInput,
     SetCourseTranscriptionProfileInput,
     ShowAiRunInput,
     ShowCourseDetailsInput,
@@ -193,6 +225,7 @@ pub use use_cases::{
     TranscribeAudioInput,
     UnarchiveSessionInput,
     UnlinkMaterialInput,
+    UnrelateTopicsInput,
     UseReferenceInput,
     UseYearInput,
     VerifyBackupInput,

@@ -13,11 +13,12 @@ L'architecture et les commandes de configuration sont intégrées, mais la
 qualification de distribution ASR n'est pas encore terminée :
 
 - **faster-whisper est le moteur par défaut** des configurations livrées. Le
-  worker `nemo-faster-whisper-worker` est détecté et validé par Nemo, mais le
-  catalogue `nemo-deps` le classe actuellement comme `UserProvided`. Aucune
-  release officielle du bundle n'est déclarée dans ce dépôt ; une installation
-  propre ne peut donc pas installer automatiquement le worker. Son chemin peut
-  être indiqué par `NEMO_FASTER_WHISPER_WORKER_BIN`.
+  worker `nemo-faster-whisper-worker` est une ressource du catalogue
+  `nemo-deps` : `nemo deps tools install` télécharge le bundle de la dernière
+  release de `nemo_faster_whisper_worker` pour la plateforme, le vérifie par le
+  `SHA256SUMS.txt` de cette release, puis Nemo le valide par son manifeste de
+  capacités. Son chemin peut aussi être indiqué par
+  `NEMO_FASTER_WHISPER_WORKER_BIN`.
 - **whisper.cpp reste sélectionnable** comme moteur secondaire. Son exécutable
   est géré par le catalogue de dépendances et peut être installé ou compilé
   selon la plateforme et les prérequis disponibles.
@@ -25,15 +26,15 @@ qualification de distribution ASR n'est pas encore terminée :
   `Systran/faster-whisper-*` et `ggerganov/whisper.cpp`. Nemo récupère la liste des
   fichiers de la révision exacte, vérifie les objets LFS en SHA-256 et les blobs
   Git ordinaires en SHA-1 Git, puis publie le modèle par renommage atomique.
-- `model verify` contrôle à nouveau les tailles et empreintes upstream ; cette
+- `nemo deps asr-models verify` contrôle à nouveau les tailles et empreintes upstream ; cette
   commande nécessite une connexion à Hugging Face. Un modèle complet que Nemo ne
   connaissait pas encore (copie manuelle, installation antérieure) est alors
   enregistré avec l'empreinte de son manifeste. Les téléchargements interrompus
   conservent les fichiers `.partial` et reprennent lors d'une nouvelle tentative.
 
-Une installation fraîche n'est donc pas encore un parcours ASR complètement
-automatisé de bout en bout. La disponibilité d'un bundle worker faster-whisper
-qualifié reste une condition de publication ; Nemo ne simule pas sa présence.
+Le bundle du worker suit sa dernière release, sans empreinte épinglée dans
+Nemo : sa qualification sur chaque plateforme reste une condition de
+publication, et Nemo ne simule jamais sa présence.
 
 ## Organisation de `nemo config asr`
 
@@ -43,15 +44,21 @@ Toute la configuration de la transcription se trouve sous `nemo config asr` ;
 | Groupe | Commandes | Rôle |
 | --- | --- | --- |
 | Commun à tous les moteurs | `show`, `engine show\|set`, `set-language <auto\|code>` | Vue d'ensemble, moteur actif, langue parlée |
-| `local` (faster-whisper, whisper.cpp) | `local show`, `local set-engine <moteur>`, `local model …`, `local transcribe-set …`, `local set-timeout <s>`, `local set-whisper-cpp-program <programme>` | Moteur local préféré, modèles, profils techniques (threads, décodage), délai, exécutable |
+| `local` (faster-whisper, whisper.cpp) | `local show`, `local set-engine <moteur>`, `local set-model <modèle>`, `local transcribe-set …`, `local set-timeout <s>`, `local set-whisper-cpp-program <programme>` | Moteur local préféré, modèle par défaut, profils techniques (threads, décodage), délai, exécutable |
 | `remote` | `remote show`, `remote set-provider <profil>`, `remote set-segment-seconds <s>` | Profil fournisseur de transcription, découpage de l'audio |
+| `course-profile` | `course-profile set [<cours>] …`, `course-profile reset [<cours>]` | Langue, prompt et lexique propres à un cours (stockés dans le vault) |
+
+Les modèles se téléchargent, se vérifient et se retirent avec `nemo deps
+asr-models list|show|download|verify|remove` : `nemo config` configure, `nemo
+deps` télécharge. La préparation audio (profil, débruitage vocal) se règle avec
+`nemo config audio`.
 
 ## Diagnostic de départ
 
 ```bash
 nemo config asr show
 nemo config asr engine show
-nemo config asr local model list
+nemo deps asr-models list
 nemo config asr local transcribe-set list
 nemo doctor
 nemo deps list
@@ -62,8 +69,20 @@ et le modèle configuré. Un modèle téléchargé ou vérifié par Nemo est rec
 son reçu, sans recalcul d'empreinte : le diagnostic contrôle la présence et la
 taille de chacun de ses fichiers. Un modèle présent mais jamais vérifié, ou dont
 les fichiers ont changé, reste signalé jusqu'à
-`nemo config asr local model verify <model>`. Il n'installe ni moteur ni
-modèle. `nemo deps list` affiche les sources et méthodes de résolution connues.
+`nemo deps asr-models verify <model>`. Il contrôle aussi le profil technique par
+défaut et ce qu'il exige, lus comme au préflight (`asr_transcribe_set`, puis un
+contrôle `asr_auxiliary_<id>` par artefact exigé, aujourd'hui
+`asr_auxiliary_silero_vad` avec whisper.cpp) : un set illisible ou incompatible,
+et un artefact exigé mais altéré ou absent alors que le modèle est installé, sont
+des erreurs, puisque chaque transcription échouerait ; un artefact absent avant
+toute installation reste un avertissement. `asr_transcribe_sets` signale un
+ancien set `legacy-threads-N` que la mise à niveau a laissé tel quel, ou celui
+qu'elle vient d'aligner. Il n'installe ni moteur ni modèle. `nemo deps list` affiche les sources et méthodes de résolution connues.
+
+`nemo config asr engine set`, `nemo config asr local transcribe-set set-default`
+et `transcribe-set validate` aboutissent même si le set choisi exige un artefact
+absent ou altéré, mais leur résultat porte un `warning` qui donne la commande
+d'installation : la prochaine transcription échouerait sans lui.
 
 ## Sélectionner le moteur
 
@@ -76,7 +95,7 @@ nemo doctor
 nemo deps list
 ```
 
-Le changement valide la compatibilité du Transcribe Set par défaut, mais ne
+Le changement valide la compatibilité du profil technique par défaut, mais ne
 procède ni à l'installation du worker ni au téléchargement du modèle.
 
 ### Changer de moteur pour une seule transcription
@@ -102,8 +121,8 @@ nemo transcribe seance.m4a --engine whisper.cpp
 - Le moteur choisi passe le même préflight qu'un moteur par défaut, avant toute
   normalisation : profil de transcription résolu pour `remote` (sinon
   `nemo config asr remote set-provider`), modèle installé pour un moteur local
-  (sinon `nemo config asr local model download <modèle>`), section du moteur
-  présente dans le Transcribe Set par défaut.
+  (sinon `nemo deps asr-models download <modèle>`), section du moteur
+  présente dans le profil technique par défaut.
 - `--model` ne s'applique qu'à un moteur local. La protection contre la
   retranscription (`--recompute`) et la réutilisation de la normalisation sont
   inchangées. Le run enregistre le moteur réellement utilisé ; une transcription
@@ -112,8 +131,8 @@ nemo transcribe seance.m4a --engine whisper.cpp
 faster-whisper, la résolution du programme suit cet ordre :
 
 1. `NEMO_FASTER_WHISPER_WORKER_BIN`, lorsqu'il est défini explicitement ;
-2. le worker installé par `nemo deps install` dans le magasin de ressources
-   (`resources/faster-whisper-worker/<version>/` sous le répertoire de données
+2. le worker installé par `nemo deps tools install` dans le magasin de ressources
+   (`resources/nemo_faster_whisper_worker/<version>/` sous le répertoire de données
    de Nemo, ou sous `%LOCALAPPDATA%\Nemo\Nemo\data` sous Windows), téléchargé depuis la dernière release du worker et vérifié par
    son empreinte ;
 3. le worker voisin du binaire Nemo (packaging portable) ;
@@ -122,7 +141,7 @@ faster-whisper, la résolution du programme suit cet ordre :
 
 Le magasin de ressources est décrit dans [dependencies.md](dependencies.md).
 L'ancien emplacement `runtime/asr/faster-whisper/current` n'est plus lu : un
-worker installé ainsi doit être réinstallé avec `nemo deps install`.
+worker installé ainsi doit être réinstallé avec `nemo deps tools install`.
 
 Pour développer contre un checkout worker indépendant, utilise
 `scripts/start-from-source.sh --worker-source <repo-worker> --setup-worker --`
@@ -200,7 +219,7 @@ Fonctionnement :
   sont ceux de `nemo-ai`, comme pour les autres opérations IA.
 
 Le moteur distant n'a pas de modèle local : `--model` est refusé à la
-transcription et les commandes `nemo config asr local model` ne s'y appliquent pas. La
+transcription et `nemo deps asr-models` demande alors `--engine`. La
 provenance enregistrée avec le transcript est le profil, le protocole et le
 modèle du fournisseur (`remote_model`) ; `model_sha256` vaut alors `null`.
 
@@ -223,17 +242,17 @@ CTranslate2 multi-fichiers ; whisper.cpp charge un fichier GGML. Le chemin
 physique est résolu en fonction du moteur et de l'ID logique.
 
 ```bash
-nemo config asr local model list
-nemo config asr local model show small
-nemo config asr local model show small --engine whisper.cpp
-nemo config asr local model download small
-nemo config asr local model verify small
-nemo config asr local model set-default small
+nemo deps asr-models list
+nemo deps asr-models show small
+nemo deps asr-models show small --engine whisper.cpp
+nemo deps asr-models download small
+nemo deps asr-models verify small
+nemo config asr local set-model small
 ```
 
-`set-default` sélectionne un ID logique ; il ne garantit pas que l'artefact est
+`nemo config asr local set-model` sélectionne un ID logique ; il ne garantit pas que l'artefact est
 installé. Le préflight de transcription valide l'exécutable, le modèle local,
-le Transcribe Set, les options et les empreintes avant toute normalisation audio
+le profil technique, les options et les empreintes avant toute normalisation audio
 coûteuse.
 
 `large-v3-turbo` n'est pas un ID logique Nemo. Les fichiers Turbo présents dans
@@ -247,12 +266,12 @@ les petits fichiers stockés comme blobs Git sont vérifiés avec le SHA-1 Git,
 qui inclut l'en-tête `blob <taille>\0`. Une révision upstream différente de celle
 épinglée dans le catalogue fait échouer le téléchargement et la vérification.
 
-La suppression passe par `model remove`, demande une confirmation (ou `--yes`
+La suppression passe par `nemo deps asr-models remove`, demande une confirmation (ou `--yes`
 hors terminal, avec `--json` ou `--no-interactive`) et utilise un verrou exclusif. Elle échoue si une transcription utilise déjà l'artefact.
 
-## Transcribe Sets
+## Profils techniques
 
-Un Transcribe Set contient les paramètres techniques communs et les options
+Un profil technique contient les paramètres techniques communs et les options
 propres à chaque moteur. Les profils intégrés, dont `standard`, sont en lecture
 seule. Clone un profil intégré pour créer une variante utilisateur :
 
@@ -266,7 +285,7 @@ nemo config asr local transcribe-set export low-memory low-memory.toml
 nemo config asr local transcribe-set import low-memory.toml
 ```
 
-Le champ `threads` a une source unique dans le Transcribe Set. Les options
+Le champ `threads` a une source unique dans le profil technique. Les options
 spécifiques à faster-whisper et whisper.cpp résident dans leurs sections
 respectives. Le set ne contient ni le moteur global, ni le modèle par défaut,
 ni la langue, le prompt ou le lexique pédagogique du cours.
@@ -278,18 +297,132 @@ ni la langue, le prompt ou le lexique pédagogique du cours.
 - `validate` vérifie le schéma et les capacités du moteur ; `set-default` refuse
   un set incompatible avec le moteur sélectionné.
 
+Le set intégré `standard` suit les versions de Nemo : qui l'utilise reçoit ses
+nouveaux réglages à la mise à jour. Les sets `legacy-threads-N`, créés par la
+migration de l'ancienne préférence `transcription.threads`, sont des copies de
+`standard` : tant que l'utilisateur ne les a pas modifiés, Nemo les aligne sur
+le `standard` courant, en conservant leurs threads, et garde l'ancienne version
+dans `legacy-threads-N.toml.pre-standard-update.bak`. Un set modifié, cloné ou
+importé n'est jamais touché. Cette mise à niveau n'a lieu qu'avec une commande
+ASR (`nemo transcribe`, `nemo config asr`, `nemo deps asr-models`,
+`nemo doctor`) : lire ou modifier les préférences ne touche jamais aux sets. Elle
+ne bloque aucune commande : un set qu'elle ne peut pas traiter (dossier à la
+place du fichier, sauvegarde impossible, dossier en lecture seule) reste tel
+quel et elle passe aux autres.
+
+Nemo l'annonce une fois, sur la sortie d'erreur de la commande ou dans la
+progression de `nemo transcribe` :
+
+```text
+profil technique `legacy-threads-8` aligné sur le `standard` actuel (VAD Silero, replis plus courts) ; 8 threads conservés. Ancienne version : <chemin>.
+```
+
+Si le moteur local en usage est whisper.cpp et que le VAD manque, l'annonce
+donne aussi la commande qui l'installe. Un set laissé tel quel est signalé à
+chaque commande ASR tant qu'il n'est pas corrigé, avec sa raison et son chemin ;
+`nemo doctor` le signale par `asr_transcribe_sets`, et
+`nemo config asr show --json` détaille le bilan sous `legacy_set_upgrades`.
+
+### Options de décodage, VAD et anti-hallucination
+
+Les options marquées « facultative » peuvent être omises : le moteur garde
+alors sa propre valeur par défaut, et un set écrit avant leur ajout transmet
+exactement les mêmes options qu'avant.
+
+| Option | faster-whisper | whisper.cpp | Rôle |
+| --- | --- | --- | --- |
+| `vad_filter` | obligatoire | facultative (`--vad`) | Silero VAD : seule la parole détectée est décodée ; les horodatages restent ceux de l'audio complet |
+| `[…vad_parameters]` | facultative | facultative | `threshold`, `min_speech_duration_ms`, `min_silence_duration_ms`, `speech_pad_ms`, `max_speech_duration_s` (facultatif) |
+| `temperature` | liste de replis | `temperature` + `temperature_increment` | Températures essayées quand un décodage échoue |
+| `best_of` | facultative | facultative (`--best-of`) | Tirages par température de repli supérieure à 0 |
+| `compression_ratio_threshold`, `log_prob_threshold` | obligatoires | `entropy_threshold`, `log_prob_threshold` facultatives | Critères d'échec qui déclenchent un repli |
+| `repetition_penalty`, `no_repeat_ngram_size` | facultatives | — | Freinent les répétitions pendant le décodage |
+| `hallucination_silence_threshold` | facultative | — | Saute les silences suspects (secondes) ; active les horodatages par mot |
+| `suppress_non_speech_tokens` | — | facultative (`--suppress-nst`) | Écarte les tokens non vocaux |
+
+faster-whisper embarque Silero VAD. whisper.cpp lit un modèle VAD GGML à part
+(`ggml-org/whisper-vad`, `ggml-silero-v6.2.0.bin`, révision et SHA-256
+épinglés) : `nemo deps asr-models download <modèle> --engine whisper.cpp`
+l'installe avec le modèle Whisper, sous `whisper.cpp/silero-vad/` du magasin des
+modèles. Il se gère aussi seul, sous le nom `silero-vad` :
+`nemo deps asr-models show|download|verify|remove silero-vad`, et `download` le
+répare s'il est altéré. Il part avec le dernier modèle whisper.cpp retiré. Quand le set active le VAD de whisper.cpp, le
+préflight vérifie ce fichier avant toute normalisation, et `nemo doctor` le
+diagnostique. Le run le verrouille en lecture jusqu'à la fin : `download` ou
+`remove silero-vad` est refusé pendant ce temps. Il revérifie son empreinte
+après la transcription, et note sa révision, son SHA-256 et sa taille sous
+`auxiliary_artifacts` dans les options du run. Un fichier modifié en cours de
+route fait échouer le run ; seul le JSON brut conservé peut alors être
+récupéré.
+
+Le VAD retire du décodage les silences, les bruits sans voix et les pauses : ce
+sont les passages où Whisper perd le plus de temps et invente le plus de texte.
+Il ne retire pas les voix secondaires, qui restent de la parole. Un seuil trop
+haut ou une marge trop courte peut couper une parole faible ; les valeurs du
+set `standard` gardent une marge de 400 ms autour de chaque passage. Le VAD
+juge l'audio normalisé : la réduction de bruit du profil audio l'aide à
+reconnaître une voix lointaine dans le bruit de salle.
+
+Le set `standard` active Silero VAD sur les deux moteurs (seuil 0,5, parole
+d'au moins 250 ms, coupure après 1 s de silence, marge de 400 ms ; seul le
+seuil est mesuré, les durées reprennent les défauts des moteurs), garde
+`beam_size = 5` et 4 threads, et limite les replis à `[0.0, 0.4, 0.8]` avec
+deux tirages (`best_of = 2`) ; whisper.cpp ajoute `suppress_non_speech_tokens`.
+`hallucination_silence_threshold`, `repetition_penalty` et
+`no_repeat_ngram_size` restent désactivées : mesurées ou risquées, elles ne
+sont pas des réglages par défaut. Mesures : `docs/asr-benchmarks.md`.
+
+### Prompt du cours
+
+Le prompt du cours (contexte libre et lexique) n'atteint pas le modèle de la
+même façon selon le moteur et le profil technique :
+
+| Moteur | `condition_on_previous_text` | Prompt reçu par le modèle |
+|---|---|---|
+| faster-whisper | `false` (set `standard`) | première fenêtre de 30 s de parole seulement |
+| faster-whisper | `true` | premières fenêtres, jusqu'à ce que le texte transcrit le remplace |
+| whisper.cpp | `false` (set `standard`) | jamais : `--prompt` n'est pas passé |
+| whisper.cpp | `true` | premières fenêtres, jusqu'à ce que le texte transcrit le remplace |
+| distant | — | seul le lexique, comme vocabulaire |
+
+Avec whisper.cpp, `condition_on_previous_text = false` devient
+`--max-context 0`. `whisper-cli` 1.9.6 ne place un prompt, même avec
+`--carry-initial-prompt`, que dans le contexte textuel du modèle
+(`src/whisper.cpp`, `whisper_full_with_state` : le prompt n'entre dans une
+fenêtre que si `n_max_text_ctx > 0`). Sans contexte, aucun prompt n'est donc
+appliqué, et Nemo ne le passe pas. Rétablir le contexte ramènerait les boucles
+du texte précédent : le set `standard` le laisse coupé.
+
+Chaque run consigne ce qu'il en a été : `prompt_delivery` (`not_sent`,
+`first_window_only` ou `until_displaced`), `submitted_prompt` (le prompt
+réellement reçu, `null` sinon) et, pour whisper.cpp, `engine_arguments` (la
+ligne de commande exacte, chemins remplacés par des repères). La récupération
+et la détection des échos du prompt lisent ces valeurs ; un run plus ancien
+suit la règle de son époque. La transcription annonce le sort du prompt avant
+de commencer, `nemo config asr course-profile set` le dit dès l'enregistrement,
+et le résultat l'affiche (« Prompt du cours »).
+
+### Débruitage vocal
+
+Le débruitage vocal fait partie de la préparation audio, pas du Transcribe
+Set : il se règle avec `nemo config audio` (débruiteur par défaut, réglages
+de RNNoise et de DeepFilterNet3) et se choisit pour une commande avec
+`--voice-enhancement none|rnnoise|deep-filter`. Nemo est livré sans débruiteur
+par défaut. Détails, installation et mesures :
+[transcription-quality-pipeline.md](transcription-quality-pipeline.md).
+
 ## Résolution et workflow
 
 La langue effective suit cette priorité : option explicite d'exécution, profil
 du cours, puis préférence globale `asr.language`. Le prompt et le lexique sont
 résolus depuis le profil pédagogique du cours et les apports explicites de
 l'exécution selon les règles de combinaison existantes. Ils ne sont pas copiés
-dans le Transcribe Set.
+dans le profil technique.
 
 Le workflow applicatif :
 
 1. Résout les préférences globales, le moteur et l'ID de modèle.
-2. Charge et valide le Transcribe Set pour le moteur sélectionné.
+2. Charge et valide le profil technique pour le moteur sélectionné.
 3. Prévalide le worker/exécutable, le modèle local et les options effectives.
 4. Crée la dérivation audio normalisée seulement après le succès du préflight.
 5. Exécute le moteur dans un job/run ASR distinct ; l'adaptateur écrit la sortie
@@ -325,7 +458,9 @@ structurés et l'état de chaque bloc. Le transcript principal reste utilisable 
 obliger l'utilisateur à corriger la quarantaine.
 
 Chaque run conserve un snapshot des préférences résolues, du moteur, de la
-version détectée, du modèle, du Transcribe Set, des paramètres et des empreintes.
+version détectée, du modèle, du profil technique, des paramètres et des empreintes,
+dont celles des artefacts auxiliaires comme le VAD de whisper.cpp
+(`auxiliary_artifacts`).
 Les révisions humaines ne modifient ni l'audio original ni le JSON brut du moteur.
 
 ```bash

@@ -1,6 +1,9 @@
 //! Limites de quota, de concurrence et de cooldown déclarées par un profil.
 use super::*;
 
+/// Plus grande valeur qu'un entier TOML peut porter.
+const MAX_RUNTIME_LIMIT: u64 = i64::MAX as u64;
+
 /// Limites d'exécution non secrètes appliquées par le gestionnaire runtime.
 ///
 /// Les quotas RPM/TPM restent optionnels : Nemo ne déduit jamais les limites
@@ -81,34 +84,81 @@ impl ProviderRuntimeConfig {
 
     /// Valide les limites sans supposer les quotas réels du fournisseur.
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
-        if self.max_requests_per_minute == Some(0)
-            || self.max_tokens_per_minute == Some(0)
-            || self.max_requests_per_day == Some(0)
-            || self.max_tokens_per_day == Some(0)
-            || self.max_quota_wait_seconds == Some(0)
-        {
-            return Err(ProviderConfigError::Invalid(
-                "les quotas et l'attente maximale doivent être positifs lorsqu'ils sont configurés"
-                    .to_owned(),
-            ));
+        for (subject, clear, value) in [
+            (
+                "--rpm (runtime.max_requests_per_minute)",
+                Some("--clear-rpm"),
+                self.max_requests_per_minute.map(u64::from),
+            ),
+            (
+                "--tpm (runtime.max_tokens_per_minute)",
+                Some("--clear-tpm"),
+                self.max_tokens_per_minute,
+            ),
+            (
+                "--rpd (runtime.max_requests_per_day)",
+                Some("--clear-rpd"),
+                self.max_requests_per_day.map(u64::from),
+            ),
+            ("runtime.max_tokens_per_day", None, self.max_tokens_per_day),
+            ("runtime.max_quota_wait_seconds", None, self.max_quota_wait_seconds),
+        ] {
+            if value == Some(0) {
+                let way_out = match clear {
+                    Some(clear) => format!(" ; pour retirer la limite, utilise {clear}"),
+                    None => {
+                        " ; donne une valeur positive ou retire cette limite du profil".to_owned()
+                    }
+                };
+                return Err(ProviderConfigError::Invalid(format!(
+                    "{subject} doit être strictement positif, reçu 0{way_out}"
+                )));
+            }
+        }
+        // TOML ne lit pas d'entier au-delà de `i64::MAX` : une valeur plus grande
+        // écrirait un fichier que plus aucune commande ne peut relire.
+        for (name, option, value) in [
+            ("max_tokens_per_minute", Some("--tpm"), self.max_tokens_per_minute),
+            (
+                "cooldown_base_seconds",
+                Some("--cooldown-base-seconds"),
+                Some(self.cooldown_base_seconds),
+            ),
+            (
+                "cooldown_max_seconds",
+                Some("--cooldown-max-seconds"),
+                Some(self.cooldown_max_seconds),
+            ),
+            ("max_tokens_per_day", None, self.max_tokens_per_day),
+            ("max_quota_wait_seconds", None, self.max_quota_wait_seconds),
+        ] {
+            if value.is_some_and(|value| value > MAX_RUNTIME_LIMIT) {
+                let subject = match option {
+                    Some(option) => format!("{option} (runtime.{name})"),
+                    None => format!("runtime.{name}"),
+                };
+                return Err(ProviderConfigError::Invalid(format!(
+                    "{subject} ne peut pas dépasser {MAX_RUNTIME_LIMIT}"
+                )));
+            }
         }
         if let Some(zone) = &self.daily_reset_timezone
             && zone.parse::<chrono_tz::Tz>().is_err()
         {
             return Err(ProviderConfigError::Invalid(format!(
-                "fuseau de remise à zéro des quotas `{zone}` inconnu (attendu un nom IANA, par exemple America/Los_Angeles, Europe/Paris ou UTC)"
+                "--daily-reset-timezone `{zone}` : fuseau inconnu (attendu un nom IANA, par exemple America/Los_Angeles, Europe/Paris ou UTC)"
             )));
         }
         if let Some(time) = &self.daily_reset_time {
             if self.daily_reset_timezone.is_none() {
                 return Err(ProviderConfigError::Invalid(
-                    "l'heure de remise à zéro des quotas exige un fuseau (daily_reset_timezone)"
+                    "--daily-reset-time exige un fuseau : ajoute --daily-reset-timezone <fuseau> (par exemple Europe/Paris), ou retire l'heure avec --clear-daily-reset"
                         .to_owned(),
                 ));
             }
             if chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err() {
                 return Err(ProviderConfigError::Invalid(format!(
-                    "heure de remise à zéro des quotas `{time}` invalide (attendu HH:MM, par exemple 00:00 ou 07:30)"
+                    "--daily-reset-time `{time}` : heure invalide (attendu HH:MM, par exemple 00:00 ou 07:30)"
                 )));
             }
         }
@@ -126,15 +176,21 @@ impl ProviderRuntimeConfig {
         }
         if self.max_concurrent_requests == 0 {
             return Err(ProviderConfigError::Invalid(
-                "runtime.max_concurrent_requests doit être strictement positif".to_owned(),
-            ));
-        }
-        if self.cooldown_base_seconds == 0 || self.cooldown_max_seconds < self.cooldown_base_seconds
-        {
-            return Err(ProviderConfigError::Invalid(
-                "runtime.cooldown doit être positif et son maximum supérieur ou égal à sa base"
+                "--concurrency (runtime.max_concurrent_requests) doit être strictement positif, reçu 0"
                     .to_owned(),
             ));
+        }
+        if self.cooldown_base_seconds == 0 {
+            return Err(ProviderConfigError::Invalid(
+                "--cooldown-base-seconds (runtime.cooldown_base_seconds) doit être strictement positif, reçu 0"
+                    .to_owned(),
+            ));
+        }
+        if self.cooldown_max_seconds < self.cooldown_base_seconds {
+            return Err(ProviderConfigError::Invalid(format!(
+                "--cooldown-max-seconds (runtime.cooldown_max_seconds) doit être supérieur ou égal à --cooldown-base-seconds ({}), reçu {}",
+                self.cooldown_base_seconds, self.cooldown_max_seconds
+            )));
         }
         Ok(())
     }

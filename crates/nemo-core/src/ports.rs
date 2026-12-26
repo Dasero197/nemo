@@ -5,7 +5,8 @@ use nemo_domain::{
     QuestionPayload, QuestionState, QuestionVersion, QuestionVersionId,
     QuestionVersionReviewAction, QuestionVersionState, QuizPlanId, QuizQuestion, QuizSessionId,
     ReviewIteration, ReviewIterationId, Session, SessionId, Topic, TopicId, TopicRelation,
-    TopicSuggestion, TopicSuggestionId, TopicSuggestionReviewAction, TopicSuggestionState, YearId,
+    TopicRelationKind, TopicSuggestion, TopicSuggestionId, TopicSuggestionReviewAction,
+    TopicSuggestionState, YearId,
 };
 use nemo_quiz::{
     GradedAnswer, QuizAnswer, QuizHistorySnapshot, QuizPlanRecord, QuizSession, QuizSessionDetails,
@@ -115,6 +116,10 @@ pub trait MaterialRepository: Send + Sync {
         session_id: Option<SessionId>,
         pages: Option<&PageSelection>,
     ) -> CoreResult<MaterialRegistration>;
+    /// Met à jour l'étiquette sensible de tous les exemplaires du même contenu.
+    fn set_material_sensitive(&self, id: MaterialId, sensitive: bool) -> CoreResult<bool>;
+    /// Enregistre l'absence voulue de l'original après son retrait physique.
+    fn set_material_original_removed(&self, id: MaterialId, removed: bool) -> CoreResult<bool>;
     /// Lie une ressource à des séances. `pages` fixe la portion de chaque lien ;
     /// `None` laisse la portion des liens existants inchangée.
     fn link_material_to_sessions(
@@ -127,6 +132,15 @@ pub trait MaterialRepository: Send + Sync {
         &self,
         material_id: MaterialId,
         session_id: SessionId,
+    ) -> CoreResult<()>;
+    /// Enregistre la nouvelle empreinte d'un original modifié à la main et retire de
+    /// l'index le texte des extractions faites sur l'ancien contenu. Refuse si un
+    /// traitement est en cours, ou si un autre document du cours a déjà cette empreinte.
+    fn refresh_material_fingerprint(
+        &self,
+        material_id: MaterialId,
+        sha256: &str,
+        size_bytes: u64,
     ) -> CoreResult<()>;
     /// Retire une ressource du catalogue actif sans effacer ses preuves ni son historique de runs.
     fn archive_material(
@@ -166,9 +180,24 @@ pub trait SearchRepository: Send + Sync {
         content: &str,
     ) -> CoreResult<()>;
 
+    /// Indexe le texte d'un traitement (`extraction` ou `transcript`) sous son run, et retire
+    /// de l'index les textes des runs précédents du même type pour la même ressource :
+    /// seul le plus récent reste cherchable.
+    fn replace_run_documents(
+        &self,
+        target_type: &str,
+        material_id: &str,
+        run_id: &str,
+        title: &str,
+        content: &str,
+    ) -> CoreResult<()>;
+
     /// Recherche tous les termes fournis, sans interpréter de syntaxe FTS venant de l'utilisateur.
     /// `limit` est compris entre 1 et [`MAX_SEARCH_HITS`].
     fn search_documents(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>>;
+
+    /// Lit le contenu canonique d'une ressource indexée, sans les mots techniques de repli.
+    fn material_content(&self, material_id: &str) -> CoreResult<Option<String>>;
 
     /// Reconstruit l'index FTS5 depuis la table canonique `search_documents`.
     fn rebuild_search_index(&self) -> CoreResult<usize>;
@@ -184,6 +213,13 @@ pub trait TopicRepository: Send + Sync {
     fn merge_topics(&self, source: TopicId, target: TopicId) -> CoreResult<Topic>;
     fn create_topic_relation(&self, relation: &TopicRelation) -> CoreResult<()>;
     fn list_topic_relations(&self, topic_id: TopicId) -> CoreResult<Vec<TopicRelation>>;
+    /// Retire la relation `source` → `target` du type donné ; introuvable est une erreur.
+    fn delete_topic_relation(
+        &self,
+        source: TopicId,
+        target: TopicId,
+        kind: TopicRelationKind,
+    ) -> CoreResult<()>;
     fn attach_topic_to_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()>;
     fn detach_topic_from_session(&self, topic_id: TopicId, session_id: SessionId)
     -> CoreResult<()>;

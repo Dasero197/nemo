@@ -1,7 +1,26 @@
 # Plan d'évolution de Nemo (après la 0.5.0)
 
 Document d'idées, pas d'engagement. Chaque piste devra recevoir sa propre spécification
-avant d'être implémentée. Rédigé le 2026-12-12, complété les 2026-12-13 et 2026-12-15.
+avant d'être implémentée. Rédigé le 2026-12-12, complété les 2026-12-13 et 2026-12-15;
+position de release actualisée le 2026-12-25.
+
+## Position actuelle
+
+La 0.5.2 est la dernière release publiée ; la **0.6.0** est en préparation. Les trois
+chantiers acceptés après l'audit — `nemo storage`, le retrait des originaux confidentiels et
+la traçabilité/nettoyage — sont fusionnés dans `develop` (PR #15) et inclus dans les
+[notes de publication 0.6.0](./releases/v0.6.0.md). Voir
+[le plan des fonctionnalités après l'audit](./plan-fonctionnalites-post-audit.md)
+et [le chemin de release](./developer-guide.md#branches-et-chemin-vers-une-release).
+
+Les anciennes listes des sections 5 et 6 consignent des pistes relevées en décembre (dont une
+partie est déjà couverte par l'audit et la 0.6.0) ; elles ne constituent pas à elles seules
+le périmètre d'une future release et devront être revalidées point par point.
+
+La mascotte ASCII animée, destinée à remplacer certains spinners et à précéder quelques
+commandes, reste une idée différée. Les sources graphiques et vidéo devront être converties en
+images terminal compatibles et évaluées séparément; ce travail n'entre pas dans la clôture de
+l'audit ni dans les trois chantiers déjà implémentés.
 
 ## 1. Usage étudiant : ce qui manque aujourd'hui
 
@@ -185,25 +204,16 @@ découpage de la séance (plages de pages ou plusieurs séances). Voir
 
 ### 5.2 `nemo ai` et messages d'échec
 
-- `nemo ai show` refuse l'identifiant court qu'affiche `nemo ai list` : résoudre la forme
-  courte comme le font les autres commandes.
 - L'échec `cannot_reduce` s'affiche comme un « conflit », suivi d'un `core_error`
   générique : message dédié qui cite les contournements du §5.1.
-- Opérations orphelines : une opération `question_drafts` interrompue reste `running`
-  (observé le 2026-12-11). La signaler dans `nemo ai list` et proposer de la clore.
 
 ### 5.3 Quiz et questions
 
 - `nemo quiz --count N` démarre avec moins de N questions, sans prévenir, quand le cours
   n'en a pas assez d'actives. Annoncer le nombre disponible et les brouillons à relire.
-- Échap pendant un quiz interactif termine sur `erreur: sélection annulée`, sans la
-  commande de reprise. Mettre en pause proprement et afficher `nemo quiz resume <ref>`.
 - `nemo quiz web` refuse `--count`, `--course`, `--topic`, `--repeat-after-days` et
-  `--mode` placés après `web` (seuls `--resource` et `--answer` sont globaux). Les rendre
+  `--mode` placés après `web` (seul `--resource` est global). Les rendre
   globaux.
-- `nemo questions list` s'arrête à 50 questions, les plus récentes d'abord, sans indiquer
-  le total : les questions actives disparaissent derrière les brouillons. Afficher
-  « N sur M » et le filtre à utiliser.
 - Après la relecture d'un digest, rien n'indique que les questions restent à générer
   (`nemo questions generate`) puis à relire (`nemo iter start questions`).
 - `nemo questions accumulate --session` change le contexte courant : à trancher pour une
@@ -253,7 +263,7 @@ que cela change la logique, des messages ou la structure. À décider point par 
 - **nemo-package** : `scan` non découpé (état mutable partagé).
 - **nemo-media** : `WriterContext` pour `writer_loop`.
 
-## 7. Organisation git après la 0.5.0
+## 7. Organisation git (depuis la 0.5.0)
 
 - `main` ne reçoit que les releases ; le travail se fait sur des branches de fonctionnalité
   fusionnées dans `develop`, puis `develop` → `main` à chaque release.

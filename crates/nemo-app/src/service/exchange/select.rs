@@ -55,6 +55,7 @@ fn label_of(scope: ExchangeScope, record: &PackageRecord) -> String {
         }
         ExchangeScope::Document => text("original_name"),
     };
+    let label = super::display_line(&label);
     if label.is_empty() { reference_of(record) } else { label }
 }
 

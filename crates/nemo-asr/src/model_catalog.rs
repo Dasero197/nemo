@@ -6,6 +6,7 @@
 //! décrit les fichiers attendus ; leurs tailles et empreintes sont résolues depuis
 //! l'arbre de cette révision, puis vérifiées avant publication atomique.
 
+use nemo_fs::ReadablePath;
 use std::{fs, path::Path};
 
 use serde::Serialize;
@@ -87,7 +88,7 @@ impl ModelArtifactDescriptor {
     }
 
     /// Valide la structure locale minimale. L'intégrité cryptographique complète
-    /// est assurée par `nemo config asr local model verify`, qui compare les fichiers
+    /// est assurée par `nemo deps asr-models verify`, qui compare les fichiers
     /// à la révision upstream épinglée.
     pub fn validate_local_structure(self, asr_cache_root: &Path) -> CoreResult<()> {
         let resolved = self.resolve_path(asr_cache_root);
@@ -108,13 +109,13 @@ impl ModelArtifactDescriptor {
                 let metadata = fs::symlink_metadata(path).map_err(|error| {
                     model_error(format!(
                         "répertoire CTranslate2 absent ou inaccessible {} : {error}",
-                        path.display()
+                        path.readable()
                     ))
                 })?;
                 if !metadata.is_dir() || metadata.file_type().is_symlink() {
                     return Err(model_error(format!(
                         "le modèle CTranslate2 doit être un répertoire réel, non symbolique : {}",
-                        path.display()
+                        path.readable()
                     )));
                 }
                 for required in self.required_files {
@@ -283,14 +284,77 @@ pub const fn logical_models() -> [AsrModelId; 5] {
     AsrModelId::ALL
 }
 
+/// Rôle d'un artefact auxiliaire dans une transcription.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuxiliaryPurpose {
+    /// Détection de la parole avant le décodage.
+    Vad,
+}
+
+/// Fichier épinglé dont un moteur a besoin à côté de ses modèles Whisper, partagé
+/// par tous les modèles de ce moteur.
+///
+/// Contrairement à un modèle, il n'a pas d'ID logique : son identifiant est un
+/// nom de catalogue (`silero-vad`), qui sert aussi de segment de magasin et de
+/// verrou. Sa taille et son SHA-256 sont figés dans le binaire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AuxiliaryArtifact {
+    pub id: &'static str,
+    pub engine: AsrEngineId,
+    pub purpose: AuxiliaryPurpose,
+    /// Libellé court en français, pour les listes et les diagnostics.
+    pub description: &'static str,
+    pub repository: &'static str,
+    /// Révision Hugging Face immuable ; jamais `main`.
+    pub revision: &'static str,
+    pub file: &'static str,
+    pub size_bytes: u64,
+    pub sha256: &'static str,
+    pub license: &'static str,
+}
+
+/// Silero VAD v6.2.0 au format GGML, exigé par whisper.cpp quand le Transcribe
+/// Set active le VAD ; faster-whisper embarque le sien dans son runtime.
+pub const SILERO_VAD: AuxiliaryArtifact = AuxiliaryArtifact {
+    id: "silero-vad",
+    engine: AsrEngineId::WhisperCpp,
+    purpose: AuxiliaryPurpose::Vad,
+    description: "VAD partagé des modèles whisper.cpp",
+    repository: "ggml-org/whisper-vad",
+    revision: "9ffd54a1e1ee413ddf265af9913beaf518d1639b",
+    file: "ggml-silero-v6.2.0.bin",
+    size_bytes: 885_098,
+    sha256: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+    license: "MIT",
+};
+
+/// Tous les artefacts auxiliaires que Nemo sait installer.
+pub const AUXILIARY_ARTIFACTS: [AuxiliaryArtifact; 1] = [SILERO_VAD];
+
+/// Artefact auxiliaire par identifiant exact.
+#[must_use]
+pub fn auxiliary_artifact(id: &str) -> Option<AuxiliaryArtifact> {
+    AUXILIARY_ARTIFACTS.iter().copied().find(|artifact| artifact.id == id)
+}
+
+/// Artefact auxiliaire d'un moteur pour un rôle donné.
+#[must_use]
+pub fn auxiliary_for(engine: AsrEngineId, purpose: AuxiliaryPurpose) -> Option<AuxiliaryArtifact> {
+    AUXILIARY_ARTIFACTS
+        .iter()
+        .copied()
+        .find(|artifact| artifact.engine == engine && artifact.purpose == purpose)
+}
+
 fn validate_regular_nonempty_file(path: &Path, label: &str) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        model_error(format!("fichier {label} absent ou inaccessible {} : {error}", path.display()))
+        model_error(format!("fichier {label} absent ou inaccessible {} : {error}", path.readable()))
     })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
         return Err(model_error(format!(
             "le fichier {label} doit être régulier, non symbolique et non vide : {}",
-            path.display()
+            path.readable()
         )));
     }
     Ok(())
@@ -366,5 +430,25 @@ mod tests {
         symlink(&real, &path)?;
         assert!(descriptor.validate_local_structure(temp.path()).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn every_auxiliary_artifact_is_pinned() {
+        for artifact in super::AUXILIARY_ARTIFACTS {
+            assert!(super::is_sha256(artifact.sha256), "{} : SHA-256 invalide", artifact.id);
+            assert!(
+                artifact.revision.len() == 40
+                    && artifact.revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{} : la révision doit être un commit immuable",
+                artifact.id
+            );
+            assert!(artifact.size_bytes > 0, "{} : taille nulle", artifact.id);
+            assert!(
+                logical_models().iter().all(|model| model.as_str() != artifact.id),
+                "{} : l'identifiant ne doit pas masquer un modèle logique",
+                artifact.id
+            );
+            assert_eq!(super::auxiliary_artifact(artifact.id), Some(artifact));
+        }
     }
 }

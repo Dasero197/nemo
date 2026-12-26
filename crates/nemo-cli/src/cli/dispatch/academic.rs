@@ -58,6 +58,12 @@ pub(super) fn dispatch(
             };
             Ok(None)
         }
+        Command::Config {
+            command: ConfigCommand::Asr { command: AsrConfigCommand::CourseProfile { command } },
+        } => {
+            run_course_profile(app, cli, command)?;
+            Ok(None)
+        }
         Command::Course { command } => {
             match command {
                 CourseCommand::New { name, year } => {
@@ -103,70 +109,15 @@ pub(super) fn dispatch(
                     })?
                     .data,
                 )?,
-                CourseCommand::TranscriptionProfileSet {
-                    reference,
-                    language,
-                    clear_language,
-                    prompt,
-                    clear_prompt,
-                    lexicon,
-                    clear_lexicon,
-                } => {
-                    if language.is_none()
-                        && !clear_language
-                        && prompt.is_none()
-                        && !clear_prompt
-                        && lexicon.is_none()
-                        && !clear_lexicon
-                    {
-                        bail!(
-                            "spécifie au moins un champ à modifier ; utilise `course transcription-profile-reset` pour effacer tout le profil"
-                        );
-                    }
-                    let current = app
-                        .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
-                            course_reference: reference,
-                        })?
-                        .data;
-                    let course_reference = current.id.to_string();
-                    let mut profile = current.transcription_profile;
-                    if let Some(language) = language {
-                        profile.language = Some(language);
-                    } else if clear_language {
-                        profile.language = None;
-                    }
-                    if let Some(prompt) = prompt {
-                        profile.initial_prompt = Some(prompt);
-                    } else if clear_prompt {
-                        profile.initial_prompt = None;
-                    }
-                    if let Some(path) = lexicon.as_deref() {
-                        profile.lexicon_terms = read_lexicon_file(path)?;
-                    } else if clear_lexicon {
-                        profile.lexicon_terms.clear();
-                    }
-                    let course = app
-                        .set_course_transcription_profile_use_case(
-                            &SetCourseTranscriptionProfileInput { course_reference, profile },
-                        )?
-                        .data;
-                    emit_course_change(app, cli.json, &course)?;
+                // Routées par `moved::of` avant l'ouverture du vault ; gardées ici
+                // par exhaustivité.
+                CourseCommand::TranscriptionProfileSet(moved) => {
+                    return Err(super::super::moved::Moved::CourseTranscriptionProfileSet
+                        .error(&moved.args));
                 }
-                CourseCommand::TranscriptionProfileReset { reference } => {
-                    let current = app
-                        .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
-                            course_reference: reference,
-                        })?
-                        .data;
-                    let course = app
-                        .set_course_transcription_profile_use_case(
-                            &SetCourseTranscriptionProfileInput {
-                                course_reference: current.id.to_string(),
-                                profile: nemo_domain::CourseTranscriptionProfile::default(),
-                            },
-                        )?
-                        .data;
-                    emit_course_change(app, cli.json, &course)?;
+                CourseCommand::TranscriptionProfileReset(moved) => {
+                    return Err(super::super::moved::Moved::CourseTranscriptionProfileReset
+                        .error(&moved.args));
                 }
                 CourseCommand::End { references } => {
                     batch::for_each(cli, "Fin de cours", &references, |reference| {
@@ -220,17 +171,17 @@ pub(super) fn dispatch(
         Command::Session { command } => {
             match command {
                 SessionCommand::New { course, date, title } => {
-                    let session = app
-                        .create_session_use_case(&CreateSessionInput {
-                            course_reference: course,
-                            date,
-                            title,
-                        })?
-                        .data;
+                    let created = app.create_session_use_case(&CreateSessionInput {
+                        course_reference: course,
+                        date,
+                        title,
+                    })?;
+                    let session = created.data;
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: session.id.to_string(),
                     })?;
                     emit_session_view(app, cli.json, &session)?;
+                    emit_warning_notices(cli.json, "Séance créée", &created.warnings)?;
                 }
                 SessionCommand::List { course } => {
                     let input = ListSessionsInput { course_reference: course };
@@ -283,8 +234,11 @@ pub(super) fn dispatch(
             match command {
                 ContextCommand::Clear => {
                     app.clear_current_context_use_case(&ClearCurrentContextInput {})?;
-                    emit(
+                    emit_context_changed(
                         cli.json,
+                        "Contexte effacé",
+                        "Le contexte courant est vide ; l'historique est conservé.",
+                        &app.today_use_case(&TodayInput {})?.data,
                         &serde_json::json!({
                             "status":"cleared",
                             "history_preserved": true,
@@ -294,25 +248,20 @@ pub(super) fn dispatch(
                 }
                 ContextCommand::Set(set) => {
                     if set.year.is_none() && set.course.is_none() && set.session.is_none() {
-                        bail!("nemo context set exige au moins --year, --course ou --session");
+                        bail!(
+                            "`nemo context set` exige au moins `--year`, `--course` ou `--session`"
+                        );
                     }
-                    if let Some(reference) = set.year.as_deref() {
-                        app.use_year_use_case(&UseYearInput {
-                            year_reference: reference.to_owned(),
-                        })?;
-                    }
-                    if let Some(reference) = set.course.as_deref() {
-                        app.use_reference_use_case(&UseReferenceInput {
-                            reference: reference.to_owned(),
-                        })?;
-                    }
-                    if let Some(reference) = set.session.as_deref() {
-                        app.use_reference_use_case(&UseReferenceInput {
-                            reference: reference.to_owned(),
-                        })?;
-                    }
-                    emit(
+                    app.set_context_use_case(&SetContextInput {
+                        year_reference: set.year,
+                        course_reference: set.course,
+                        session_reference: set.session,
+                    })?;
+                    emit_context_changed(
                         cli.json,
+                        "Contexte mis à jour",
+                        "Les commandes suivantes utilisent ce contexte sans qu'il soit répété.",
+                        &app.today_use_case(&TodayInput {})?.data,
                         &serde_json::json!({
                             "status":"selected",
                             "context":app.current_context_use_case(&CurrentContextInput {})?.data,
@@ -330,7 +279,19 @@ pub(super) fn dispatch(
                             serde_json::json!({"type":"session", "id":id})
                         }
                     };
-                    emit(cli.json, &result)?;
+                    let sentence = match selected {
+                        SelectedReference::Course(_) => "Le cours est maintenant le cours courant.",
+                        SelectedReference::Session(_) => {
+                            "La séance est maintenant la séance courante."
+                        }
+                    };
+                    emit_context_changed(
+                        cli.json,
+                        "Contexte mis à jour",
+                        sentence,
+                        &app.today_use_case(&TodayInput {})?.data,
+                        &result,
+                    )?;
                 }
                 ContextCommand::Show(args) => {
                     let today = app.today_use_case(&TodayInput {})?.data;
@@ -372,4 +333,88 @@ fn emit_session_view(app: &NemoApp, json: bool, session: &nemo_domain::Session) 
         .data
         .course;
     emit_session(json, session, Some(&course))
+}
+
+/// `nemo config asr course-profile` : profil ASR persistant d'un cours.
+fn run_course_profile(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    command: CourseProfileCommand,
+) -> Result<()> {
+    match command {
+        CourseProfileCommand::Set {
+            reference,
+            language,
+            clear_language,
+            prompt,
+            clear_prompt,
+            lexicon,
+            clear_lexicon,
+        } => {
+            if language.is_none()
+                && !clear_language
+                && prompt.is_none()
+                && !clear_prompt
+                && lexicon.is_none()
+                && !clear_lexicon
+            {
+                bail!(
+                    "spécifie au moins un champ à modifier ; utilise `nemo config asr course-profile reset` pour effacer tout le profil"
+                );
+            }
+            let current = app
+                .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
+                    course_reference: reference,
+                })?
+                .data;
+            let course_reference = current.id.to_string();
+            let mut profile = current.transcription_profile;
+            if let Some(language) = language {
+                profile.language = Some(language);
+            } else if clear_language {
+                profile.language = None;
+            }
+            if let Some(prompt) = prompt {
+                profile.initial_prompt = Some(prompt);
+            } else if clear_prompt {
+                profile.initial_prompt = None;
+            }
+            if let Some(path) = lexicon.as_deref() {
+                profile.lexicon_terms = read_lexicon_file(path)?;
+            } else if clear_lexicon {
+                profile.lexicon_terms.clear();
+            }
+            let course =
+                app.set_course_transcription_profile_use_case(
+                    &SetCourseTranscriptionProfileInput { course_reference, profile },
+                )?
+                .data;
+            emit_course_change(app, cli.json, &course)?;
+            // Un prompt enregistré mais sans effet doit se voir tout de suite.
+            if let Some(note) =
+                crate::cli::configuration::course_prompt_note(&course.transcription_profile)
+            {
+                if note.warning {
+                    crate::nemo_eprintln!("Avertissement : {}", note.message);
+                } else {
+                    crate::nemo_eprintln!("{}", note.message);
+                }
+            }
+        }
+        CourseProfileCommand::Reset { reference } => {
+            let current = app
+                .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
+                    course_reference: reference,
+                })?
+                .data;
+            let course = app
+                .set_course_transcription_profile_use_case(&SetCourseTranscriptionProfileInput {
+                    course_reference: current.id.to_string(),
+                    profile: nemo_domain::CourseTranscriptionProfile::default(),
+                })?
+                .data;
+            emit_course_change(app, cli.json, &course)?;
+        }
+    }
+    Ok(())
 }

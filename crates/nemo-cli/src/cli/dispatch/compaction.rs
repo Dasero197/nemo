@@ -84,10 +84,46 @@ pub(super) fn dispatch(
                 excluded_material_references: args.source.excluded_materials,
                 recompute: args.recompute,
             };
-            let outcome = run_with_cli_operation_events("compact.run", cli.json, |progress| {
+            let exit_hold =
+                super::shutdown::ExitHold::arm("Annonce de la reprise de la compaction");
+            let outcome = match run_with_cli_operation_events("compact.run", cli.json, |progress| {
                 app.compact_sources_use_case(&input, route.as_route(), progress)
                     .map(|result| result.data)
-            })?;
+            }) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    // La reprise retrouve l'opération par ses entrées : elle reprend
+                    // les options qui les déterminent, telles que tapées.
+                    let resume = hints::compact_run_with(
+                        &args.mode,
+                        &input.session_reference,
+                        &hints::CompactRunOptions {
+                            provider: args.provider.as_deref(),
+                            model: args.model.as_deref(),
+                            excluded: &input.excluded_material_references,
+                            ocr: args.source.ocr,
+                            no_ocr: args.source.no_ocr,
+                            ocr_languages: args.source.ocr_languages.as_deref(),
+                            recompute: args.recompute,
+                        },
+                    );
+                    if is_ai_cancelled(&error) {
+                        let advice =
+                            emit_cancelled_compaction_advice(cli.json, &resume.to_string());
+                        exit_hold.release();
+                        advice?;
+                        return Err(interruption_after_cancellation(&error));
+                    }
+                    emit_ai_failure_advice(
+                        cli.json,
+                        &error,
+                        FailureContext::Compaction,
+                        &route.profile.id,
+                        &resume.to_string(),
+                    )?;
+                    return Err(error);
+                }
+            };
             emit_source_compaction_outcome(cli.json, &outcome)?;
         }
         CompactCommand::Show(args) => {

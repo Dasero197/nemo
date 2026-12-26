@@ -12,6 +12,7 @@ struct TranscriptionProcessingArtifacts {
     raw_output_size_bytes: u64,
     quarantine_path: Option<String>,
     automatic_repairs: Vec<TranscriptionAutomaticRepair>,
+    cleanup: nemo_core::TranscriptCleanupReport,
 }
 
 impl NemoApp {
@@ -27,6 +28,7 @@ impl NemoApp {
             &input.preflight,
             input.options.clone(),
             input.normalization_run_reference.as_deref(),
+            input.allow_sensitive_remote,
             progress,
         )
         .map(ApplicationResult::ok)
@@ -55,7 +57,7 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
         let preflight = self.preflight_transcription_with_explicit_path(model_path, progress)?;
-        self.transcribe_audio_with_preflight(reference, &preflight, options, None, progress)
+        self.transcribe_audio_with_preflight(reference, &preflight, options, None, false, progress)
     }
 
     /// Transcrit en réutilisant un run FFmpeg déjà validé, sans refaire la normalisation.
@@ -73,6 +75,7 @@ impl NemoApp {
             &preflight,
             options,
             Some(normalization_run_reference),
+            false,
             progress,
         )
     }
@@ -83,8 +86,10 @@ impl NemoApp {
         preflight: &AsrPreflight,
         options: TranscriptionOptions,
         normalization_run_reference: Option<&str>,
+        allow_sensitive_remote: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _activity = nemo_shutdown::activity("transcription audio");
         progress(ExecutionProgress::activity("Préparation de la transcription"));
         let preferences = &preflight.preferences;
@@ -99,6 +104,11 @@ impl NemoApp {
             }
             AsrModelRequirement::Remote { .. } => None,
         };
+        // Les fichiers lus à côté du modèle (VAD de whisper.cpp) sont tenus de la
+        // même façon : leur retrait ou leur réparation est refusé jusqu'à la fin
+        // du run.
+        let _auxiliary_locks =
+            lock_auxiliary_files(&self.asr()?.model_cache_root, &preflight.auxiliary_files)?;
         validate_asr_preflight(self, preflight)?;
         let run_model = RunModel::from_preflight(preflight)?;
         let engine = self.engine_for(engine_id)?;
@@ -109,6 +119,15 @@ impl NemoApp {
         let options = options.validate()?;
         let requested_language_override = options.language_override.clone();
         let material = self.resolve_audio_material(reference)?;
+        if material.sensitive
+            && engine_id == nemo_core::AsrEngineId::Remote
+            && !allow_sensitive_remote
+        {
+            return Err(AppError::Refused(format!(
+                "« {} » est marqué confidentiel : le moteur ASR distant ne peut pas recevoir cet audio sans consentement explicite ; après accord, relance avec l’option `--allow-sensitive-remote`",
+                material.original_name,
+            )));
+        }
         // Résoudre depuis le cours propriétaire du matériel, jamais depuis le contexte actif.
         let course =
             self.repository.get_course(material.course_id)?.ok_or_else(|| CoreError::NotFound {
@@ -117,6 +136,21 @@ impl NemoApp {
             })?;
         ensure_course_accepts_operations(&course)?;
         let options = options.resolve_for_course(&course.transcription_profile)?;
+        // Sort du prompt du cours avec ce moteur et ce set : consigné dans le
+        // run, et dit à l'utilisateur avant la normalisation.
+        let invocation = engine.invocation(&options, &preflight.engine_options)?;
+        if let Some(note) = nemo_asr::prompt_delivery_note(
+            engine_id,
+            &preflight.transcribe_set.id,
+            invocation.prompt_delivery,
+            &options,
+        ) {
+            progress(if note.warning {
+                ExecutionProgress::warning(note.message)
+            } else {
+                ExecutionProgress::informational(note.message)
+            });
+        }
 
         // Cette opération crée et vérifie le WAV d'interopérabilité en conservant
         // l'original. Son job/run reste séparé du run ASR ci-dessous.
@@ -142,7 +176,10 @@ impl NemoApp {
 
         let normalized_directory = Path::new(&normalized.output_path)
             .parent()
-            .ok_or_else(|| CoreError::Conflict("chemin WAV normalisé invalide".to_owned()))?;
+            .ok_or_else(|| CoreError::Conflict(
+                "le chemin du WAV normalisé est invalide ; relance la transcription, et vérifie le coffre avec `nemo doctor`"
+                    .to_owned(),
+            ))?;
         let normalization_manifest = normalized_directory.join("normalization.json");
         let normalization_manifest_absolute =
             self.vault.resolve_relative(&normalization_manifest)?;
@@ -156,9 +193,20 @@ impl NemoApp {
             normalization_manifest.to_string_lossy().replace('\\', "/");
         let transcribe_set_snapshot =
             serde_json::to_value(&preflight.transcribe_set).map_err(|error| {
-                CoreError::Persistence(format!("sérialisation du Transcribe Set : {error}"))
+                CoreError::Persistence(format!("sérialisation du profil technique : {error}"))
             })?;
         let engine_options_snapshot = preflight.engine_options.clone();
+        let effective_prompt = options.effective_prompt();
+        let submitted_prompt = invocation.prompt_delivery.submitted(effective_prompt.as_deref());
+        let cleanup_context = nemo_asr::transcript_cleanup::CleanupContext {
+            requested_language: (options.language != "auto").then_some(options.language.as_str()),
+            prompt: submitted_prompt.map(|text| nemo_asr::transcript_cleanup::CleanupPrompt {
+                text,
+                delivery: invocation.prompt_delivery,
+            }),
+            lexicon_terms: &options.lexicon_terms,
+            initial_prompt: options.initial_prompt.as_deref(),
+        };
         let preferences_snapshot = serde_json::to_value(preferences).map_err(|error| {
             CoreError::Persistence(format!("sérialisation des préférences ASR : {error}"))
         })?;
@@ -169,7 +217,12 @@ impl NemoApp {
             "threads": options.threads,
             "initial_prompt": options.initial_prompt,
             "lexicon_terms": options.lexicon_terms,
-            "effective_prompt": options.effective_prompt(),
+            "effective_prompt": effective_prompt,
+            // Ce que le modèle reçoit réellement : la récupération et la
+            // détection des échos lisent ces valeurs.
+            "prompt_delivery": invocation.prompt_delivery,
+            "submitted_prompt": submitted_prompt,
+            "engine_arguments": invocation.arguments,
             "device": "cpu",
             "input_format": "wav_pcm_s16le_16000_mono",
             "engine_id": engine_id.as_str(),
@@ -183,8 +236,19 @@ impl NemoApp {
             "model_sha256": run_model.sha256,
             "model_size_bytes": run_model.size_bytes,
             "remote_model": run_model.remote,
+            "auxiliary_artifacts": preflight
+                .auxiliary_files
+                .iter()
+                .map(|file| serde_json::json!({
+                    "id": file.id,
+                    "revision": file.revision,
+                    "sha256": file.sha256,
+                    "size_bytes": file.size_bytes,
+                }))
+                .collect::<Vec<_>>(),
             "normalization_run_id": normalized.run.id,
             "normalized_audio_sha256": normalized.output_sha256,
+            "transcript_cleanup": nemo_asr::transcript_cleanup::cleanup_policy_record(),
         });
         let schema_version = match engine_id {
             AsrEngineId::FasterWhisper => "faster-whisper-worker-json-v1",
@@ -206,6 +270,9 @@ impl NemoApp {
         )?;
         let job_reference = job.id.short_ref();
         let run = self.start_processing_attempt(&job_reference, metadata)?;
+        // `nemo jobs cancel` arrête le moteur (processus local, morceaux distants)
+        // au lieu de le laisser finir puis d'écarter son résultat.
+        let _cancel_watch = self.watch_job_cancellation(&job_reference)?;
         super::processing::report_processing_run_started(&run, progress);
         let material_directory = Path::new(&material.stored_path)
             .parent()
@@ -221,28 +288,35 @@ impl NemoApp {
         let raw_output_path = raw_output_relative.to_string_lossy().replace('\\', "/");
         let transcript_path = transcript_relative.to_string_lossy().replace('\\', "/");
 
+        // Le moteur distant annonce un pourcentage à chaque morceau reçu (ou
+        // réutilisé) : leur nombre dit ce que la reprise n'aura pas à redemander.
+        let pieces_received = std::cell::Cell::new(0_usize);
         let processing_result = (|| -> Result<TranscriptionProcessingArtifacts, AppError> {
             self.vault.ensure_directory(&run_directory)?;
             self.update_processing_progress(&job_reference, ProcessingStage::Transcribe, 0.10)?;
             let raw_output_absolute = self.vault.resolve_relative(&raw_output_relative)?;
             let mut progress_error = None;
             let mut last_percent = 0_u8;
-            let mut transcription = {
+            // Le JSON brut fait foi : la sortie du moteur confirme seulement
+            // qu'il l'a validé, puis Nemo le relit plus bas.
+            let _engine_output = {
                 let mut report_asr_progress = |event: ExecutionProgress| {
-                    if let Some(percent) = event.percent {
-                        if percent > last_percent {
-                            let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
-                            if let Err(error) = self.update_processing_progress(
-                                &job_reference,
-                                ProcessingStage::Transcribe,
-                                mapped.min(0.90),
-                            ) {
-                                if progress_error.is_none() {
-                                    progress_error = Some(error.to_string());
-                                }
-                            }
-                            last_percent = percent;
+                    if event.percent.is_some() {
+                        pieces_received.set(pieces_received.get().saturating_add(1));
+                    }
+                    if let Some(percent) = event.percent
+                        && percent > last_percent
+                    {
+                        let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
+                        if let Err(error) = self.update_processing_progress(
+                            &job_reference,
+                            ProcessingStage::Transcribe,
+                            mapped.min(0.90),
+                        ) && progress_error.is_none()
+                        {
+                            progress_error = Some(error.to_string());
                         }
+                        last_percent = percent;
                     }
                     progress(event);
                 };
@@ -281,6 +355,9 @@ impl NemoApp {
                     .into());
                 }
             }
+            for file in &preflight.auxiliary_files {
+                ensure_auxiliary_unchanged(file, "pendant la transcription")?;
+            }
             let raw_output_bytes =
                 read_regular_file_limited(&raw_output_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
             if raw_output_bytes.is_empty() {
@@ -289,15 +366,15 @@ impl NemoApp {
                 )
                 .into());
             }
-            let automatic_repairs = apply_transcription_audio_bounds(
-                &mut transcription,
-                &raw_output_bytes,
-                normalized.audio.duration_ms,
-            );
+            let mut parsed = nemo_asr::parse_whisper_json(&raw_output_bytes)?;
+            let automatic_repairs =
+                apply_transcription_audio_bounds(&mut parsed, normalized.audio.duration_ms);
+            let cleanup = nemo_asr::transcript_cleanup::apply(&mut parsed, &cleanup_context);
+            let transcription = parsed.output;
             transcription.validate()?;
             // Le moteur a fini : quarantaine, transcript et index s'écrivent d'un bloc.
             let _persisting = nemo_shutdown::protect("enregistrement de la transcription");
-            let raw_output_sha256 = format!("{:x}", Sha256::digest(&raw_output_bytes));
+            let raw_output_sha256 = hex::encode(Sha256::digest(&raw_output_bytes));
             let quarantine_path = if let Some(quarantine) = build_transcription_quarantine_artifact(
                 &raw_output_bytes,
                 &transcription,
@@ -363,6 +440,7 @@ impl NemoApp {
                 "review_state": if transcription.diagnostics.is_empty() { "pending_approval" } else { "needs_review" },
                 "quarantine_path": quarantine_path,
                 "automatic_repairs": automatic_repairs,
+                "transcript_cleanup": cleanup,
                 "diagnostics": transcription.diagnostics,
                 "segments": transcription.segments,
             });
@@ -378,14 +456,14 @@ impl NemoApp {
                 )
                 .into());
             }
-            let transcript_sha256 = format!("{:x}", Sha256::digest(&bytes));
+            let transcript_sha256 = hex::encode(Sha256::digest(&bytes));
             let transcript_size_bytes = u64::try_from(bytes.len()).map_err(|error| {
                 CoreError::Persistence(format!("taille du transcript non représentable : {error}"))
             })?;
             self.vault.write_atomic(&transcript_relative, &bytes)?;
 
             // Les transcriptions approuvables restent des artefacts versionnés ;
-            // leur texte est aussi indexé localement pour `nemo find`. Comme pour
+            // leur texte est aussi indexé localement pour `nemo search`. Comme pour
             // l'indexation des textes importés, les contenus volumineux ne sont
             // pas copiés intégralement dans FTS5.
             const MAX_INDEXED_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;
@@ -394,8 +472,7 @@ impl NemoApp {
                 .iter()
                 .fold(0_usize, |total, segment| total.saturating_add(segment.text.len() + 1));
             let transcript_title = format!("Transcription — {}", material.original_name);
-            let mut search_content =
-                format!("{}\n{}\n", transcript_title, material.source_kind.as_str(),);
+            let mut search_content = format!("{transcript_title}\n");
             if transcript_text_bytes <= MAX_INDEXED_TRANSCRIPT_BYTES {
                 for segment in &transcription.segments {
                     search_content.push_str(&segment.text);
@@ -404,8 +481,9 @@ impl NemoApp {
             } else {
                 search_content.push_str("contenu de transcription volumineux non indexé");
             }
-            self.search_repository.index_document(
+            self.search_repository.replace_run_documents(
                 "transcript",
+                &material.id.to_string(),
                 &run.id.to_string(),
                 &transcript_title,
                 &search_content,
@@ -419,6 +497,7 @@ impl NemoApp {
                 raw_output_size_bytes,
                 quarantine_path,
                 automatic_repairs,
+                cleanup,
             })
         })();
 
@@ -430,11 +509,17 @@ impl NemoApp {
             raw_output_size_bytes,
             quarantine_path,
             automatic_repairs,
+            cleanup,
         } = match processing_result {
             Ok(result) => result,
             Err(error) => {
                 let _remove_transcript = self.vault.remove_file(&transcript_relative);
                 let _remove_quarantine = self.vault.remove_file(&quarantine_relative);
+                // Le JSON brut de l'ASR, s'il existe, garde le dossier : il sert à la récupération.
+                let _remove_directory = self.vault.remove_empty_directory(&run_directory);
+                if self.processing_job_is_cancelled(&job_reference) {
+                    return Err(Self::cancelled_processing_error());
+                }
                 let mut failure_message = truncate_failure_message(&error.to_string());
                 let raw_output_exists = self
                     .vault
@@ -447,6 +532,17 @@ impl NemoApp {
                 }
                 if nemo_shutdown::token().is_requested() {
                     self.interrupt_after_shutdown(&job_reference, &failure_message)?;
+                    // L'activité de cette fonction retient la sortie du processus
+                    // jusqu'ici : le conseil de reprise est affiché avant l'arrêt.
+                    if !engine_id.uses_local_model() {
+                        progress(ExecutionProgress::warning(remote_resume_notice(
+                            pieces_received.get(),
+                            true,
+                        )));
+                        // Cet avis dit déjà ce que la reprise réutilise : l'avis générique
+                        // de la commande ne doit pas affirmer le contraire.
+                        nemo_shutdown::note_resume_advice_given();
+                    }
                     return Err(error);
                 }
                 self.fail_processing_job(&job_reference, "transcription_failed", &failure_message)?;
@@ -459,12 +555,7 @@ impl NemoApp {
                             let coverage = recovered
                                 .recovery_report
                                 .as_ref()
-                                .map(|report| {
-                                    format!(
-                                        "{:.1} % de couverture temporelle cumulée",
-                                        report.covered_timeline_percent
-                                    )
-                                })
+                                .map(|report| coverage_sentence(report.covered_timeline_percent))
                                 .unwrap_or_else(|| "couverture temporelle indisponible".to_owned());
                             progress(ExecutionProgress::warning(format!(
                                 "Une sortie exploitable a été récupérée sans relancer le moteur : {coverage}. Le job ASR d'origine reste marqué en échec et son JSON brut est conservé."
@@ -473,17 +564,17 @@ impl NemoApp {
                         }
                         Err(recovery_error) => {
                             progress(ExecutionProgress::warning(format!(
-                                "La récupération automatique n'a pas abouti : {}. Le JSON brut reste conservé. Tu peux inspecter ce fichier et tenter `nemo transcript recover {}` ; si sa structure n'est pas récupérable, une nouvelle transcription complète sera nécessaire.",
+                                "La récupération automatique n'a pas abouti : {}. Le JSON brut reste conservé. Tu peux inspecter ce fichier et tenter `nemo transcript recover {job_ref}` ; si sa structure n'est pas récupérable, une nouvelle transcription complète sera nécessaire.",
                                 truncate_failure_message(&recovery_error.to_string()),
-                                job_reference,
+                                job_ref = job_reference,
                             )));
                         }
                     }
                 } else {
                     progress(ExecutionProgress::warning(if engine_id.uses_local_model() {
-                        "Aucun fichier JSON ASR exploitable n'a été écrit à l'emplacement attendu. Nemo ne peut pas reconstruire les segments absents ; une nouvelle transcription complète est nécessaire."
+                        "Aucun fichier JSON ASR exploitable n'a été écrit à l'emplacement attendu. Nemo ne peut pas reconstruire les segments absents ; une nouvelle transcription complète est nécessaire.".to_owned()
                     } else {
-                        "La transcription distante s'est interrompue. Les morceaux déjà reçus sont conservés : relance la même commande pour reprendre au morceau manquant."
+                        remote_resume_notice(pieces_received.get(), false)
                     }));
                 }
                 return Err(error);
@@ -522,7 +613,98 @@ impl NemoApp {
             audio_duration_ms: normalized.audio.duration_ms,
             transcription,
             automatic_repairs,
+            cleanup: Some(cleanup),
             recovery_report: None,
         })
+    }
+}
+
+/// Conseil de reprise d'une transcription distante interrompue, selon le nombre
+/// de morceaux déjà reçus : sans aucun, il n'y a rien de conservé à annoncer.
+/// `by_user` distingue l'arrêt demandé (Ctrl+C) de l'échec du fournisseur.
+fn remote_resume_notice(received: usize, by_user: bool) -> String {
+    let start = if by_user {
+        "La transcription distante a été interrompue"
+    } else {
+        "La transcription distante s'est interrompue"
+    };
+    match received {
+        0 => format!(
+            "{start} avant le premier morceau : rien n'a encore été reçu. Relance la même commande pour la refaire."
+        ),
+        1 => format!(
+            "{start}. 1 morceau déjà reçu est conservé : relance la même commande pour reprendre au morceau suivant."
+        ),
+        count => format!(
+            "{start}. {count} morceaux déjà reçus sont conservés : relance la même commande pour reprendre au morceau suivant."
+        ),
+    }
+}
+
+/// Part de la timeline couverte par une sortie récupérée, avec la virgule du français.
+fn coverage_sentence(percent: f64) -> String {
+    format!("{percent:.1} % de couverture temporelle cumulée").replace('.', ",")
+}
+
+/// Verrou partagé sur chaque fichier auxiliaire, puis contrôle qu'il n'a pas
+/// changé depuis le préflight : la vérification et l'usage portent sur le même
+/// fichier.
+fn lock_auxiliary_files(
+    models_root: &Path,
+    files: &[nemo_core::AuxiliaryFile],
+) -> Result<Vec<AsrModelLock>, AppError> {
+    files
+        .iter()
+        .map(|file| {
+            let artifact = nemo_asr::auxiliary_artifact(&file.id).ok_or_else(|| {
+                CoreError::Conflict(format!(
+                    "artefact auxiliaire inconnu du catalogue : {}",
+                    file.id
+                ))
+            })?;
+            let lock = AsrModelLock::lock_shared_auxiliary(models_root, &artifact)?;
+            ensure_auxiliary_unchanged(file, "depuis la prévalidation")?;
+            Ok(lock)
+        })
+        .collect()
+}
+
+/// Empreinte du fichier comparée à celle vérifiée au préflight.
+fn ensure_auxiliary_unchanged(
+    file: &nemo_core::AuxiliaryFile,
+    moment: &str,
+) -> Result<(), AppError> {
+    let current = fingerprint_model_artifact(&file.path)?;
+    if current.sha256 != file.sha256 || current.size_bytes != file.size_bytes {
+        let repair = nemo_asr::auxiliary_artifact(&file.id)
+            .map(|artifact| format!(" ; répare-le avec `{}`", artifact.repair_command()))
+            .unwrap_or_default();
+        return Err(CoreError::Conflict(format!(
+            "l'artefact {} a été modifié {moment}{repair}",
+            file.id
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{coverage_sentence, remote_resume_notice};
+
+    #[test]
+    fn the_resume_notice_counts_the_pieces_really_received() {
+        let none = remote_resume_notice(0, false);
+        assert!(none.contains("avant le premier morceau"), "{none}");
+        assert!(!none.contains("conservé"), "{none}");
+        assert!(remote_resume_notice(1, false).contains("1 morceau déjà reçu est conservé"));
+        let many = remote_resume_notice(3, true);
+        assert!(many.contains("a été interrompue"), "{many}");
+        assert!(many.contains("3 morceaux déjà reçus sont conservés"), "{many}");
+    }
+
+    #[test]
+    fn the_coverage_uses_a_decimal_comma() {
+        assert_eq!(coverage_sentence(87.5), "87,5 % de couverture temporelle cumulée");
     }
 }

@@ -151,7 +151,7 @@ for v in "$FIXED_OVERHEAD_TOKENS" "$PER_MESSAGE_OVERHEAD_TOKENS" "$PER_TOOL_OVER
 done
 
 if [[ -z "$REPORT" ]]; then
-  REPORT="$(find . -maxdepth 3 -type f -path './gemini-audit-*/audit.json' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2- || true)"
+  REPORT="$(ls -t ./gemini-audit-*/audit.json 2>/dev/null | head -1 || true)"
 fi
 [[ -n "$REPORT" && -f "$REPORT" ]] || { echo 'Rapport audit.json introuvable. Utilise --report.' >&2; exit 1; }
 jq -e '.schema_version >= 2 and (.models|type=="array")' "$REPORT" >/dev/null || { echo 'Format de rapport non reconnu (attendu schema_version >= 2).' >&2; exit 1; }
@@ -190,9 +190,9 @@ MAIN_ID="$(jq -r '.[0].nemo_id' "$CANDIDATE_JSON")"
 FALLBACK_IDS=()
 while IFS= read -r id; do [[ -n "$id" ]] && FALLBACK_IDS+=("$id"); done < <(jq -r '.[1:][]?.nemo_id' "$CANDIDATE_JSON")
 
-for remove_id in "${REMOVE_PROFILE_IDS[@]}"; do
+for remove_id in ${REMOVE_PROFILE_IDS[@]+"${REMOVE_PROFILE_IDS[@]}"}; do
   [[ "$remove_id" =~ ^[A-Za-z0-9._-]+$ ]] || { printf 'Identifiant de profil invalide à supprimer : %s\n' "$remove_id" >&2; exit 2; }
-  if [[ "$remove_id" == "$MAIN_ID" ]] || printf '%s\n' "${FALLBACK_IDS[@]}" | grep -Fxq -- "$remove_id"; then
+  if [[ "$remove_id" == "$MAIN_ID" ]] || printf '%s\n' ${FALLBACK_IDS[@]+"${FALLBACK_IDS[@]}"} | grep -Fxq -- "$remove_id"; then
     printf 'Refus de supprimer un profil retenu dans le plan : %s\n' "$remove_id" >&2
     exit 2
   fi
@@ -279,9 +279,10 @@ while IFS=$'\t' read -r id model context output; do
   run_or_show "Ajouter/mettre à jour $id" "${args[@]}"
 
   limits=("${NEMO[@]}" set-model-limits "$id" --no-interactive --yes)
-  [[ "$context" =~ ^[0-9]+$ ]] && limits+=(--max-context-tokens "$context")
-  [[ "$output" =~ ^[0-9]+$ ]] && limits+=(--max-output-capacity-tokens "$output")
-  if ((${#limits[@]} > 6)); then
+  have_limits=0
+  if [[ "$context" =~ ^[0-9]+$ ]]; then limits+=(--max-context-tokens "$context"); have_limits=1; fi
+  if [[ "$output" =~ ^[0-9]+$ ]]; then limits+=(--max-output-capacity-tokens "$output"); have_limits=1; fi
+  if ((have_limits)); then
     run_or_show "Déclarer les limites techniques de $id" "${limits[@]}"
   fi
   if [[ "$context" =~ ^[0-9]+$ ]]; then
@@ -314,20 +315,23 @@ done < <(jq -r '.[] | [.nemo_id,.model,(.input_token_limit//""|tostring),(.outpu
 
 # Chaîne de fallback ordonnée.
 if ((${#FALLBACK_IDS[@]} > 0)); then
-  joined="$(IFS=,; echo "${FALLBACK_IDS[*]}")"
-  run_or_show "Définir les fallbacks de $MAIN_ID" "${NEMO[@]}" set-fallbacks "$MAIN_ID" --fallback "$joined" --no-interactive --yes
+  # L'option --fallback est répétable : un profil par occurrence, jamais une liste séparée par des virgules.
+  fallback_args=()
+  for fallback_id in ${FALLBACK_IDS[@]+"${FALLBACK_IDS[@]}"}; do fallback_args+=(--fallback "$fallback_id"); done
+  run_or_show "Définir les fallbacks de $MAIN_ID" "${NEMO[@]}" set-fallbacks "$MAIN_ID" "${fallback_args[@]}" --no-interactive --yes
   for ((i=0; i<${#FALLBACK_IDS[@]}; i++)); do
     remaining=("${FALLBACK_IDS[@]:i+1}")
     if ((${#remaining[@]} > 0)); then
-      tail="$(IFS=,; echo "${remaining[*]}")"
-      run_or_show "Définir les fallbacks de ${FALLBACK_IDS[$i]}" "${NEMO[@]}" set-fallbacks "${FALLBACK_IDS[$i]}" --fallback "$tail" --no-interactive --yes
+      tail_args=()
+      for fallback_id in "${remaining[@]}"; do tail_args+=(--fallback "$fallback_id"); done
+      run_or_show "Définir les fallbacks de ${FALLBACK_IDS[$i]}" "${NEMO[@]}" set-fallbacks "${FALLBACK_IDS[$i]}" "${tail_args[@]}" --no-interactive --yes
     fi
   done
 fi
-run_or_show "Sélectionner le profil par défaut $MAIN_ID" "${NEMO[@]}" use "$MAIN_ID" --no-interactive --yes
+run_or_show "Sélectionner le profil par défaut $MAIN_ID" "${NEMO[@]}" defaults set text_generation "$MAIN_ID" --no-interactive --yes
 
 # Retrait explicite des profils alias redondants, seulement après configuration réussie.
-for remove_id in "${REMOVE_PROFILE_IDS[@]}"; do
+for remove_id in ${REMOVE_PROFILE_IDS[@]+"${REMOVE_PROFILE_IDS[@]}"}; do
   run_or_show "Supprimer le profil redondant $remove_id" "${NEMO[@]}" remove "$remove_id" --no-interactive --yes
 done
 

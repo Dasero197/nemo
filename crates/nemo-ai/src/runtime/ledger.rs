@@ -49,7 +49,12 @@ pub(super) fn duration_ms(duration: Duration) -> u64 {
 }
 
 pub(super) fn ledger_error(error: rusqlite::Error) -> LlmError {
-    LlmError::Provider(format!("registre runtime IA indisponible : {error}"))
+    ledger_error_at(&error, None)
+}
+
+pub(super) fn ledger_error_at(error: &rusqlite::Error, file: Option<&Path>) -> LlmError {
+    let explained = nemo_fs::sqlite::explain(error, file, nemo_fs::sqlite::Role::Disposable);
+    LlmError::LocalRegistry(explained.message)
 }
 
 /// Comportement face à un cooldown actif.
@@ -108,12 +113,10 @@ pub(super) struct RuntimeOwner {
 
 impl RuntimeOwner {
     fn acquire(directory: PathBuf) -> std::io::Result<Self> {
-        std::fs::create_dir_all(&directory)?;
+        nemo_fs::create_dir_all_private(&directory)?;
         let id = uuid::Uuid::now_v7().simple().to_string();
-        let file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(directory.join(format!("{id}.lock")))?;
+        let file =
+            nemo_fs::private_create_new().write(true).open(directory.join(format!("{id}.lock")))?;
         file.try_lock_exclusive()?;
         Ok(Self { id, directory, _lock: file })
     }
@@ -198,13 +201,17 @@ impl ProviderRuntimeManager {
     /// Ouvre (ou crée) un registre persistant partagé entre processus.
     pub fn open(path: &Path) -> Result<Self, LlmError> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                LlmError::Provider(format!("dossier du registre runtime IA : {error}"))
+            nemo_fs::create_dir_all_private(parent).map_err(|error| {
+                LlmError::LocalRegistry(format!("dossier du registre runtime IA : {error}"))
             })?;
         }
-        let connection = Connection::open(path).map_err(ledger_error)?;
-        connection.busy_timeout(Duration::from_secs(10)).map_err(ledger_error)?;
-        connection.pragma_update(None, "journal_mode", "WAL").map_err(ledger_error)?;
+        let at = |error: rusqlite::Error| ledger_error_at(&error, Some(path));
+        nemo_fs::ensure_private_file(path).map_err(|error| {
+            LlmError::LocalRegistry(format!("création du registre runtime IA : {error}"))
+        })?;
+        let connection = Connection::open(path).map_err(at)?;
+        connection.busy_timeout(Duration::from_secs(10)).map_err(at)?;
+        nemo_fs::sqlite::enable_wal(&connection).map_err(at)?;
         let owners = path.parent().unwrap_or_else(|| Path::new(".")).join("runtime-owners");
         let owner = match RuntimeOwner::acquire(owners) {
             Ok(owner) => {
@@ -231,7 +238,7 @@ impl ProviderRuntimeManager {
             return Ok(manager.clone());
         }
         let root = nemo_config::user_data_directory()
-            .map_err(|error| LlmError::Provider(error.to_string()))?;
+            .map_err(|error| LlmError::LocalRegistry(error.to_string()))?;
         let manager = Self::open(&root.join("ai").join("runtime.sqlite3"))?;
         Ok(GLOBAL.get_or_init(|| manager).clone())
     }
@@ -298,17 +305,25 @@ impl ProviderRuntimeManager {
 
     pub(super) fn lock(&self) -> Result<MutexGuard<'_, Option<Connection>>, LlmError> {
         let guard = self.inner.connection.lock().map_err(|_| {
-            LlmError::Provider("verrou du gestionnaire runtime indisponible".to_owned())
+            LlmError::LocalRegistry("verrou du gestionnaire runtime indisponible".to_owned())
         })?;
         if guard.is_none() {
-            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+            return Err(LlmError::LocalRegistry(
+                "verrou interne indisponible ; relance la commande".to_owned(),
+            ));
         }
         Ok(guard)
     }
 
     /// Durée de cooldown restante pour un compte (groupe de quotas ou profil).
+    /// La fin lue est ramenée au maximum que `config` permet d'écrire, comme le
+    /// fait la réservation : une horloge avancée puis corrigée n'allonge pas la pause.
     #[must_use]
-    pub fn cooldown_remaining(&self, quota_key: &str) -> Option<Duration> {
+    pub fn cooldown_remaining(
+        &self,
+        quota_key: &str,
+        config: &ProviderRuntimeConfig,
+    ) -> Option<Duration> {
         let guard = self.lock().ok()?;
         let until: Option<i64> = guard
             .as_ref()?
@@ -319,15 +334,24 @@ impl ProviderRuntimeManager {
             )
             .optional()
             .ok()?;
-        let remaining = until?.saturating_sub(now_ms());
+        let now = now_ms();
+        let remaining =
+            until?.min(latest_cooldown_end(now, config.cooldown_max_seconds)).saturating_sub(now);
         (remaining > 0).then(|| Duration::from_millis(u64::try_from(remaining).unwrap_or(0)))
     }
 
-    /// Cooldowns encore actifs, du plus long au plus court.
-    pub fn active_cooldowns(&self) -> Result<Vec<CooldownEntry>, LlmError> {
+    /// Cooldowns encore actifs, du plus long au plus court. `max_seconds_for`
+    /// donne la durée maximale configurée pour un compte ; chaque fin lue est
+    /// ramenée à ce que la réservation aurait accepté.
+    pub fn active_cooldowns(
+        &self,
+        max_seconds_for: &dyn Fn(&str) -> u64,
+    ) -> Result<Vec<CooldownEntry>, LlmError> {
         let guard = self.lock()?;
         let Some(connection) = guard.as_ref() else {
-            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+            return Err(LlmError::LocalRegistry(
+                "verrou interne indisponible ; relance la commande".to_owned(),
+            ));
         };
         let now = now_ms();
         let mut statement = connection
@@ -338,10 +362,13 @@ impl ProviderRuntimeManager {
             .map_err(ledger_error)?;
         let rows = statement
             .query_map(params![now], |row| {
-                let until_ms: i64 = row.get(1)?;
+                let quota_key: String = row.get(0)?;
+                let until_ms = row
+                    .get::<_, i64>(1)?
+                    .min(latest_cooldown_end(now, max_seconds_for(&quota_key)));
                 let failures: i64 = row.get(2)?;
                 Ok(CooldownEntry {
-                    quota_key: row.get(0)?,
+                    quota_key,
                     until_ms,
                     remaining_ms: u64::try_from(until_ms.saturating_sub(now)).unwrap_or(0),
                     consecutive_failures: u32::try_from(failures).unwrap_or(u32::MAX),
@@ -357,7 +384,9 @@ impl ProviderRuntimeManager {
     pub fn clear_cooldowns(&self, quota_key: Option<&str>) -> Result<usize, LlmError> {
         let guard = self.lock()?;
         let Some(connection) = guard.as_ref() else {
-            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+            return Err(LlmError::LocalRegistry(
+                "verrou interne indisponible ; relance la commande".to_owned(),
+            ));
         };
         let cleared = match quota_key {
             Some(key) => connection
@@ -410,7 +439,9 @@ impl ProviderRuntimeManager {
             }
             let mut guard = self.lock()?;
             let Some(connection) = guard.as_mut() else {
-                return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+                return Err(LlmError::LocalRegistry(
+                    "verrou interne indisponible ; relance la commande".to_owned(),
+                ));
             };
             match try_reserve(connection, &quota_key, config, tokens, self.inner.owner.as_ref())
                 .map_err(ledger_error)?
@@ -463,7 +494,9 @@ impl ProviderRuntimeManager {
                     }
                     let sleep = wait.clamp(Duration::from_millis(1), POLL_INTERVAL);
                     drop(self.inner.changed.wait_timeout(guard, sleep).map_err(|_| {
-                        LlmError::Provider("verrou du gestionnaire runtime indisponible".to_owned())
+                        LlmError::LocalRegistry(
+                            "verrou du gestionnaire runtime indisponible".to_owned(),
+                        )
                     })?);
                 }
             }
@@ -475,7 +508,9 @@ impl ProviderRuntimeManager {
     pub(crate) fn reservation_counts(&self, quota_key: &str) -> Result<(i64, i64), LlmError> {
         let guard = self.lock()?;
         let Some(connection) = guard.as_ref() else {
-            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+            return Err(LlmError::LocalRegistry(
+                "verrou interne indisponible ; relance la commande".to_owned(),
+            ));
         };
         connection
             .query_row(
@@ -588,6 +623,8 @@ pub(super) fn try_reserve(
         params![now.saturating_sub(2 * DAY_MS)],
     )?;
 
+    clamp_future_dates(&transaction, quota_key, config, now)?;
+
     let cooldown_until: Option<i64> = transaction
         .query_row(
             "SELECT until_ms FROM ai_runtime_cooldowns WHERE quota_key = ?1",
@@ -666,6 +703,44 @@ pub(super) fn try_reserve(
     Ok(Reservation::Granted(id))
 }
 
+/// Ramène à des valeurs plausibles les dates écrites par une horloge en avance
+/// puis corrigée : une réservation datée dans le futur, un bail ou un cooldown
+/// plus lointain que le maximum possible bloqueraient le profil pendant tout
+/// l'écart, sans qu'aucune commande ne puisse les purger.
+fn clamp_future_dates(
+    transaction: &rusqlite::Transaction<'_>,
+    quota_key: &str,
+    config: &ProviderRuntimeConfig,
+    now: i64,
+) -> Result<(), rusqlite::Error> {
+    transaction.execute(
+        "UPDATE ai_runtime_reservations SET started_at_ms = ?2
+         WHERE quota_key = ?1 AND started_at_ms > ?2",
+        params![quota_key, now],
+    )?;
+    transaction.execute(
+        "UPDATE ai_runtime_reservations SET lease_expires_at_ms = ?2
+         WHERE quota_key = ?1 AND active = 1 AND lease_expires_at_ms > ?2",
+        params![quota_key, now.saturating_add(RESERVATION_LEASE_MS)],
+    )?;
+    transaction.execute(
+        "UPDATE ai_runtime_cooldowns SET until_ms = ?2
+         WHERE quota_key = ?1 AND until_ms > ?2",
+        params![quota_key, latest_cooldown_end(now, config.cooldown_max_seconds)],
+    )?;
+    Ok(())
+}
+
+/// Fin la plus lointaine qu'un cooldown puisse avoir : la durée maximale
+/// configurée (au moins 24 h, plafond d'un `Retry-After`). Une seule règle pour
+/// la réservation et pour les lectures.
+fn latest_cooldown_end(now: i64, cooldown_max_seconds: u64) -> i64 {
+    let longest_ms =
+        i64::try_from(cooldown_max_seconds.max(MAX_COOLDOWN_SECONDS).saturating_mul(1_000))
+            .unwrap_or(i64::MAX);
+    now.saturating_add(longest_ms)
+}
+
 /// Rend les places de concurrence des processus disparus (arrêt forcé, crash) :
 /// sans cela, une réservation orpheline bloquerait le profil jusqu'à l'échéance
 /// de son bail, soit 35 minutes.
@@ -704,7 +779,10 @@ pub(super) fn is_cooldown_failure(error: &LlmError) -> bool {
         error,
         LlmError::Timeout
             | LlmError::Transport(_)
-            | LlmError::ProviderHttpStatus { status: 408 | 425 | 429 | 500 | 502 | 503 | 504, .. }
+            | LlmError::ProviderHttpStatus {
+                status: 408 | 425 | 429 | 500 | 502 | 503 | 504 | 529,
+                ..
+            }
     )
 }
 

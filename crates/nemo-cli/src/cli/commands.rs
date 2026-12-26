@@ -2,7 +2,13 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(name = "nemo", version, about = "Assistant académique local-first", long_about = None)]
+#[command(
+    name = "nemo",
+    bin_name = "nemo",
+    version,
+    about = "Assistant académique local-first",
+    long_about = None
+)]
 pub(crate) struct Cli {
     /// Chemin du vault Nemo (défaut : répertoire de données utilisateur).
     #[arg(long, global = true, env = "NEMO_VAULT")]
@@ -32,15 +38,23 @@ pub(crate) struct Cli {
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     // ─── Démarrage et configuration ───
-    /// Configure Nemo pas à pas (vault, fuseau horaire et fournisseur IA facultatif).
+    /// Accueil pas à pas : le guide, la configuration de chaque fonction, puis les téléchargements.
+    Onboarding(OnboardingArgs),
+    /// Guide court de Nemo : le vault, l'organisation, chaque fonction et les commandes du quotidien.
+    Guide(GuideArgs),
+    /// Configure Nemo pas à pas : vault, IA, transcription, audio, documents et premier cours.
     Setup(SetupArgs),
     /// Initialise un nouveau vault.
     Init(InitArgs),
     /// Diagnostique l'environnement et, s'il existe, le vault.
     Doctor(DoctorArgs),
-    /// Vérifie et installe explicitement les dépendances externes.
+    /// Affiche l’occupation locale de Nemo sans modifier les données inspectées.
+    Storage(StorageArgs),
+    /// Télécharge et entretient les ressources de Nemo : outils, modèles ASR, débruiteurs vocaux.
     Deps(DepsArgs),
-    /// Gère la configuration utilisateur (fournisseurs IA, defaults) et celle du vault.
+    /// Repère ou retire les restes de travail connus de Nemo.
+    Clean(CleanArgs),
+    /// Configure Nemo : ASR, audio, PDF, fournisseurs IA, defaults et vault.
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -161,11 +175,8 @@ pub(crate) enum Command {
         #[command(flatten)]
         args: PdfBuildArgs,
     },
-    /// Gère les thèmes PDF Typst.
-    Pdf {
-        #[command(subcommand)]
-        command: PdfCommand,
-    },
+    #[command(hide = true)]
+    Pdf(MovedArgs),
     // ─── Traitements, sauvegardes et historique ───
     /// Consulte et pilote les traitements enregistrés.
     Jobs {
@@ -188,6 +199,50 @@ pub(crate) enum Command {
     Discover(DiscoverArgs),
 }
 
+#[derive(Debug, clap::Args)]
+pub(crate) struct StorageArgs {
+    /// Ajoute une racine à la recherche des vaults Nemo (répétable).
+    #[arg(long = "root", value_name = "DOSSIER")]
+    pub(crate) roots: Vec<PathBuf>,
+    /// Masque tous les chemins dans le rapport.
+    #[arg(long)]
+    pub(crate) redact_paths: bool,
+    /// Recalcule les mesures au lieu de réutiliser le rapport récent en cache.
+    #[arg(long)]
+    pub(crate) refresh: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct CleanArgs {
+    /// Niveau : 0 (restes d'arrêt brutal), 1 (WAV validés), 2 (reproductibles), 3 (anciens résultats IA).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=3), default_value_t = 0)]
+    pub(crate) level: u8,
+    /// Ajoute l'aperçu de `nemo deps prune` (appliqué avec `--yes`).
+    #[arg(long)]
+    pub(crate) deps: bool,
+    /// Opération IA à retirer en quarantaine (niveau 3).
+    #[arg(long, conflicts_with_all = ["restore_operation", "run", "restore_run"])]
+    pub(crate) operation: Option<String>,
+    /// Restaure le résultat d'une opération IA mise en quarantaine.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["operation", "run", "restore_run"])]
+    pub(crate) restore_operation: Option<String>,
+    /// Run de normalisation à reproduire puis mettre en quarantaine (niveau 2).
+    #[arg(long, conflicts_with_all = ["operation", "restore_operation", "restore_run"])]
+    pub(crate) run: Option<String>,
+    /// Restaure un WAV L2 mis en quarantaine.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["operation", "restore_operation", "run"])]
+    pub(crate) restore_run: Option<String>,
+    /// Autorise explicitement le retrait d'une sortie IA issue d'appels fournisseur.
+    #[arg(long, requires = "operation")]
+    pub(crate) include_paid: bool,
+    /// Confirmation textuelle : doit répéter exactement l'identifiant de `--operation`.
+    #[arg(long, value_name = "ID", requires = "operation")]
+    pub(crate) confirm_operation: Option<String>,
+    /// Confirmation textuelle : doit répéter exactement l'identifiant de `--run`.
+    #[arg(long, value_name = "ID", requires = "run")]
+    pub(crate) confirm_run: Option<String>,
+}
+
 // Domain-specific argument and command definitions.
 pub(crate) mod academic;
 pub(crate) mod audio;
@@ -203,6 +258,7 @@ pub(crate) mod resources;
 pub(crate) mod system;
 pub(crate) mod topics;
 pub(crate) mod transcript;
+pub(crate) mod values;
 
 pub(crate) use academic::*;
 pub(crate) use audio::*;

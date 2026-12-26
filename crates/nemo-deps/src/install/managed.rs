@@ -2,6 +2,7 @@
 
 use super::executor::{millis, retry_event};
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl<'a> Installer<'a> {
     /// Verrouille la ressource, prépare puis publie dans le magasin.
@@ -19,7 +20,9 @@ impl<'a> Installer<'a> {
         // Contrôle de la version publiée elle-même, à son emplacement final ;
         // la précédente n'est retirée qu'après ce contrôle, sinon elle revient.
         let checked = match installed.entry_point.as_deref() {
-            Some(program) => self.check_entry_point(id, program),
+            Some(program) => self
+                .check_entry_point(id, program)
+                .and_then(|()| self.check_publication(id, program)),
             None => Ok(()),
         };
         if let Err(error) = checked {
@@ -105,7 +108,7 @@ impl<'a> Installer<'a> {
                 return Ok(destination);
             }
             std::fs::remove_file(&destination).map_err(|error| {
-                DepsError::io(format!("suppression de {}", destination.display()), &error)
+                DepsError::io(format!("suppression de {}", destination.readable()), &error)
             })?;
         }
         let request = DownloadRequest {
@@ -214,6 +217,19 @@ impl<'a> Installer<'a> {
         Ok(installed)
     }
 
+    /// Contrôle fonctionnel fourni par l'appelant, s'il y en a un.
+    fn check_publication(&self, id: ResourceId, program: &Path) -> Result<()> {
+        let Some(check) = self.publication_check else {
+            return Ok(());
+        };
+        check(id, program).map_err(|reason| {
+            DepsError::new(
+                ErrorKind::VerificationFailed,
+                format!("{} : {reason}", id.display_name()),
+            )
+        })
+    }
+
     /// Contrôle l'exécutable préparé avant de le publier.
     pub(super) fn check_entry_point(&self, id: ResourceId, program: &Path) -> Result<()> {
         self.inspector.verify_program(id, program).map(drop).map_err(|reason| {
@@ -232,31 +248,31 @@ pub(super) struct Publication<'a> {
 }
 
 pub(super) fn create_dir(path: &Path) -> Result<()> {
-    std::fs::create_dir_all(path)
-        .map_err(|error| DepsError::io(format!("création de {}", path.display()), &error))
+    nemo_fs::create_dir_all_private(path)
+        .map_err(|error| DepsError::io(format!("création de {}", path.readable()), &error))
 }
 
 /// Copie un exécutable ordinaire (jamais un lien) et le rend exécutable.
 pub(super) fn install_executable(source: &Path, destination: &Path) -> Result<()> {
     let metadata = std::fs::symlink_metadata(source).map_err(|_| {
-        DepsError::new(ErrorKind::VerificationFailed, format!("{} est absent", source.display()))
+        DepsError::new(ErrorKind::VerificationFailed, format!("{} est absent", source.readable()))
     })?;
     if !metadata.is_file() {
         return Err(DepsError::new(
             ErrorKind::UnsafeArchive,
-            format!("{} n'est pas un fichier ordinaire", source.display()),
+            format!("{} n'est pas un fichier ordinaire", source.readable()),
         ));
     }
     if let Some(parent) = destination.parent() {
         create_dir(parent)?;
     }
     std::fs::copy(source, destination)
-        .map_err(|error| DepsError::io(format!("copie vers {}", destination.display()), &error))?;
+        .map_err(|error| DepsError::io(format!("copie vers {}", destination.readable()), &error))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(destination, std::fs::Permissions::from_mode(0o755)).map_err(
-            |error| DepsError::io(format!("droits de {}", destination.display()), &error),
+            |error| DepsError::io(format!("droits de {}", destination.readable()), &error),
         )?;
     }
     Ok(())

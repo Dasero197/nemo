@@ -38,21 +38,22 @@ existant mais invalide : dans ce dernier cas, le rapport doit signaler l'erreur
 du vault tout en conservant les contrôles système.
 
 Sur les plateformes concernées, vérifier `nemo deps list`, `nemo doctor`,
-`nemo deps install --needed` et `nemo deps install --all` ; confirmer que les
+`nemo deps tools install --needed` et `nemo deps tools install --all` ; confirmer que les
 prérequis conditionnels ne sont proposés que lorsqu'ils sont nécessaires, que
 les dépendances optionnelles restent non bloquantes, que la relance après
 installation est idempotente et qu'une source manuelle n'est pas exécutée comme
 une installation automatique. Vérifier séparément le modèle ASR par défaut
-avec `nemo config asr local model show` et `nemo config asr local model verify` : le rapport
-peut confirmer la structure locale, mais doit clairement indiquer que l'intégrité
-cryptographique n'est pas garantie tant qu'un manifeste qualifié n'est pas publié.
+avec `nemo deps asr-models show` et `nemo deps asr-models verify` : `verify`
+doit comparer la taille et l'empreinte SHA-256 (fichiers LFS) ou SHA-1 Git de chaque
+artefact à la révision Hugging Face épinglée, exiger le réseau, et signaler
+`recorded` pour un modèle qui n'était pas encore enregistré.
 Les anciens chemins personnalisés doivent rester inactifs après migration.
 
 ## Acceptation ASR sur les cibles officielles
 
 La CI Nemo compile et teste le workspace sur Linux x86-64, Windows x86-64,
 macOS Intel x86-64 et macOS Apple Silicon ARM64. Ces tests couvrent les contrats
-Rust, la factory, le protocole, les Transcribe Sets et la validation de résultats
+Rust, la factory, le protocole, les profils techniques et la validation de résultats
 sans télécharger de gros modèles. Ils ne prouvent pas que le worker externe ou
 une inférence réelle fonctionne sur chaque cible.
 
@@ -60,8 +61,8 @@ Avant une publication ASR, exécuter sur chaque cible :
 
 1. `nemo doctor`, `nemo config asr show` et `nemo deps list` sur une installation propre ;
 2. vérifier version, capacités et provenance du moteur sélectionné ;
-3. télécharger le modèle avec `nemo config asr local model download <id> --engine <engine>`,
-   puis vérifier l'artefact avec `nemo config asr local model verify <id> --engine <engine>` ;
+3. télécharger le modèle avec `nemo deps asr-models download <id> --engine <engine>`,
+   puis vérifier l'artefact avec `nemo deps asr-models verify <id> --engine <engine>` ;
 4. transcrire le même corpus avec les deux moteurs et des options comparables ;
 5. contrôler JSON complet, timestamps, durée, langue et diagnostics ;
 6. corriger, supprimer, fusionner et diviser des segments puis vérifier
@@ -69,13 +70,17 @@ Avant une publication ASR, exécuter sur chaque cible :
 7. vérifier persistance et traitements aval : recherche, digest, quiz et export PDF ;
 8. consigner versions, empreintes, temps, mémoire et métriques WER/CER.
 
-**Blocages actuels :** aucun dépôt/release du worker faster-whisper n'est déclaré
-comme source installable par Nemo (candidat `UserProvided`). Les dix artefacts de
-modèle sont épinglés à des révisions immuables ; `model download` résout leurs
-métadonnées sur Hugging Face et vérifie les fichiers avant publication. Le dépôt
-du worker, sa CI quatre plateformes, ses archives autonomes, son SBOM et ses tests
-d'inférence réels ne sont pas inclus dans le workspace Nemo. Le critère d'installation
-propre ASR reste donc ouvert, même si les tests automatisés du workspace sont verts.
+**Blocages actuels :** le worker faster-whisper est installable par Nemo
+(`nemo deps tools install`) depuis la dernière release de
+`nemo_faster_whisper_worker`, vérifiée par son `SHA256SUMS.txt`, mais sans
+empreinte épinglée dans Nemo. Les dix artefacts de modèle sont épinglés à des
+révisions immuables ; `nemo deps asr-models download` résout leurs métadonnées
+sur Hugging Face et vérifie les fichiers avant publication. La CI quatre
+plateformes du worker, ses archives autonomes, son SBOM et ses tests
+d'inférence réels vivent dans son propre dépôt, hors du workspace Nemo. Le
+critère d'installation propre ASR reste donc ouvert tant qu'une installation
+réelle n'a pas été qualifiée sur chaque plateforme, même si les tests
+automatisés du workspace sont verts.
 
 ## Acceptation manuelle avec des ressources réelles
 

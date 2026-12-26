@@ -60,6 +60,25 @@ fn usage_is_filtered_grouped_and_costed_only_when_priced() -> Result<(), AiStora
 }
 
 #[test]
+fn saturated_token_counts_do_not_make_the_whole_usage_unreadable() -> Result<(), AiStorageError> {
+    let store = AiUsageStore::open_in_memory()?;
+    for _ in 0..2 {
+        let mut event = attempt("gemini", "flash", "succeeded", None);
+        event.estimated_input_tokens = u64::MAX;
+        event.reported_input_tokens = Some(u64::MAX);
+        event.duration_ms = u64::MAX;
+        store.record(&event)?;
+    }
+    let all = store.summary(&AiUsageQuery::default())?;
+    assert_eq!(all.request_count, 2);
+    assert_eq!(all.estimated_input_tokens, i64::MAX as u64);
+    assert_eq!(all.reported_input_tokens, i64::MAX as u64);
+    let by_day = store.aggregate(&AiUsageQuery::default(), AiUsageGrouping::Day)?;
+    assert_eq!(by_day.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn legacy_catalogue_is_migrated_additively() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("usage.sqlite3");
@@ -84,5 +103,37 @@ fn legacy_catalogue_is_migrated_additively() -> Result<(), Box<dyn std::error::E
     assert_eq!(legacy[0].record_kind, AiUsageRecordKind::LogicalCall);
     store.record(&attempt("gemini", "flash", "succeeded", None))?;
     assert_eq!(store.summary(&AiUsageQuery::default())?.request_count, 2);
+    Ok(())
+}
+
+#[test]
+fn a_damaged_usage_catalog_is_explained_in_french_with_its_path()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("usage.sqlite3");
+    std::fs::write(&path, "pas une base SQLite du tout, juste du texte".repeat(10))?;
+    let error = AiUsageStore::open(&path).err().ok_or("catalogue illisible accepté")?;
+    let message = error.to_string();
+    assert!(message.contains("illisible ou endommagé"), "{message}");
+    assert!(message.contains(&path.display().to_string()), "{message}");
+    assert!(!message.contains("not a database"), "{message}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_usage_database_and_its_wal_files_are_private() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("ai/usage.sqlite3");
+    let _store = AiUsageStore::open(&path)?;
+    for candidate in
+        [path.clone(), path.with_extension("sqlite3-wal"), path.with_extension("sqlite3-shm")]
+    {
+        if candidate.exists() {
+            let mode = std::fs::metadata(&candidate)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", candidate.display());
+        }
+    }
     Ok(())
 }

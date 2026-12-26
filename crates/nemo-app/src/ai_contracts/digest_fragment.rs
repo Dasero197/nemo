@@ -13,7 +13,7 @@ use super::{
     DigestPurpose, LlmError, model_outcome_schema,
 };
 use nemo_ai::unwrap_model_outcome;
-use nemo_domain::digest::validate_short_label;
+use nemo_domain::digest::{has_forbidden_control_char, validate_short_label};
 
 pub const DIGEST_FRAGMENT_LEGACY_SCHEMA_VERSION: u32 = 1;
 pub const DIGEST_FRAGMENT_SCHEMA_VERSION: u32 = 2;
@@ -111,6 +111,11 @@ pub struct DigestFragment {
     pub input_chunk_ids: Vec<String>,
     /// Un chunk peut légitimement ne produire aucun élément pédagogique.
     pub items: Vec<DigestFragmentItem>,
+    /// Motif de chaque élément ou preuve que Nemo a écarté parce que la source ne le confirme
+    /// pas. Écrit par Nemo seul (ce que le modèle y met est ignoré) ; il suit le fragment dans
+    /// son point de reprise, puis remonte à travers Reduce jusqu'au run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
 }
 
 impl DigestFragment {
@@ -128,9 +133,18 @@ impl DigestFragment {
         }
         let unwrapped = unwrap_model_outcome(raw_json, expected_input_chunk_ids)?;
         let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
-        let fragment: Self = serde_json::from_str(raw_json).map_err(|error| {
+        let mut value: serde_json::Value = serde_json::from_str(raw_json).map_err(|error| {
             LlmError::InvalidResponse(format!("JSON de fragment non conforme au contrat : {error}"))
         })?;
+        nemo_domain::digest::strip_invisible_format_from_display_text(&mut value);
+        let mut fragment: Self = serde_json::from_value(value).map_err(|error| {
+            LlmError::InvalidResponse(format!(
+                "JSON de fragment non conforme au contrat : {}",
+                super::model_json_error(&error)
+            ))
+        })?;
+        // `dropped` est produit par Nemo seul : ce que le modèle y met est ignoré.
+        fragment.dropped.clear();
         fragment.validate(expected_fragment_id, expected_work_unit_id, expected_input_chunk_ids)?;
         Ok(fragment)
     }
@@ -200,11 +214,12 @@ impl DigestFragment {
 
 /// Schéma JSON utilisé pour demander un fragment au fournisseur LLM.
 pub fn digest_fragment_schema() -> Result<serde_json::Value, LlmError> {
-    let schema =
+    let mut schema =
         serde_json::from_str(include_str!("../../../../schemas/digest-fragment-v2.schema.json"))
             .map_err(|error| {
                 LlmError::InvalidResponse(format!("schéma de fragment embarqué invalide : {error}"))
             })?;
+    super::schema::without_artifact_fields(&mut schema);
     model_outcome_schema(&schema)
 }
 
@@ -225,10 +240,7 @@ fn validate_fragment_item(
     }
     if item.content.trim().is_empty()
         || item.content.chars().count() > MAX_FRAGMENT_ITEM_CONTENT_CHARS
-        || item
-            .content
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        || has_forbidden_control_char(&item.content)
     {
         return Err(LlmError::InvalidResult(format!(
             "contenu vide, trop long ou invalide pour l'élément `{}`",
@@ -289,10 +301,7 @@ fn validate_fragment_item(
             // Ils restent comparés octet pour octet au chunk source lors de la
             // résolution des preuves ; seuls les contrôles non textuels sont
             // interdits ici.
-            if value
-                .chars()
-                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
-            {
+            if has_forbidden_control_char(value) {
                 return Err(LlmError::InvalidResult(format!(
                     "extrait de preuve contenant un caractère de contrôle interdit pour `{}` dans le chunk `{}`",
                     item.id, evidence.chunk_id
@@ -302,6 +311,14 @@ fn validate_fragment_item(
         if !evidence_keys.insert((evidence.chunk_id.as_str(), quote)) {
             return Err(LlmError::InvalidResult(format!(
                 "preuve de chunk dupliquée pour l'élément `{}`",
+                item.id
+            )));
+        }
+    }
+    for (field, value) in [("latex", &item.latex), ("explanation", &item.explanation)] {
+        if value.as_deref().is_some_and(has_forbidden_control_char) {
+            return Err(LlmError::InvalidResult(format!(
+                "le champ {field} de l'élément `{}` contient un caractère de contrôle interdit",
                 item.id
             )));
         }
@@ -344,9 +361,7 @@ fn validate_fragment_item(
         if value.is_some_and(|text| {
             text.trim().is_empty()
                 || text.chars().count() > max_chars
-                || text.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
+                || has_forbidden_control_char(text)
         }) {
             return Err(LlmError::InvalidResult(format!(
                 "représentation {field} vide, trop longue ou invalide pour `{}`",
@@ -435,6 +450,7 @@ mod tests {
             work_unit_id: "map-000001".to_owned(),
             input_chunk_ids: vec!["chunk-1".to_owned(), "chunk-2".to_owned()],
             items,
+            dropped: Vec::new(),
         }
     }
 
@@ -498,6 +514,35 @@ mod tests {
             fragment(vec![invalid])
                 .validate("fragment-map-000001", "map-000001", &expected_chunks())
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_control_characters_in_latex_and_explanation() {
+        for bad in ["x\u{1b}[31m", "a\u{0}b", "e\u{7}"] {
+            let mut latex = item();
+            latex.latex = Some(bad.to_owned());
+            assert!(
+                fragment(vec![latex])
+                    .validate("fragment-map-000001", "map-000001", &expected_chunks())
+                    .is_err(),
+                "latex {bad:?}"
+            );
+            let mut explanation = item();
+            explanation.explanation = Some(bad.to_owned());
+            assert!(
+                fragment(vec![explanation])
+                    .validate("fragment-map-000001", "map-000001", &expected_chunks())
+                    .is_err(),
+                "explanation {bad:?}"
+            );
+        }
+        let mut multiline = item();
+        multiline.explanation = Some("ligne 1\nligne 2\tfin".to_owned());
+        assert!(
+            fragment(vec![multiline])
+                .validate("fragment-map-000001", "map-000001", &expected_chunks())
+                .is_ok()
         );
     }
 
@@ -614,6 +659,63 @@ mod tests {
             return;
         };
         assert!(error.to_string().contains("caractère de contrôle"));
+    }
+
+    #[test]
+    fn strips_invisible_format_characters_from_displayed_fragment_text() {
+        let mut candidate = fragment(vec![item()]);
+        candidate.items[0].content = "Une \u{202e}définition\u{200b} pédagogique".to_owned();
+        candidate.items[0].explanation = Some("Texte\u{2066} clair".to_owned());
+        let Ok(json) = serde_json::to_string(&candidate) else {
+            panic!("le fragment doit être sérialisable");
+        };
+        let parsed = DigestFragment::parse_and_validate(
+            &json,
+            "fragment-map-000001",
+            "map-000001",
+            &expected_chunks(),
+        );
+        let Ok(parsed) = parsed else {
+            panic!("la sortie déjà payée ne doit pas être refusée : {:?}", parsed.err());
+        };
+        assert_eq!(parsed.items[0].content, "Une définition pédagogique");
+        assert_eq!(parsed.items[0].explanation.as_deref(), Some("Texte clair"));
+    }
+
+    #[test]
+    fn a_fragment_nemo_writes_follows_the_published_schema() {
+        let mut candidate = fragment(vec![item()]);
+        candidate.dropped = vec!["élément « x » écarté : citation inexacte".to_owned()];
+        let value = serde_json::to_value(&candidate).unwrap_or_default();
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../schemas/digest-fragment-v2.schema.json"
+        ))
+        .unwrap_or_default();
+        let violations = crate::service::schema_check::violations(&schema, &value);
+        assert!(violations.is_empty(), "fragment non conforme au schéma : {violations:#?}");
+    }
+
+    #[test]
+    fn a_checkpointed_fragment_without_dropped_stays_readable() {
+        let mut value = serde_json::to_value(fragment(vec![item()])).unwrap_or_default();
+        assert!(value.get("dropped").is_none(), "vide, il n'est pas écrit");
+        value.as_object_mut().map(|object| object.remove("dropped"));
+        assert!(serde_json::from_value::<DigestFragment>(value).is_ok());
+    }
+
+    #[test]
+    fn the_dropped_field_is_nemos_alone() {
+        let mut value = serde_json::to_value(fragment(vec![item()])).unwrap_or_default();
+        value["dropped"] = serde_json::json!(["motif forgé par le modèle"]);
+        let parsed = DigestFragment::parse_and_validate(
+            &value.to_string(),
+            "fragment-map-000001",
+            "map-000001",
+            &expected_chunks(),
+        );
+        assert!(parsed.is_ok_and(|fragment| fragment.dropped.is_empty()));
+        let schema = digest_fragment_schema().unwrap_or_default().to_string();
+        assert!(!schema.contains("\"dropped\""), "le modèle ne doit pas voir `dropped`");
     }
 
     #[test]

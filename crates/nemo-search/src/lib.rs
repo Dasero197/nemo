@@ -14,13 +14,15 @@
 //! - tous les termes doivent correspondre, mais chacun peut porter sur un champ différent,
 //!   par exemple le nom d'un cours et le libellé de son année.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod matching;
 mod normalize;
 mod page;
 
 pub use matching::{Candidate, Field, FieldWeight, Proximity, Ranked, SearchQuery, rank};
-pub use normalize::{normalize, tokens};
+pub use nemo_redact::{is_invisible_format, is_joiner_or_selector, is_without_glyph};
+pub use normalize::{FOLD_VERSION, fold_supplement, normalize, same_term, tokens};
 pub use page::{Page, interleave, paginate};
 
 /// Erreur de recherche, sans contenu sensible.
@@ -33,6 +35,12 @@ pub enum SearchError {
     #[error("la requête de recherche dépasse {max} termes")]
     TooManyTerms {
         /// Nombre maximal de termes.
+        max: usize,
+    },
+    /// Un terme de la requête est trop long.
+    #[error("un terme de recherche ne peut pas dépasser {max} caractères")]
+    TermTooLong {
+        /// Nombre maximal de caractères d'un terme.
         max: usize,
     },
     /// Le numéro de page ou la taille de page est invalide.

@@ -1,4 +1,5 @@
 //! Cycle de vie des opérations IA : création, tentatives, validation, inspection et correction.
+use nemo_fs::ReadablePath;
 use std::{fs, path::Path};
 
 use chrono::Utc;
@@ -45,7 +46,7 @@ impl AiOperationStore {
             attempts: Vec::new(),
             evaluations: Vec::new(),
         };
-        fs::create_dir_all(self.operation_dir(&operation_id)).map_err(|error| {
+        nemo_fs::create_dir_all_private(self.operation_dir(&operation_id)).map_err(|error| {
             AiStorageError::Persistence(format!("création opération IA {}: {error}", operation_id))
         })?;
         self.write_json(&self.record_path(&operation_id), &record)?;
@@ -83,7 +84,7 @@ impl AiOperationStore {
         }
 
         let operations_root = self.operations_root();
-        fs::create_dir_all(&operations_root).map_err(|error| {
+        nemo_fs::create_dir_all_private(&operations_root).map_err(|error| {
             AiStorageError::Persistence(format!("création du dossier des opérations IA : {error}"))
         })?;
         Self::ensure_real_directory_if_present(&operations_root, "le dossier des opérations IA")?;
@@ -93,13 +94,20 @@ impl AiOperationStore {
         let ai_root = self.vault.join("ai");
         let staging_root = ai_root.join("operation-staging");
         Self::ensure_real_directory_if_present(&ai_root, "le dossier des données IA")?;
-        fs::create_dir_all(&staging_root).map_err(|error| {
+        nemo_fs::create_dir_all_private(&staging_root).map_err(|error| {
             AiStorageError::Persistence(format!("création du staging des opérations IA : {error}"))
         })?;
         Self::ensure_real_directory_if_present(&ai_root, "le dossier des données IA")?;
         Self::ensure_real_directory_if_present(&staging_root, "le staging des opérations IA")?;
-        let staging_dir = staging_root.join(format!("{}-{}", operation_id, Uuid::now_v7()));
-        fs::create_dir(&staging_dir).map_err(|error| {
+        // Le staging vit dans un groupe verrouillé : si Nemo meurt avant la publication,
+        // le balayage du vault retire le groupe (`Vault::sweep_crash_leftovers`). Le
+        // dossier publié est un sous-dossier du groupe, le fichier de verrou reste derrière.
+        let staging_group =
+            nemo_fs::scratch::ScratchGroup::create(&staging_root).map_err(|error| {
+                AiStorageError::Persistence(format!("création du staging d'un appel IA : {error}"))
+            })?;
+        let staging_dir = staging_group.path().join("operation");
+        nemo_fs::create_dir_private(&staging_dir).map_err(|error| {
             AiStorageError::Persistence(format!("création du staging d'un appel IA : {error}"))
         })?;
 
@@ -197,14 +205,14 @@ impl AiOperationStore {
             return Err(AiStorageError::Conflict("la tentative IA est déjà terminée".to_owned()));
         }
         let next_state = record.state.transition_to(AiOperationState::Generated)?;
-        fs::create_dir_all(self.operation_dir(operation_id)).map_err(|error| {
+        nemo_fs::create_dir_all_private(self.operation_dir(operation_id)).map_err(|error| {
             AiStorageError::Persistence(format!("dossier réponse brute: {error}"))
         })?;
         let attempt_number = attempt.number;
         let attempt_dir =
             self.operation_dir(operation_id).join(format!("attempt-{attempt_number}"));
         Self::ensure_real_directory_if_present(&attempt_dir, "le dossier de tentative IA")?;
-        fs::create_dir_all(&attempt_dir).map_err(|error| {
+        nemo_fs::create_dir_all_private(&attempt_dir).map_err(|error| {
             AiStorageError::Persistence(format!("dossier tentative IA: {error}"))
         })?;
         Self::ensure_real_directory_if_present(&attempt_dir, "le dossier de tentative IA")?;
@@ -251,8 +259,8 @@ impl AiOperationStore {
         let mut record = self.load(operation_id)?;
         if record.state != AiOperationState::Generating {
             return Err(AiStorageError::Conflict(format!(
-                "impossible de démarrer une tentative IA depuis l'état {:?}",
-                record.state
+                "impossible de démarrer une tentative IA depuis l'état « {} »",
+                record.state.label()
             )));
         }
         let number = u32::try_from(record.attempts.len())
@@ -301,8 +309,8 @@ impl AiOperationStore {
         let mut record = self.load(operation_id)?;
         if record.state != AiOperationState::Generating {
             return Err(AiStorageError::Conflict(format!(
-                "impossible de conserver un artefact intermédiaire IA depuis l'état {:?}",
-                record.state
+                "impossible de conserver un artefact intermédiaire IA depuis l'état « {} »",
+                record.state.label()
             )));
         }
         let active_attempt =
@@ -328,10 +336,11 @@ impl AiOperationStore {
             })?
             .to_string_lossy()
             .replace('\\', "/");
-        let active_attempt = record
-            .attempts
-            .last()
-            .ok_or_else(|| AiStorageError::Conflict("tentative IA absente".to_owned()))?;
+        let active_attempt = record.attempts.last().ok_or_else(|| {
+            AiStorageError::Conflict(
+                "l'opération IA ne contient aucune tentative enregistrée".to_owned(),
+            )
+        })?;
         if active_attempt.intermediate_paths.len() >= MAX_INTERMEDIATE_ARTIFACTS_PER_ATTEMPT
             && !active_attempt.intermediate_paths.contains(&relative)
         {
@@ -359,12 +368,14 @@ impl AiOperationStore {
                 ));
             }
             Ok(_) => {
-                let existing = fs::read(&path).map_err(|error| {
-                    AiStorageError::Persistence(format!(
-                        "lecture de l'artefact intermédiaire IA {} : {error}",
-                        path.display()
-                    ))
-                })?;
+                let existing =
+                    nemo_fs::read_bounded_required(&path, MAX_INTERMEDIATE_ARTIFACT_BYTES)
+                        .map_err(|error| {
+                            AiStorageError::Persistence(format!(
+                                "lecture de l'artefact intermédiaire IA {} : {error}",
+                                path.readable()
+                            ))
+                        })?;
                 if existing != serialized {
                     return Err(AiStorageError::Conflict(format!(
                         "l'artefact intermédiaire IA `{name}` de la tentative {attempt_number} existe déjà avec un contenu différent"
@@ -377,15 +388,16 @@ impl AiOperationStore {
             Err(error) => {
                 return Err(AiStorageError::Persistence(format!(
                     "inspection de l'artefact intermédiaire IA {} : {error}",
-                    path.display()
+                    path.readable()
                 )));
             }
         }
 
-        let attempt = record
-            .attempts
-            .last_mut()
-            .ok_or_else(|| AiStorageError::Conflict("tentative IA absente".to_owned()))?;
+        let attempt = record.attempts.last_mut().ok_or_else(|| {
+            AiStorageError::Conflict(
+                "l'opération IA ne contient aucune tentative enregistrée".to_owned(),
+            )
+        })?;
         if !attempt.intermediate_paths.contains(&relative) {
             if attempt.intermediate_paths.len() >= MAX_INTERMEDIATE_ARTIFACTS_PER_ATTEMPT {
                 return Err(AiStorageError::Conflict(format!(
@@ -424,7 +436,7 @@ impl AiOperationStore {
         };
         let evaluations_root = self.operation_dir(&record.operation_id).join("evaluations");
         Self::ensure_real_directory_if_present(&evaluations_root, "le dossier des évaluations IA")?;
-        fs::create_dir_all(&evaluations_root).map_err(|error| {
+        nemo_fs::create_dir_all_private(&evaluations_root).map_err(|error| {
             AiStorageError::Persistence(format!("création du dossier des évaluations IA: {error}"))
         })?;
         Self::ensure_real_directory_if_present(&evaluations_root, "le dossier des évaluations IA")?;
@@ -455,7 +467,7 @@ impl AiOperationStore {
         }
 
         let evaluation_dir = evaluations_root.join(format!("evaluation-{number:06}"));
-        fs::create_dir(&evaluation_dir).map_err(|error| {
+        nemo_fs::create_dir_private(&evaluation_dir).map_err(|error| {
             AiStorageError::Persistence(format!("création du dossier d'évaluation IA: {error}"))
         })?;
         Self::ensure_real_directory_if_present(&evaluation_dir, "le dossier d'évaluation IA")?;
@@ -502,7 +514,7 @@ impl AiOperationStore {
         let metadata = fs::symlink_metadata(&path).map_err(|error| {
             AiStorageError::Persistence(format!(
                 "lecture de l'artefact intermédiaire IA {} : {error}",
-                path.display()
+                path.readable()
             ))
         })?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -516,16 +528,17 @@ impl AiOperationStore {
                 metadata.len()
             )));
         }
-        let bytes = fs::read(&path).map_err(|error| {
-            AiStorageError::Persistence(format!(
-                "lecture de l'artefact intermédiaire IA {} : {error}",
-                path.display()
-            ))
-        })?;
+        let bytes = nemo_fs::read_bounded_required(&path, MAX_INTERMEDIATE_ARTIFACT_BYTES)
+            .map_err(|error| {
+                AiStorageError::Persistence(format!(
+                    "lecture de l'artefact intermédiaire IA {} : {error}",
+                    path.readable()
+                ))
+            })?;
         let value = serde_json::from_slice(&bytes).map_err(|error| {
             AiStorageError::Persistence(format!(
                 "désérialisation de l'artefact intermédiaire IA {} : {error}",
-                path.display()
+                path.readable()
             ))
         })?;
         Ok(AiOperationIntermediateArtifact {
@@ -547,10 +560,12 @@ impl AiOperationStore {
                 "manifeste d'opération IA trop volumineux".to_owned(),
             ));
         }
-        let bytes = fs::read(&path).map_err(|error| AiStorageError::NotFound {
-            entity: "opération IA",
-            reference: format!("{operation_id}: {error}"),
-        })?;
+        let bytes = nemo_fs::read_bounded_required(&path, MAX_OPERATION_ARTIFACT_BYTES).map_err(
+            |error| AiStorageError::NotFound {
+                entity: "opération IA",
+                reference: format!("{operation_id}: {error}"),
+            },
+        )?;
         let mut record: AiOperationRecord = serde_json::from_slice(&bytes).map_err(|error| {
             AiStorageError::Persistence(format!("lecture opération IA {operation_id}: {error}"))
         })?;
@@ -881,7 +896,8 @@ impl AiOperationStore {
                 | AiOperationState::Failed
         ) {
             return Err(AiStorageError::Conflict(format!(
-                "l'état {state:?} ne représente pas un échec d'opération IA"
+                "l'état « {} » ne représente pas un échec d'opération IA",
+                state.label()
             )));
         }
         let previous_state = record.state;

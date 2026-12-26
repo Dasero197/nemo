@@ -428,6 +428,7 @@ fn digest_run_selects_map_reduce_for_large_packets_and_persists_all_stages()
             user_instructions: Some(instructions.to_owned()),
             detail_level: crate::DigestDetailLevel::Detailed,
             enrich: false,
+            thresholds: crate::WorkloadThresholds::default(),
         },
         digest_route(&profile, &provider),
     )?;
@@ -436,6 +437,24 @@ fn digest_run_selects_map_reduce_for_large_packets_and_persists_all_stages()
     assert!(
         provider.prompt_versions.lock().map_err(|_| "compteur de prompts empoisonné")?.is_empty(),
         "le plan ne doit appeler aucun fournisseur"
+    );
+    // La charge compte aussi l'extraction des questions des sources, jouée à chaque run.
+    let source_questions_plan =
+        report.source_questions_plan.as_ref().ok_or("le plan des questions des sources manque")?;
+    assert!(report.workload.source_questions_planned);
+    assert_eq!(report.workload.source_questions_calls, source_questions_plan.planned_calls());
+    assert_eq!(
+        report.workload.total_calls,
+        report.plan.planned_calls() + source_questions_plan.planned_calls()
+    );
+    assert_eq!(
+        report.workload.planned_input_tokens,
+        report.plan.planned_input_tokens() + source_questions_plan.planned_input_tokens()
+    );
+    assert_eq!(report.assessment, report.workload.assess(&crate::WorkloadThresholds::default()));
+    assert!(
+        report.plan.map_units.iter().all(|unit| unit.request.fixed_overhead_tokens > 0),
+        "chaque requête Map porte les consignes fixes de Nemo"
     );
     let outcome = app
         .run_digest_use_case(
@@ -446,6 +465,7 @@ fn digest_run_selects_map_reduce_for_large_packets_and_persists_all_stages()
                 user_instructions: Some(instructions.to_owned()),
                 mode: crate::DigestRunMode::Auto,
                 enrich: false,
+                workload: None,
             },
             digest_route(&profile, &provider),
             &mut |_| {},
@@ -576,6 +596,7 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
         user_instructions: Some("Priorise la distinction entre biais et variance.".to_owned()),
         mode: crate::DigestRunMode::Auto,
         enrich: false,
+        workload: None,
     };
     let mut progress_events = Vec::new();
     let first = app
@@ -667,6 +688,11 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
     let diagnostics = app.digest_run_diagnostics(&first.run_reference)?;
     assert_eq!(diagnostics["ai_operation_id"], ai_operation_id.as_str());
     assert_eq!(diagnostics["validated_steps"].as_array().map(Vec::len), Some(1));
+    // Un run abouti (en attente de revue) se montre par sa référence, sans la note
+    // réservée aux runs non aboutis.
+    assert_eq!(diagnostics["status"], "needs_review", "{diagnostics}");
+    assert_eq!(diagnostics["run_reference"], first.run_reference.as_str(), "{diagnostics}");
+    assert!(diagnostics.get("note").is_none(), "{diagnostics}");
 
     let review = app.load_digest_review(&first.run_reference)?;
     assert_eq!(review.items.len(), 2);
@@ -989,6 +1015,7 @@ fn explicit_out_of_source_instruction_creates_linked_unprovenanced_enrichment()
                 user_instructions: Some(instructions.to_owned()),
                 mode: crate::DigestRunMode::Auto,
                 enrich: true,
+                workload: None,
             },
             digest_route(&profile, &provider),
             &mut |_| {},
@@ -1107,6 +1134,7 @@ fn failed_enrichment_keeps_source_questions_and_records_failed_run()
             ),
             mode: crate::DigestRunMode::Auto,
             enrich: true,
+            workload: None,
         },
         digest_route(&profile, &provider),
         &mut |_| {},
@@ -1134,6 +1162,98 @@ fn failed_enrichment_keeps_source_questions_and_records_failed_run()
     assert_eq!(manifest["failure_stage"], "enrichment");
     assert!(run_directory.join("source-questions/manifest.json").is_file());
     assert!(run_directory.join("enrichment/failure.json").is_file());
+    Ok(())
+}
+
+#[test]
+fn an_empty_digest_run_is_recorded_as_empty_and_is_not_resumable()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Digest vide", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("support.txt");
+    std::fs::write(&source_path, "Source présente.")?;
+    app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    /// Répond « aucun élément », comme les consignes du modèle le permettent.
+    struct EmptyFragmentProvider;
+    impl LlmProvider for EmptyFragmentProvider {
+        fn manages_retry_policy(&self) -> bool {
+            true
+        }
+
+        fn id(&self) -> &'static str {
+            "openai-compatible"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: true,
+                json_schema: false,
+                streaming: false,
+                max_context_tokens: Some(32_768),
+            }
+        }
+
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            let output_text = if request.prompt_version == "source-questions-v2" {
+                r#"{"schema_version":1,"questions":[]}"#.to_owned()
+            } else {
+                serde_json::json!({"schema_version": 3, "items": []}).to_string()
+            };
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: None,
+                model: request.model.clone(),
+                output_text,
+                raw_response: Some(serde_json::json!({"mock": true}).to_string()),
+                usage: None,
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+    }
+    let provider = EmptyFragmentProvider;
+    let mut profile = ProviderProfile::new(
+        "test-compatible".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+    assert!(
+        app.run_digest(
+            &session.id.short_ref(),
+            Some(&packet.packet_id),
+            digest_route(&profile, &provider),
+        )
+        .is_err()
+    );
+    let candidates = app.list_resumable_digest_runs(10)?;
+    assert_eq!(candidates.len(), 1);
+    let candidate = &candidates[0];
+    assert_eq!(candidate.failure_code.as_deref(), Some("digest_empty"), "{candidate:?}");
+    assert!(candidate.empty_result);
+    assert!(!candidate.can_resume);
+    assert!(candidate.abandonable, "un run vide reste abandonnable");
+    assert!(
+        candidate.unavailable_reason.as_deref().is_some_and(|reason| reason.contains("--abandon"))
+    );
+    let diagnostics = app.digest_run_diagnostics(&candidate.run_reference)?;
+    assert_eq!(diagnostics["can_resume"], false, "{diagnostics}");
+    assert!(!diagnostics["diagnostic"].to_string().contains("digest resume"), "{diagnostics}");
     Ok(())
 }
 
@@ -1250,4 +1370,424 @@ fn ai_features_refuse_a_provider_that_bypasses_the_nemo_ai_runtime()
     );
     assert!(questions.is_err_and(|error| is_route_refusal(error.to_string())));
     Ok(())
+}
+
+/// Fournisseur dont l'appel est annulé avant toute réponse.
+struct CancelledProvider;
+
+impl LlmProvider for CancelledProvider {
+    fn manages_retry_policy(&self) -> bool {
+        true
+    }
+
+    fn id(&self) -> &'static str {
+        "openai-compatible"
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            structured_json: true,
+            json_schema: false,
+            streaming: false,
+            max_context_tokens: Some(32_768),
+        }
+    }
+
+    fn generate_structured(
+        &self,
+        _request: &StructuredRequest,
+    ) -> Result<StructuredResponse, LlmError> {
+        Err(LlmError::Cancelled)
+    }
+}
+
+#[test]
+fn a_cancelled_generation_leaves_the_job_interrupted_and_resumable()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Digest interrompu", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("support.txt");
+    std::fs::write(&source_path, "Définition de la régression linéaire.")?;
+    app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let mut profile = ProviderProfile::new(
+        "test-cancelled".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+
+    let result = app.run_digest_use_case(
+        &crate::RunDigestInput {
+            session_reference: session.id.short_ref(),
+            packet_reference: Some(packet.packet_id.clone()),
+            detail_level: crate::DigestDetailLevel::Detailed,
+            user_instructions: None,
+            mode: crate::DigestRunMode::Auto,
+            enrich: false,
+            workload: None,
+        },
+        digest_route(&profile, &CancelledProvider),
+        &mut |_| {},
+    );
+    assert!(result.is_err(), "une génération annulée n'est pas un succès");
+    let jobs = app.list_processing_jobs(None, 10)?;
+    let job = jobs.first().ok_or("job digest absent")?;
+    assert_eq!(job.state, nemo_domain::JobState::Interrupted);
+    let details = app.show_processing_job(&job.id.short_ref())?;
+    assert!(
+        details.runs.iter().all(|run| run.state == nemo_domain::ProcessingRunState::Interrupted)
+    );
+    let manifest = find_run_manifest(&directory.path().join("vault"), "digest_run_manifest")
+        .ok_or("manifeste du run interrompu absent")?;
+    assert_eq!(manifest["status"], "interrupted");
+    assert!(
+        manifest["ai_operation_id"].as_str().is_some_and(|id| !id.is_empty()),
+        "le manifeste garde l'opération IA : {manifest}"
+    );
+    Ok(())
+}
+
+/// Fournisseur qui répond au digest puis subit l'arrêt demandé à une étape
+/// suivante (questions sources ou enrichissement), désignée par sa version de prompt.
+struct CancelledAtStage(SourceQuestionDigestProvider, &'static str);
+
+impl LlmProvider for CancelledAtStage {
+    fn manages_retry_policy(&self) -> bool {
+        true
+    }
+
+    fn id(&self) -> &'static str {
+        self.0.id()
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.0.capabilities()
+    }
+
+    fn generate_structured(
+        &self,
+        request: &StructuredRequest,
+    ) -> Result<StructuredResponse, LlmError> {
+        if request.prompt_version == self.1 {
+            return Err(LlmError::Cancelled);
+        }
+        self.0.generate_structured(request)
+    }
+}
+
+#[test]
+fn a_cancelled_source_questions_stage_leaves_the_job_and_manifest_interrupted()
+-> Result<(), Box<dyn std::error::Error>> {
+    interrupted_stage_is_resumable("source-questions-v2", false)
+}
+
+#[test]
+fn a_cancelled_enrichment_stage_leaves_the_job_and_manifest_interrupted()
+-> Result<(), Box<dyn std::error::Error>> {
+    interrupted_stage_is_resumable("digest-enrich-v2", true)
+}
+
+/// Un arrêt confirmé à l'étape `prompt_version` n'est ni un échec ni une perte :
+/// job et manifeste restent « interrompus », aucun fichier d'échec n'est écrit
+/// et le run se reprend.
+fn interrupted_stage_is_resumable(
+    prompt_version: &'static str,
+    enrich: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault_path = directory.path().join("vault");
+    let app = NemoApp::initialize(&vault_path, None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Arrêt aux questions", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("source.txt");
+    let quote = "QUESTION: Que faut-il calculer ?";
+    std::fs::write(&source_path, quote)?;
+    let material = app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let digest_output = serde_json::json!({
+        "schema_version": 3,
+        "items": [{
+            "id": "source-summary",
+            "kind": "summary",
+            "subtype": null,
+            "content": "Le support demande un calcul.",
+            "review_state": "needs_review",
+            "topic_ids": [],
+            "evidence": [{
+                "resource_id": material.material.id.to_string(),
+                "session_id": session.id.to_string(),
+                "quote_or_excerpt": quote
+            }],
+            "latex": null,
+            "explanation": null,
+            "purposes": ["understand"],
+            "importance": "important",
+            "presentation": {"compact": null, "detailed": null},
+            "origin": {
+                "type": "source_extracted",
+                "derived_from_item_ids": [],
+                "instruction_ref": null
+            }
+        }]
+    })
+    .to_string();
+    let provider = CancelledAtStage(
+        SourceQuestionDigestProvider { digest_output, fail_enrichment: false },
+        prompt_version,
+    );
+    let mut profile = ProviderProfile::new(
+        "cancelled-source-questions".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+
+    let result = app.run_digest_use_case(
+        &crate::RunDigestInput {
+            session_reference: session.id.short_ref(),
+            packet_reference: Some(packet.packet_id),
+            detail_level: crate::DigestDetailLevel::Detailed,
+            user_instructions: enrich
+                .then(|| "Ajoute un complément pédagogique hors des sources.".to_owned()),
+            mode: crate::DigestRunMode::Auto,
+            enrich,
+            workload: None,
+        },
+        digest_route(&profile, &provider),
+        &mut |_| {},
+    );
+    assert!(result.is_err(), "un arrêt n'est pas un succès");
+    let jobs = app.list_processing_jobs(None, 10)?;
+    let job = jobs.first().ok_or("job digest absent")?;
+    assert_eq!(job.state, nemo_domain::JobState::Interrupted);
+    assert_eq!(
+        job.failure.as_ref().map(|failure| failure.code.as_str()),
+        Some("digest_interrupted"),
+        "{job:?}"
+    );
+    let manifest = find_run_manifest(&vault_path, "digest_run_manifest")
+        .ok_or("manifeste du run interrompu absent")?;
+    assert_eq!(manifest["status"], "interrupted", "{manifest}");
+    assert!(manifest.get("failure_stage").is_none(), "{manifest}");
+    assert!(find_run_manifest(&vault_path, "digest_source_questions_failure").is_none());
+    assert!(find_run_manifest(&vault_path, "digest_enrichment_failure").is_none());
+    let resumable = app.list_resumable_digest_runs(10)?;
+    assert_eq!(resumable.len(), 1, "{resumable:?}");
+    assert!(resumable[0].can_resume, "{:?}", resumable[0].unavailable_reason);
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_question_generation_records_an_interrupted_manifest()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault_path = directory.path().join("vault");
+    let app = NemoApp::initialize(&vault_path, None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Questions interrompues", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source = directory.path().join("support.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nOCR-only fixture; source remains immutable\n")?;
+    let imported = app.ingest_add(
+        &source,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let text =
+        "La fragmentation horizontale répartit les lignes d'une relation entre plusieurs sites.";
+    app.extract_pdf_with(&imported.material.id.short_ref(), true, "fra+eng", |input, _| {
+        Ok(nemo_docs::ExtractionOutput {
+            source_path: input.display().to_string(),
+            pages: vec![nemo_docs::ExtractedPage {
+                page_number: 1,
+                text: text.to_owned(),
+                extraction_method: nemo_docs::ExtractionMethod::Ocr,
+                blocks: vec![nemo_docs::ExtractedBlock {
+                    block_index: 1,
+                    origin: nemo_docs::ExtractionOrigin::Ocr,
+                    image_index: None,
+                    text: text.to_owned(),
+                    possible_overlap_with_native: false,
+                }],
+                ocr_attempted: true,
+                duplicate_blocks_suppressed: 0,
+            }],
+            native_pages: 0,
+            ocr_pages: 1,
+            mixed_pages: 0,
+            ocr_attempted_pages: 1,
+            embedded_images_detected: 0,
+            empty_pages: 0,
+            total_pages: 0,
+            selected_pages: None,
+        })
+    })?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let resource_id = imported.material.id.to_string();
+    let session_id = session.id.to_string();
+    let mut profile = ProviderProfile::new(
+        "test-cancelled-questions".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    contract_driven_budgets(&mut profile);
+
+    let digest_provider = StaticDigestProvider {
+        output: serde_json::json!({
+            "schema_version": 3,
+            "items": [{
+                "id": "fragmentation",
+                "kind": "definition",
+                "subtype": null,
+                "content": "La fragmentation horizontale répartit les lignes.",
+                "review_state": "needs_review",
+                "topic_ids": [],
+                "evidence": [{
+                    "resource_id": resource_id,
+                    "session_id": session_id,
+                    "quote_or_excerpt": "fragmentation horizontale"
+                }],
+                "latex": null,
+                "explanation": null,
+                "purposes": ["understand"],
+                "importance": "essential",
+                "presentation": {"compact": null, "detailed": null},
+                "origin": {
+                    "type": "source_extracted",
+                    "derived_from_item_ids": [],
+                    "instruction_ref": null
+                }
+            }]
+        })
+        .to_string(),
+    };
+    let digest = app
+        .run_digest_use_case(
+            &crate::RunDigestInput {
+                session_reference: session.id.short_ref(),
+                packet_reference: Some(packet.packet_id.clone()),
+                detail_level: crate::DigestDetailLevel::Detailed,
+                user_instructions: None,
+                mode: crate::DigestRunMode::Auto,
+                enrich: false,
+                workload: None,
+            },
+            digest_route(&profile, &digest_provider),
+            &mut |_| {},
+        )?
+        .data;
+    app.review_digest_item(
+        &digest.run_reference,
+        "fragmentation",
+        super::DigestReviewDecision::Approve,
+        None,
+    )?;
+    let topic =
+        app.create_topic("Fragmentation", Some(&course.id.to_string()), None, Vec::new(), None)?;
+    let suggestion = nemo_domain::TopicSuggestion::new(
+        session.id,
+        Some(topic.id),
+        None,
+        0.9,
+        vec![nemo_domain::TopicSuggestionEvidence {
+            resource_id: resource_id.clone(),
+            session_id: Some(session_id.clone()),
+            page_number: Some(1),
+            start_ms: None,
+            end_ms: None,
+            quote_or_excerpt: Some("fragmentation horizontale".to_owned()),
+        }],
+        "La source décrit la fragmentation.",
+        "run-questions",
+    )?;
+    nemo_core::TopicRepository::create_topic_suggestion_run(
+        &*app.store,
+        "run-questions",
+        "mock",
+        "model",
+        "in.json",
+        None,
+        "valid",
+        &chrono::Utc::now().to_rfc3339(),
+        std::slice::from_ref(&suggestion),
+    )?;
+    app.accept_topic_suggestion(&suggestion.id.to_string())?;
+
+    // La charge est mesurée avant la génération, sans appel ni écriture.
+    let measured = app
+        .inspect_question_drafts_workload(
+            &digest.run_reference,
+            &[],
+            5,
+            false,
+            digest_route(&profile, &CancelledProvider),
+        )?
+        .ok_or("aucun résultat à réutiliser avant la première génération")?;
+    assert!(measured.total_calls >= 1 && measured.source_tokens >= 1);
+    assert!(find_run_manifest(&vault_path, "question_draft_generation").is_none());
+    let result = app.generate_question_drafts_for_digest(
+        &digest.run_reference,
+        &[],
+        5,
+        digest_route(&profile, &CancelledProvider),
+    );
+    assert!(result.is_err(), "une génération annulée n'est pas un succès");
+    let manifest = find_run_manifest(&vault_path, "question_draft_generation")
+        .ok_or("manifeste de génération absent")?;
+    assert_eq!(manifest["status"], "interrupted", "{manifest}");
+    let operation_id = manifest["ai_operation_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("le manifeste doit garder l'opération IA")?;
+    let operation = nemo_ai::AiRunStore::open(app.vault())
+        .get(operation_id)?
+        .ok_or("opération IA introuvable")?;
+    assert_eq!(operation.state, nemo_ai::AiRunState::Interrupted);
+    Ok(())
+}
+
+fn find_run_manifest(root: &std::path::Path, kind: &str) -> Option<serde_json::Value> {
+    for entry in std::fs::read_dir(root).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_run_manifest(&path, kind) {
+                return Some(found);
+            }
+        } else if path.file_name().is_some_and(|name| name == "manifest.json") {
+            let value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            if value["artifact_kind"] == kind {
+                return Some(value);
+            }
+        }
+    }
+    None
 }

@@ -55,7 +55,7 @@ impl NemoApp {
                     suggestion.suggested_label.clone().unwrap_or_else(|| suggestion.id.short_ref());
                 let matched_id = course_topics
                     .iter()
-                    .find(|t| t.name.eq_ignore_ascii_case(name.trim()))
+                    .find(|t| nemo_search::same_term(&t.name, name.trim()))
                     .map(|t| t.id.to_string())
                     .unwrap_or_else(|| suggestion.id.to_string());
                 (matched_id, name)
@@ -93,7 +93,7 @@ impl NemoApp {
         route: nemo_ai::AiRoute<'_>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<TopicSuggestionRunOutcome>, AppError> {
-        progress(ExecutionProgress::activity("Préparation du contexte et des topics existants"));
+        progress(ExecutionProgress::activity("Préparation du contexte et des notions existantes"));
         let outcome = self.suggest_topics_for_session_with_progress(
             &input.session_reference,
             input.recompute,
@@ -135,7 +135,9 @@ impl NemoApp {
         route: nemo_ai::AiRoute<'_>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TopicSuggestionRunOutcome, AppError> {
-        progress(ExecutionProgress::activity("Validation du fournisseur et du contexte topics"));
+        progress(ExecutionProgress::activity(
+            "Validation du fournisseur et du contexte de notions",
+        ));
         let (provider_profile, provider) = (route.profile, route.provider);
         provider_profile
             .validate()
@@ -153,54 +155,8 @@ impl NemoApp {
             .into());
         }
         ensure_nemo_ai_route(provider)?;
-        let session = self.resolve_session(session_reference)?;
-        if session.status == SessionStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de suggérer des topics pour une séance archivée".to_owned(),
-            )
-            .into());
-        }
-        let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
-            CoreError::NotFound { entity: "cours", reference: session.course_id.to_string() }
-        })?;
-        if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible de suggérer des topics dans un cours archivé".to_owned(),
-            )
-            .into());
-        }
-
-        // Même préparation déterministe que le digest (sources et bornes
-        // identiques), sans remplacer le paquet actif de la séance.
-        let packet = self.prepare_digest_context_without_activation(
-            &session.id.to_string(),
-            nemo_config::defaults().document_extraction.ocr,
-            &nemo_config::defaults().document_extraction.ocr_languages,
-        )?;
-        progress(ExecutionProgress::activity(format!(
-            "Contexte topics prêt : {} extrait(s)",
-            packet.chunks.len(),
-        )));
-        if packet.chunks.is_empty() {
-            return Err(CoreError::Conflict("aucun extrait exploitable pour proposer des topics ; aucun appel IA n'a été effectué".to_owned()).into());
-        }
-        let existing_topics = self.repository.list_topics(course.id)?;
-        let input = TopicSuggestionsInput {
-            session_id: packet.session_id.clone(),
-            session_title: packet.session_title.clone(),
-            authorized_topics: existing_topics
-                .iter()
-                .map(|topic| TopicContext {
-                    id: topic.id.to_string(),
-                    name: topic.name.clone(),
-                    slug: topic.slug.clone(),
-                    aliases: topic.aliases.clone(),
-                    description: topic.description.clone(),
-                })
-                .collect(),
-            chunks: packet.chunks.clone(),
-        };
-        let input_value = input.to_value()?;
+        let TopicSuggestionContext { session, course, packet, input, input_value } =
+            self.prepare_topic_suggestion_input(session_reference, progress)?;
 
         let run_id = Uuid::now_v7().to_string();
         let run_directory = PathBuf::from(TOPIC_SUGGESTION_RUNS_DIRECTORY).join(&run_id);
@@ -229,7 +185,7 @@ impl NemoApp {
                 &input_relative,
                 &serde_json::to_vec_pretty(&input_manifest).map_err(|error| {
                     CoreError::Persistence(format!(
-                        "sérialisation du manifeste d'entrée topics : {error}"
+                        "sérialisation du manifeste d'entrée des notions : {error}"
                     ))
                 })?,
             )
@@ -258,7 +214,9 @@ impl NemoApp {
             self.write_new_digest_artifact(
                 &manifest_relative,
                 &serde_json::to_vec_pretty(manifest).map_err(|error| {
-                    CoreError::Persistence(format!("sérialisation du manifeste topics : {error}"))
+                    CoreError::Persistence(format!(
+                        "sérialisation du manifeste des notions : {error}"
+                    ))
                 })?,
             )
         };
@@ -289,7 +247,7 @@ impl NemoApp {
                 } else {
                     nemo_ai::AiRunPolicy::ReuseOrResume
                 },
-                label: "Suggestions IA de topics",
+                label: "Suggestions IA de notions",
             },
             &run_id,
             progress,
@@ -319,22 +277,19 @@ impl NemoApp {
         }
         create_run_directory()?;
         let draft = super::topic_suggestions_strategy::stage_draft(&value)?;
+        let dropped_reasons = draft.dropped.clone();
         self.write_new_digest_artifact(
             &output_relative,
             &serde_json::to_vec_pretty(&draft).map_err(|error| {
-                CoreError::Persistence(format!("sérialisation des suggestions topics : {error}"))
+                CoreError::Persistence(format!(
+                    "sérialisation des suggestions de notions : {error}"
+                ))
             })?,
         )?;
         let engine_fields =
             |manifest: &mut serde_json::Value| apply_engine_fields(manifest, &report);
         let suggestions_result = (|| -> Result<Vec<TopicSuggestion>, AppError> {
             let mut suggestions = Vec::with_capacity(draft.suggestions.len());
-            let approved_topics = self
-                .repository
-                .list_topics(course.id)?
-                .into_iter()
-                .filter(|topic| topic.review_state == nemo_domain::TopicReviewState::Approved)
-                .collect::<Vec<_>>();
             let mut suggested_topic_ids = HashSet::new();
             for proposal in draft.suggestions {
                 let mut topic_id = proposal
@@ -343,24 +298,22 @@ impl NemoApp {
                     .transpose()?;
                 let mut suggested_label = proposal.new_topic_label;
                 if let Some(label) = suggested_label.as_deref() {
-                    let candidate =
-                        Topic::new(course.id, label, slugify(label), None, Vec::new(), None)?;
+                    let (candidate, existing) =
+                        self.proposed_topic_for_label(course.id, label, &[])?;
                     // Un « nouveau » label qui existe déjà comme topic approuvé devient un
                     // rattachement : une seule proposition en collision n'invalide plus le run
                     // (dont le résultat, mis en cache, rejouerait sinon le même échec).
-                    if let Some(existing) =
-                        approved_topics.iter().find(|topic| topic_terms_match(topic, &candidate))
-                    {
-                        topic_id = Some(existing.id);
+                    if let Some(existing) = existing {
+                        topic_id = Some(existing);
                         suggested_label = None;
                     } else {
                         self.ensure_topic_terms_unique(&candidate, &[])?;
                     }
                 }
-                if let Some(id) = topic_id {
-                    if !suggested_topic_ids.insert(id) {
-                        continue;
-                    }
+                if let Some(id) = topic_id
+                    && !suggested_topic_ids.insert(id)
+                {
+                    continue;
                 }
                 let evidence = proposal
                     .evidence
@@ -405,6 +358,7 @@ impl NemoApp {
         manifest["schema_version_response"] = serde_json::json!(TOPIC_SUGGESTION_SCHEMA_VERSION);
         manifest["validation_state"] = serde_json::json!("valid");
         manifest["suggestion_count"] = serde_json::json!(suggestions.len());
+        manifest["dropped_suggestions"] = serde_json::json!(dropped_reasons);
         manifest["files"] =
             serde_json::json!({"input": input_manifest_path, "suggestions": output_path});
         write_manifest(&manifest)?;
@@ -419,7 +373,7 @@ impl NemoApp {
             &suggestions,
         )?;
         progress(ExecutionProgress::activity(format!(
-            "Suggestions topics validées : {} proposition(s)",
+            "Suggestions de notions validées : {} proposition(s)",
             suggestions.len(),
         )));
         Ok(TopicSuggestionRunOutcome {
@@ -437,6 +391,7 @@ impl NemoApp {
             ai_operation_id: report.operation_id.clone(),
             manifest_path,
             reused_existing: false,
+            dropped_reasons,
         })
     }
 
@@ -477,6 +432,8 @@ impl NemoApp {
             ai_operation_id: operation_id.to_owned(),
             manifest_path,
             reused_existing: true,
+            dropped_reasons: serde_json::from_value(manifest["dropped_suggestions"].clone())
+                .unwrap_or_default(),
             run_id,
         }))
     }
@@ -538,8 +495,7 @@ impl NemoApp {
         let proposed_topic = if let Some(label) = suggestion.suggested_label.as_deref() {
             let session = self.resolve_session(&suggestion.target_session_id.to_string())?;
             // Le store rattache la séance au topic approuvé qui porte déjà ce label.
-            let topic =
-                Topic::new(session.course_id, label, slugify(label), None, Vec::new(), None)?;
+            let (topic, _) = self.proposed_topic_for_label(session.course_id, label, &[])?;
             Some(topic)
         } else {
             None
@@ -562,10 +518,7 @@ impl NemoApp {
         course_reference: Option<&str>,
     ) -> Result<ReviewIteration, AppError> {
         if let Some(current) = self.repository.current_review_iteration()? {
-            return Err(CoreError::Conflict(format!(
-                "une itération {} est déjà {} ; reprenez-la, terminez-la ou annulez-la avant d'en démarrer une autre",
-                current.id.short_ref(), current.state
-            )).into());
+            return Err(super::review_iterations::review_iteration_already_open(&current).into());
         }
         let session =
             session_reference.map(|reference| self.resolve_session(reference)).transpose()?;
@@ -687,6 +640,8 @@ impl NemoApp {
         iteration: &ReviewIteration,
     ) -> Result<(), AppError> {
         let mut actions = Vec::new();
+        // Notions que les actions précédentes du lot vont créer : leurs slugs comptent.
+        let mut created: Vec<Topic> = Vec::new();
         for item in &iteration.items {
             let suggestion_id = item.item_ref.parse::<nemo_domain::TopicSuggestionId>()?;
             match item.selected_option.as_deref() {
@@ -701,29 +656,25 @@ impl NemoApp {
                     self.ensure_operations_allowed_on(ProcessingTarget::Session(
                         suggestion.target_session_id,
                     ))?;
-                    let (action, proposed_topic) =
-                        if item.selected_option.as_deref() == Some("reject") {
-                            (TopicSuggestionReviewActionKind::Reject, None)
-                        } else if suggestion.state == TopicSuggestionState::Accepted
-                            || suggestion.suggested_topic_id.is_some()
-                        {
-                            (TopicSuggestionReviewActionKind::Accept, None)
-                        } else {
-                            let label = suggestion.suggested_label.as_deref().ok_or_else(|| {
-                                CoreError::Conflict("label proposé absent".to_owned())
+                    let (action, proposed_topic) = if item.selected_option.as_deref()
+                        == Some("reject")
+                    {
+                        (TopicSuggestionReviewActionKind::Reject, None)
+                    } else if suggestion.state == TopicSuggestionState::Accepted
+                        || suggestion.suggested_topic_id.is_some()
+                    {
+                        (TopicSuggestionReviewActionKind::Accept, None)
+                    } else {
+                        let label = suggestion.suggested_label.as_deref().ok_or_else(|| {
+                                CoreError::Conflict("la suggestion ne propose aucun libellé ; relis-la avec `nemo topics suggestions`".to_owned())
                             })?;
-                            let session =
-                                self.resolve_session(&suggestion.target_session_id.to_string())?;
-                            let topic = Topic::new(
-                                session.course_id,
-                                label,
-                                slugify(label),
-                                None,
-                                Vec::new(),
-                                None,
-                            )?;
-                            (TopicSuggestionReviewActionKind::Accept, Some(topic))
-                        };
+                        let session =
+                            self.resolve_session(&suggestion.target_session_id.to_string())?;
+                        let (topic, _) =
+                            self.proposed_topic_for_label(session.course_id, label, &created)?;
+                        created.push(topic.clone());
+                        (TopicSuggestionReviewActionKind::Accept, Some(topic))
+                    };
                     actions.push(TopicSuggestionReviewAction {
                         suggestion_id,
                         action,
@@ -733,7 +684,7 @@ impl NemoApp {
                 Some("defer") | Some("respond") => {}
                 Some(other) => {
                     return Err(CoreError::Conflict(format!(
-                        "choix non pris en charge par l'adaptateur topics : {other}"
+                        "choix non pris en charge par l'adaptateur de notions : {other}"
                     ))
                     .into());
                 }
@@ -752,12 +703,129 @@ impl NemoApp {
     }
 }
 
-/// Vrai si le nom, le slug ou un alias de `existing` égale (casse ignorée) le nom ou le slug
-/// de `candidate`.
-fn topic_terms_match(existing: &Topic, candidate: &Topic) -> bool {
-    let candidate_terms = [candidate.name.to_lowercase(), candidate.slug.to_lowercase()];
+/// Vrai si le nom ou un alias de `existing` égale (casse et accents ignorés) le nom du label
+/// proposé. Le slug simplifié ne compte pas : `C++` et `C#` partagent le slug `c` sans
+/// être la même notion.
+fn topic_terms_match(existing: &Topic, name: &str) -> bool {
     std::iter::once(existing.name.as_str())
-        .chain(std::iter::once(existing.slug.as_str()))
         .chain(existing.aliases.iter().map(String::as_str))
-        .any(|term| candidate_terms.contains(&term.to_lowercase()))
+        .any(|term| nemo_search::same_term(term, name))
+}
+
+/// Entrées déterministes d'une suggestion de topics, communes au run et à la
+/// mesure de sa charge.
+struct TopicSuggestionContext {
+    session: Session,
+    course: Course,
+    packet: DigestPreparedPacket,
+    input: TopicSuggestionsInput,
+    input_value: serde_json::Value,
+}
+
+impl NemoApp {
+    /// Topic à créer pour un label proposé, avec l'éventuel topic approuvé qui le porte
+    /// déjà (même nom ou même alias, casse ignorée ; jamais le seul slug simplifié). Dans
+    /// ce cas le store rattache au lieu de créer ; sinon son slug est unique dans le cours
+    /// et parmi les notions `pending` du même lot (référence courte pour un nom sans
+    /// lettre latine ou un slug déjà pris).
+    fn proposed_topic_for_label(
+        &self,
+        course_id: nemo_domain::CourseId,
+        label: &str,
+        pending: &[Topic],
+    ) -> Result<(Topic, Option<nemo_domain::TopicId>), AppError> {
+        let mut topic = Topic::new(course_id, label, slugify(label), None, Vec::new(), None)?;
+        let existing = self.repository.list_topics(course_id)?.into_iter().find(|existing| {
+            existing.review_state == nemo_domain::TopicReviewState::Approved
+                && topic_terms_match(existing, &topic.name)
+        });
+        match existing {
+            Some(existing) => {
+                topic.slug = existing.slug;
+                Ok((topic, Some(existing.id)))
+            }
+            None => {
+                topic.slug = self.unique_topic_slug_among(&topic, pending)?;
+                Ok((topic, None))
+            }
+        }
+    }
+
+    fn prepare_topic_suggestion_input(
+        &self,
+        session_reference: &str,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<TopicSuggestionContext, AppError> {
+        let session = self.resolve_session(session_reference)?;
+        if session.status == SessionStatus::Archived {
+            return Err(super::resource_helpers::archived_session_refusal(
+                &session,
+                "impossible d'y suggérer des notions",
+            ));
+        }
+        let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "cours", reference: session.course_id.to_string() }
+        })?;
+        if course.status == CourseStatus::Archived {
+            return Err(super::resource_helpers::archived_course_refusal(
+                &course,
+                "on ne peut pas y suggérer de notions",
+            ));
+        }
+
+        // Même préparation déterministe que le digest (sources et bornes
+        // identiques), sans remplacer le paquet actif de la séance.
+        let packet = self.prepare_digest_context_without_activation(
+            &session.id.to_string(),
+            nemo_config::defaults().document_extraction.ocr,
+            &nemo_config::defaults().document_extraction.ocr_languages,
+        )?;
+        progress(ExecutionProgress::activity(format!(
+            "Contexte de notions prêt : {} extrait(s)",
+            packet.chunks.len(),
+        )));
+        if packet.chunks.is_empty() {
+            return Err(CoreError::Conflict(format!(
+                "aucun extrait exploitable pour proposer des notions : {} ; aucun appel IA n'a été effectué",
+                packet.empty_packet_advice()
+            ))
+            .into());
+        }
+        let existing_topics = self.repository.list_topics(course.id)?;
+        let input = TopicSuggestionsInput {
+            session_id: packet.session_id.clone(),
+            session_title: packet.session_title.clone(),
+            authorized_topics: existing_topics
+                .iter()
+                .map(|topic| TopicContext {
+                    id: topic.id.to_string(),
+                    name: topic.name.clone(),
+                    slug: topic.slug.clone(),
+                    aliases: topic.aliases.clone(),
+                    description: topic.description.clone(),
+                })
+                .collect(),
+            chunks: packet.chunks.clone(),
+        };
+        let input_value = input.to_value()?;
+        Ok(TopicSuggestionContext { session, course, packet, input, input_value })
+    }
+
+    /// Charge d'une suggestion de topics, mesurée sans appel ni écriture. `None`
+    /// quand des entrées identiques seraient servies par un résultat déjà calculé.
+    pub fn inspect_topic_suggestions_workload(
+        &self,
+        session_reference: &str,
+        recompute: bool,
+        route: nemo_ai::AiRoute<'_>,
+    ) -> Result<Option<crate::AiWorkload>, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        let context = self.prepare_topic_suggestion_input(session_reference, &mut no_progress)?;
+        let strategy = TopicSuggestionsStrategy::new(context.input, route.profile.temperature);
+        if !recompute && route.has_completed_result(&self.vault, &strategy, &context.input_value)? {
+            return Ok(None);
+        }
+        let plan = route.plan(&strategy, &context.input_value)?;
+        Ok(Some(crate::AiWorkload::from_plan(&plan)))
+    }
 }

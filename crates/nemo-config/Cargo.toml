@@ -2,17 +2,23 @@
 name = "nemo-config"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Chargement et validation des valeurs par défaut embarquées de Nemo"
 
 [dependencies]
+nemo-fs.workspace = true
 chrono-tz.workspace = true
 directories.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+regex.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

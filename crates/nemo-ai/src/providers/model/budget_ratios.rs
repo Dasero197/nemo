@@ -133,22 +133,26 @@ impl<'de> Deserialize<'de> for ProviderTokenBudgetRatios {
 
 impl ProviderTokenBudgetRatios {
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
-        if self.context_overhead_divisor == 0
-            || self.single_shot_input_context_divisor == 0
-            || self.single_shot_output_capacity_divisor == 0
-            || self.single_shot_output_compression_divisor == 0
-            || self.map_input_context_divisor == 0
-            || self.map_output_capacity_divisor == 0
-            || self.reduce_input_context_divisor == 0
-            || self.reduce_output_capacity_divisor == 0
-            || self.reduce_fan_in_multiplier == 0
-            || self.reduce_fan_in_divisor == 0
-            || self.tokens_per_byte_numerator == 0
-            || self.tokens_per_byte_denominator == 0
-        {
-            return Err(ProviderConfigError::Invalid(
-                "les ratios de tokens et le ratio de tokenisation doivent être strictement positifs".to_owned(),
-            ));
+        for (field, value) in [
+            ("context_overhead_divisor", self.context_overhead_divisor),
+            ("single_shot_input_context_divisor", self.single_shot_input_context_divisor),
+            ("single_shot_output_capacity_divisor", self.single_shot_output_capacity_divisor),
+            ("single_shot_output_compression_divisor", self.single_shot_output_compression_divisor),
+            ("map_input_context_divisor", self.map_input_context_divisor),
+            ("map_output_capacity_divisor", self.map_output_capacity_divisor),
+            ("reduce_input_context_divisor", self.reduce_input_context_divisor),
+            ("reduce_output_capacity_divisor", self.reduce_output_capacity_divisor),
+            ("reduce_fan_in_multiplier", self.reduce_fan_in_multiplier),
+            ("reduce_fan_in_divisor", self.reduce_fan_in_divisor),
+            ("tokens_per_byte_numerator", self.tokens_per_byte_numerator),
+            ("tokens_per_byte_denominator", self.tokens_per_byte_denominator),
+        ] {
+            if value == 0 {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "--{} (token_budget_ratios.{field}) doit être strictement positif, reçu 0",
+                    field.replace('_', "-")
+                )));
+            }
         }
         Ok(())
     }

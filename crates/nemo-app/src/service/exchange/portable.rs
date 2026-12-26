@@ -1,6 +1,7 @@
 //! Règles communes à l'import et à l'export : chemins portables, extensions refusées,
 //! programmes exécutables et collisions de chemins.
 
+use super::super::resource_helpers::{is_windows_reserved, unreserved_segment};
 use super::plan::refuse;
 use super::*;
 
@@ -15,11 +16,18 @@ const EXECUTABLE_EXTENSIONS: &[&str] = &[
     "lnk", "cpl", "sys", "jar", "apk", "appimage", "deb", "rpm", "dmg", "pkg", "so", "dylib",
     "command", "desktop", "hta", "jse", "pif", "reg", "scf", "url", "msc", "run",
 ];
-/// Noms réservés par Windows, refusés partout pour garder des vaults portables.
-const WINDOWS_RESERVED: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
+
+/// Chemin du package pour un chemin du vault : le dossier d'année d'un vault
+/// créé avant que Nemo écarte les noms réservés par Windows (`academic-years/aux/…`)
+/// est exporté sous son nom portable, l'import range de toute façon le contenu
+/// sous le dossier du cours final.
+pub(super) fn portable_vault_path(relative: &str) -> String {
+    let mut segments: Vec<String> = relative.split('/').map(str::to_owned).collect();
+    if segments.len() > 2 && segments[0] == "academic-years" {
+        segments[1] = unreserved_segment(&segments[1]);
+    }
+    segments.join("/")
+}
 
 pub(super) fn parent_directory(path: &str) -> String {
     path.rsplit_once('/').map(|(directory, _)| directory.to_owned()).unwrap_or_default()
@@ -36,8 +44,6 @@ pub(super) fn well_formed(path: &str) -> bool {
         && path.len() <= 1024
         && !path.starts_with('/')
         && path.split('/').all(|segment| {
-            let lower = segment.to_ascii_lowercase();
-            let stem = lower.split('.').next().unwrap_or_default();
             !segment.is_empty()
                 && segment != "."
                 && segment != ".."
@@ -45,15 +51,24 @@ pub(super) fn well_formed(path: &str) -> bool {
                 && !segment.ends_with(' ')
                 && !segment.chars().any(|character| {
                     character.is_control()
+                        || nemo_search::is_invisible_format(character)
                         || matches!(character, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
                 })
-                && !WINDOWS_RESERVED.contains(&stem)
+                && !is_windows_reserved(segment)
         })
 }
 
 /// Nom d'un programme ou d'un script qu'un double-clic exécuterait.
 pub(super) fn is_executable_name(path: &str) -> bool {
     EXECUTABLE_EXTENSIONS.contains(&extension_of(path).as_str())
+}
+
+/// Clé de comparaison de deux noms de fichier : insensible à la casse et à la forme de
+/// normalisation Unicode, comme APFS, HFS+ et NTFS. `é` composé (NFC) et `e` suivi de
+/// l'accent combinant (NFD) désignent le même fichier sur macOS.
+pub(super) fn collision_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    name.nfc().collect::<String>().to_lowercase().nfc().collect()
 }
 
 /// Chemin qu'un système de fichiers insensible à la casse confondrait avec un
@@ -64,12 +79,12 @@ pub(super) fn refuse_path_collisions<'a>(
 ) -> Result<(), AppError> {
     let mut folded: BTreeMap<String, &str> = BTreeMap::new();
     for path in paths {
-        if let Some(other) = folded.insert(path.to_lowercase(), path) {
-            if other != path {
-                return Err(refuse(format!(
-                    "deux fichiers ne diffèrent que par la casse : {other} et {path}"
-                )));
-            }
+        if let Some(other) = folded.insert(collision_key(path), path)
+            && other != path
+        {
+            return Err(refuse(format!(
+                "deux fichiers ne diffèrent que par la casse ou la forme des accents : {other} et {path}"
+            )));
         }
     }
     for (key, path) in &folded {
@@ -127,4 +142,35 @@ pub(super) fn is_native_executable(path: &Path) -> Result<bool, AppError> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod invisible_tests {
+    use super::well_formed;
+
+    #[test]
+    fn a_path_with_an_invisible_character_is_not_well_formed() {
+        assert!(well_formed("notes/cours.pdf"));
+        for character in [
+            '\u{00ad}',
+            '\u{034f}',
+            '\u{115f}',
+            '\u{17b4}',
+            '\u{180e}',
+            '\u{206a}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{fff9}',
+            '\u{e0041}',
+            '\u{200e}',
+            '\u{202e}',
+        ] {
+            assert!(
+                !well_formed(&format!("notes/cours{character}.pdf")),
+                "U+{:04X}",
+                u32::from(character)
+            );
+        }
+    }
 }

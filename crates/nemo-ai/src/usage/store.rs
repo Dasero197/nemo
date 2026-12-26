@@ -20,15 +20,19 @@ pub(super) const ADDED_COLUMNS: &[(&str, &str)] = &[
 impl AiUsageStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AiStorageError> {
         if let Some(parent) = path.as_ref().parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
+            nemo_fs::create_dir_all_private(parent).map_err(|error| {
                 AiStorageError::Persistence(format!(
                     "création du répertoire de consommation IA : {error}"
                 ))
             })?;
         }
-        let connection = Connection::open(path.as_ref()).map_err(sql_error)?;
-        connection.busy_timeout(std::time::Duration::from_secs(10)).map_err(sql_error)?;
-        connection.pragma_update(None, "journal_mode", "WAL").map_err(sql_error)?;
+        let at = |error: rusqlite::Error| sql_error_at(&error, Some(path.as_ref()));
+        nemo_fs::ensure_private_file(path.as_ref()).map_err(|error| {
+            AiStorageError::Persistence(format!("création de la base de consommation IA : {error}"))
+        })?;
+        let connection = Connection::open(path.as_ref()).map_err(at)?;
+        connection.busy_timeout(std::time::Duration::from_secs(10)).map_err(at)?;
+        nemo_fs::sqlite::enable_wal(&connection).map_err(at)?;
         Self::initialize(connection)
     }
 
@@ -80,10 +84,10 @@ impl AiUsageStore {
                 ));
                 // Un autre processus Nemo peut avoir ajouté la colonne entre la
                 // lecture du schéma et cette instruction.
-                if let Err(error) = added {
-                    if !error.to_string().contains("duplicate column name") {
-                        return Err(sql_error(error));
-                    }
+                if let Err(error) = added
+                    && !error.to_string().contains("duplicate column name")
+                {
+                    return Err(sql_error(error));
                 }
             }
         }

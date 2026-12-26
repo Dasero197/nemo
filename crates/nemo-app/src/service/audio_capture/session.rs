@@ -63,6 +63,7 @@ impl NemoApp {
             source_kind,
             device_id,
             None,
+            false,
             progress,
         )
     }
@@ -76,24 +77,24 @@ impl NemoApp {
         source_kind: &str,
         device_id: Option<&str>,
         noise_sample_duration_ms: Option<u64>,
+        sensitive: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<(AudioCaptureStarted, ActiveAudioCapture), AppError> {
-        if let Some(duration_ms) = noise_sample_duration_ms {
-            if !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000) {
-                return Err(CoreError::Conflict(
-                    "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes"
-                        .to_owned(),
-                )
-                .into());
-            }
+        if let Some(duration_ms) = noise_sample_duration_ms
+            && !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000)
+        {
+            return Err(CoreError::Conflict(
+                "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes".to_owned(),
+            )
+            .into());
         }
         let source_kind = SourceKind::from_str(source_kind.trim())?;
         let session = self.resolve_session(session_reference)?;
         if session.status == SessionStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible d'enregistrer dans une séance archivée".to_owned(),
-            )
-            .into());
+            return Err(super::super::resource_helpers::archived_session_refusal(
+                &session,
+                "impossible d'y enregistrer",
+            ));
         }
         let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
             CoreError::NotFound { entity: "cours", reference: session.course_id.to_string() }
@@ -171,6 +172,7 @@ impl NemoApp {
             session_title: session.title.clone(),
             course_id: course.id.to_string(),
             source_kind: source_kind.as_str().to_owned(),
+            sensitive,
             started_at: now.clone(),
             updated_at: now,
             process_id: std::process::id(),
@@ -333,6 +335,15 @@ impl NemoApp {
         Ok(session.frames_written())
     }
 
+    /// Vrai quand tout ce qui a été capturé jusqu'ici n'est que du silence numérique exact :
+    /// le système fournit des zéros quand l'accès au microphone est refusé à l'application.
+    #[must_use]
+    pub fn audio_capture_is_silent(&self, capture: &ActiveAudioCapture) -> bool {
+        capture.session.as_ref().is_some_and(|session| {
+            session.frames_written() > 0 && session.peak_amplitude() == Some(0)
+        })
+    }
+
     /// Arrête normalement, valide, importe et lie la capture à sa séance.
     /// En cas d'échec d'import, le fichier `.ready.wav` et le manifeste sont conservés.
     pub fn stop_audio_capture(
@@ -480,6 +491,9 @@ impl NemoApp {
                 return Err(error);
             }
         };
+        if capture.manifest.sensitive {
+            self.set_material_sensitive(&ingest.material.id.short_ref(), true)?;
+        }
         capture.manifest.state = "imported".to_owned();
         capture.manifest.process_id = 0;
         capture.manifest.material_id = Some(ingest.material.id.to_string());

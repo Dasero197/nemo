@@ -17,7 +17,6 @@ RUN apt-get update \
         curl \
         git \
         libasound2-dev \
-        libdbus-1-dev \
         pkg-config \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p "${BUILDER_HOME}/.cargo/registry" "${BUILDER_HOME}/.cargo/git" "${BUILDER_HOME}/.rustup" \

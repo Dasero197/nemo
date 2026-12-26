@@ -46,7 +46,10 @@ impl NemoApp {
     ) -> Result<Vec<DigestResumableRunSummary>, AppError> {
         let ai_runs = nemo_ai::AiRunStore::open(&self.vault);
         let checkpoints = nemo_ai::AiCheckpointStore::open(&self.vault);
-        let jobs = self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)?;
+        let jobs = match session_id {
+            Some(session_id) => self.digest_jobs_of_session(session_id)?,
+            None => self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)?,
+        };
         let mut summaries = Vec::new();
         for job in jobs {
             if job.job_type != ProcessingJobType::Digest
@@ -101,6 +104,7 @@ impl NemoApp {
             };
             let mut unavailable_reason = None;
             let mut can_resume = false;
+            let mut locked = false;
             if !engine_run {
                 unavailable_reason = Some(
                     "run créé par l'ancien pipeline Digest : relance `nemo digest run`".to_owned(),
@@ -120,7 +124,13 @@ impl NemoApp {
                                 let _ = FileExt::unlock(&lock);
                                 can_resume = true;
                             }
-                            Err(error) => unavailable_reason = Some(error.to_string()),
+                            Err(error) if is_digest_run_busy(&error) => {
+                                locked = true;
+                                unavailable_reason = Some(DIGEST_RUN_BUSY_REASON.to_owned());
+                            }
+                            Err(error) => {
+                                unavailable_reason = Some(error.to_string());
+                            }
                         }
                     }
                     _ => {
@@ -131,6 +141,17 @@ impl NemoApp {
                 }
             }
             let failure = run.failure.as_ref().or(details.job.failure.as_ref());
+            let empty_result = failure.is_some_and(|failure| {
+                failure.code == super::digest_strategy::EMPTY_DIGEST_FAILURE_CODE
+            });
+            // Abandonner reste possible tant que le run est libre ; le reprendre rejouerait
+            // le même résultat vide.
+            let abandonable = can_resume;
+            if empty_result && can_resume {
+                can_resume = false;
+                unavailable_reason =
+                    Some(super::digest_strategy::EMPTY_DIGEST_UNRESUMABLE_REASON.to_owned());
+            }
             summaries.push(DigestResumableRunSummary {
                 job_reference: details.job.id.short_ref(),
                 run_id: run.id.to_string(),
@@ -161,9 +182,13 @@ impl NemoApp {
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned),
                 can_resume,
+                abandonable,
+                locked,
                 unavailable_reason,
+                workload: run.options.get("workload").cloned(),
                 failure_code: failure.map(|failure| failure.code.clone()),
                 failure_message: failure.map(|failure| failure.message.clone()),
+                empty_result,
             });
         }
         summaries.sort_by(|left, right| right.run_id.cmp(&left.run_id));
@@ -176,7 +201,20 @@ impl NemoApp {
         &self,
         run_reference: &str,
     ) -> Result<serde_json::Value, AppError> {
-        let location = self.resolve_digest_run_location(run_reference)?;
+        let location = match self.resolve_digest_run_location(run_reference) {
+            Ok(location) => location,
+            // Un run échoué, interrompu ou tué avant son manifeste n'est pas un run
+            // validé : son diagnostic vient du job et de l'opération IA.
+            Err(error)
+                if !matches!(error, AppError::Core(CoreError::AmbiguousReference { .. })) =>
+            {
+                return match self.unfinished_digest_run_diagnostics(run_reference)? {
+                    Some(diagnostics) => Ok(diagnostics),
+                    None => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
         let run_absolute = self.vault.resolve_relative(&location.run_directory)?;
         let manifest_bytes = read_regular_file_limited(
             &run_absolute.join("manifest.json"),
@@ -191,20 +229,7 @@ impl NemoApp {
         let (ai_run, steps) = match ai_operation_id.as_deref() {
             Some(operation_id) => {
                 let record = nemo_ai::AiRunStore::open(&self.vault).get(operation_id)?;
-                let steps = nemo_ai::AiCheckpointStore::open(&self.vault)
-                    .list(operation_id)?
-                    .into_iter()
-                    .map(|checkpoint| {
-                        serde_json::json!({
-                            "stage": checkpoint.stage,
-                            "provider_profile_id": checkpoint.provider_profile_id,
-                            "model": checkpoint.model,
-                            "prompt_version": checkpoint.prompt_version,
-                            "usage": checkpoint.usage,
-                            "created_at": checkpoint.created_at,
-                        })
-                    })
-                    .collect::<Vec<_>>();
+                let steps = self.validated_step_records(operation_id)?;
                 (record, steps)
             }
             None => (None, Vec::new()),
@@ -217,10 +242,119 @@ impl NemoApp {
             "generation_mode": manifest["generation_mode"],
             "token_usage": manifest["token_usage"],
             "calibrated_output_percent": manifest["calibrated_output_percent"],
+            "workload": manifest["workload"],
             "ai_operation_id": ai_operation_id,
             "ai_run": ai_run,
             "validated_steps": steps,
         }))
+    }
+
+    /// Étapes validées d'une opération IA (profil, modèle et usage de chacune).
+    fn validated_step_records(
+        &self,
+        operation_id: &str,
+    ) -> Result<Vec<serde_json::Value>, AppError> {
+        Ok(nemo_ai::AiCheckpointStore::open(&self.vault)
+            .list(operation_id)?
+            .into_iter()
+            .map(|checkpoint| {
+                serde_json::json!({
+                    "stage": checkpoint.stage,
+                    "provider_profile_id": checkpoint.provider_profile_id,
+                    "model": checkpoint.model,
+                    "prompt_version": checkpoint.prompt_version,
+                    "usage": checkpoint.usage,
+                    "created_at": checkpoint.created_at,
+                })
+            })
+            .collect())
+    }
+
+    /// Diagnostic d'un run non abouti (échoué, interrompu, tué avant son
+    /// manifeste), s'il existe ; `None` si aucune tentative ne porte cette référence.
+    fn unfinished_digest_run_diagnostics(
+        &self,
+        run_reference: &str,
+    ) -> Result<Option<serde_json::Value>, AppError> {
+        let query = run_reference.trim();
+        // Le disque désigne la séance du run : ses jobs sont lus directement, même
+        // s'ils ne sont plus parmi les 100 plus récents.
+        let mut sessions: Vec<String> = self
+            .scan_digest_run_directories(query)?
+            .into_iter()
+            .map(|(_, session_id, _)| session_id)
+            .collect();
+        sessions.sort();
+        sessions.dedup();
+        let mut matches = Vec::new();
+        for session_id in sessions {
+            matches.extend(
+                self.scan_unfinished_digest_runs(Some(&session_id))?
+                    .into_iter()
+                    .filter(|run| id_matches(&run.run_id, query)),
+            );
+        }
+        let run = match matches.len() {
+            0 => return Ok(None),
+            1 => matches.remove(0),
+            _ => {
+                return Err(CoreError::AmbiguousReference {
+                    reference: query.to_owned(),
+                    matches: matches.iter().map(|run| run.run_reference.clone()).collect(),
+                }
+                .into());
+            }
+        };
+        let run_absolute = self.vault.resolve_relative(
+            PathBuf::from(".nemo/digests/runs")
+                .join(&run.session_id)
+                .join(format!("run-{}", run.run_id)),
+        )?;
+        let manifest = read_regular_file_limited(
+            &run_absolute.join("manifest.json"),
+            MAX_DIGEST_REVIEW_ARTIFACT_BYTES,
+        )
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        let ai_run = match run.ai_operation_id.as_deref() {
+            Some(operation_id) => nemo_ai::AiRunStore::open(&self.vault).get(operation_id)?,
+            None => None,
+        };
+        let note = if manifest.is_some() {
+            "run non abouti"
+        } else {
+            "run arrêté de force avant l'écriture de son manifeste"
+        };
+        let advice = if run.can_resume {
+            let run_ref = &run.run_reference;
+            format!("reprends avec `nemo digest resume {run_ref}`")
+        } else {
+            run.unavailable_reason
+                .clone()
+                .unwrap_or_else(|| "ce run ne peut pas être repris".to_owned())
+        };
+        let validated_steps = match run.ai_operation_id.as_deref() {
+            Some(operation_id) => self.validated_step_records(operation_id)?,
+            None => Vec::new(),
+        };
+        Ok(Some(serde_json::json!({
+            "run_reference": run.run_reference,
+            "provider_profile_id": run.provider_profile_id,
+            "model": run.model,
+            "status": manifest.as_ref().map_or_else(
+                || run.run_state.clone(),
+                |manifest| manifest["status"].as_str().unwrap_or(&run.run_state).to_owned(),
+            ),
+            "job_state": run.job_state,
+            "run_state": run.run_state,
+            "generation_mode": manifest.as_ref().map(|manifest| manifest["generation_mode"].clone()),
+            "ai_operation_id": run.ai_operation_id,
+            "ai_run": ai_run,
+            "validated_steps": validated_steps,
+            "can_resume": run.can_resume,
+            "workload": run.workload,
+            "diagnostic": format!("{note} ; {advice}"),
+        })))
     }
 
     /// Cas d'usage typé de reprise de Digest avec progression.
@@ -231,10 +365,11 @@ impl NemoApp {
         route: nemo_ai::AiRoute<'_>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<DigestRunOutcome>, AppError> {
-        self.resume_digest_run_with_progress(
+        self.resume_digest_run_recorded(
             &input.run_reference,
             route,
             input.detail_level,
+            input.workload.clone(),
             progress,
         )
         .map(ApplicationResult::ok)
@@ -254,22 +389,67 @@ impl NemoApp {
         )
     }
 
-    /// Reprend un run Digest échoué ou interrompu sur la même opération nemo-ai :
-    /// seules les étapes non validées sont rejouées. Aucune limite métier de
-    /// tentatives ne s'applique ; le nombre d'exécutions reste visible.
-    pub fn resume_digest_run_with_progress(
+    /// Dernière tentative d'un job Digest dont une tentative plus ancienne porte
+    /// cette référence : chaque reprise crée un nouveau run dans le même job, et
+    /// la référence du run repris n'est alors plus celle d'un run listé.
+    /// `None` si la référence ne désigne pas un run remplacé par une reprise.
+    pub fn digest_run_replacement(
         &self,
         run_reference: &str,
-        route: nemo_ai::AiRoute<'_>,
-        detail_level: DigestDetailLevel,
-        progress: &mut ProgressCallback<'_>,
-    ) -> Result<DigestRunOutcome, AppError> {
-        progress(ExecutionProgress::activity("Inspection du run à reprendre"));
+    ) -> Result<Option<DigestRunReplacement>, AppError> {
         let query = run_reference.trim();
         if query.is_empty() {
-            return Err(CoreError::Conflict("référence de run digest vide".to_owned()).into());
+            return Ok(None);
         }
-        let jobs = self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)?;
+        let mut sessions: Vec<String> = self
+            .scan_digest_run_directories(query)?
+            .into_iter()
+            .map(|(_, session_id, _)| session_id)
+            .collect();
+        sessions.sort();
+        sessions.dedup();
+        for session_id in sessions {
+            for job in self.digest_jobs_of_session(&session_id)? {
+                let details = self.show_processing_job(&job.id.to_string())?;
+                let Some((newest, older)) = details.runs.split_last() else {
+                    continue;
+                };
+                if let Some(replaced) =
+                    older.iter().find(|run| id_matches(&run.id.to_string(), query))
+                {
+                    return Ok(Some(DigestRunReplacement {
+                        replaced_reference: replaced.id.short_ref(),
+                        newest_reference: newest.id.short_ref(),
+                        newest_succeeded: newest.state == ProcessingRunState::Succeeded,
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Jobs Digest d'une séance, du plus récent au plus ancien, lus directement
+    /// pour cette séance (le dépôt borne la liste à 100).
+    pub(super) fn digest_jobs_of_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ProcessingJob>, AppError> {
+        let Ok(session_id) = session_id.parse::<nemo_domain::SessionId>() else {
+            return Ok(Vec::new());
+        };
+        Ok(self.repository.list_processing_jobs_for_target(
+            nemo_domain::ProcessingTarget::Session(session_id),
+            ProcessingJobType::Digest,
+            MAX_DIGEST_RESUME_JOB_SCAN,
+        )?)
+    }
+
+    /// Jobs Digest de séance dont la dernière tentative correspond à `query`.
+    fn digest_resume_candidates(
+        &self,
+        jobs: Vec<ProcessingJob>,
+        query: &str,
+    ) -> Result<Vec<(ProcessingJobDetails, ProcessingRun)>, AppError> {
         let mut matches = Vec::new();
         for job in jobs {
             if job.job_type != ProcessingJobType::Digest || job.target.target_type() != "session" {
@@ -284,6 +464,44 @@ impl NemoApp {
                 matches.push((details, run));
             }
         }
+        Ok(matches)
+    }
+
+    /// Retrouve le run à reprendre, vérifie qu'il l'est avec ce profil et verrouille son
+    /// dossier. Renvoie le contexte de reprise, la séance et le paquet d'origine.
+    pub(super) fn locate_digest_resume(
+        &self,
+        run_reference: &str,
+        route: nemo_ai::AiRoute<'_>,
+    ) -> Result<(DigestResumeContext, String, String), AppError> {
+        let query = run_reference.trim();
+        if query.is_empty() {
+            return Err(CoreError::InvalidArgument(
+                "la référence du run digest est vide ; `nemo digest runs list` montre les existants"
+                    .to_owned(),
+            )
+            .into());
+        }
+        let mut matches = self.digest_resume_candidates(
+            self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)?,
+            query,
+        )?;
+        if matches.is_empty() {
+            // Les 100 jobs les plus récents ne contiennent pas ce run : un run plus
+            // ancien reste repris par sa référence. Le disque dit de quelle séance il
+            // est, et les jobs de cette séance sont lus directement.
+            let mut sessions: Vec<String> = self
+                .scan_digest_run_directories(query)?
+                .into_iter()
+                .map(|(_, session_id, _)| session_id)
+                .collect();
+            sessions.sort();
+            sessions.dedup();
+            for session_id in sessions {
+                let jobs = self.digest_jobs_of_session(&session_id)?;
+                matches.extend(self.digest_resume_candidates(jobs, query)?);
+            }
+        }
         let (details, run) = match matches.len() {
             0 => {
                 return Err(CoreError::NotFound {
@@ -292,9 +510,12 @@ impl NemoApp {
                 }
                 .into());
             }
-            1 => matches
-                .pop()
-                .ok_or_else(|| CoreError::Conflict("sélection du run impossible".to_owned()))?,
+            1 => matches.pop().ok_or_else(|| {
+                CoreError::Conflict(
+                    "aucun run digest ne correspond ; `nemo digest runs list` montre les existants"
+                        .to_owned(),
+                )
+            })?,
             _ => {
                 return Err(CoreError::AmbiguousReference {
                     reference: query.to_owned(),
@@ -368,6 +589,85 @@ impl NemoApp {
             ai_operation_id,
             _source_lock: source_lock,
         };
+        Ok((resume_context, session_id, packet_id))
+    }
+
+    /// Charge de la reprise d'un run, mesurée avec les limites actuelles du profil
+    /// sans appel fournisseur : plan entier, étapes déjà validées et charge consignée
+    /// quand le run a été accepté. Le verrou du run n'est tenu que le temps du calcul.
+    pub fn inspect_digest_resume_workload(
+        &self,
+        run_reference: &str,
+        route: nemo_ai::AiRoute<'_>,
+        detail_level: DigestDetailLevel,
+        thresholds: &crate::WorkloadThresholds,
+    ) -> Result<crate::DigestRunAssessment, AppError> {
+        let (context, session_id, packet_id) = self.locate_digest_resume(run_reference, route)?;
+        let options = &context.expected_options;
+        let detail_level = options
+            .get("digest_detail_level")
+            .and_then(serde_json::Value::as_str)
+            .and_then(DigestDetailLevel::parse)
+            .unwrap_or(detail_level);
+        let enrich =
+            options.get("digest_enrichment").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let stored = options
+            .get("workload")
+            .and_then(|value| serde_json::from_value::<crate::WorkloadRecord>(value.clone()).ok());
+        let validated_steps = match context.ai_operation_id.as_deref() {
+            Some(operation_id) => u64::try_from(
+                nemo_ai::AiCheckpointStore::open(&self.vault).list(operation_id)?.len(),
+            )
+            .unwrap_or(u64::MAX),
+            None => 0,
+        };
+        let mut no_progress = |_event: ExecutionProgress| {};
+        let prepared = self.prepare_digest_input(
+            &session_id,
+            Some(packet_id.as_str()),
+            super::digest_input::DigestInputSpec { detail_level, user_instructions: None, enrich },
+            Some(&context),
+            &mut no_progress,
+        )?;
+        let (_, _, workload) = self.plan_digest_workload(prepared, route, enrich)?;
+        let decision = crate::DigestRunPlanDecision::Resume {
+            run_reference: run_reference.trim().to_owned(),
+            validated_steps,
+            stored,
+        };
+        let assessment = workload.remaining(validated_steps).assess(thresholds);
+        Ok(crate::DigestRunAssessment {
+            decision,
+            workload: Some(workload),
+            assessment: Some(assessment),
+        })
+    }
+
+    /// Reprend un run Digest échoué ou interrompu sur la même opération nemo-ai :
+    /// seules les étapes non validées sont rejouées. Aucune limite métier de
+    /// tentatives ne s'applique ; le nombre d'exécutions reste visible.
+    pub fn resume_digest_run_with_progress(
+        &self,
+        run_reference: &str,
+        route: nemo_ai::AiRoute<'_>,
+        detail_level: DigestDetailLevel,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<DigestRunOutcome, AppError> {
+        self.resume_digest_run_recorded(run_reference, route, detail_level, None, progress)
+    }
+
+    /// Reprise d'un run Digest qui consigne en plus la charge acceptée par l'appelant.
+    pub(super) fn resume_digest_run_recorded(
+        &self,
+        run_reference: &str,
+        route: nemo_ai::AiRoute<'_>,
+        detail_level: DigestDetailLevel,
+        workload: Option<crate::WorkloadRecord>,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<DigestRunOutcome, AppError> {
+        progress(ExecutionProgress::activity("Inspection du run à reprendre"));
+        let (resume_context, session_id, packet_id) =
+            self.locate_digest_resume(run_reference, route)?;
         self.run_digest_internal(
             super::digest_run::DigestRunRequest {
                 session_reference: &session_id,
@@ -378,6 +678,7 @@ impl NemoApp {
                 resume: Some(resume_context),
                 policy: nemo_ai::AiRunPolicy::ReuseOrResume,
                 enrich: false,
+                workload,
             },
             progress,
         )

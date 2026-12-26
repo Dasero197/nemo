@@ -144,9 +144,41 @@ impl PackageReader {
         is_encrypted(&self.path)
     }
 
+    /// Comme [`Self::is_encrypted`], mais refuse d'emblée un fichier qui n'est ni
+    /// un package chiffré ni une archive zstd : le décodeur ne produit alors que
+    /// des messages de bibliothèque.
+    fn checked_encryption(&self) -> PackageResult<bool> {
+        if self.is_encrypted()? {
+            return Ok(true);
+        }
+        let mut head = [0_u8; 4];
+        let mut file = File::open(&self.path)?;
+        let mut read = 0;
+        while read < head.len() {
+            let count = file.read(&mut head[read..])?;
+            if count == 0 {
+                break;
+            }
+            read = read.saturating_add(count);
+        }
+        if read == 0 {
+            return Err(PackageError::invalid(
+                "le fichier est vide ; récupère à nouveau le package, ou produis-en un avec `nemo export`",
+            ));
+        }
+        let zstd_frame = read == head.len()
+            && (head == ZSTD_MAGIC || (head[0] & 0xF0 == 0x50 && head[1..] == ZSTD_SKIPPABLE_TAIL));
+        if !zstd_frame {
+            return Err(PackageError::invalid(
+                "ce fichier n'est pas un package Nemo ; un package est un fichier `.nemo-pack` produit par `nemo export`",
+            ));
+        }
+        Ok(false)
+    }
+
     /// Lit seulement le manifeste (première entrée) : rapide, sans vérifier les contenus.
     pub fn manifest(&self) -> PackageResult<PackageManifest> {
-        let encrypted = self.is_encrypted()?;
+        let encrypted = self.checked_encryption()?;
         let read = || {
             let input = BufReader::new(File::open(&self.path)?);
             let plain = plaintext(input, encrypted, self.passphrase.as_ref())?;
@@ -163,7 +195,7 @@ impl PackageReader {
     /// l'archive : la lecture s'arrête avant le premier contenu. Rapide même pour un
     /// gros package ; les contenus ne sont ni lus ni vérifiés.
     pub fn records(&self) -> PackageResult<(PackageManifest, Vec<PackageRecord>)> {
-        let encrypted = self.is_encrypted()?;
+        let encrypted = self.checked_encryption()?;
         let read = || {
             let input = BufReader::new(File::open(&self.path)?);
             let plain = plaintext(input, encrypted, self.passphrase.as_ref())?;
@@ -206,7 +238,7 @@ impl PackageReader {
 
     /// Lit toute l'archive et vérifie chaque entrée, sans rien écrire.
     pub fn verify(&self, progress: ProgressFn<'_>) -> PackageResult<VerifiedPackage> {
-        let encrypted = self.is_encrypted()?;
+        let encrypted = self.checked_encryption()?;
         self.scan(None, None, progress, encrypted).map_err(|error| tampered(error, encrypted))
     }
 
@@ -241,7 +273,7 @@ impl PackageReader {
         if fs::read_dir(staging)?.next().is_some() {
             return Err(PackageError::invalid("le répertoire d'extraction doit être vide"));
         }
-        let encrypted = self.is_encrypted()?;
+        let encrypted = self.checked_encryption()?;
         match self
             .scan(Some(staging), select, progress, encrypted)
             .map_err(|error| tampered(error, encrypted))
@@ -369,18 +401,16 @@ impl PackageReader {
                     done = done.saturating_add(size);
                 }
                 Expected::Blob { sha256, size } => {
-                    if wanted.is_none() {
-                        if let Some(select) = select.as_mut() {
-                            if expected
-                                .values()
-                                .any(|item| matches!(item, Expected::RecordSet { .. }))
-                            {
-                                return Err(PackageError::invalid(
-                                    "les enregistrements doivent précéder les contenus",
-                                ));
-                            }
-                            wanted = Some(select(&manifest, &records)?);
+                    if wanted.is_none()
+                        && let Some(select) = select.as_mut()
+                    {
+                        if expected.values().any(|item| matches!(item, Expected::RecordSet { .. }))
+                        {
+                            return Err(PackageError::invalid(
+                                "les enregistrements doivent précéder les contenus",
+                            ));
                         }
+                        wanted = Some(select(&manifest, &records)?);
                     }
                     let write_to = staging
                         .filter(|_| wanted.as_ref().is_none_or(|wanted| wanted.contains(&sha256)));
@@ -391,9 +421,9 @@ impl PackageReader {
                         Some(root) => {
                             let target = root.join(&path);
                             if let Some(parent) = target.parent() {
-                                fs::create_dir_all(parent)?;
+                                nemo_fs::create_dir_all_private(parent)?;
                             }
-                            let mut file = File::create_new(&target)?;
+                            let mut file = nemo_fs::private_create_new().open(&target)?;
                             let result = copy_tracked(&mut reader, &mut file, &mut tracker);
                             file.sync_all()?;
                             result
@@ -473,9 +503,9 @@ fn check_entry<R: Read>(entry: &tar::Entry<'_, R>, expected_path: &str) -> Packa
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        nemo_fs::create_dir_all_private(parent)?;
     }
-    let mut file = File::create_new(path)?;
+    let mut file = nemo_fs::private_create_new().open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -515,19 +545,59 @@ fn copy_tracked<R: Read, W: Write>(
     }
 }
 
-/// Une erreur de lecture d'un flux chiffré signale un contenu altéré ou tronqué : l'auteur
-/// de la modification n'avait pas la phrase secrète.
+/// Début d'une trame zstd, et fin de l'en-tête d'une trame zstd « sautable ».
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+const ZSTD_SKIPPABLE_TAIL: [u8; 3] = [0x2A, 0x4D, 0x18];
+
+/// Les erreurs du décodeur et de l'archive arrivent comme erreurs d'E/S génériques,
+/// avec le texte anglais de la bibliothèque : elles deviennent un diagnostic français.
+/// Dans un flux chiffré, toute erreur de lecture signale un contenu altéré ou tronqué :
+/// l'auteur de la modification n'avait pas la phrase secrète.
 fn tampered(error: PackageError, encrypted: bool) -> PackageError {
-    match error {
-        PackageError::Io(io)
-            if encrypted
-                && matches!(
-                    io.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                ) =>
-        {
-            PackageError::integrity("package chiffré altéré ou tronqué")
+    let PackageError::Io(io) = &error else { return error };
+    // Une erreur du système (disque, droits) porte un code d'erreur de l'OS : elle garde
+    // son propre message, seuls les diagnostics du décodeur et de l'archive n'en ont pas.
+    if io.raw_os_error().is_some() {
+        return error;
+    }
+    if !matches!(
+        io.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::Other
+    ) {
+        return error;
+    }
+    if encrypted {
+        if matches!(io.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) {
+            return PackageError::integrity("package chiffré altéré ou tronqué");
         }
-        other => other,
+        return error;
+    }
+    if io.kind() == io::ErrorKind::UnexpectedEof {
+        return PackageError::integrity(
+            "package incomplet : le fichier s'arrête avant sa fin, récupère-le à nouveau",
+        );
+    }
+    if io.to_string().contains("too much memory") {
+        return PackageError::Limit(
+            "la fenêtre de compression de ce package dépasse la limite acceptée par Nemo"
+                .to_owned(),
+        );
+    }
+    PackageError::integrity(
+        "package altéré : son contenu ne correspond plus à ce qui a été écrit, récupère une copie intacte",
+    )
+}
+
+#[cfg(test)]
+mod tampered_tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_error_keeps_its_own_message_but_a_decoder_error_is_reported_as_altered() {
+        let disk = PackageError::Io(io::Error::from_raw_os_error(5));
+        assert!(matches!(tampered(disk, false), PackageError::Io(_)));
+        let decoder = PackageError::Io(io::Error::new(io::ErrorKind::InvalidData, "corrupt"));
+        let converted = tampered(decoder, false);
+        assert!(converted.to_string().contains("altéré"), "{converted}");
     }
 }

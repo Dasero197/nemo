@@ -110,6 +110,7 @@ struct MonitorState {
     watchers: usize,
     pauses: usize,
     /// Un rapport de focus a déjà été reçu : le terminal le prend en charge.
+    #[cfg(unix)]
     supported: bool,
     #[cfg(unix)]
     running: Option<unix::Running>,
@@ -119,6 +120,7 @@ static MONITOR: Mutex<MonitorState> = Mutex::new(MonitorState {
     allowed: false,
     watchers: 0,
     pauses: 0,
+    #[cfg(unix)]
     supported: false,
     #[cfg(unix)]
     running: None,
@@ -152,10 +154,10 @@ fn reconcile(state: &mut MonitorState) {
                 state.running = unix::Running::start();
             }
             (false, true) => {
-                if let Some(running) = state.running.take() {
-                    if running.stop() {
-                        state.supported = true;
-                    }
+                if let Some(running) = state.running.take()
+                    && running.stop()
+                {
+                    state.supported = true;
                 }
             }
             _ => {}

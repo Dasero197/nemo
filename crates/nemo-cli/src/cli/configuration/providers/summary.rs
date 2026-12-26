@@ -88,7 +88,7 @@ pub(crate) fn provider_summary_presentation(
             let usable = BudgetEngine::usable(profile);
             vec![
                 profile.id.clone(),
-                format!("{:?}", profile.model_contract.context_accounting),
+                setting_text(profile.model_contract.context_accounting.name()),
                 format!(
                     "{} % / {} %",
                     profile.model_contract.context_utilization_percent,
@@ -99,7 +99,7 @@ pub(crate) fn provider_summary_presentation(
                         Some(budgets.safe_input_tokens),
                         Some(budgets.safe_output_tokens),
                     ),
-                    Err(error) => format!("Erreur: {error}"),
+                    Err(error) => budget_problem(profile, &error.to_string()),
                 },
                 format!(
                     "{} / {}",
@@ -128,14 +128,14 @@ pub(crate) fn provider_summary_presentation(
                         Some(budgets.single_shot_input_tokens),
                         Some(budgets.single_shot_output_tokens),
                     ),
-                    Err(error) => format!("Erreur: {error}"),
+                    Err(error) => budget_problem(profile, &error.to_string()),
                 },
                 match &budgets {
                     Ok(budgets) => format_provider_token_pair(
                         Some(budgets.map_input_tokens),
                         Some(budgets.map_output_tokens),
                     ),
-                    Err(error) => format!("Erreur: {error}"),
+                    Err(error) => budget_problem(profile, &error.to_string()),
                 },
                 match &budgets {
                     Ok(budgets) => format_provider_token_pair(
@@ -171,8 +171,10 @@ pub(crate) fn provider_summary_presentation(
             vec![
                 profile.id.clone(),
                 format!(
-                    "{:?} / {:?} ±{} %",
-                    tokenizer.backend, tokenizer.counting_scope, tokenizer.uncertainty_percent
+                    "{} / {} ±{} %",
+                    setting_text(tokenizer.backend.name()),
+                    setting_text(tokenizer.counting_scope.name()),
+                    tokenizer.uncertainty_percent
                 ),
                 format!(
                     "{} / {}",
@@ -226,10 +228,14 @@ pub(crate) fn provider_summary_presentation(
                 profile.id.clone(),
                 endpoint.to_owned(),
                 transport,
-                profile.credential_env.as_deref().map_or_else(
-                    || "Trousseau système".to_owned(),
-                    |variable| format!("Trousseau système, puis {variable}"),
-                ),
+                match (profile.connection.as_deref(), profile.credential_env.as_deref()) {
+                    (Some(connection), None) => format!("Connexion {connection} (trousseau)"),
+                    (Some(connection), Some(variable)) => {
+                        format!("Connexion {connection} (trousseau, puis {variable})")
+                    }
+                    (None, None) => "Trousseau système".to_owned(),
+                    (None, Some(variable)) => format!("Trousseau système, puis {variable}"),
+                },
             ]
         })
         .collect::<Vec<_>>();
@@ -270,7 +276,7 @@ pub(crate) fn provider_summary_presentation(
     if !unbudgeted.is_empty() {
         let names = unbudgeted.iter().map(|profile| profile.id.as_str()).collect::<Vec<_>>();
         model.add_paragraph(format!(
-            "Limites, budgets et tokenizer : sans objet pour {} (ni text_generation ni decision).",
+            "Limites, budgets et décompte des jetons : sans objet pour {} (ni génération de texte ni décision).",
             names.join(", ")
         ));
     }
@@ -301,7 +307,7 @@ pub(crate) fn provider_summary_presentation(
     );
     add_provider_summary_table(
         &mut model,
-        "Tokenizer et comptabilisation de requête",
+        "Décompte des jetons et comptabilisation de requête",
         &[
             "Profil",
             "Backend / portée / incertitude",
@@ -350,11 +356,7 @@ pub(crate) fn inspect_provider(
     json: bool,
     provider: &str,
 ) -> Result<()> {
-    let profile = registry
-        .providers
-        .iter()
-        .find(|profile| profile.id == provider)
-        .ok_or_else(|| anyhow::anyhow!("profil fournisseur `{provider}` introuvable"))?;
+    let profile = registry.require(provider)?;
     profile.validate().context("contrat fournisseur invalide")?;
     // Les limites sont facultatives (un profil de transcription n'en a pas besoin) :
     // leur absence est rapportée au lieu de faire échouer l'inspection.
@@ -387,7 +389,11 @@ pub(crate) fn inspect_provider(
 }
 
 /// Liste les profils sans tester leur connectivité.
-pub(crate) fn list_providers(registry: &ProviderRegistry, json: bool) -> Result<()> {
+pub(crate) fn list_providers(
+    store: &AiConfigStore,
+    registry: &ProviderRegistry,
+    json: bool,
+) -> Result<()> {
     if json {
         emit(true, &registry)?;
     } else if registry.providers.is_empty() {
@@ -395,8 +401,30 @@ pub(crate) fn list_providers(registry: &ProviderRegistry, json: bool) -> Result<
             "Aucun fournisseur configuré. Utilise `nemo config providers add --help`."
         );
     } else {
-        let model = provider_summary_presentation(&registry.providers, &registry.default_providers);
+        let mut model =
+            provider_summary_presentation(&registry.providers, &registry.default_providers);
+        if let Some(table) = connections_table(registry, &store.credential_resolver()) {
+            model.add_heading("Connexions partagées");
+            model.add_table(table);
+        }
         emit_presentation(false, &model)?;
     }
     Ok(())
+}
+
+/// Cellule d'un budget qui n'a pas pu être calculé : des limites non déclarées se
+/// disent « non déclaré » avec la commande qui les déclare ; toute autre cause est
+/// donnée telle quelle.
+fn budget_problem(profile: &ProviderProfile, error: &str) -> String {
+    if profile.max_context_tokens.is_none() || profile.max_supported_output_tokens.is_none() {
+        format!("non déclaré : {}", profile.declare_limits_advice())
+    } else {
+        format!("non calculable : {error}")
+    }
+}
+
+/// Libellé français d'une valeur de réglage écrite avec des tirets (`shared-window`) ; une
+/// valeur inconnue reste telle quelle.
+fn setting_text(name: &str) -> String {
+    crate::presentation::vocabulary::state_text(&name.replace('-', "_"))
 }

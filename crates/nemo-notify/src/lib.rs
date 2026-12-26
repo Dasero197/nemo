@@ -32,6 +32,7 @@
 //!
 //! Sans [`install`], rien n'est envoyé (bibliothèques, tests, scripts).
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 pub mod focus;
 mod system;
@@ -243,7 +244,26 @@ pub trait Sink: Send + Sync {
 }
 
 /// Canal réel : `/dev/tty` (ou `CONOUT$`) et commande système.
-pub struct SystemSink;
+#[derive(Default)]
+pub struct SystemSink {
+    prepare: Option<fn(&mut std::process::Command)>,
+}
+
+impl SystemSink {
+    /// Canal réel sans préparation de la commande système.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Prépare la commande système juste avant son lancement (l'appelant y
+    /// retire par exemple les secrets de l'environnement).
+    #[must_use]
+    pub fn with_prepare(mut self, prepare: fn(&mut std::process::Command)) -> Self {
+        self.prepare = Some(prepare);
+        self
+    }
+}
 
 impl Sink for SystemSink {
     fn write_terminal(&self, sequence: &str) -> std::io::Result<()> {
@@ -251,7 +271,7 @@ impl Sink for SystemSink {
     }
 
     fn show_system(&self, notice: &Notice) -> std::io::Result<()> {
-        system::show(notice)
+        system::show(notice, self.prepare)
     }
 }
 
@@ -293,10 +313,10 @@ impl Notifier {
             Backend::Auto | Backend::Terminal => self.protocol,
             Backend::System => None,
         };
-        if let Some(protocol) = terminal {
-            if self.sink.write_terminal(&protocol.sequence(notice)).is_ok() {
-                return Delivery::Terminal(protocol);
-            }
+        if let Some(protocol) = terminal
+            && self.sink.write_terminal(&protocol.sequence(notice)).is_ok()
+        {
+            return Delivery::Terminal(protocol);
         }
         if matches!(self.policy.backend, Backend::Auto | Backend::System)
             && self.sink.show_system(notice).is_ok()
@@ -377,11 +397,11 @@ fn open_interaction() {
 fn close_interaction() {
     let mut open = OPEN_INTERACTIONS.lock().unwrap_or_else(PoisonError::into_inner);
     open.0 = open.0.saturating_sub(1);
-    if open.0 == 0 {
-        if let Some(started) = open.1.take() {
-            let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            USER_TIME_MS.fetch_add(elapsed, Ordering::Relaxed);
-        }
+    if open.0 == 0
+        && let Some(started) = open.1.take()
+    {
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        USER_TIME_MS.fetch_add(elapsed, Ordering::Relaxed);
     }
 }
 

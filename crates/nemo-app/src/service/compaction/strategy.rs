@@ -17,6 +17,7 @@ use crate::ai_contracts::{
     source_compaction_schema, source_compaction_system_prompt,
 };
 use crate::digest::segmentation::split_point;
+use crate::service::strategy_error::ai_error;
 use nemo_ai::{
     AiCapability, AiError, AiOperationStrategy, AiPromptTemplate, AiReduction, AiStageContext,
     AiStageInput, AiStageResult, AiWorkItem, LlmError,
@@ -49,6 +50,18 @@ pub(crate) struct CompactionUnitInput {
 pub(crate) struct CompactionInput {
     pub(crate) mode: CompactionMode,
     pub(crate) units: Vec<CompactionUnitInput>,
+    /// Hésitations retirées des sorties d'oral, comme des sources : la liste réglée par
+    /// l'utilisateur, triée. Omise quand c'est la liste livrée, comme dans les runs écrits
+    /// avant ce réglage : l'empreinte d'une même opération ne change pas.
+    #[serde(
+        default = "super::normalisation::shipped_hesitation_words",
+        skip_serializing_if = "is_shipped_hesitations"
+    )]
+    pub(crate) hesitations: Vec<String>,
+}
+
+fn is_shipped_hesitations(words: &[String]) -> bool {
+    words == super::normalisation::shipped_hesitation_words().as_slice()
 }
 
 impl CompactionInput {
@@ -245,7 +258,7 @@ FIN_UNITES_JSON"
                 .find(|input| input.id == piece.unit_id)
                 .map(|input| input.layout)
                 .unwrap_or_default();
-            let text = normalize_text(&unit.text, layout);
+            let text = normalize_text(&unit.text, layout, &self.input.hesitations);
             let (text, checks, rejection) =
                 match check_compaction(self.input.mode, &piece.text, &text) {
                     Ok(checks) => (Some(text), Some(checks), None),
@@ -410,13 +423,6 @@ pub(crate) fn stage_value(value: &serde_json::Value) -> Result<CompactionStageVa
     })
 }
 
-fn ai_error(error: LlmError) -> AiError {
-    match error {
-        LlmError::ModelOutcomeIssue(issue) => AiError::ModelOutcome(issue),
-        other => AiError::InvalidResult(other.to_string()),
-    }
-}
-
 /// Recolle les morceaux compactés d'une unité dans l'ordre de la source.
 /// Erreur (avec la raison) si un morceau a été refusé, ou si les morceaux ne
 /// couvrent pas toute l'unité bout à bout.
@@ -460,10 +466,34 @@ pub(crate) fn assemble_unit(unit_text: &str, pieces: &[&CompactedPiece]) -> Resu
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_shipped_hesitation_list_does_not_change_the_input_fingerprint() -> Result<(), AppError> {
+        let input = |hesitations: Vec<String>| CompactionInput {
+            mode: CompactionMode::Normalisation,
+            units: Vec::new(),
+            hesitations,
+        };
+        let shipped = input(super::super::normalisation::shipped_hesitation_words());
+        let value = shipped.to_value()?;
+        assert!(value.get("hesitations").is_none(), "{value}");
+        let back: CompactionInput =
+            serde_json::from_value(value).map_err(|e| CoreError::Persistence(e.to_string()))?;
+        assert_eq!(back, shipped);
+        // Une liste vide est un réglage à part, qui reste écrit.
+        let empty = input(Vec::new());
+        let value = empty.to_value()?;
+        assert_eq!(value["hesitations"], serde_json::json!([]));
+        let back: CompactionInput =
+            serde_json::from_value(value).map_err(|e| CoreError::Persistence(e.to_string()))?;
+        assert_eq!(back, empty);
+        Ok(())
+    }
+
     fn strategy(mode: CompactionMode, units: &[(&str, &str)]) -> CompactionStrategy {
         CompactionStrategy::new(
             CompactionInput {
                 mode,
+                hesitations: super::super::normalisation::shipped_hesitation_words(),
                 units: units
                     .iter()
                     .map(|(id, text)| CompactionUnitInput {

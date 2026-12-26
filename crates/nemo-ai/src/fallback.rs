@@ -114,10 +114,9 @@ impl FallbackProvider {
                 ));
             }
             let context = route.profile.max_context_tokens.ok_or_else(|| {
-                LlmError::InvalidRequest(format!(
-                    "le profil `{}` doit déclarer max_context_tokens pour être utilisé en fallback",
-                    route.profile.id
-                ))
+                // Le même refus que pour le calcul des budgets : il vaut aussi pour le profil
+                // principal et nomme la commande qui déclare la limite.
+                LlmError::InvalidRequest(route.profile.missing_limit_error("max_context_tokens"))
             })?;
             minimum_context = minimum_context.min(context);
             let primary_budgets = primary
@@ -244,6 +243,7 @@ impl LlmProvider for FallbackProvider {
         );
         let _entered = span.enter();
         let mut failures = Vec::new();
+        let mut kinds: Vec<crate::ProfileFailure> = Vec::new();
         let mut missing_credential_profiles = Vec::new();
         for (index, route) in self.routes.iter().enumerate() {
             tracing::info!(
@@ -326,6 +326,10 @@ impl LlmProvider for FallbackProvider {
                         &error,
                     );
                     failures.push(format!("{} ({})", route.profile.id, error.safe_failure_code()));
+                    kinds.push(crate::ProfileFailure {
+                        profile_id: route.profile.id.clone(),
+                        kind: error.failure_kind().1,
+                    });
                     tracing::warn!(
                         profile_id = %route.profile.id,
                         failure_code = %error.safe_failure_code(),
@@ -339,7 +343,10 @@ impl LlmProvider for FallbackProvider {
                         }
                         _ => self
                             .runtime_manager
-                            .cooldown_remaining(route.profile.runtime.quota_key(&route.profile.id))
+                            .cooldown_remaining(
+                                route.profile.runtime.quota_key(&route.profile.id),
+                                &route.profile.runtime,
+                            )
                             .map(|pause| u64::try_from(pause.as_millis()).unwrap_or(u64::MAX)),
                     };
                     observer.fallback_switched(&crate::FallbackNotice {
@@ -360,6 +367,10 @@ impl LlmProvider for FallbackProvider {
                         &error,
                     );
                     failures.push(format!("{} ({})", route.profile.id, error.safe_failure_code()));
+                    kinds.push(crate::ProfileFailure {
+                        profile_id: route.profile.id.clone(),
+                        kind: error.failure_kind().1,
+                    });
                     tracing::warn!(
                         profile_id = %route.profile.id,
                         failure_code = %error.safe_failure_code(),
@@ -368,6 +379,7 @@ impl LlmProvider for FallbackProvider {
                     return Err(LlmError::ProviderFallbackExhausted {
                         summary: failures.join(" → "),
                         missing_credential_profiles,
+                        failures: kinds,
                     });
                 }
                 Err(error) => {
@@ -388,6 +400,7 @@ impl LlmProvider for FallbackProvider {
                 failures.join(" → ")
             },
             missing_credential_profiles,
+            failures: kinds,
         })
     }
 
@@ -906,13 +919,34 @@ mod tests {
                 "secondary-model",
             ))?,
         ])?;
-        let Err(LlmError::ProviderFallbackExhausted { summary, missing_credential_profiles }) =
-            provider.generate_structured(&request())
+        let Err(LlmError::ProviderFallbackExhausted {
+            summary, missing_credential_profiles, ..
+        }) = provider.generate_structured(&request())
         else {
             return Err("la chaîne sans identifiant doit être épuisée".into());
         };
         assert_eq!(missing_credential_profiles, ["primary", "secondary"]);
         assert!(!summary.contains("sk-"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_without_context_window_is_refused_with_the_repairing_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut gemini = profile("sans-limites", ProviderKind::Gemini, "model");
+        gemini.max_context_tokens = None;
+        let route =
+            ProviderRoute::available(gemini, Box::new(ScriptedProvider::new("gemini", [])))?;
+        let Err(error) = FallbackProvider::new(vec![route]) else {
+            return Err("un profil sans fenêtre doit être refusé".into());
+        };
+        let message = error.to_string();
+        assert!(!message.contains("fallback"), "{message}");
+        assert!(
+            message.contains("nemo config providers set-model-limits sans-limites"),
+            "{message}"
+        );
+        assert!(message.contains("providers refresh --profile sans-limites"), "{message}");
         Ok(())
     }
 
@@ -1082,7 +1116,10 @@ mod tests {
         assert_eq!(codes, [Some("HTTP 429"), None]);
         // Une réservation par tentative HTTP, toutes libérées ; succès = pas de cooldown.
         assert_eq!(manager.reservation_counts("primary")?, (2, 0));
-        assert_eq!(manager.cooldown_remaining("primary"), None);
+        assert_eq!(
+            manager.cooldown_remaining("primary", &crate::ProviderRuntimeConfig::default()),
+            None
+        );
         Ok(())
     }
 
@@ -1130,7 +1167,9 @@ mod tests {
         assert_eq!(fallbacks[0].from_profile_id, "primary");
         assert_eq!(fallbacks[0].to_profile_id, "secondary");
         assert_eq!(fallbacks[0].failure_code, "HTTP 429");
-        let cooldown = manager.cooldown_remaining("primary").ok_or("cooldown absent")?;
+        let cooldown = manager
+            .cooldown_remaining("primary", &crate::ProviderRuntimeConfig::default())
+            .ok_or("cooldown absent")?;
         assert!(
             cooldown > std::time::Duration::from_secs(590),
             "Retry-After ignoré : {cooldown:?}"

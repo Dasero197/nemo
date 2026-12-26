@@ -1,5 +1,6 @@
 //! Dispatch des commandes pdf de Nemo.
 use super::*;
+use nemo_fs::ReadablePath;
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -13,6 +14,10 @@ pub(super) fn dispatch(
                     bail!(
                         "--output n'accepte qu'une ressource : l'extraction de plusieurs PDF reste dans le vault"
                     );
+                }
+                // Le fichier demandé est contrôlé avant l'extraction, pas après un long OCR.
+                if let Some(path) = args.output.as_deref() {
+                    check_new_export_target(path)?;
                 }
                 let defaults = load_defaults(&defaults_config_path()?)?;
                 let ocr = resolve_boolean_option(
@@ -28,70 +33,89 @@ pub(super) fn dispatch(
                         nemo_config::defaults().document_extraction.ocr_languages.clone()
                     });
                 let languages = validate_ocr_languages(&requested_languages)?;
-                batch::for_each(cli, "Extraction PDF", &args.references, |reference| {
-                    let input = ExtractPdfInput {
-                        material_reference: reference.to_owned(),
-                        ocr,
-                        ocr_languages: languages.to_owned(),
-                    };
-                    let result =
-                        run_with_cli_operation_events("pdf.extract", cli.json, |progress| {
-                            app.extract_pdf_use_case(&input, progress).map(|result| result.data)
-                        })?;
-                    let extraction = &result.extraction;
-                    let rendered = extraction
-                        .pages
-                        .iter()
-                        .map(|page| {
-                            let blocks = page
-                                .blocks
-                                .iter()
-                                .map(|block| {
-                                    let origin = match block.origin {
-                                        nemo_docs::ExtractionOrigin::Native => "NATIF",
-                                        nemo_docs::ExtractionOrigin::Ocr => "OCR",
-                                    };
-                                    let image = block
-                                        .image_index
-                                        .map(|index| format!(" · image {index}"))
-                                        .unwrap_or_default();
-                                    let overlap = if block.possible_overlap_with_native {
-                                        " · chevauchement possible avec le natif"
-                                    } else {
-                                        ""
-                                    };
-                                    format!("[{origin}{image}{overlap}]\n{}", block.text)
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n\n");
-                            let content = if page.blocks.is_empty() { &page.text } else { &blocks };
-                            format!(
-                                "--- Page {} ({:?}) ---\n{}\n",
-                                page.page_number, page.extraction_method, content
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if let Some(path) = args.output.as_deref() {
-                        let bytes = if cli.json {
-                            serde_json::to_vec_pretty(extraction)?
+                batch::for_each_restartable(
+                    cli,
+                    "Extraction PDF",
+                    &args.references,
+                    |reference| {
+                        if ocr {
+                            hints::extract_with_ocr(reference).to_string()
                         } else {
-                            rendered.into_bytes()
+                            hints::extract(reference).to_string()
+                        }
+                    },
+                    |reference| {
+                        let input = ExtractPdfInput {
+                            material_reference: reference.to_owned(),
+                            ocr,
+                            ocr_languages: languages.to_owned(),
                         };
-                        write_new_export(path, &bytes)?;
-                        emit_pdf_extraction(cli.json, &result, Some(path))?;
-                        if args.open {
-                            try_open_created_file(path, cli.json);
+                        let result =
+                            run_with_cli_operation_events("pdf.extract", cli.json, |progress| {
+                                app.extract_pdf_use_case(&input, progress).map(|result| result.data)
+                            })?;
+                        let extraction = &result.extraction;
+                        let rendered = extraction
+                            .pages
+                            .iter()
+                            .map(|page| {
+                                let blocks = page
+                                    .blocks
+                                    .iter()
+                                    .map(|block| {
+                                        let origin = match block.origin {
+                                            nemo_docs::ExtractionOrigin::Native => "NATIF",
+                                            nemo_docs::ExtractionOrigin::Ocr => "OCR",
+                                        };
+                                        let image = block
+                                            .image_index
+                                            .map(|index| format!(" · image {index}"))
+                                            .unwrap_or_default();
+                                        let overlap = if block.possible_overlap_with_native {
+                                            " · chevauchement possible avec le natif"
+                                        } else {
+                                            ""
+                                        };
+                                        format!("[{origin}{image}{overlap}]\n{}", block.text)
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n");
+                                let content =
+                                    if page.blocks.is_empty() { &page.text } else { &blocks };
+                                let method = match page.extraction_method {
+                                    nemo_docs::ExtractionMethod::Native => "natif",
+                                    nemo_docs::ExtractionMethod::Ocr => "OCR",
+                                    nemo_docs::ExtractionMethod::Mixed => "mixte",
+                                    nemo_docs::ExtractionMethod::Empty => "vide",
+                                };
+                                format!(
+                                    "--- Page {} ({method}) ---\n{}\n",
+                                    page.page_number, content
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if let Some(path) = args.output.as_deref() {
+                            let bytes = if cli.json {
+                                serde_json::to_vec_pretty(extraction)?
+                            } else {
+                                rendered.into_bytes()
+                            };
+                            write_new_export(path, &bytes)?;
+                            emit_pdf_extraction(cli.json, &result, Some(path), ocr)?;
+                            if args.open {
+                                try_open_created_file(path, cli.json);
+                            }
+                        } else {
+                            emit_pdf_extraction(cli.json, &result, None, ocr)?;
+                            if args.open {
+                                let artifact = app.vault().resolve_relative(&result.output_path)?;
+                                try_open_created_file(&artifact, cli.json);
+                            }
                         }
-                    } else {
-                        emit_pdf_extraction(cli.json, &result, None)?;
-                        if args.open {
-                            let artifact = app.vault().resolve_relative(&result.output_path)?;
-                            try_open_created_file(&artifact, cli.json);
-                        }
-                    }
-                    Ok(())
-                })?;
+                        Ok(())
+                    },
+                )?;
             };
             Ok(None)
         }
@@ -119,7 +143,9 @@ pub(super) fn dispatch(
                             })?
                             .data;
                         let course_id = course.id.to_string();
-                        let records = list_pdf_builds(app, &course_id)?;
+                        let listing = list_pdf_builds(app, &course_id)?;
+                        warn_skipped_builds(&listing.skipped);
+                        let records = listing.records;
                         emit_pdf_builds(cli.json, &course_id, &course.name, &records)?;
                         return Ok(None);
                     }
@@ -158,7 +184,8 @@ pub(super) fn dispatch(
                     args.include.as_deref(),
                     args.exclude.as_deref(),
                     args.detail_level.into(),
-                )?;
+                )
+                .map_err(|error| with_export_hint(error.into()))?;
                 let session = app
                     .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
                         session_reference: args.session.clone(),
@@ -202,7 +229,7 @@ pub(super) fn dispatch(
                                 {
                                     Vec::new()
                                 }
-                                Err(error) => return Err(error.into()),
+                                Err(error) => return Err(with_export_hint(error.into())),
                             };
                             emit_pdf_export_catalog(
                                 cli.json,
@@ -233,7 +260,8 @@ pub(super) fn dispatch(
                                         resource_references: args.resources.clone(),
                                         options: options.clone(),
                                     },
-                                )?
+                                )
+                                .map_err(|error| with_export_hint(error.into()))?
                                 .data;
                             let output_path = match args.output.clone() {
                                 Some(path) => path,
@@ -257,13 +285,16 @@ pub(super) fn dispatch(
                             )?;
                             let output_path =
                                 fs::canonicalize(&output_path).with_context(|| {
-                                    format!("résolution du PDF construit {}", output_path.display())
+                                    format!(
+                                        "résolution du PDF construit {}",
+                                        output_path.readable()
+                                    )
                                 })?;
                             let manifest_path =
                                 fs::canonicalize(&manifest_path).with_context(|| {
                                     format!(
                                         "résolution du manifeste PDF {}",
-                                        manifest_path.display()
+                                        manifest_path.readable()
                                     )
                                 })?;
                             let build_record_path = record_pdf_build(
@@ -280,8 +311,8 @@ pub(super) fn dispatch(
                             let mut output = serde_json::json!({
                                 "status": "pdf_created",
                                 "format": "pdf",
-                                "path": output_path.display().to_string(),
-                                "manifest_path": manifest_path.display().to_string(),
+                                "path": output_path.readable(),
+                                "manifest_path": manifest_path.readable(),
                                 "run_reference": document.metadata.digest_run_ref,
                                 "session_id": session.id.to_string(),
                                 "review_revision": document.metadata.review_revision,
@@ -290,7 +321,7 @@ pub(super) fn dispatch(
                                 "selected_categories": document.selected_categories.iter().map(|category| category.as_str()).collect::<Vec<_>>(),
                                 "theme": theme.theme.name,
                                 "open_command": open_command,
-                                "catalog_record": build_record_path.display().to_string(),
+                                "catalog_record": build_record_path.readable(),
                             });
                             if args.open {
                                 output["opened"] = serde_json::Value::Bool(opened);
@@ -316,16 +347,14 @@ pub(super) fn dispatch(
                         }
                         if args.theme.is_some() {
                             bail!(
-                                "--theme sélectionne un thème installé pour la compilation PDF ; utilisez --theme-file pour un rendu Typst seul"
+                                "--theme sélectionne un thème installé pour la compilation PDF ; utilise --theme-file pour un rendu Typst seul"
                             );
                         }
                         let output_path = args
                             .output
                             .as_deref()
                             .context("--output PATH est requis avec `--format typst`")?;
-                        if output_path.extension().and_then(|extension| extension.to_str())
-                            != Some("typ")
-                        {
+                        if !pdf_export::has_extension(output_path, "typ") {
                             bail!("le fichier source Typst doit porter l'extension .typ");
                         }
                         let theme = match args.theme_file.as_deref() {
@@ -340,14 +369,15 @@ pub(super) fn dispatch(
                                     resource_references: args.resources.clone(),
                                     options: options.clone(),
                                 },
-                            )?
+                            )
+                            .map_err(|error| with_export_hint(error.into()))?
                             .data;
                         let source = render_typst_source(&document, &theme)?;
                         write_new_export(output_path, source.as_bytes())?;
                         let output_path = fs::canonicalize(output_path).with_context(|| {
                             format!(
                                 "résolution de la source Typst construite {}",
-                                output_path.display()
+                                output_path.readable()
                             )
                         })?;
                         let build_record_path = record_pdf_build(
@@ -364,7 +394,7 @@ pub(super) fn dispatch(
                         let mut output = serde_json::json!({
                             "status": "typst_source_created",
                             "format": "typst",
-                            "path": output_path.display().to_string(),
+                            "path": output_path.readable(),
                             "run_reference": document.metadata.digest_run_ref,
                             "session_id": session.id.to_string(),
                             "review_revision": document.metadata.review_revision,
@@ -373,7 +403,7 @@ pub(super) fn dispatch(
                             "selected_categories": document.selected_categories.iter().map(|category| category.as_str()).collect::<Vec<_>>(),
                             "theme": theme.theme.name,
                             "open_command": open_command,
-                            "catalog_record": build_record_path.display().to_string(),
+                            "catalog_record": build_record_path.readable(),
                         });
                         if args.open {
                             output["opened"] = serde_json::Value::Bool(opened);

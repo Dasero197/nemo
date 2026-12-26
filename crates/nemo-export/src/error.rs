@@ -1,14 +1,20 @@
 use thiserror::Error;
 
-use crate::MAX_DOCUMENT_ITEMS;
+use crate::{MAX_DOCUMENT_ITEMS, MAX_FILTER_CATEGORIES};
 
 /// Erreurs de sélection et de normalisation, sans dépendance au CLI.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ExportError {
     #[error("--include et --exclude sont mutuellement exclusifs")]
     MutuallyExclusiveFilters,
-    #[error("liste de catégories vide, mal formée ou trop longue")]
-    InvalidCategoryList,
+    #[error("la liste de catégories est vide")]
+    EmptyCategoryList,
+    #[error(
+        "la liste de catégories est mal formée : un nom est vide (virgule en trop ou en début, en fin de liste)"
+    )]
+    MalformedCategoryList,
+    #[error("la liste de catégories est trop longue (maximum {MAX_FILTER_CATEGORIES})")]
+    TooManyCategories,
     #[error("catégorie inconnue : {0}")]
     UnknownCategory(String),
     #[error("catégorie dupliquée : {0}")]
@@ -19,8 +25,8 @@ pub enum ExportError {
     EmptySelection,
     #[error("trop d'éléments pour un document (maximum {MAX_DOCUMENT_ITEMS})")]
     TooManyItems,
-    #[error("métadonnées du document invalides")]
-    InvalidMetadata,
+    #[error("métadonnées du document invalides : {0}")]
+    InvalidMetadata(&'static str),
     #[error("identifiant d'élément dupliqué : {0}")]
     DuplicateItemId(String),
     #[error("thème PDF invalide : {0}")]

@@ -110,7 +110,7 @@ jobs:
           persist-credentials: false
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       # rustup (présent sur les runners) installe la version de rust-toolchain.toml.
       - name: Install Rust
         shell: bash

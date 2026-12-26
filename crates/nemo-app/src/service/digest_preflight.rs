@@ -17,12 +17,48 @@ enum DigestRunDecision {
     Reuse(DigestExistingRun),
 }
 
+/// Refus d'un run dont le verrou est tenu par une autre commande : il n'est ni à
+/// reprendre ni à abandonner, il faut attendre sa fin.
+fn busy_run_message(run: &DigestExistingRun) -> String {
+    format!(
+        "le run Digest {} (job {}) {}",
+        run.run_reference,
+        run.job_reference,
+        DIGEST_RUN_BUSY_REASON.strip_prefix("ce run ").unwrap_or(DIGEST_RUN_BUSY_REASON)
+    )
+}
+
 fn blocking_incomplete_message(run: &DigestExistingRun) -> String {
+    if run.locked {
+        return busy_run_message(run);
+    }
     let scope = if run.same_inputs {
         "sur les mêmes entrées"
     } else {
         "sur d'autres entrées (sources, consigne, niveau, profil ou modèle)"
     };
+    if !run.can_resume {
+        let reason = run.unavailable_reason.as_deref().unwrap_or("état incompatible");
+        if !run.abandonable {
+            let next = if run.locked {
+                "attends la fin de l'autre commande, puis consulte `nemo digest runs list`"
+            } else {
+                "annule son job avec `nemo jobs cancel <job>`, puis consulte \
+                 `nemo digest runs list`"
+            };
+            return format!(
+                "un run Digest incomplet ({}, profil {} / {}, job {}) existe pour cette séance \
+                 {scope} et ne peut pas être repris ni abandonné maintenant : {reason} ; {next}",
+                run.run_reference, run.provider_profile_id, run.model, run.job_reference
+            );
+        }
+        return format!(
+            "un run Digest incomplet ({}, profil {} / {}) existe pour cette séance {scope} et ne \
+             peut pas être repris : {reason} ; utilise `--abandon` pour l'abandonner et générer \
+             sur les entrées actuelles",
+            run.run_reference, run.provider_profile_id, run.model
+        );
+    }
     format!(
         "un run Digest incomplet ({}, profil {} / {}) existe pour cette séance {scope} ; \
          choisis `--resume {}` pour le reprendre avec ses entrées d'origine, ou `--abandon` \
@@ -44,6 +80,9 @@ fn decide_digest_run(
             if let Some(run) = preflight.incomplete.iter().find(|run| run.same_inputs) {
                 if run.can_resume {
                     return Ok(DigestRunDecision::Resume(run.run_reference.clone()));
+                }
+                if run.locked {
+                    return Err(CoreError::Conflict(busy_run_message(run)).into());
                 }
                 return Err(CoreError::Conflict(format!(
                     "le run Digest incomplet {} porte sur les mêmes entrées mais ne peut pas être repris : {}",
@@ -80,7 +119,10 @@ fn decide_digest_run(
             }),
         },
         DigestRunMode::Abandon => {
-            if let Some(run) = blocking.find(|run| !run.can_resume) {
+            if let Some(run) = blocking.find(|run| !run.abandonable) {
+                if run.locked {
+                    return Err(CoreError::Conflict(busy_run_message(run)).into());
+                }
                 return Err(CoreError::Conflict(format!(
                     "le run Digest {} ne peut pas être abandonné maintenant : {}",
                     run.run_reference,
@@ -171,12 +213,14 @@ impl NemoApp {
                 legacy_pipeline: summary.legacy_pipeline,
                 validated_steps: summary.validated_steps,
                 can_resume: summary.can_resume,
+                abandonable: summary.abandonable,
+                locked: summary.locked,
                 unavailable_reason: summary.unavailable_reason,
             })
             .collect();
 
         let mut completed: Option<DigestExistingRun> = None;
-        for job in self.list_processing_jobs(None, MAX_DIGEST_RESUME_JOB_SCAN)? {
+        for job in self.digest_jobs_of_session(&session_id)? {
             if job.job_type != ProcessingJobType::Digest
                 || job.state != JobState::Succeeded
                 || job.target.target_id() != session_id
@@ -216,6 +260,8 @@ impl NemoApp {
                 legacy_pipeline: false,
                 validated_steps: 0,
                 can_resume: false,
+                abandonable: false,
+                locked: false,
                 unavailable_reason: None,
             });
         }
@@ -260,10 +306,11 @@ impl NemoApp {
                 progress(ExecutionProgress::activity(format!(
                     "Reprise du run incomplet {run_reference} : seules les étapes non validées sont rejouées"
                 )));
-                self.resume_digest_run_with_progress(
+                self.resume_digest_run_recorded(
                     &run_reference,
                     route,
                     input.detail_level,
+                    input.workload.clone(),
                     progress,
                 )?
             }
@@ -314,19 +361,115 @@ impl NemoApp {
             None,
             &mut no_progress,
         )?;
+        let session_id = prepared.session.id.to_string();
+        let packet_id = prepared.packet.packet_id.clone();
+        let packet_sha256 = prepared.packet_sha256.clone();
+        let digest_input_fingerprint = prepared.input_fingerprint.clone();
+        let (plan, source_questions_plan, workload) =
+            self.plan_digest_workload(prepared, route, input.enrich)?;
+        let assessment = workload.assess(&input.thresholds);
+        Ok(DigestPlanningReport {
+            session_id,
+            packet_id,
+            packet_sha256,
+            detail_level: input.detail_level.as_str().to_owned(),
+            digest_input_fingerprint,
+            plan,
+            source_questions_plan,
+            workload,
+            assessment,
+        })
+    }
+
+    /// Plans du digest et de l'extraction des questions des sources, jouée à chaque
+    /// `digest run`, avec la charge qu'ils annoncent. Un échec du second plan ne
+    /// doit pas empêcher le diagnostic : la charge le signale.
+    pub(super) fn plan_digest_workload(
+        &self,
+        prepared: super::digest_input::PreparedDigestInput,
+        route: AiRoute<'_>,
+        enrich: bool,
+    ) -> Result<
+        (nemo_ai::AiExecutionPlan, Option<nemo_ai::AiExecutionPlan>, crate::AiWorkload),
+        AppError,
+    > {
         let strategy = super::digest_strategy::DigestStrategy::new(
             prepared.operation_input,
             route.profile.temperature,
         )?;
         let plan = route.plan(&strategy, &prepared.input_value)?;
-        Ok(DigestPlanningReport {
-            session_id: prepared.session.id.to_string(),
-            packet_id: prepared.packet.packet_id,
-            packet_sha256: prepared.packet_sha256,
-            detail_level: input.detail_level.as_str().to_owned(),
-            digest_input_fingerprint: prepared.input_fingerprint,
-            plan,
-        })
+        let source_questions_plan = self
+            .source_questions_strategy(&prepared.packet, route.profile.temperature)
+            .and_then(|(strategy, input_value)| {
+                route.plan(&strategy, &input_value).map_err(AppError::from)
+            })
+            .ok();
+        let workload =
+            crate::AiWorkload::from_digest_plans(&plan, source_questions_plan.as_ref(), enrich);
+        Ok((plan, source_questions_plan, workload))
+    }
+
+    /// Mesure la charge de `digest run` pour la décision qu'il prendrait, sans appel
+    /// fournisseur ni écriture : un nouveau run, une reprise, ou une réutilisation
+    /// qui n'envoie rien. Une erreur de plan donne une charge absente : le vrai run
+    /// rapportera cette erreur lui-même.
+    #[tracing::instrument(skip_all, fields(operation = "digest.run.assess"))]
+    pub fn assess_digest_run_use_case(
+        &self,
+        input: &crate::RunDigestInput,
+        route: AiRoute<'_>,
+        thresholds: &crate::WorkloadThresholds,
+    ) -> Result<ApplicationResult<crate::DigestRunAssessment>, AppError> {
+        let decision = match &input.mode {
+            DigestRunMode::Resume { run_reference } => {
+                DigestRunDecision::Resume(run_reference.trim().to_owned())
+            }
+            mode => {
+                let preflight = self.preflight_digest_run(input, route.profile)?;
+                decide_digest_run(&preflight, mode)?
+            }
+        };
+        let unmeasured =
+            |decision| crate::DigestRunAssessment { decision, workload: None, assessment: None };
+        let assessed = match decision {
+            DigestRunDecision::Reuse(_) => unmeasured(crate::DigestRunPlanDecision::Reuse),
+            DigestRunDecision::Resume(run_reference) => self
+                .inspect_digest_resume_workload(
+                    &run_reference,
+                    route,
+                    input.detail_level,
+                    thresholds,
+                )
+                .unwrap_or_else(|_| {
+                    unmeasured(crate::DigestRunPlanDecision::Resume {
+                        run_reference,
+                        validated_steps: 0,
+                        stored: None,
+                    })
+                }),
+            DigestRunDecision::Generate { .. } => {
+                let planned = self.inspect_digest_plan(
+                    &crate::InspectDigestPlanInput {
+                        session_reference: input.session_reference.clone(),
+                        packet_reference: input.packet_reference.clone(),
+                        detail_level: input.detail_level,
+                        user_instructions: input.user_instructions.clone(),
+                        enrich: input.enrich,
+                        thresholds: *thresholds,
+                    },
+                    route,
+                );
+                match planned {
+                    Ok(report) => crate::DigestRunAssessment {
+                        decision: crate::DigestRunPlanDecision::Generate,
+                        workload: Some(report.workload),
+                        assessment: Some(report.assessment),
+                    },
+                    Err(_) => unmeasured(crate::DigestRunPlanDecision::Generate),
+                }
+            }
+        };
+        Ok(ApplicationResult::ok(assessed))
     }
 
     fn read_completed_digest_manifest(
@@ -392,6 +535,20 @@ impl NemoApp {
             item_count: manifest_count(&manifest, "item_count"),
             source_questions_created_count: 0,
             source_questions_revised_count: 0,
+            source_questions_dropped: manifest
+                .get("source_questions_dropped")
+                .and_then(serde_json::Value::as_array)
+                .map(|causes| {
+                    causes.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect()
+                })
+                .unwrap_or_default(),
+            digest_items_dropped: manifest
+                .get("digest_items_dropped")
+                .and_then(serde_json::Value::as_array)
+                .map(|causes| {
+                    causes.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect()
+                })
+                .unwrap_or_default(),
             enriched_item_count: manifest_count(&manifest, "enriched_item_count"),
             review_state: "needs_review".to_owned(),
             digest_path: manifest_string(&files, "digest")?,
@@ -426,7 +583,19 @@ mod tests {
             legacy_pipeline: legacy,
             validated_steps: 0,
             can_resume,
+            abandonable: can_resume,
+            locked: !can_resume,
             unavailable_reason: (!can_resume).then(|| "verrou tenu".to_owned()),
+        }
+    }
+
+    /// Run vide : non reprenable mais abandonnable.
+    fn empty_run(reference: &str) -> DigestExistingRun {
+        DigestExistingRun {
+            abandonable: true,
+            locked: false,
+            unavailable_reason: Some("le résultat était vide".to_owned()),
+            ..existing(reference, false, false, false)
         }
     }
 
@@ -494,10 +663,61 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_blocking_run_advertises_abandon_but_not_resume() {
+        let state = preflight(None, vec![empty_run("vide")]);
+        for mode in [DigestRunMode::Recompute, DigestRunMode::Auto] {
+            let message = conflict_message(decide_digest_run(&state, &mode));
+            assert!(!message.contains("--resume"), "{message}");
+            assert!(message.contains("le résultat était vide"), "{message}");
+            assert!(message.contains("--abandon"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_blocking_run_in_an_incompatible_state_points_to_jobs_cancel() {
+        let state = preflight(
+            None,
+            vec![DigestExistingRun {
+                locked: false,
+                unavailable_reason: Some("état incompatible".to_owned()),
+                ..existing("fige", false, false, false)
+            }],
+        );
+        let message = conflict_message(decide_digest_run(&state, &DigestRunMode::Auto));
+        assert!(!message.contains("attends"), "{message}");
+        assert!(!message.contains("--abandon"), "{message}");
+        assert!(message.contains("nemo jobs cancel"), "{message}");
+        assert!(message.contains("et ne peut pas"), "{message}");
+    }
+
+    #[test]
+    fn a_locked_blocking_run_does_not_advertise_abandon() {
+        let state = preflight(None, vec![existing("occupe", false, false, false)]);
+        for mode in [DigestRunMode::Recompute, DigestRunMode::Auto] {
+            let message = conflict_message(decide_digest_run(&state, &mode));
+            assert!(!message.contains("--resume"), "{message}");
+            assert!(!message.contains("--abandon"), "{message}");
+            assert!(message.contains("est en cours dans une autre commande"), "{message}");
+            assert!(message.contains("nemo jobs list"), "{message}");
+            assert!(!message.contains("conflit : conflit"), "{message}");
+        }
+    }
+
+    #[test]
     fn auto_refuses_a_locked_incomplete_run_with_the_same_inputs() {
         let state = preflight(None, vec![existing("busy", true, false, false)]);
         let message = conflict_message(decide_digest_run(&state, &DigestRunMode::Auto));
-        assert!(message.contains("verrou tenu"), "{message}");
+        assert!(message.contains("est en cours dans une autre commande"), "{message}");
+    }
+
+    #[test]
+    fn an_abandon_refused_for_a_busy_run_says_to_wait() {
+        let state = preflight(None, vec![existing("busy", false, false, false)]);
+        let message = conflict_message(decide_digest_run(&state, &DigestRunMode::Abandon));
+        assert!(message.contains("attends sa fin"), "{message}");
+        assert!(message.contains("nemo jobs list"), "{message}");
+        assert!(!message.contains("conflit : conflit"), "{message}");
+        assert!(!message.contains("ne peut pas être abandonné"), "{message}");
     }
 
     #[test]

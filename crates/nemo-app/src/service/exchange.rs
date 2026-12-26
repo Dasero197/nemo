@@ -7,12 +7,14 @@
 //! documents déjà présents sous une autre identité (réancrage) sont réécrits. Le
 //! comportement complet est décrit dans `docs/import-export.md`.
 
+use nemo_fs::ReadablePath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use nemo_core::{ExchangeRepository, ExchangeRow, ExchangeTable};
 use nemo_package::{PackagePhase, PackageProgress};
 use serde::{Deserialize, Serialize};
 
+use super::resource_helpers::package_file_stem;
 use super::*;
 
 mod apply;
@@ -32,6 +34,9 @@ mod tests;
 
 /// Répertoire de travail des imports, relatif au vault.
 const IMPORTS_DIRECTORY: &str = ".nemo/imports";
+
+/// Taille maximale d'un plan ou d'un journal d'import relu depuis le vault.
+const MAX_STORE_JSON_BYTES: u64 = 64 * 1024 * 1024;
 /// Familles de données jamais exportées par défaut.
 const EXCLUSIONS: &[&str] = &[
     "provider_credentials",
@@ -47,13 +52,18 @@ const EXCLUSIONS: &[&str] = &[
 
 /// Chemin effectif d'un package exporté : l'utilisateur choisit le dossier et le nom, mais
 /// l'extension `.nemo-pack` est toujours imposée. Un dossier existant reçoit un fichier nommé
-/// d'après la portée exportée, de même qu'un chemin terminé par un séparateur ; un nom sans
+/// d'après la portée exportée (sa référence courte quand le libellé n'a aucune lettre
+/// latine), de même qu'un chemin terminé par un séparateur ; un nom sans
 /// l'extension la reçoit en suffixe, sans rien retirer du nom choisi (`notes.v2` devient
 /// `notes.v2.nemo-pack`).
-pub(super) fn package_output_path(output: &Path, label: &str) -> PathBuf {
+pub(super) fn package_output_path(output: &Path, label: &str, root_id: &str) -> PathBuf {
     let names_a_directory = output.as_os_str().to_string_lossy().ends_with(std::path::is_separator);
     if names_a_directory || output.is_dir() {
-        return output.join(format!("{}.{}", slugify(label), nemo_package::PACKAGE_EXTENSION));
+        return output.join(format!(
+            "{}.{}",
+            package_file_stem(label, root_id),
+            nemo_package::PACKAGE_EXTENSION
+        ));
     }
     let has_extension = output
         .extension()
@@ -149,6 +159,9 @@ pub struct ExportPackageInput {
     pub compression: ExportCompression,
     #[serde(default)]
     pub overwrite: bool,
+    /// Inclut explicitement les originaux marqués confidentiels.
+    #[serde(default)]
+    pub include_sensitive: bool,
 }
 
 /// Bilan d'un export.
@@ -162,6 +175,8 @@ pub struct ExportPackageReport {
     pub records: BTreeMap<String, u64>,
     /// Contenus distincts stockés (originaux et dérivés).
     pub files: usize,
+    /// Originaux confidentiels omis de l'archive.
+    pub withheld_sensitive: usize,
     pub uncompressed_bytes: u64,
     pub compressed_bytes: u64,
     /// Taille de l'archive en pourcentage du volume non compressé.
@@ -325,9 +340,36 @@ fn imports_relative(plan_id: &str) -> PathBuf {
     Path::new(IMPORTS_DIRECTORY).join(plan_id)
 }
 
+/// Refus d'un package dont le code de contrôle n'est pas celui qui a été annoncé. Le code
+/// saisi est écrit en ASCII (les autres caractères en `\u{...}`) : un caractère invisible
+/// ou d'une autre forme se voit au lieu de laisser deux codes identiques à l'écran.
+pub(super) fn check_code_mismatch(expected: &str, actual: &str) -> AppError {
+    CoreError::Conflict(format!(
+        "code de contrôle différent : attendu {}, package {actual}. Ce fichier n'est pas celui qui a été annoncé ; ne l'importe pas",
+        nemo_package::displayable_code(expected)
+    ))
+    .into()
+}
+
 /// Texte d'une colonne de ligne portable.
 fn column_text(row: &ExchangeRow, column: &str) -> Option<String> {
     row.get(column).and_then(serde_json::Value::as_str).map(str::to_owned)
+}
+
+/// Texte d'une colonne destinée à une ligne du compte rendu : un nom venu d'un
+/// package ne peut pas y glisser de saut de ligne ni de caractère de contrôle,
+/// il ne forge donc pas de ligne du plan (« Déjà présent », « Fichiers »…).
+fn column_label(row: &ExchangeRow, column: &str) -> Option<String> {
+    column_text(row, column).map(|text| display_line(&text))
+}
+
+/// Une seule ligne : chaque suite de caractères de contrôle devient une espace.
+pub(super) fn display_line(text: &str) -> String {
+    text.split(char::is_control)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Pourcentage entier borné.
@@ -338,17 +380,11 @@ fn percent(done: u64, total: u64) -> u8 {
     u8::try_from(done.saturating_mul(100) / total).unwrap_or(100).min(100)
 }
 
-/// Taille lisible en unités binaires (`12.3 Mio`).
+/// Taille lisible en unités binaires, avec la virgule du français (`12,3 Mio`) : le
+/// format commun de `nemo-core`.
 #[must_use]
 pub fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["o", "Kio", "Mio", "Gio"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 { format!("{bytes} o") } else { format!("{value:.1} {}", UNITS[unit]) }
+    nemo_core::format_size_bytes(bytes)
 }
 
 /// Traduit l'avancement du package en progression applicative ; retourne `false` si un
@@ -375,15 +411,91 @@ fn relay_package_progress(
     !shutdown.is_requested()
 }
 
+/// Vérifie la destination d'un export avant toute saisie de phrase secrète : le
+/// fichier existant sans `--force`, ou un dossier parent absent. Les droits d'écriture
+/// ne sont pas devinés d'après les attributs du dossier (peu fiables, surtout sous Windows) :
+/// un refus du système est traduit à l'écriture par `package_write_error`.
+/// Quand `output` désigne un dossier, le nom du fichier dépend du libellé de la
+/// portée, inconnu ici : seul le dossier est contrôlé ; `check_export_destination`
+/// complète avec le fichier.
+pub fn check_export_output(output: &Path, overwrite: bool) -> Result<(), AppError> {
+    let names_a_directory = output.as_os_str().to_string_lossy().ends_with(std::path::is_separator);
+    let target = if names_a_directory || output.is_dir() {
+        output.to_path_buf()
+    } else {
+        package_output_path(output, "package", "")
+    };
+    if names_a_directory && !target.is_dir() {
+        return Err(missing_output_directory(output, &target));
+    }
+    let directory = if target.is_dir() {
+        target.clone()
+    } else {
+        match target.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        }
+    };
+    if !directory.is_dir() {
+        return Err(missing_output_directory(output, &directory));
+    }
+    if !(names_a_directory || output.is_dir()) && target.exists() && !overwrite {
+        return Err(output_exists(&target));
+    }
+    Ok(())
+}
+
+fn missing_output_directory(output: &Path, directory: &Path) -> AppError {
+    AppError::Refused(format!(
+        "impossible d'écrire `{}` : le dossier `{}` n'existe pas ; crée-le ou choisis un autre --output",
+        output.readable(),
+        directory.readable()
+    ))
+}
+
+pub(super) fn output_exists(target: &Path) -> AppError {
+    AppError::Refused(format!(
+        "le fichier `{}` existe déjà ; ajoute --force pour le remplacer ou choisis un autre nom avec --output",
+        target.readable()
+    ))
+}
+
+/// Erreur d'écriture d'un package vers `output` : le chemin et l'action, jamais
+/// le « fichier absent » réservé à la lecture.
+fn package_write_error(error: nemo_package::PackageError, output: &Path) -> AppError {
+    match error {
+        nemo_package::PackageError::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+            output_exists(output)
+        }
+        nemo_package::PackageError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
+            let parent = output.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+            missing_output_directory(output, &parent)
+        }
+        nemo_package::PackageError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
+            let parent = output.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+            AppError::Refused(format!(
+                "impossible d'écrire dans `{}` : accès refusé ; choisis un autre dossier avec --output",
+                parent.readable()
+            ))
+        }
+        other => package_error(other),
+    }
+}
+
 fn package_error(error: nemo_package::PackageError) -> AppError {
     match error {
-        nemo_package::PackageError::PassphraseRequired => CoreError::Conflict(
+        nemo_package::PackageError::Source { path, error } => AppError::Refused(format!(
+            "impossible de lire `{}` pour l'exporter ({error}) ; restaure ce document du vault (sauvegarde) ou retire-le, puis relance l'export",
+            path.readable()
+        )),
+        nemo_package::PackageError::PassphraseRequired => CoreError::InvalidArgument(
             "ce package est chiffré : indique sa phrase secrète (--passphrase-stdin, ou saisie interactive)".to_owned(),
         )
         .into(),
-        nemo_package::PackageError::WrongPassphrase => {
-            CoreError::Conflict("phrase secrète incorrecte pour ce package".to_owned()).into()
-        }
+        nemo_package::PackageError::WrongPassphrase => AppError::Refused(
+            "phrase secrète incorrecte pour ce package, ou en-tête du package altéré (le chiffrement ne distingue pas les deux) ; relance la même commande avec la bonne phrase secrète (ou fournis-la avec --passphrase-stdin) ; si elle est sûre, compare le code de contrôle donné par l'auteur avec --expect pour savoir si le fichier a changé"
+                .to_owned(),
+        ),
         nemo_package::PackageError::Cancelled => {
             CoreError::Conflict("arrêt demandé : opération sur le package interrompue".to_owned())
                 .into()
@@ -397,13 +509,15 @@ fn package_error(error: nemo_package::PackageError) -> AppError {
             std::io::ErrorKind::Other
             | std::io::ErrorKind::InvalidData
             | std::io::ErrorKind::InvalidInput
-            | std::io::ErrorKind::UnexpectedEof => CoreError::Conflict(format!(
+            | std::io::ErrorKind::UnexpectedEof => CoreError::InvalidArgument(format!(
                 "ce fichier n'est pas un package Nemo lisible ou il est tronqué ({error})"
             ))
             .into(),
             _ => CoreError::Persistence(format!("package : {error}")).into(),
         },
-        other => CoreError::Conflict(other.to_string()).into(),
+        // Le fichier fourni est invalide, endommagé ou hors limites : rien ne contredit l'état
+        // du vault, c'est la demande qui est à corriger.
+        other => CoreError::InvalidArgument(other.to_string()).into(),
     }
 }
 
@@ -444,22 +558,22 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<PackageInspection, AppError> {
         if !path.is_file() {
-            return Err(CoreError::NotFound {
-                entity: "package",
-                reference: path.display().to_string(),
-            }
-            .into());
+            return Err(
+                CoreError::NotFound { entity: "package", reference: path.readable() }.into()
+            );
         }
+        // Comme `plan_import` : un lien symbolique est résolu ici, le lecteur refuse
+        // toujours un lien qui apparaîtrait après coup.
+        let resolved = fs::canonicalize(path)
+            .map_err(|_| CoreError::NotFound { entity: "package", reference: path.readable() })?;
+        let path = resolved.as_path();
         let (archive_sha256, _) = nemo_package::sha256_file(path)
             .map_err(|error| package_error(nemo_package::PackageError::Io(error)))?;
         let check_code = nemo_package::check_code(&archive_sha256);
         let check_code_confirmed = match &options.expect_code {
             Some(expected) if nemo_package::check_code_matches(expected, &check_code) => true,
             Some(expected) => {
-                return Err(CoreError::Conflict(format!(
-                    "code de contrôle différent : attendu {expected}, package {check_code}. Ce fichier n'est pas celui qui a été annoncé ; ne l'importe pas"
-                ))
-                .into());
+                return Err(check_code_mismatch(expected, &check_code));
             }
             None => false,
         };
@@ -479,6 +593,11 @@ impl NemoApp {
                 )
                 .into());
             }
+            // La fiche d'un document doit décrire son original : un package que l'import
+            // refuserait n'est pas déclaré valide.
+            for record in package.records.iter().filter(|record| record.entity_type == "material") {
+                plan::check_material_original(record, package.manifest.format_version.minor)?;
+            }
             (package.manifest, Some(package.records), package.compressed_bytes, true)
         } else {
             let size = fs::metadata(path)
@@ -495,14 +614,14 @@ impl NemoApp {
         let contents = select::outline(&records);
         let records = record_counts(&records);
         Ok(PackageInspection {
-            path: path.display().to_string(),
+            path: path.readable(),
             package_id: manifest.package_id.clone(),
             format_version: format!(
                 "{}.{}",
                 manifest.format_version.major, manifest.format_version.minor
             ),
             scope,
-            label: manifest.scope.label.clone(),
+            label: manifest.scope.label.as_deref().map(display_line),
             created_at: manifest.created_at.to_rfc3339(),
             created_by: format!(
                 "{} {}",
@@ -550,10 +669,14 @@ impl NemoApp {
             .into());
         }
         let path = self.vault.resolve_relative(imports_relative(plan_id).join("plan.json"))?;
-        let bytes = fs::read(&path).map_err(|_| CoreError::NotFound {
-            entity: "plan d'import",
-            reference: plan_id.to_owned(),
-        })?;
+        let bytes = nemo_fs::read_bounded_required(&path, MAX_STORE_JSON_BYTES).map_err(
+            |error| match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    CoreError::NotFound { entity: "plan d'import", reference: plan_id.to_owned() }
+                }
+                _ => CoreError::Persistence(format!("plan d'import illisible : {error}")),
+            },
+        )?;
         serde_json::from_slice(&bytes).map_err(|error| {
             CoreError::Persistence(format!("plan d'import illisible : {error}")).into()
         })
@@ -566,13 +689,17 @@ impl NemoApp {
         Ok(())
     }
 
-    /// Résout un plan par identifiant complet ou préfixe non ambigu.
+    /// Résout un plan par identifiant complet, préfixe ou référence courte (celle de
+    /// `nemo import list`) ; une référence qui en désigne plusieurs est refusée.
     fn resolve_plan_id(&self, reference: &str) -> Result<String, AppError> {
         let reference = reference.trim();
         let plans = self.list_import_plans()?;
         let matches = plans
             .iter()
-            .filter(|plan| plan.plan_id == reference || plan.plan_id.starts_with(reference))
+            .filter(|plan| {
+                plan.plan_id == reference
+                    || crate::reference_match::id_matches(&plan.plan_id, reference)
+            })
             .map(|plan| plan.plan_id.clone())
             .collect::<Vec<_>>();
         match matches.as_slice() {
@@ -583,17 +710,27 @@ impl NemoApp {
             }
             .into()),
             _ => {
+                let matches = matches
+                    .into_iter()
+                    .map(|id| nemo_domain::short_ref_from_str(&id).unwrap_or(id))
+                    .collect();
                 Err(CoreError::AmbiguousReference { reference: reference.to_owned(), matches }
                     .into())
             }
         }
     }
 
+    /// Le plan d'import que désigne une référence (identifiant, préfixe ou référence courte).
+    pub fn find_import_plan(&self, reference: &str) -> Result<ImportPlanReport, AppError> {
+        let plan_id = self.resolve_plan_id(reference)?;
+        Ok(self.load_plan(&plan_id)?.report)
+    }
+
     /// Abandonne un plan non appliqué et libère son extraction de travail.
     pub fn abandon_import(&self, reference: &str) -> Result<ImportPlanReport, AppError> {
         let plan_id = self.resolve_plan_id(reference)?;
         let _lock = self.acquire_import_lock()?;
-        self.recover_interrupted_imports(&mut |_| {})?;
+        self.recover_imports_except_unreadable(Some(&plan_id), &mut |_| {})?;
         let mut plan = self.load_plan(&plan_id)?;
         if plan.report.state == "applied" {
             return Err(CoreError::Conflict(

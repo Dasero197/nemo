@@ -32,11 +32,17 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::shared::{
-    asset_response, constant_time_eq, detect_lan_ipv4, render_qr, wait_for_shutdown,
+    DRAIN_TIMEOUT, asset_response, constant_time_eq, detect_lan_ipv4, render_qr, serve_until,
+    wait_for_shutdown,
 };
 
 pub const MAX_DEVICE_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_DEVICE_UPLOAD_FILENAME_BYTES: usize = 255;
+
+/// Délai sans aucun octet reçu au-delà duquel un envoi est abandonné : un téléphone
+/// qui perd le Wi-Fi sans fermer la connexion ne garde pas le lien réservé jusqu'à
+/// son expiration.
+pub(super) const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Informations de disponibilité du serveur d'import temporaire.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,11 +54,12 @@ pub struct DeviceUploadReady {
     pub qr_code: Option<String>,
 }
 
-/// Fichier reçu par le serveur temporaire. Le dossier temporaire est supprimé au drop.
+/// Fichier reçu par le serveur temporaire. Son dossier de réception, sous le dossier de
+/// travail du vault, est supprimé au drop.
 pub struct UploadedFile {
     pub(super) path: PathBuf,
     pub(super) original_name: String,
-    pub(super) _temporary_directory: tempfile::TempDir,
+    pub(super) staging: nemo_fs::scratch::ScratchGroup,
 }
 
 impl UploadedFile {
@@ -68,23 +75,48 @@ impl UploadedFile {
         &self.original_name
     }
 
-    /// Conserve le fichier reçu au lieu de le supprimer à la sortie du scope.
+    /// Conserve le fichier reçu au lieu de le supprimer à la sortie du scope : il est
+    /// déplacé hors du dossier de travail (que la commande suivante balaie) vers un
+    /// dossier à part du dossier temporaire du système, dont le chemin est rendu.
+    ///
+    /// En dernier recours, si le déplacement ne réussit pas, le fichier reste où il
+    /// est : son dossier de travail n'est alors plus verrouillé et n'est retiré
+    /// qu'après une heure, jamais à la sortie de la commande.
     #[must_use]
     pub fn retain(self) -> PathBuf {
-        let _directory = self._temporary_directory.keep();
-        self.path
+        let Self { path, original_name, staging } = self;
+        let kept = nemo_fs::private_tempdir("nemo-recu-")
+            .map(tempfile::TempDir::keep)
+            .ok()
+            .and_then(|directory| {
+                let target = directory.join(&original_name);
+                nemo_fs::rename_no_replace(&path, &target).ok().map(|()| target)
+            });
+        match kept {
+            Some(target) => target,
+            None => {
+                let _kept = staging.detach();
+                path
+            }
+        }
     }
 }
 
 #[derive(Debug, Error)]
 pub enum WebUploadError {
-    #[error("le serveur d'import temporaire n'a pas pu démarrer : {0}")]
+    #[error("le serveur d'import temporaire n'a pas pu démarrer")]
     Io(#[from] io::Error),
+    #[error(
+        "aucun réseau local privé détecté : connecte-toi à un réseau Wi-Fi ou Ethernet, ou lance `nemo ingest add --upload --upload-tunnel --source <type>`"
+    )]
+    NoLocalNetwork,
     #[error("impossible de créer le QR code : {0}")]
     Qr(String),
     #[error("impossible de démarrer le runtime Tokio : {0}")]
     Runtime(String),
-    #[error("aucun fichier n'a été reçu ; relance la commande d'import")]
+    #[error(
+        "aucun fichier n'a été reçu (délai expiré ou arrêt demandé) ; relance `nemo ingest add --upload --source <type>`"
+    )]
     NoUpload,
     #[error("impossible de créer l'espace temporaire pour le fichier : {0}")]
     Temporary(String),
@@ -110,11 +142,10 @@ pub enum DeviceUploadTransport {
 #[tracing::instrument(skip_all, fields(operation = "web.upload.start"))]
 pub fn receive_file_over_lan(
     transport: DeviceUploadTransport,
+    staging_root: &Path,
     on_waiting: impl FnOnce(DeviceUploadReady) -> Result<(), String>,
 ) -> Result<UploadedFile, WebUploadError> {
-    let temporary_directory =
-        tempfile::tempdir().map_err(|error| WebUploadError::Temporary(error.to_string()))?;
-    let staging_directory = temporary_directory.path().to_path_buf();
+    let (temporary_directory, staging_directory) = open_reception(staging_root)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -162,7 +193,23 @@ pub fn receive_file_over_lan(
     })?;
 
     let path = staging_directory.join(&original_name);
-    Ok(UploadedFile { path, original_name, _temporary_directory: temporary_directory })
+    Ok(UploadedFile { path, original_name, staging: temporary_directory })
+}
+
+/// Prépare le dossier de réception : balaie celui d'une réception précédente tuée, puis
+/// réserve un dossier verrouillé sous `staging_root`, le dossier de travail du vault, pas le
+/// dossier temporaire du système (souvent en mémoire). Le fichier reçu va dans `received/`,
+/// à côté du fichier de verrou : son nom ne peut jamais entrer en collision avec lui.
+pub(super) fn open_reception(
+    staging_root: &Path,
+) -> Result<(nemo_fs::scratch::ScratchGroup, PathBuf), WebUploadError> {
+    let _swept = nemo_fs::scratch::sweep(staging_root, nemo_fs::scratch::UNLOCKED_GROUP_MIN_AGE);
+    let group = nemo_fs::scratch::ScratchGroup::create(staging_root)
+        .map_err(|error| WebUploadError::Temporary(error.to_string()))?;
+    let received = group.path().join("received");
+    nemo_fs::create_dir_private(&received)
+        .map_err(|error| WebUploadError::Temporary(error.to_string()))?;
+    Ok((group, received))
 }
 
 struct BoundDeviceUpload {
@@ -183,7 +230,7 @@ impl BoundDeviceUpload {
         let advertised_ip = if transport == DeviceUploadTransport::CloudflareQuickTunnel {
             Ipv4Addr::LOCALHOST
         } else {
-            detect_lan_ipv4()?
+            detect_lan_ipv4().ok_or(WebUploadError::NoLocalNetwork)?
         };
         let listener = TcpListener::bind(SocketAddr::from((advertised_ip, 0))).await?;
         let port = listener.local_addr()?.port();
@@ -197,6 +244,7 @@ impl BoundDeviceUpload {
             shutdown_sender,
             staging_directory: staging_directory.to_path_buf(),
             max_bytes: MAX_DEVICE_UPLOAD_BYTES,
+            idle_timeout: UPLOAD_IDLE_TIMEOUT,
             upload_state: AtomicU8::new(0),
             uploaded_name: Mutex::new(None),
         });
@@ -215,35 +263,49 @@ impl BoundDeviceUpload {
 
     async fn serve(self) -> Result<String, WebUploadError> {
         let state = Arc::clone(&self.state);
-        axum::serve(self.listener, self.router)
-            .with_graceful_shutdown(wait_for_shutdown(self.shutdown_receiver, self.expires_at))
-            .await?;
+        serve_until(
+            self.listener,
+            self.router,
+            wait_for_shutdown(self.shutdown_receiver, self.expires_at),
+            DRAIN_TIMEOUT,
+        )
+        .await?;
         state.uploaded_name.lock().await.take().ok_or(WebUploadError::NoUpload)
     }
 }
 
-struct StartedCloudflareTunnel {
-    url: String,
-    child: Child,
+pub(super) struct StartedCloudflareTunnel {
+    pub(super) url: String,
+    pub(super) child: Child,
 }
 
 async fn start_cloudflare_quick_tunnel(
     port: u16,
 ) -> Result<StartedCloudflareTunnel, WebUploadError> {
-    let mut child = TokioCommand::new("cloudflared")
+    start_tunnel_program("cloudflared", port).await
+}
+
+pub(super) async fn start_tunnel_program(
+    program: impl AsRef<std::ffi::OsStr>,
+    port: u16,
+) -> Result<StartedCloudflareTunnel, WebUploadError> {
+    // Outil tiers exposé au réseau : il ne reçoit de l'environnement que le strict
+    // nécessaire (liste blanche), aucune clé, aucun jeton, aucun mot de passe.
+    let mut command = std::process::Command::new(program);
+    command
         .args(["tunnel", "--no-autoupdate", "--url"])
         .arg(format!("http://127.0.0.1:{port}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                WebUploadError::CloudflaredMissing
-            } else {
-                WebUploadError::TunnelStart(error.to_string())
-            }
-        })?;
+        .stderr(Stdio::piped());
+    nemo_shutdown::process::restrict_environment(&mut command);
+    let mut child = TokioCommand::from(command).spawn().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            WebUploadError::CloudflaredMissing
+        } else {
+            WebUploadError::TunnelStart(error.to_string())
+        }
+    })?;
 
     let stderr = child
         .stderr
@@ -299,6 +361,8 @@ pub(super) struct DeviceUploadState {
     pub(super) shutdown_sender: watch::Sender<bool>,
     pub(super) staging_directory: PathBuf,
     pub(super) max_bytes: u64,
+    /// Silence toléré entre deux morceaux d'un envoi.
+    pub(super) idle_timeout: Duration,
     // 0 = idle, 1 = receiving, 2 = uploaded.
     pub(super) upload_state: AtomicU8,
     pub(super) uploaded_name: Mutex<Option<String>>,
@@ -333,22 +397,52 @@ pub(super) struct UploadApiError {
 
 impl UploadApiError {
     const fn unauthorized() -> Self {
-        Self { status: StatusCode::UNAUTHORIZED, message: "Lien d'import invalide." }
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Lien d'import invalide. Ouvre le lien complet affiché par Nemo dans le terminal, ou scanne de nouveau son QR code.",
+        }
     }
 
     const fn expired() -> Self {
         Self {
             status: StatusCode::GONE,
-            message: "Le lien d'import a expiré. Relance la commande dans Nemo.",
+            message: "Le lien d'import a expiré. Relance `nemo ingest add --upload --source <type>` dans le terminal et ouvre le nouveau lien.",
         }
     }
 
     const fn conflict() -> Self {
-        Self { status: StatusCode::CONFLICT, message: "Ce lien est réservé à un seul fichier." }
+        Self {
+            status: StatusCode::CONFLICT,
+            message: "Ce lien est réservé à un seul fichier, déjà en cours de réception ou reçu. Attends la fin du transfert ; s'il est terminé, relance `nemo ingest add --upload --source <type>` pour un autre fichier.",
+        }
     }
 
     const fn invalid_file() -> Self {
-        Self { status: StatusCode::BAD_REQUEST, message: "Nom de fichier invalide." }
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: "Nom de fichier invalide : 255 octets au plus, sans « / » ni « \\ », sans caractère de contrôle, invisible ou de direction. Renomme le fichier puis choisis-le de nouveau.",
+        }
+    }
+
+    const fn invalid_length() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: "La taille annoncée du fichier est illisible. Choisis de nouveau le fichier pour réessayer avec ce lien.",
+        }
+    }
+
+    const fn unreadable_body() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: "Le fichier n'est pas arrivé en entier. Choisis-le de nouveau pour réessayer avec ce lien.",
+        }
+    }
+
+    const fn stalled() -> Self {
+        Self {
+            status: StatusCode::REQUEST_TIMEOUT,
+            message: "L'envoi s'est arrêté : plus aucune donnée reçue depuis trente secondes. Choisis de nouveau le fichier pour réessayer avec ce lien.",
+        }
     }
 
     const fn too_large() -> Self {
@@ -389,7 +483,7 @@ async fn receive_upload(
             .to_str()
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
-            .ok_or_else(UploadApiError::invalid_file)?;
+            .ok_or_else(UploadApiError::invalid_length)?;
         if length > state.max_bytes {
             return Err(UploadApiError::too_large());
         }
@@ -405,8 +499,10 @@ async fn receive_upload(
         .map_err(|_| UploadApiError::conflict())?;
 
     let destination = state.staging_directory.join(&file_name);
+    // Le document reçu reste privé : le dossier de réception l'est déjà, et le
+    // fichier ne doit pas devenir lisible s'il est conservé ailleurs.
     let mut output =
-        match tokio_fs::OpenOptions::new().write(true).create_new(true).open(&destination).await {
+        match tokio_fs::OpenOptions::from(nemo_fs::private_create_new()).open(&destination).await {
             Ok(output) => output,
             Err(_) => {
                 state.upload_state.store(0, Ordering::Release);
@@ -417,11 +513,17 @@ async fn receive_upload(
     let mut bytes_received = 0_u64;
     let deadline = tokio::time::Instant::from_std(state.expires_at);
     let receive_result = async {
-        while let Some(frame) = tokio::time::timeout_at(deadline, body.frame())
-            .await
-            .map_err(|_| UploadApiError::expired())?
+        // Deux bornes : l'expiration du lien et le silence entre deux morceaux, pour
+        // qu'une connexion muette (Wi-Fi perdu sans fermeture TCP) libère le lien.
+        while let Some(frame) = tokio::time::timeout(
+            state.idle_timeout,
+            tokio::time::timeout_at(deadline, body.frame()),
+        )
+        .await
+        .map_err(|_| UploadApiError::stalled())?
+        .map_err(|_| UploadApiError::expired())?
         {
-            let frame = frame.map_err(|_| UploadApiError::invalid_file())?;
+            let frame = frame.map_err(|_| UploadApiError::unreadable_body())?;
             let Ok(chunk) = frame.into_data() else {
                 continue;
             };
@@ -493,6 +595,8 @@ pub(super) fn decode_upload_filename(value: &str) -> Result<String, UploadApiErr
     let filename = String::from_utf8(decoded).map_err(|_| UploadApiError::invalid_file())?;
     let path = Path::new(&filename);
     if filename.is_empty()
+        || filename.chars().all(is_invisible)
+        || filename.chars().any(nemo_domain::is_invisible_format)
         || filename.len() > MAX_DEVICE_UPLOAD_FILENAME_BYTES
         || filename == "."
         || filename == ".."
@@ -505,11 +609,47 @@ pub(super) fn decode_upload_filename(value: &str) -> Result<String, UploadApiErr
     Ok(filename)
 }
 
+/// Espace ou caractère de format sans rendu (espace insécable, largeur nulle,
+/// marques de direction, BOM...) : un nom qui n'est fait que de cela ne désigne rien.
+/// Un nom qui en contient un parmi d'autres caractères est refusé aussi : une marque
+/// de direction fait afficher `gpj.exe` comme `exe.jpg`.
+fn is_invisible(character: char) -> bool {
+    character.is_whitespace() || nemo_domain::is_without_glyph(character)
+}
+
 fn hex_value(value: u8) -> Option<u8> {
     match value {
         b'0'..=b'9' => Some(value - b'0'),
         b'a'..=b'f' => Some(value - b'a' + 10),
         b'A'..=b'F' => Some(value - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod invisible_tests {
+    use super::is_invisible;
+
+    #[test]
+    fn upload_names_use_the_shared_invisible_table() {
+        for character in [
+            '\u{00ad}',
+            '\u{034f}',
+            '\u{115f}',
+            '\u{17b4}',
+            '\u{180e}',
+            '\u{206a}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{fff9}',
+            '\u{e0041}',
+            '\u{200e}',
+            '\u{202e}',
+        ] {
+            assert!(is_invisible(character), "U+{:04X}", u32::from(character));
+        }
+        assert!(is_invisible('\u{200d}') && is_invisible(' '));
+        assert!(!is_invisible('a'));
     }
 }

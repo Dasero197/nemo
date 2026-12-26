@@ -74,8 +74,10 @@ fn operational_inputs_reject_unknown_fields() -> Result<(), serde_json::Error> {
     assert!(serde_json::from_str::<DoctorInput>(r#"{"full":false,"extra":true}"#).is_err());
     assert!(serde_json::from_str::<ListBackupsInput>(r#"{"extra":true}"#).is_err());
     assert!(
-        serde_json::from_str::<CreateBackupInput>(r#"{"exclude_media":false,"extra":true}"#)
-            .is_err()
+        serde_json::from_str::<CreateBackupInput>(
+            r#"{"exclude_media":false,"exclude_sensitive":false,"extra":true}"#
+        )
+        .is_err()
     );
     assert!(
         serde_json::from_str::<VerifyBackupInput>(r#"{"reference":"backup-1","extra":true}"#)
@@ -111,7 +113,25 @@ fn operational_inputs_reject_unknown_fields() -> Result<(), serde_json::Error> {
         .is_err()
     );
     assert!(serde_json::from_str::<NormalizeAudioInput>(r#"{"material_reference":"audio-1","options":{"sample_rate_hz":16000,"channels":1,"enhancement":"passthrough"},"extra":true}"#).is_err());
-    assert!(serde_json::from_str::<TranscribeAudioInput>(r#"{"material_reference":"audio-1","model_path":"model.bin","options":{"language":"auto","threads":2,"initial_prompt":null,"lexicon_terms":[]},"extra":true}"#).is_err());
+    // A valid `AsrPreflight` cannot be built outside the service, so the proof goes through the
+    // error kind: without `extra` the only fault is the missing preflight, with `extra` serde
+    // must stop on the unknown field first.
+    let transcribe_options =
+        r#""options":{"language":"auto","threads":2,"initial_prompt":null,"lexicon_terms":[]}"#;
+    let without_extra = serde_json::from_str::<TranscribeAudioInput>(&format!(
+        r#"{{"material_reference":"audio-1",{transcribe_options}}}"#
+    ))
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
+    assert!(without_extra.contains("missing field `preflight`"), "{without_extra}");
+    let with_extra = serde_json::from_str::<TranscribeAudioInput>(&format!(
+        r#"{{"material_reference":"audio-1",{transcribe_options},"extra":true}}"#
+    ))
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
+    assert!(with_extra.contains("unknown field `extra`"), "{with_extra}");
     assert!(
         serde_json::from_str::<DiscardAudioCaptureInput>(
             r#"{"capture_id":"capture-1","extra":true}"#
@@ -594,8 +614,15 @@ fn domain_listing_and_digest_inputs_round_trip_and_reject_unknown_fields()
         r#"{"name":"T","course_reference":null,"parent_reference":null,"aliases":[],"description":null,"unexpected":1}"#
     ).is_err());
     assert!(serde_json::from_str::<RelateTopicsInput>(
-        r#"{"source_reference":"s","target_reference":"t","relation_kind":"prerequisite","course_reference":null,"extra":1}"#
-    ).is_err());
+        r#"{"source_reference":"s","target_reference":"t","relation_kind":"prerequisite_of","course_reference":null}"#
+    ).is_ok());
+    let relate_error = serde_json::from_str::<RelateTopicsInput>(
+        r#"{"source_reference":"s","target_reference":"t","relation_kind":"prerequisite_of","course_reference":null,"extra":1}"#
+    )
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
+    assert!(relate_error.contains("unknown field `extra`"), "{relate_error}");
     assert!(
         serde_json::from_str::<LinkMaterialInput>(
             r#"{"material_reference":"m","session_references":[],"extra":1}"#

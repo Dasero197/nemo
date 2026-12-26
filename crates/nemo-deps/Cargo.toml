@@ -2,6 +2,7 @@
 name = "nemo-deps"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Résolution, téléchargement vérifié et installation des ressources externes de Nemo"
@@ -11,6 +12,8 @@ description = "Résolution, téléchargement vérifié et installation des resso
 test-support = []
 
 [dependencies]
+nemo-fs.workspace = true
+nemo-shutdown.workspace = true
 flate2.workspace = true
 fs2.workspace = true
 hex.workspace = true

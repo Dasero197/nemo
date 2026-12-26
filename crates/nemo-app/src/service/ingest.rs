@@ -1,6 +1,7 @@
 //! Import des ressources dans le vault.
 
 use super::*;
+use nemo_fs::ReadablePath;
 
 impl NemoApp {
     /// Indique si un fichier local est reconnu comme une source audio importable.
@@ -82,6 +83,7 @@ impl NemoApp {
         noise_sample_duration_ms: Option<u64>,
         pages: Option<&PageSelection>,
     ) -> Result<IngestOutcome, AppError> {
+        let _privacy = crate::privacy_lock::shared_or_refuse(&self.vault)?;
         let _guard = nemo_shutdown::protect("import de la ressource");
         let source_path = source_path.as_ref();
         let source_kind = SourceKind::from_str(source_kind.trim())?;
@@ -132,11 +134,13 @@ impl NemoApp {
             }
         };
         ensure_course_accepts_sources(&course)?;
-        if session.as_ref().is_some_and(|value| value.status == SessionStatus::Archived) {
-            return Err(CoreError::Conflict(
-                "impossible de lier une ressource à une séance archivée".to_owned(),
-            )
-            .into());
+        if let Some(archived) =
+            session.as_ref().filter(|value| value.status == SessionStatus::Archived)
+        {
+            return Err(super::resource_helpers::archived_session_refusal(
+                archived,
+                "impossible d'y lier une ressource",
+            ));
         }
 
         let inspection = Vault::inspect_file(source_path)?;
@@ -171,10 +175,9 @@ impl NemoApp {
                 )
                 .into());
             }
-            let name = source_path.file_name().map_or_else(
-                || source_path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
+            let name = source_path
+                .file_name()
+                .map_or_else(|| source_path.readable(), |name| name.to_string_lossy().into_owned());
             ensure_paginated(&name, media_kind, pages)?;
             // Bornes vérifiées avant toute copie : rien n'est importé si elles sont fausses.
             if pages.ranges().is_some() {
@@ -186,24 +189,34 @@ impl NemoApp {
             self.repository.find_material_by_hash(course.id, &fingerprint.sha256)?;
         let restoring_archived_material =
             matching_material.as_ref().is_some_and(|existing| existing.archived_at.is_some());
-        if let Some(existing) = matching_material.as_ref() {
-            if existing.archived_at.is_none() {
-                let changes = if let Some(session) = &session {
-                    self.repository.link_material_to_sessions(existing.id, &[session.id], pages)?
-                } else {
-                    MaterialLinkChanges::default()
-                };
-                let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
-                self.index_material(existing, &existing_path)?;
-                let session_pages = self.session_pages_of(session.as_ref(), existing.id)?;
-                return Ok(IngestOutcome {
-                    material: existing.clone(),
-                    created: false,
-                    session_linked: changes.created > 0,
-                    session_pages_updated: changes.pages_updated > 0,
-                    session_pages,
-                });
+        if let Some(existing) = matching_material.as_ref()
+            && existing.archived_at.is_none()
+        {
+            let mut registered = existing.clone();
+            if existing.original_removed {
+                // Un original retiré ne redevient disponible qu'après une source
+                // complète dont l'empreinte a été contrôlée plus haut.
+                self.vault.copy_file_atomic(source_path, &existing.stored_path)?;
+                self.repository.set_material_original_removed(existing.id, false)?;
+                registered.original_removed = false;
+                self.sync_material_manifest_privacy(&registered)?;
             }
+            let changes = if let Some(session) = &session {
+                self.repository.link_material_to_sessions(existing.id, &[session.id], pages)?
+            } else {
+                MaterialLinkChanges::default()
+            };
+            let existing_path = self.vault.resolve_relative(&registered.stored_path)?;
+            let text_index_warning = self.index_material(&registered, &existing_path)?;
+            let session_pages = self.session_pages_of(session.as_ref(), existing.id)?;
+            return Ok(IngestOutcome {
+                material: registered,
+                created: false,
+                session_linked: changes.created > 0,
+                session_pages_updated: changes.pages_updated > 0,
+                session_pages,
+                text_index_warning,
+            });
         }
 
         let year = self.repository.get_year(course.academic_year_id)?.ok_or_else(|| {
@@ -215,8 +228,9 @@ impl NemoApp {
         // Réimporter un fichier archivé réactive son identité et ses runs antérieurs.
         let material_id =
             matching_material.as_ref().map_or_else(MaterialId::new, |existing| existing.id);
+        let year_directory = self.year_directory(&year.label, &year.id.short_ref());
         let relative_path = material_storage_path(
-            &year.label,
+            &year_directory,
             &course.slug,
             &course.id.short_ref(),
             &material_id.to_string(),
@@ -240,7 +254,7 @@ impl NemoApp {
             media_kind,
             source_path
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
+                .map(|name| display_file_name(&name.to_string_lossy()))
                 .unwrap_or_else(|| "resource".to_owned()),
             stored_path,
             fingerprint.sha256.clone(),
@@ -342,9 +356,10 @@ impl NemoApp {
             self.vault.remove_file(&manifest_path)?;
         }
         let indexed_path = self.vault.resolve_relative(&registration.material.stored_path)?;
-        self.index_material(&registration.material, &indexed_path)?;
+        let text_index_warning = self.index_material(&registration.material, &indexed_path)?;
         let material_id = registration.material.id;
         let mut outcome = ingest_outcome(registration);
+        outcome.text_index_warning = text_index_warning;
         outcome.session_pages = self.session_pages_of(session.as_ref(), material_id)?;
         Ok(outcome)
     }
@@ -364,4 +379,21 @@ impl NemoApp {
             .into_iter()
             .find_map(|(id, ranges)| (id == material_id).then_some(ranges)))
     }
+}
+
+/// Nom affiché d'un fichier importé : les caractères de contrôle et les marques invisibles
+/// (ajoutés par certains exports) sont remplacés par `_`, pour ne pas fausser l'affichage
+/// sans refuser le document.
+fn display_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if nemo_domain::has_disallowed_text_char(c.encode_utf8(&mut [0; 4]), false) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if cleaned.trim().is_empty() { "resource".to_owned() } else { cleaned }
 }

@@ -168,15 +168,17 @@
 
 #let section_heading(title, level: 2, size: 15pt) = {
   v(8pt)
+  // `sticky` rattache le titre à ce qui suit : jamais seul en pied de page.
   block(
     inset: (left: 8pt, y: 2pt),
     stroke: (left: 2.2pt + accent),
+    sticky: true,
+    below: 4pt,
   )[
     #heading(level: level, numbering: none)[
       #text(title, size: size, weight: "bold", fill: ink)
     ]
   ]
-  v(4pt)
 }
 
 #let item_badges(item) = {
@@ -219,22 +221,27 @@
   }
 }
 
+#let is_label_shaped(label) = {
+  label.len() > 0 and label.codepoints().len() <= 40 and not label.contains(regex("[.,;!?()…]"))
+}
+
 #let lead_content(value, category) = {
-  let parts = value.split(": ")
-  if parts.len() > 1 {
-    let label = parts.first().trim()
-    let remainder = parts.slice(1).join(": ")
+  let split = value.match(regex("^([^:\\n]*?)( ?: )([\\s\\S]*)$"))
+  if split == none {
+    text(value, fill: ink)
+  } else {
+    let label = split.captures.at(0).trim()
+    let separator = split.captures.at(1)
+    let remainder = split.captures.at(2)
     if label == category_label(category) or label == category_heading_label(category) {
       text(remainder, fill: ink)
-    } else {
+    } else if is_label_shaped(label) {
       [
-        #text(label, weight: "bold", fill: accent)
-        #text(": ")
-        #text(remainder, fill: ink)
+        #text(label, weight: "bold", fill: accent)#text(separator)#text(remainder, fill: ink)
       ]
+    } else {
+      text(value, fill: ink)
     }
-  } else {
-    text(value, fill: ink)
   }
 }
 
@@ -310,6 +317,12 @@
   let is_uncertain = item.category == "uncertainty"
   let is_enriched = item.origin_type == "ai_enriched"
   let edge_color = if is_enriched { enriched-accent } else if is_uncertain { warning-accent } else { accent }
+  // Un mot de 30 signes ou plus sans espace, « / » ni « - » (hachage, base64)
+  // se coupe en bout de ligne au lieu de sortir de la carte et de la page.
+  // Le code (bloc ou expression) reste exact, quelle que soit la police du
+  // thème : la langue « zxx » (sans contenu linguistique) le distingue de la prose.
+  show raw: set text(lang: "zxx")
+  show regex("[^\\s/\\-]{30,}"): it => context { if text.lang == "zxx" { it } else { it.text.clusters().join(sym.zws) } }
   block(
     breakable: false,
     inset: (x: 11pt, y: 9pt),

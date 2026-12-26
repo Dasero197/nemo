@@ -20,6 +20,17 @@ impl QuestionType {
             Self::OpenQuestion => "open_question",
         }
     }
+
+    /// Libellé français du type de question.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SingleChoice => "choix unique",
+            Self::MultiSelect => "choix multiples",
+            Self::TrueFalse => "vrai ou faux",
+            Self::OpenQuestion => "question ouverte",
+        }
+    }
 }
 
 impl fmt::Display for QuestionType {
@@ -64,11 +75,19 @@ impl QuestionOption {
         }) {
             return Err(DomainError::invalid_field(
                 "question.option.key",
-                "utilisez des caractères ASCII minuscules, chiffres, _ ou -",
+                "utilise des caractères ASCII minuscules, chiffres, _ ou -",
             ));
         }
-        let text = non_empty("question.option.text", text.into(), 1_000)?;
+        let text = non_empty_multiline("question.option.text", text.into(), 1_000)?;
         Ok(Self { key, text, is_correct: Some(is_correct) })
+    }
+
+    /// Revalide une option déjà enregistrée : même structure que `new`, sans refuser les
+    /// caractères que les versions précédentes acceptaient dans le texte.
+    fn check_stored(&self) -> Result<Self, DomainError> {
+        let strict = Self::new(self.key.clone(), "x", false)?;
+        let text = non_empty_stored_multiline("question.option.text", self.text.clone(), 1_000)?;
+        Ok(Self { key: strict.key, text, is_correct: self.is_correct })
     }
 
     pub fn from_source(
@@ -95,6 +114,15 @@ pub struct QuestionEvidence {
     pub source_revision_id: Option<String>,
 }
 
+/// Une page à partir de 1, ou un intervalle audio dont la fin suit le début, jamais les deux.
+fn position_is_valid(page_number: Option<u32>, start_ms: Option<u64>, end_ms: Option<u64>) -> bool {
+    match (page_number, start_ms, end_ms) {
+        (Some(page), None, None) => page > 0,
+        (None, Some(start), Some(end)) => start < end,
+        _ => false,
+    }
+}
+
 impl QuestionEvidence {
     pub fn new(
         material_id: MaterialId,
@@ -103,14 +131,31 @@ impl QuestionEvidence {
         end_ms: Option<u64>,
         quote_or_excerpt: Option<String>,
     ) -> Result<Self, DomainError> {
-        let valid_position = match (page_number, start_ms, end_ms) {
-            (Some(page), None, None) => page > 0,
-            (None, Some(start), Some(end)) => start < end,
-            _ => false,
-        };
         let quote_or_excerpt = quote_or_excerpt
-            .map(|value| non_empty("question.evidence.quote_or_excerpt", value, 2_000))
+            .map(|value| non_empty_multiline("question.evidence.quote_or_excerpt", value, 2_000))
             .transpose()?;
+        // Une saisie nouvelle ne garde pas une position incohérente (page 0, intervalle
+        // inversé ou vide, page et temps mêlés) sous prétexte qu'un extrait l'accompagne ;
+        // seul l'extrait sans aucune position reste permis ici. Les preuves déjà
+        // enregistrées passent par `check_stored`, qui ne durcit rien.
+        let has_any_position = page_number.is_some() || start_ms.is_some() || end_ms.is_some();
+        if has_any_position && !position_is_valid(page_number, start_ms, end_ms) {
+            return Err(DomainError::invalid_field(
+                "question.evidence.position",
+                "une preuve désigne soit une page (à partir de 1), soit un intervalle audio dont la fin suit le début",
+            ));
+        }
+        Self::build(material_id, page_number, start_ms, end_ms, quote_or_excerpt)
+    }
+
+    fn build(
+        material_id: MaterialId,
+        page_number: Option<u32>,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        quote_or_excerpt: Option<String>,
+    ) -> Result<Self, DomainError> {
+        let valid_position = position_is_valid(page_number, start_ms, end_ms);
         if start_ms.is_some_and(|value| value > i64::MAX as u64)
             || end_ms.is_some_and(|value| value > i64::MAX as u64)
         {
@@ -144,11 +189,29 @@ impl QuestionEvidence {
         source_revision_id: Option<String>,
     ) -> Result<Self, DomainError> {
         let evidence = Self::new(material_id, page_number, start_ms, end_ms, quote_or_excerpt)?;
-        let has_position = match (page_number, start_ms, end_ms) {
-            (Some(page), None, None) => page > 0,
-            (None, Some(start), Some(end)) => start < end,
-            _ => false,
-        };
+        evidence.finish_source(source_revision_id)
+    }
+
+    /// Revalide une preuve déjà enregistrée, sans refuser les caractères que les versions
+    /// précédentes acceptaient dans l'extrait.
+    fn check_stored(&self) -> Result<Self, DomainError> {
+        let quote = self
+            .quote_or_excerpt
+            .clone()
+            .map(|value| {
+                non_empty_stored_multiline("question.evidence.quote_or_excerpt", value, 2_000)
+            })
+            .transpose()?;
+        let evidence =
+            Self::build(self.material_id, self.page_number, self.start_ms, self.end_ms, quote)?;
+        evidence.finish_source(self.source_revision_id.clone())
+    }
+
+    fn finish_source(self, source_revision_id: Option<String>) -> Result<Self, DomainError> {
+        let evidence = self;
+        let (page_number, start_ms, end_ms) =
+            (evidence.page_number, evidence.start_ms, evidence.end_ms);
+        let has_position = position_is_valid(page_number, start_ms, end_ms);
         if !has_position && evidence.quote_or_excerpt.is_none() {
             return Err(DomainError::invalid_field(
                 "question.evidence",
@@ -181,6 +244,16 @@ impl QuestionOrigin {
             Self::SourceExtracted => "source_extracted",
         }
     }
+
+    /// Libellé français de l'origine.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::UserAuthored => "rédigée par toi",
+            Self::GeneratedFromDigest => "générée depuis un digest",
+            Self::SourceExtracted => "extraite de la source",
+        }
+    }
 }
 
 /// Indique si une réponse exploitable est disponible pour cette version.
@@ -198,6 +271,15 @@ impl QuestionAnswerStatus {
         match self {
             Self::Available => "available",
             Self::NotInSource => "not_in_source",
+        }
+    }
+
+    /// Libellé français de la disponibilité de la réponse.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Available => "disponible",
+            Self::NotInSource => "absente de la source",
         }
     }
 }
@@ -235,8 +317,8 @@ impl QuestionPayload {
         topic_ids: Vec<crate::TopicId>,
         evidence: Vec<QuestionEvidence>,
     ) -> Result<Self, DomainError> {
-        let prompt = non_empty("question.prompt", prompt.into(), 4_000)?;
-        let explanation = non_empty("question.explanation", explanation.into(), 4_000)?;
+        let prompt = non_empty_multiline("question.prompt", prompt.into(), 4_000)?;
+        let explanation = non_empty_multiline("question.explanation", explanation.into(), 4_000)?;
         let mut payload = Self {
             question_type,
             prompt,
@@ -252,7 +334,7 @@ impl QuestionPayload {
             source_fingerprint: None,
         };
         payload.correct_option_ids = payload.derived_correct_option_ids();
-        payload.validate()?;
+        payload.validate_new()?;
         if !payload.is_gradable() {
             return Err(DomainError::invalid_field(
                 "question",
@@ -293,7 +375,7 @@ impl QuestionPayload {
             source_fingerprint: Some(source_fingerprint),
         };
         payload.correct_option_ids = payload.derived_correct_option_ids();
-        payload.validate()?;
+        payload.validate_new()?;
         Ok(payload)
     }
 
@@ -309,6 +391,56 @@ impl QuestionPayload {
             .filter(|option| option.is_correct == Some(true))
             .map(|option| option.key.clone())
             .collect()
+    }
+
+    /// Première règle d'un QCM rédigé ou généré que la question viole, dite avec le nombre
+    /// trouvé pour que l'auteur sache quoi corriger.
+    fn authored_rule_problem(&self) -> Option<String> {
+        if self.answer_status != QuestionAnswerStatus::Available {
+            return Some(
+                "une question rédigée ou générée doit avoir une réponse disponible".to_owned(),
+            );
+        }
+        if self.expected_answer.is_some() {
+            return Some(
+                "une question rédigée ou générée ne porte pas de réponse attendue libre ; la bonne réponse se marque dans les options".to_owned(),
+            );
+        }
+        if self.topic_ids.is_empty() {
+            return Some("au moins une notion est requise (`topic_ids`)".to_owned());
+        }
+        if !self.is_gradable() {
+            let kind = self.question_type.as_str();
+            let count = self.options.len();
+            let correct =
+                self.options.iter().filter(|option| option.is_correct == Some(true)).count();
+            let unmarked = self.options.iter().any(|option| option.is_correct.is_none());
+            return Some(match self.question_type {
+                QuestionType::OpenQuestion => {
+                    "une question ouverte ne peut pas être rédigée ni générée : elle n'est pas corrigeable automatiquement".to_owned()
+                }
+                _ if unmarked => format!(
+                    "{kind} : chaque option doit porter `is_correct` (vrai ou faux)"
+                ),
+                QuestionType::TrueFalse
+                    if count != 2
+                        || !self.options.iter().any(|option| option.key == "true")
+                        || !self.options.iter().any(|option| option.key == "false") =>
+                {
+                    format!(
+                        "true_false : deux options exactement, de clés `true` et `false` ({count} option(s) trouvée(s))"
+                    )
+                }
+                _ if !(2..=8).contains(&count) => {
+                    format!("{kind} : de 2 à 8 options sont requises ({count} trouvée(s))")
+                }
+                QuestionType::MultiSelect => {
+                    "multi_select : au moins une option correcte, aucune trouvée".to_owned()
+                }
+                _ => format!("{kind} : exactement une option correcte, {correct} trouvée(s)"),
+            });
+        }
+        None
     }
 
     #[must_use]
@@ -341,7 +473,7 @@ impl QuestionPayload {
     }
 
     fn validate_common(&self) -> Result<(), DomainError> {
-        non_empty("question.prompt", self.prompt.clone(), 4_000)?;
+        non_empty_stored_multiline("question.prompt", self.prompt.clone(), 4_000)?;
         if self.options.len() > 8 {
             return Err(DomainError::invalid_field(
                 "question.options",
@@ -350,11 +482,7 @@ impl QuestionPayload {
         }
         let mut option_keys = std::collections::HashSet::with_capacity(self.options.len());
         for option in &self.options {
-            let checked = QuestionOption::from_source(
-                option.key.clone(),
-                option.text.clone(),
-                option.is_correct,
-            )?;
+            let checked = option.check_stored()?;
             if checked.key != option.key || !option_keys.insert(option.key.to_ascii_lowercase()) {
                 return Err(DomainError::invalid_field(
                     "question.options",
@@ -363,10 +491,10 @@ impl QuestionPayload {
             }
         }
         if let Some(explanation) = &self.explanation {
-            non_empty("question.explanation", explanation.clone(), 4_000)?;
+            non_empty_stored_multiline("question.explanation", explanation.clone(), 4_000)?;
         }
         if let Some(answer) = &self.expected_answer {
-            non_empty("question.expected_answer", answer.clone(), 4_000)?;
+            non_empty_stored_multiline("question.expected_answer", answer.clone(), 4_000)?;
         }
         if self.evidence.is_empty() || self.evidence.len() > 16 {
             return Err(DomainError::invalid_field(
@@ -376,14 +504,7 @@ impl QuestionPayload {
         }
         let mut evidence_keys = std::collections::HashSet::with_capacity(self.evidence.len());
         for proof in &self.evidence {
-            QuestionEvidence::source_extracted(
-                proof.material_id,
-                proof.page_number,
-                proof.start_ms,
-                proof.end_ms,
-                proof.quote_or_excerpt.clone(),
-                proof.source_revision_id.clone(),
-            )?;
+            proof.check_stored()?;
             let key = (
                 proof.material_id,
                 proof.page_number,
@@ -425,6 +546,39 @@ impl QuestionPayload {
         Ok(())
     }
 
+    /// Validation d'une saisie nouvelle : la structure de `validate` plus le refus des
+    /// caractères de contrôle et invisibles. `validate` seule sert à relire des données
+    /// enregistrées, que les versions précédentes acceptaient.
+    pub fn validate_new(&self) -> Result<(), DomainError> {
+        self.validate()?;
+        non_empty_multiline("question.prompt", self.prompt.clone(), 4_000)?;
+        for option in &self.options {
+            non_empty_multiline("question.option.text", option.text.clone(), 1_000)?;
+        }
+        if let Some(explanation) = &self.explanation {
+            non_empty_multiline("question.explanation", explanation.clone(), 4_000)?;
+        }
+        if let Some(answer) = &self.expected_answer {
+            non_empty_multiline("question.expected_answer", answer.clone(), 4_000)?;
+        }
+        for proof in &self.evidence {
+            if let Some(quote) = &proof.quote_or_excerpt {
+                non_empty_multiline("question.evidence.quote_or_excerpt", quote.clone(), 2_000)?;
+            }
+            // Un extrait seul n'est permis que pour une question extraite d'une source ;
+            // une question rédigée ou générée désigne une page ou un intervalle audio.
+            if self.origin != QuestionOrigin::SourceExtracted
+                && !position_is_valid(proof.page_number, proof.start_ms, proof.end_ms)
+            {
+                return Err(DomainError::invalid_field(
+                    "question.evidence",
+                    "chaque preuve désigne une page (`page_number`, à partir de 1) ou un intervalle audio (`start_ms` et `end_ms`) ; l'extrait seul ne suffit pas",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Revalide aussi les payloads désérialisés, dont les champs publics peuvent avoir contourné `new`.
     pub fn validate(&self) -> Result<(), DomainError> {
         self.validate_common()?;
@@ -437,15 +591,8 @@ impl QuestionPayload {
             ));
         }
         if self.origin != QuestionOrigin::SourceExtracted {
-            if self.answer_status != QuestionAnswerStatus::Available
-                || !self.is_gradable()
-                || self.topic_ids.is_empty()
-                || self.expected_answer.is_some()
-            {
-                return Err(DomainError::invalid_field(
-                    "question",
-                    "les questions rédigées ou générées doivent rester des QCM corrigibles",
-                ));
+            if let Some(rule) = self.authored_rule_problem() {
+                return Err(DomainError::invalid_field("question", rule));
             }
         } else {
             if self.source_run_ids.is_empty()
@@ -534,6 +681,17 @@ impl QuestionState {
             Self::Archived => "archived",
         }
     }
+
+    /// Libellé français de l'état de la question.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "brouillon",
+            Self::Active => "active",
+            Self::Disabled => "désactivée",
+            Self::Archived => "archivée",
+        }
+    }
 }
 
 impl fmt::Display for QuestionState {
@@ -576,6 +734,18 @@ impl QuestionVersionState {
             Self::Approved => "approved",
             Self::Rejected => "rejected",
             Self::Archived => "archived",
+        }
+    }
+
+    /// Libellé français de l'état de la version.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "brouillon",
+            Self::PendingReview => "en attente de revue",
+            Self::Approved => "approuvée",
+            Self::Rejected => "rejetée",
+            Self::Archived => "archivée",
         }
     }
 

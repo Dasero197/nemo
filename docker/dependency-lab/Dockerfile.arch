@@ -19,7 +19,6 @@ RUN pacman -Syu --noconfirm --needed \
         sed \
         grep \
         alsa-lib \
-        dbus \
     && useradd --create-home --shell /bin/bash --user-group --groups wheel nemo-test \
     && printf 'nemo-test:nemo-test\n' | chpasswd \
     && printf '%%wheel ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/90-nemo-test-wheel \

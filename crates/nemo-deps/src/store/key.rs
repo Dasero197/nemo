@@ -3,7 +3,8 @@
 use super::*;
 
 /// Clé d'une ressource dans le stockage : segments `[a-z0-9][a-z0-9._-]*`
-/// séparés par `/` (au plus quatre).
+/// séparés par `/` (au plus quatre), sans nom réservé par Windows (`con`, `aux`,
+/// `com1`…) ni point final.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ResourceKey(String);
@@ -22,7 +23,10 @@ impl ResourceKey {
         let segments = value.split('/').collect::<Vec<_>>();
         if segments.is_empty()
             || segments.len() > 4
-            || !segments.iter().all(|segment| valid_segment(segment))
+            || !segments.iter().all(|segment| {
+                valid_segment(segment)
+                    && !crate::archive::windows_unsafe_name(std::ffi::OsStr::new(segment))
+            })
         {
             return Err(DepsError::new(
                 ErrorKind::InvalidCatalog,
